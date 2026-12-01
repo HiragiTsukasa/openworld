@@ -5,6 +5,11 @@
 export const timeout = 600;
 
 export default async (page, h) => {
+  // scenarios share one page: start from the spawn point
+  await h.evalG((G) => {
+    G.debug.teleport(G.world.spawnPoint.x, G.world.spawnPoint.z);
+  });
+
   // ---- API surface ---------------------------------------------------------------------------
   const api = await h.evalG((G) => {
     const missing = [];

@@ -23,9 +23,9 @@ import { CONFIG } from '../core/config.js';
 const CHUNK = CONFIG.CHUNK;
 const HALF = CONFIG.WORLD_HALF;
 /** height of the visible road surface above the terrain / physical road surface per LOD */
-const LIFT = [0.03, 0.12, 0.3];
+const LIFT = [0.03, 0.2, 0.8];
 /** same for roads outside the flat city (they follow the coarse terrain mesh of the LOD) */
-const DRAPE = [0.03, 0.35, 1.0];
+const DRAPE = [0.03, 0.45, 1.4];
 const MARK_LIFT = 0.012;
 const DASH = 5;
 const DASH_PERIOD = 10;
@@ -464,16 +464,16 @@ export const roadmesh = registerSystem({
     if (sidewalk && sidewalk.image) averageColor(sidewalk, colSidewalk);
     const dirt = T.get('dirt');
     if (dirt && dirt.image) averageColor(dirt, colDirt);
-    matAsphalt = G.materials.get('asphalt', { vertexColors: true, polygonOffset: -2 });
+    matAsphalt = G.materials.get('asphalt', { vertexColors: true, polygonOffset: -4 });
     matSidewalk = G.materials.get('sidewalk');
     matMarking = new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.7, metalness: 0,
-      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+      polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8,
     });
     matMarking.name = 'road_paint';
     matFar = new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.92, metalness: 0,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -10,
     });
     matFar.name = 'road_far';
     const far = [colAsphalt.r, colAsphalt.g, colAsphalt.b];

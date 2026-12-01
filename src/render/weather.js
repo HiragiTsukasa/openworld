@@ -26,9 +26,9 @@ const PRESETS = {
 };
 const KINDS = Object.keys(PRESETS);
 const TRANSITION_SEC = 12;
-const BOX = 44;
-const BOX_H = 30;
-const RAIN_COUNT = 900;
+const BOX = 36;
+const BOX_H = 24;
+const RAIN_COUNT = 2600;
 const SNOW_COUNT = 700;
 
 const PRECIP_VERT = /* glsl */ `
@@ -94,9 +94,9 @@ function makePrecip(count, lines) {
       uCam: { value: new THREE.Vector3() },
       uTime: { value: 0 },
       uFall: { value: new THREE.Vector3(0, -20, 0) },
-      uStreak: { value: lines ? 0.045 : 0 },
+      uStreak: { value: lines ? 0.04 : 0 },
       uSize: { value: lines ? 1 : 5 },
-      uColor: { value: new THREE.Color(lines ? 0x9fb4c8 : 0xf4f8ff) },
+      uColor: { value: new THREE.Color(lines ? 0xd4dde6 : 0xf4f8ff) },
       uOpacity: { value: 0 },
     },
     vertexShader: PRECIP_VERT,
@@ -204,7 +204,7 @@ export const weather = registerSystem({
     if (!rain) return;
     rain.visible = this.rainIntensity > 0.02;
     snow.visible = this.snowIntensity > 0.02;
-    rain.material.uniforms.uOpacity.value = 0.2 + 0.4 * this.rainIntensity;
+    rain.material.uniforms.uOpacity.value = 0.3 + 0.4 * this.rainIntensity;
     snow.material.uniforms.uOpacity.value = 0.35 + 0.5 * this.snowIntensity;
     const wx = this.windDir.x * this.windSpeed;
     const wz = this.windDir.z * this.windSpeed;

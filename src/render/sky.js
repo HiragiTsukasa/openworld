@@ -31,7 +31,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 
 const C = (r, g, b) => new THREE.Color(r, g, b);
 const PAL = {
-  dayZenith: C(0.11, 0.3, 0.78), dayHorizon: C(0.56, 0.74, 0.95),
+  dayZenith: C(0.035, 0.15, 0.56), dayHorizon: C(0.42, 0.63, 0.9),
   duskZenith: C(0.12, 0.16, 0.42), duskHorizon: C(1.0, 0.5, 0.24),
   nightZenith: C(0.004, 0.007, 0.022), nightHorizon: C(0.014, 0.022, 0.05),
   overcast: C(0.48, 0.52, 0.58),
@@ -68,7 +68,7 @@ float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 void main() {
   vec3 d = normalize(vDir);
   float h = clamp(d.y, 0.0, 1.0);
-  vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
+  vec3 col = mix(uHorizon, uZenith, pow(h, 0.5));
   float sd = max(dot(d, uSunDir), 0.0);
   // glow around the sun and the disc itself (HDR: blooms)
   col += uSunColor * (pow(sd, 48.0) * 0.35 + pow(sd, 6.0) * 0.08) * uSun;
@@ -76,14 +76,15 @@ void main() {
   float md = max(dot(d, uMoonDir), 0.0);
   col += vec3(0.8, 0.86, 1.0) * (smoothstep(0.9996, 0.9999, md) * 2.2 + pow(md, 96.0) * 0.06) * uNight;
   // stars
-  if (uNight > 0.01 && d.y > 0.0) {
+  float starK = smoothstep(0.55, 1.0, uNight);
+  if (starK > 0.0 && d.y > 0.0) {
     vec2 uv = vec2(atan(d.z, d.x) * 80.0, asin(d.y) * 120.0);
     vec2 cell = floor(uv);
     vec2 f = fract(uv) - 0.5;
     float r = hash(cell);
     vec2 o = vec2(hash(cell + 3.1), hash(cell + 7.7)) - 0.5;
     float star = step(0.93, r) * smoothstep(0.16, 0.0, length(f - o * 0.6));
-    col += vec3(0.9, 0.95, 1.0) * star * (0.5 + r) * uNight * smoothstep(0.0, 0.25, d.y);
+    col += vec3(0.9, 0.95, 1.0) * star * (0.5 + r) * starK * smoothstep(0.0, 0.25, d.y);
   }
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -289,7 +290,7 @@ export const sky = registerSystem({
     const q = G.quality;
     const reach = Math.min(q.get('viewDistance') || 5200, (q.get('lod2Radius') || 4500) * 0.96);
     this.fogFar = reach * (1 - 0.94 * fogAmount) * (1 - 0.35 * overcast);
-    this.fogNear = this.fogFar * (0.22 - 0.2 * fogAmount);
+    this.fogNear = this.fogFar * (0.3 - 0.28 * fogAmount);
     const fog = G.scene.fog;
     if (fog && fog.isFog) {
       fog.color.copy(hor);

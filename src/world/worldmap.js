@@ -718,9 +718,20 @@ export const world = registerSystem({
 
   start() {
     // until the player module exists the camera simply stands at the spawn point
+    // (or at `?pos=x,z` in dev / test runs)
     if (!G.player && G.camera) {
       const sp = this.spawnPoint;
       const cam = G.camera;
+      if (G.flags.pos && this.inBounds(G.flags.pos[0], G.flags.pos[1])) {
+        const x = G.flags.pos[0];
+        const z = G.flags.pos[1];
+        const y = Math.max(this.groundAt(x, z), CONFIG.SEA_LEVEL);
+        cam.position.set(x, y + 3.2, z - 9);
+        cam.up.set(0, 1, 0);
+        cam.lookAt(x, y + 1.2, z);
+        cam.updateMatrixWorld();
+        return;
+      }
       // look along the street, towards the city centre
       let ax = Math.cos(sp.yaw);
       let az = -Math.sin(sp.yaw);
