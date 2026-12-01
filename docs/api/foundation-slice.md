@@ -154,9 +154,14 @@ accepts a player).
   `createCharacter`, `G.vehicleModels.create` = `createVehicleModel`.
 * The slice was developed on the flat test scene; every world query is guarded
   (`G.world?.groundAt` with a physics raycast fallback, `waterLevelAt`, `surfaceAt`, `isWater`,
-  `districtAt`, `nearestPoi`, `spawnPoint`, `G.roads.nearestLane / lanePoint`). On the world slice
-  the smoke scenarios, driving on roads, the radar and the full map were checked through a trial
-  merge; swimming, boats on water and surface grip were not exercised yet.
+  `districtAt`, `nearestPoi`, `spawnPoint`, `G.roads.nearestLane / lanePoint`). It now runs on
+  the placeholder world (`docs/api/foundation.md`, "Integrated foundation build"): the new-game
+  flow, walking over curbs, lane driving, far teleports, swimming and day / night are covered by
+  `tools/smoke.d/30_integration.mjs`; boats on water and surface grip were not exercised yet.
+* `vehicle.suspended` — the body is taken out of the simulation while its chunk has no colliders
+  (outside the physics ring) and resumes when they are back.
+* `G.menus.startNewGame()` / `continueGame()` are asynchronous (loading step) — `await` them;
+  `G.traffic.spawnStarter()` parks the starter car next to the spawn point on `game:new`.
 * NPCs / animals move analytically on the ground height (no character controller): they avoid
   walls with one forward ray and do not climb steps > 0.6 m.
 * `fx.lightFlash` keeps ONE point light in the scene (intensity 0 when idle) so the light count —

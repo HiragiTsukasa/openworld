@@ -158,6 +158,44 @@ Everything in the contract is implemented as written unless listed under **Devia
   `export const timeout = seconds`. All scenarios share one page: the harness calls `h.reset()`
   and restores the viewport after each one, and reloads the game after a timeout.
 
+## Integrated foundation build (world slice + gameplay slice)
+
+How the placeholder world (`docs/api/world.md`) and the gameplay slice
+(`docs/api/foundation-slice.md`) run together. Smoke: `tools/smoke.d/30_integration.mjs`;
+screenshot tour: `node tools/shot.mjs --script tools/shot.d/integration.mjs` (title, loading,
+foot, drive, night, map, bird, coast and the 360x640 / 430x932 layouts → `shots/integration/`).
+
+* **Boot** (real run): `player.start()` places the player at the saved position, else at
+  `G.world.spawnPoint`, and only *requests* the surrounding chunks (`G.chunks.preload`);
+  `main.js firstLoad()` runs the generation jobs behind the boot screen with a progress bar, so
+  meshes and colliders around the start position exist before `game:ready`. In test mode
+  everything is loaded synchronously (`ensureLoadedAround`) as before.
+* **Title → loading → game** (`G.menus`): `startNewGame()` / `continueGame()` return promises.
+  A new game shows the loading card (`G.menus.loading`, `.loadCount`), streams the world around
+  the spawn point in time slices, emits `game:new`, waits for `G.chunks.readyAround(player,
+  physics radius)` and only then closes the title, re-enables player control and emits
+  `title:closed {newGame}`. `continueGame()` skips the card when the world around the player is
+  already streamed (the usual case).
+* **Streaming API additions** (`G.chunks`): `preload(x, z)` → pending chunk count (non-blocking
+  `ensureLoadedAround`: pins the focus, queues jobs, the caller / frame loop runs them) and
+  `readyAround(x, z, radius)` (every chunk within `radius` settled, the centre one at LOD 0 with
+  colliders). Loading screens: `while (G.chunks.preload(x, z) > 0) { G.jobs.flush(30); await
+  nextTask(); }`.
+* **Starter car**: `G.traffic.spawnStarter(id = 'compact')` / `G.traffic.starter` — one car at
+  the curb next to the spawn point (a roadside bay within 25 m is preferred), spawned on every
+  `game:new` and at every real boot (not at boot in test mode). It is the only ambient content
+  of the stubbed traffic system; the real traffic module replaces it.
+* **Vehicles outside the physics ring** are held, not dropped: `G.vehicles` disables the body of
+  a `'physics'`-mode vehicle while `G.chunks.at(pos).physics` is false (`vehicle.suspended`) and
+  re-enables it — velocity intact — when the colliders are back. A car left behind is still
+  parked where it was when the player returns. Other owners of far dynamic bodies must do the
+  same (or remove them); the player capsule has an analytic `groundAt` safety net.
+* **Camera framing** adapts to short portrait frames (aspect below ~2.16, e.g. 360x640): less
+  look-at lift and a slightly longer boom keep the character / vehicle above the touch cluster.
+* Chunk providers after boot, in order: `terrain` (46), `roadmesh` (48), `buildings` (50),
+  `props` (52), `vegetation` (54), `landmarks` (56), `interiors` (58) — the last five are the
+  empty stubs their module owners replace.
+
 ## Deviations / open points
 
 * `src/core/stubs.js` (default gameplay API stubs) is not part of the foundation slices so far;

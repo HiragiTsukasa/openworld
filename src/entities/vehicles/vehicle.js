@@ -119,6 +119,11 @@ export class Vehicle {
     this.upsideDown = false;
     /** set by the class controller: true while wheels / hull touch the ground */
     this.grounded = false;
+    /**
+     * true while the body is held in place because the chunk under the vehicle has no colliders
+     * (outside the physics ring) — it resumes with its velocity when the ground is back
+     */
+    this.suspended = false;
     this.parked = false;
     /** auto-reverse: brake input reverses when (almost) stopped. AI drivers may disable it. */
     this.autoReverse = true;
@@ -216,6 +221,7 @@ export class Vehicle {
   setMode(mode) {
     if (mode !== 'physics' && mode !== 'rail' && mode !== 'frozen') return;
     if (mode === this.mode || !this.body) return;
+    if (this.suspended) this._setSuspended(false);
     const prev = this.mode;
     const T = G.physics.RAPIER.RigidBodyType;
     this.mode = mode;
@@ -225,6 +231,14 @@ export class Vehicle {
       if (mode === 'frozen') this.speed = 0;
     }
     if (this.controller.onMode) this.controller.onMode(mode, prev);
+  }
+
+  /** internal: takes the body out of / back into the simulation (see `suspended`) */
+  _setSuspended(on) {
+    if (on === this.suspended || !this.body) return;
+    this.suspended = on;
+    this.body.setEnabled(!on);
+    if (!on) this.body.wakeUp();
   }
 
   /** setRailTransform(x, y, z, yaw, speed) — 'rail' mode: next transform + speed (wheel spin). */
@@ -758,10 +772,19 @@ export const vehicles = registerSystem({
   },
 
   fixedUpdate(dt) {
+    // static world colliders only exist inside the physics ring: a dynamic vehicle outside it
+    // would fall through the ground, so it is held until its chunk has colliders again
+    const chunks = G.chunks && G.chunks.at && G.world ? G.chunks : null;
     for (let i = 0; i < list.length; i++) {
       const v = list[i];
       v._tick(dt);
       if (v.mode !== 'physics' || !v.body) continue;
+      if (chunks) {
+        const chunk = chunks.at(v.pos.x, v.pos.z);
+        const hold = !(chunk && chunk.physics);
+        if (hold !== v.suspended) v._setSuspended(hold);
+        if (hold) continue;
+      }
       try {
         v.controller.fixedUpdate(dt);
       } catch (err) {

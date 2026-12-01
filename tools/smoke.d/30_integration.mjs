@@ -2,7 +2,8 @@
 //
 //   title → loading → new game → player on the ground at G.world.spawnPoint (chunks streamed,
 //   colliders live) → walk 5 s → enter the starter car → drive along the nearest lane for 8 s →
-//   teleport to three far places (settle) → swim → day / night → stats are sane.
+//   teleport to three far places (settle) → swim (the car left behind waits outside the physics
+//   ring) → day / night → stats are sane.
 //
 // Screenshots: shots/integration-foot.png, -drive.png, -far.png.
 
@@ -247,7 +248,8 @@ export default async (page, h) => {
     const exited = p.exitVehicle();
     G.debug.advance(0.6, { render: false });
     const out = { speed, exited, state: p.state, ctx: G.input.context, grounded: p.grounded, dy: p.pos.y - G.world.groundAt(p.pos.x, p.pos.z), gap: Math.hypot(p.pos.x - car.pos.x, p.pos.z - car.pos.z) };
-    delete G.__integrationCar;
+    G.debug.advance(1.5, { render: false });
+    G.__integrationCarY = car.pos.y;
     return out;
   });
   h.assert(stop.speed < 1.5, 'car brakes to a stop (' + stop.speed.toFixed(2) + ' m/s)');
@@ -353,6 +355,9 @@ export default async (page, h) => {
     out.depthBelowSurface = w.waterLevelAt(p.pos.x, p.pos.z) - p.pos.y;
     out.floor = w.heightAt(p.pos.x, p.pos.z);
     out.alive = p.alive;
+    // the car that was left in the city: its chunk has no colliders now — it must wait, not fall
+    const car = G.__integrationCar;
+    out.car = { alive: car.alive !== false && G.vehicles.list.includes(car), suspended: car.suspended, drop: G.__integrationCarY - car.pos.y, chunkPhysics: !!(G.chunks.at(car.pos.x, car.pos.z) || {}).physics };
     return out;
   });
   h.log('sea: ' + JSON.stringify(sea));
@@ -360,6 +365,7 @@ export default async (page, h) => {
   h.assert(Number.isFinite(sea.x), 'found deep water off the west coast');
   h.assert(sea.state === 'swim' && sea.alive, 'player swims in deep water (' + sea.state + ')');
   h.assert(sea.depthBelowSurface > 0.3 && sea.depthBelowSurface < 2.2, 'swimmer floats at the surface (' + sea.depthBelowSurface.toFixed(2) + ' m below)');
+  h.assert(sea.car.alive && !sea.car.chunkPhysics && sea.car.suspended && Math.abs(sea.car.drop) < 0.05, 'the car left outside the physics ring is held in place (' + JSON.stringify(sea.car) + ')');
 
   // ---- day / night comes from the sky ----------------------------------------------------------
   const sky = await h.evalG((G) => {
@@ -376,11 +382,20 @@ export default async (page, h) => {
     G.debug.setTime(8);
     G.debug.advance(0.2, { render: false });
     out.clock = G.time.hour;
+    // back in the city: the parked car is simulated again and still stands on the road
+    const car = G.__integrationCar;
+    G.debug.teleport(car.pos.x + 4, car.pos.z + 4);
+    G.debug.settle();
+    G.debug.advance(2, { render: false });
+    out.car = { alive: car.alive !== false && G.vehicles.list.includes(car), suspended: car.suspended, dy: car.pos.y - G.world.groundAt(car.pos.x, car.pos.z), flipped: car.upsideDown };
+    delete G.__integrationCar;
+    delete G.__integrationCarY;
     return out;
   });
   h.log('sky: ' + JSON.stringify(sky));
   h.assert(!sky.noon.isNight && sky.noon.sun > 0.5, 'noon: sun is high');
   h.assert(sky.midnight.isNight && sky.midnight.night > 0.8 && sky.midnight.sun < 0, 'midnight: night, sun below the horizon');
+  h.assert(sky.car.alive && !sky.car.suspended && !sky.car.flipped && Math.abs(sky.car.dy) < 0.35, 'the car is back in the simulation, on its wheels, when the player returns (' + JSON.stringify(sky.car) + ')');
   h.assert(sky.midnight.lum < sky.noon.lum * 0.6, 'the rendered frame is much darker at night (' + sky.midnight.lum.toFixed(0) + ' vs ' + sky.noon.lum.toFixed(0) + ')');
 
   // ---- stats ------------------------------------------------------------------------------------

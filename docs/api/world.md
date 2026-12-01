@@ -22,8 +22,8 @@ Smoke: `tools/smoke.d/10_world.mjs` (screenshots `shots/world-city|bird|night.pn
   110 m, a few segments removed); two arterials cross at the origin (`x = 0` 無限大通り, `z = 0`
   中央通り); ring road 環状線 (rounded square, ±580 m); rural road 里山街道 from (580, −220) through
   the hills to the north-east beach; a dirt track 農道 to a farm.
-* Spawn: `G.world.spawnPoint` ≈ (−287, 3.15, 9), on the sidewalk in front of the first
-  safehouse. 335 lots, 65 POIs (every basic service near the origin, 8 safehouses).
+* Spawn: `G.world.spawnPoint` ≈ (−325, 3.15, 60), yaw −π/2, on the sidewalk in front of the
+  first safehouse (facing the street). 335 lots, 65 POIs (every basic service near the origin, 8 safehouses).
 
 ## `G.world`
 
@@ -115,6 +115,10 @@ G.chunks.registerProvider({
 * Streaming focus = `G.player.pos` when a player exists, else the camera position.
   `ensureLoadedAround(x, z)` loads synchronously and pins the focus there until the player /
   camera moves. In test mode the world around the start position is loaded during `start()`.
+* `preload(x, z)` → pending count: the non-blocking `ensureLoadedAround` for loading screens
+  (pins the focus and queues the jobs; run them with `G.jobs.flush(ms)` between repaints).
+  `readyAround(x, z, radius)` → every chunk within `radius` is settled (see
+  `docs/api/foundation.md`, "Integrated foundation build").
 * Extras: `unregisterProvider(name)`, `pendingCount`, `physicsCount`, `radii` (`{lod0, lod1,
   lod2, physics}` from the quality preset), `focus`, `refresh()`, `index(v)`, `providers`,
   `chunk.key` (`cx * 64 + cz`), `chunk.wantLod`. A chunk keeps its LOD / physics until it is
