@@ -13,20 +13,31 @@ export default async (page, h) => {
     const p = G.player;
     if (p.state === 'dead' || p.state === 'busted') p.respawn();
     p.setInvincible(true);
-    let x = p.pos.x;
-    let z = p.pos.z;
+    let x = 0;
+    let z = -40; // open part of the flat test scene, facing away from its boxes
+    let yaw = Math.PI;
     const w = G.world;
     if (w && w.spawnPoint && Number.isFinite(w.spawnPoint.x)) {
       x = w.spawnPoint.x;
       z = w.spawnPoint.z;
-    } else {
-      x = 0;
-      z = -40; // open part of the flat test scene
+      yaw = w.spawnPoint.yaw || 0;
+      // prefer a road: straight, flat and free of obstacles
+      const r = G.roads && G.roads.nearestLane ? G.roads.nearestLane(x, z, 200) : null;
+      if (r && r.lane && G.roads.lanePoint) {
+        const lp = G.roads.lanePoint(r.lane, r.s, {});
+        if (lp && Number.isFinite(lp.x) && Number.isFinite(lp.dx)) {
+          x = lp.x;
+          z = lp.z;
+          yaw = Math.atan2(lp.dx, lp.dz);
+        }
+      }
     }
     G.debug.teleport(x, z);
+    p.teleport(x, NaN, z, yaw);
     G.cameraRig.setMode('follow');
     G.input.setContext('foot');
-    return { x: p.pos.x, y: p.pos.y, z: p.pos.z, state: p.state, hasChar: !!p.character, type: p.type };
+    G.__sliceBase = { x, z, yaw };
+    return { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw, state: p.state, hasChar: !!p.character, type: p.type };
   });
   await h.settle();
   await h.advance(0.5, { render: false });
@@ -109,8 +120,12 @@ export default async (page, h) => {
   const drive = await h.evalG((G) => {
     const p = G.player;
     const out = {};
-    const yaw = 0;
-    const car = G.vehicles.spawn('sedan', { pos: { x: p.pos.x + 4, z: p.pos.z }, yaw });
+    const B = G.__sliceBase;
+    const yaw = B.yaw;
+    p.teleport(B.x, NaN, B.z, yaw);
+    G.debug.advance(0.2, { render: false });
+    // 4 m to the player's right
+    const car = G.vehicles.spawn('sedan', { pos: { x: p.pos.x - Math.cos(yaw) * 4, z: p.pos.z + Math.sin(yaw) * 4 }, yaw });
     G.debug.advance(1, { render: false });
     out.restY = car.pos.y - p.pos.y;
     out.upright = !car.upsideDown;
@@ -196,6 +211,11 @@ export default async (page, h) => {
     const bad = [];
     const CLASSES = ['car', 'truck', 'bus', 'bike', 'bicycle', 'boat', 'heli', 'plane', 'tank', 'special'];
     let spawned = 0;
+    const B = G.__sliceBase;
+    p.teleport(B.x, NaN, B.z, B.yaw);
+    G.debug.advance(0.2, { render: false });
+    const sx = p.pos.x - Math.cos(B.yaw) * 12;
+    const sz = p.pos.z + Math.sin(B.yaw) * 12;
     for (const id of G.vehicles.ids) {
       const def = G.vehicles.defs[id];
       const d = def.dims;
@@ -203,7 +223,7 @@ export default async (page, h) => {
       if (def.id !== id || !def.name || CLASSES.indexOf(def.class) < 0) problems.push('def');
       if (!(d && d.length > 0 && d.width > 0 && d.height > 0) || !(def.mass > 0) || !(def.maxSpeed > 0)) problems.push('dims');
       if (!Array.isArray(def.seats) || def.seats.length < 1 || !(def.price >= 0)) problems.push('seats/price');
-      const v = G.vehicles.spawn(id, { pos: { x: p.pos.x + 12, z: p.pos.z }, yaw: 0.3 });
+      const v = G.vehicles.spawn(id, { pos: { x: sx, z: sz }, yaw: B.yaw + 0.3 });
       const m = v.model;
       if (!m.group || !m.group.isObject3D) problems.push('group');
       if (!Array.isArray(m.wheels) || !Array.isArray(m.doors) || !Array.isArray(m.seats) || m.seats.length !== def.seats.length) problems.push('wheels/doors/seats');
@@ -232,7 +252,7 @@ export default async (page, h) => {
       spawned++;
       if (problems.length) bad.push(id + ': ' + problems.join(', '));
     }
-    const unknown = G.vehicles.spawn('no_such_vehicle', { pos: { x: p.pos.x + 12, z: p.pos.z } });
+    const unknown = G.vehicles.spawn('no_such_vehicle', { pos: { x: sx, z: sz } });
     const fallback = unknown && unknown.def.id;
     G.vehicles.despawn(unknown);
     return { bad, spawned, left: G.vehicles.list.length, fallback };
@@ -247,7 +267,9 @@ export default async (page, h) => {
     const p = G.player;
     const out = {};
     for (const id of ['motorcycle', 'bicycle', 'speedboat', 'helicopter', 'prop_plane', 'tank', 'bus', 'hover_car']) {
-      const v = G.vehicles.spawn(id, { pos: { x: p.pos.x + 10, z: p.pos.z }, yaw: 0 });
+      const B = G.__sliceBase;
+      p.teleport(B.x, NaN, B.z, B.yaw);
+      const v = G.vehicles.spawn(id, { pos: { x: p.pos.x - Math.cos(B.yaw) * 10, z: p.pos.z + Math.sin(B.yaw) * 10 }, yaw: B.yaw });
       G.debug.advance(0.5, { render: false });
       const ok = p.enterVehicle(v, 0, { instant: true });
       const ctx = G.input.context;

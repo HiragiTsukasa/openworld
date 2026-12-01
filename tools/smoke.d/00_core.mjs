@@ -389,7 +389,10 @@ export default async (page, h) => {
     const res = {};
     const t = G.debug.teleport(25, -40);
     res.teleport = t;
-    res.camNear = G.camera.position.distanceTo(new G.renderer.THREE.Vector3(25, t.y + 3.2, -49)) < 0.01;
+    // with a player the teleport moves the player (the camera rig follows); without one the camera
+    res.camNear = G.player && G.player.teleport
+      ? Math.hypot(G.player.pos.x - 25, G.player.pos.z + 40) < 0.01 && Math.abs(G.player.pos.y - t.y) < 0.2
+      : G.camera.position.distanceTo(new G.renderer.THREE.Vector3(25, t.y + 3.2, -49)) < 0.01;
     G.debug.cam(10, 5, -10, 0, 1, 0);
     G.debug.advance(1 / 60, { render: false });
     res.cam = [G.camera.position.x, G.camera.position.y, G.camera.position.z];
