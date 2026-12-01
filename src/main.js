@@ -147,14 +147,23 @@ function watchOrientation() {
 }
 
 async function firstLoad() {
-  // let streaming / generation jobs queued by start() finish behind the loading screen
+  // let the streaming / generation jobs queued by start() finish behind the loading screen:
+  // the world around the start position (chunks + colliders) exists before the first frame
   const jobs = G.jobs;
-  if (!jobs || jobs.pending === 0) return;
+  const chunks = G.chunks;
+  if (!jobs) return;
+  const pending = () => {
+    let n = jobs.pending;
+    if (chunks && chunks.preload && chunks.focus) n = Math.max(n, chunks.preload(chunks.focus.x, chunks.focus.z));
+    return n;
+  };
   const t0 = performance.now();
-  const initial = jobs.pending;
-  while (jobs.pending > 0 && performance.now() - t0 < 20000) {
+  let left = pending();
+  const initial = Math.max(1, left);
+  while (left > 0 && performance.now() - t0 < 25000) {
     jobs.flush(40);
-    setProgress(0.9 + 0.09 * (1 - jobs.pending / Math.max(1, initial)), 'ワールドを読み込み中');
+    left = pending();
+    setProgress(0.9 + 0.09 * (1 - left / initial), 'ワールドを読み込み中');
     await breathe();
   }
 }

@@ -4,15 +4,21 @@
 // makes hud.js hand the `pause` button and the pause screen over to this system.
 //
 //   G.menus.showTitle() / hideTitle() / titleShown      title: はじめる / つづきから / 設定
-//   G.menus.startNewGame({confirm}) / continueGame()
+//   G.menus.startNewGame({confirm}) / continueGame()     → Promise; both run the loading step
+//   G.menus.loading                                       true during title → loading → game
 //   G.menus.openPause() / closePause() / pauseShown      pause: 再開 / 設定 / タイトルへ
 //   G.menus.openSettings()                                panel 'settings'
 //
 // Events: `game:new {}` (emitted before a fresh game starts — systems reset their state to the
 // new-game defaults; the save is already erased), `title:closed {newGame}`.
 // The title is skipped in test mode (`?test=1`); tests call `G.menus.showTitle()` themselves.
+//
+// Title → loading → game: `startNewGame` / `continueGame` put a loading card over the title,
+// stream the world around the start position (`G.chunks.preload` + time-sliced `G.jobs.flush`),
+// emit `game:new` for a fresh game, wait until the chunks under the player are generated with
+// their colliders (`G.chunks.readyAround`) and only then close the title and hand control over.
 
-import { G, registerSystem } from '../core/game.js';
+import { G, registerSystem, reportError } from '../core/game.js';
 import { ui, el, icon, onTap, injectCSS } from './theme.js';
 
 const CSS = `
@@ -30,6 +36,18 @@ const CSS = `
 .mg-title-screen .btns{display:flex;flex-direction:column;gap:12px;width:min(300px,84%)}
 .mg-title-screen .btns .mg-btn{min-height:54px;font-size:17px;letter-spacing:.2em;text-indent:.2em;border-radius:16px}
 .mg-title-screen .foot{margin-top:18px;font-size:10.5px;color:rgba(255,255,255,.5);letter-spacing:.08em}
+.mg-load-screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  pointer-events:auto;background:radial-gradient(120% 70% at 50% 0%,#12283a 0%,#070913 55%,#05060d 100%);animation:mg-fade-in .25s both;
+  transition:opacity .35s}
+.mg-load-screen.out{opacity:0;pointer-events:none}
+.mg-load-screen .lg{font:900 30px/1 var(--mg-font);letter-spacing:.1em;background:linear-gradient(100deg,#36e0ff 10%,#ffffff 48%,#ff4fa3 92%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 14px rgba(54,224,255,.4))}
+.mg-load-screen .tx{font-size:13px;color:var(--mg-dim);letter-spacing:.2em;text-indent:.2em}
+.mg-load-screen .bar{width:min(220px,60%);height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden}
+.mg-load-screen .bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#36e0ff,#ff4fa3);
+  transform-origin:0 50%;transform:scaleX(0);transition:transform .15s}
+.mg-load-screen .tip{position:absolute;left:24px;right:24px;bottom:calc(var(--sab,0px) + 30px);text-align:center;font-size:12px;
+  color:rgba(255,255,255,.55);line-height:1.6}
 .mg-pause-screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
   pointer-events:auto;background:rgba(5,7,16,.66);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
 .mg-pause-screen .t{font:900 30px/1 var(--mg-font);letter-spacing:.3em;text-indent:.3em;margin-bottom:14px;
@@ -52,7 +70,16 @@ const QUALITY = [
   ['ultra', '最高'],
 ];
 
+const TIPS = [
+  '画面をドラッグで視点を動かせます。タップすると、人や車に話しかけたり乗り込んだりできます。',
+  '車のそばで「乗る」ボタン。無限島の乗り物は、ぜんぶ運転できます。',
+  'スマホを開くと、マップやニュース、クリエイティブモードが使えます。',
+  '道に迷ったら、マップでセーフハウスを探してみましょう。',
+];
+
 let titleNode = null;
+let loadNode = null;
+let loadBar = null;
 let pauseNode = null;
 let titleRestore = null;
 let pauseRestore = null;
@@ -66,6 +93,11 @@ function button(label, cls, fn) {
     }
     fn();
   });
+}
+
+/** yields to the browser so the loading card repaints (never rAF: hidden tabs, tests) */
+function nextTask(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms || 0));
 }
 
 function settingsRow(parent, label, build) {
@@ -122,6 +154,10 @@ export const menus = registerSystem({
   titleShown: false,
   /** true while the pause screen is up */
   pauseShown: false,
+  /** true during the loading step between the title and the game */
+  loading: false,
+  /** number of loading steps shown so far (tests) */
+  loadCount: 0,
 
   /** showTitle() — title screen over a slow cinematic camera; gameplay input is suspended. */
   showTitle() {
@@ -171,10 +207,12 @@ export const menus = registerSystem({
   },
 
   /**
-   * startNewGame({confirm}) — erases the save, emits `game:new`, closes the title. With
-   * `confirm: true` and an existing save the player is asked first. → Promise<boolean>
+   * startNewGame({confirm}) — erases the save, shows the loading card, streams the world around
+   * the spawn point, emits `game:new`, then closes the title and gives control to the player.
+   * With `confirm: true` and an existing save the player is asked first. → Promise<boolean>
    */
   async startNewGame(opts) {
+    if (this.loading) return false;
     const has = !!(G.save && G.save.hasSave && G.save.hasSave());
     if (has && opts && opts.confirm) {
       const choice = await ui.dialog({
@@ -184,19 +222,107 @@ export const menus = registerSystem({
       });
       if (choice !== 0) return false;
     }
-    if (G.save && G.save.reset) G.save.reset();
-    G.newGame = true;
-    G.events.emit('game:new', {});
-    this.hideTitle();
-    G.events.emit('title:closed', { newGame: true });
-    ui.banner('ムゲンシティ', 'ようこそ、無限島へ', { style: 'area', duration: 3.5 });
+    if (this.loading) return false;
+    return this._enterGame(true);
+  },
+
+  /** continueGame() — closes the title and continues with the loaded save (loading step only when the world is not streamed yet). → Promise<boolean> */
+  continueGame() {
+    if (this.loading) return Promise.resolve(false);
+    const p = G.player;
+    const chunks = G.chunks;
+    // the usual case: the world around the player is already streamed → no loading card
+    if (!p || !p.pos || !chunks || !chunks.readyAround || chunks.readyAround(p.pos.x, p.pos.z, (chunks.radii && chunks.radii.physics) || 160)) {
+      this._finishEnter(false);
+      return Promise.resolve(true);
+    }
+    return this._enterGame(false);
+  },
+
+  /** title → loading → game (see the file header) */
+  async _enterGame(newGame) {
+    this.loading = true;
+    this.loadCount++;
+    const test = !!G.flags.test;
+    try {
+      this._showLoading(true);
+      if (!test) await nextTask(260); // the card is opaque before the world is touched
+      const p = G.player;
+      const sp = newGame && G.world && G.world.spawnPoint && Number.isFinite(G.world.spawnPoint.x) ? G.world.spawnPoint : p && p.pos;
+      if (sp) await this._stream(sp.x, sp.z, 0, 0.8);
+      if (newGame) {
+        if (G.save && G.save.reset) G.save.reset();
+        G.newGame = true;
+        G.events.emit('game:new', {});
+      }
+      // the ground under the player (meshes + colliders) must exist before control is given
+      if (p && p.pos) await this._stream(p.pos.x, p.pos.z, 0.8, 1);
+      this._setLoadProgress(1);
+      if (!test) await nextTask(120);
+    } catch (err) {
+      reportError(err, 'menus', 'enterGame');
+    }
+    this._showLoading(false);
+    this.loading = false;
+    this._finishEnter(newGame);
     return true;
   },
 
-  /** continueGame() — closes the title and continues with the loaded save. */
-  continueGame() {
+  _finishEnter(newGame) {
     this.hideTitle();
-    G.events.emit('title:closed', { newGame: false });
+    G.events.emit('title:closed', { newGame });
+    if (newGame) ui.banner('ムゲンシティ', 'ようこそ、無限島へ', { style: 'area', duration: 3.5 });
+  },
+
+  /** streams the world around (x, z) in time slices; resolves when it is ready (or after 20 s) */
+  async _stream(x, z, from, to) {
+    const chunks = G.chunks;
+    const jobs = G.jobs;
+    if (!chunks || !chunks.preload || !jobs) return;
+    const near = (chunks.radii && chunks.radii.physics) || 160;
+    const t0 = performance.now();
+    let left = chunks.preload(x, z);
+    const initial = Math.max(1, left);
+    while (left > 0 && performance.now() - t0 < 20000) {
+      jobs.flush(G.flags.test ? 200 : 28);
+      left = chunks.preload(x, z);
+      this._setLoadProgress(from + (to - from) * (1 - left / initial));
+      await nextTask();
+    }
+    // slow device and the far rings are still streaming: the near ring is what matters
+    for (let guard = 0; guard < 400 && chunks.readyAround && !chunks.readyAround(x, z, near); guard++) {
+      jobs.flush(40);
+      chunks.preload(x, z);
+      await nextTask();
+    }
+  },
+
+  _setLoadProgress(f) {
+    if (loadBar) loadBar.style.transform = 'scaleX(' + Math.max(0, Math.min(1, f)).toFixed(3) + ')';
+  },
+
+  _showLoading(show) {
+    if (show) {
+      if (loadNode) loadNode.remove();
+      const node = (loadNode = el('div', { class: 'mg-load-screen' }));
+      node.appendChild(el('div', { class: 'lg', text: 'MUGEN CITY' }));
+      node.appendChild(el('div', { class: 'tx', text: 'ロード中' }));
+      const bar = el('div', { class: 'bar' });
+      loadBar = el('i');
+      bar.appendChild(loadBar);
+      node.appendChild(bar);
+      node.appendChild(el('div', { class: 'tip', text: TIPS[this.loadCount % TIPS.length] }));
+      ui.layer('title', 35).appendChild(node);
+    } else if (loadNode) {
+      const node = loadNode;
+      loadNode = null;
+      loadBar = null;
+      if (G.flags.test) node.remove();
+      else {
+        node.classList.add('out');
+        setTimeout(() => node.remove(), 400);
+      }
+    }
   },
 
   /** openPause() — pauses the game and shows the pause screen. */

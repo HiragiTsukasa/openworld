@@ -58,6 +58,7 @@ let flash = 0;
 let districtTimer = 0;
 let district = null;
 let saved = null;
+let deferLoad = false;
 let animState = 'idle';
 let emoteTimer = 0;
 const knock = new THREE.Vector3();
@@ -133,7 +134,10 @@ export const player = registerSystem({
   teleport(x, y, z, yaw) {
     if (this.vehicle) this.exitVehicle({ instant: true });
     try {
-      if (G.chunks && G.chunks.ensureLoadedAround) G.chunks.ensureLoadedAround(x, z);
+      const chunks = G.chunks;
+      // during the production boot the world streams behind the loading screen (main.js)
+      if (deferLoad && chunks && chunks.preload) chunks.preload(x, z);
+      else if (chunks && chunks.ensureLoadedAround) chunks.ensureLoadedAround(x, z);
     } catch (err) {
       reportError(err, 'player', 'teleport.chunks');
     }
@@ -737,9 +741,16 @@ export const player = registerSystem({
   },
 
   start() {
-    if (!this._applySave()) {
-      const sp = this._spawnPoint();
-      this.teleport(sp.x, sp.y, sp.z, sp.yaw);
+    // tests start in a fully streamed world; the real boot only requests the chunks here and
+    // lets the loading screen run the generation jobs with a progress bar
+    deferLoad = !G.flags.test;
+    try {
+      if (!this._applySave()) {
+        const sp = this._spawnPoint();
+        this.teleport(sp.x, sp.y, sp.z, sp.yaw);
+      }
+    } finally {
+      deferLoad = false;
     }
   },
 

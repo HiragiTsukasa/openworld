@@ -413,6 +413,51 @@ export const chunksSystem = registerSystem({
     }
   },
 
+  /**
+   * preload(x, z) → number of chunks still pending. The non-blocking sibling of
+   * `ensureLoadedAround`: pins the streaming focus to (x, z) and queues the generation jobs, but
+   * leaves running them to the frame loop / `G.jobs.flush(ms)` — loading screens call it in a
+   * loop (`while (G.chunks.preload(x, z) > 0) { G.jobs.flush(30); await nextTask(); }`).
+   */
+  preload(x, z) {
+    readNatural();
+    if (!pin || pin.x !== x || pin.z !== z) pin = { x, z, nx: natural.x, nz: natural.z };
+    else {
+      // keep the pin while a loading screen holds it, even when the player is moved meanwhile
+      pin.nx = natural.x;
+      pin.nz = natural.z;
+    }
+    focus.x = x;
+    focus.z = z;
+    if (started && (dirty || x !== lastX || z !== lastZ)) retarget(x, z);
+    return this.pendingCount;
+  },
+
+  /**
+   * readyAround(x, z, radius=0) → true when every chunk within `radius` of (x, z) is fully
+   * generated at its target LOD (and has its colliders when it is in the physics ring).
+   */
+  readyAround(x, z, radius = 0) {
+    if (!this.isReady(x, z)) return false;
+    if (radius <= 0) return true;
+    const cx0 = clampIndex(chunkIndex(x - radius));
+    const cx1 = clampIndex(chunkIndex(x + radius));
+    const cz0 = clampIndex(chunkIndex(z - radius));
+    const cz1 = clampIndex(chunkIndex(z + radius));
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const x0 = cx * CHUNK - HALF;
+        const z0 = cz * CHUNK - HALF;
+        const dx = x < x0 ? x0 - x : x > x0 + CHUNK ? x - x0 - CHUNK : 0;
+        const dz = z < z0 ? z0 - z : z > z0 + CHUNK ? z - z0 - CHUNK : 0;
+        if (dx * dx + dz * dz > radius * radius) continue;
+        const chunk = chunks.get(cx * SIDE + cz);
+        if (!chunk || chunk.job || !settled(chunk) || chunk.lod < 0) return false;
+      }
+    }
+    return true;
+  },
+
   /** isReady(x, z) → true when the chunk at (x, z) is fully generated at LOD 0 with physics. */
   isReady(x, z) {
     const chunk = this.at(x, z);
