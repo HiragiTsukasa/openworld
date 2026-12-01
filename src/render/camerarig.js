@@ -313,6 +313,19 @@ export const cameraRig = registerSystem({
         focusH = 1.42;
       }
 
+      // short portrait screens (e.g. 360x640): the touch cluster covers more of the frame, so
+      // push the subject up (less look-at lift) and step back a little
+      const rw = G.renderer ? G.renderer.width : 0;
+      const rh = G.renderer ? G.renderer.height : 0;
+      if (rw > 0 && rh > 0 && dist > 0 && mode !== 'cinematic') {
+        let k = (2.16 - rh / rw) / 0.4;
+        k = k < 0 ? 0 : k > 1 ? 1 : k;
+        if (k > 0) {
+          frame -= (frame + 0.055) * k;
+          dist *= 1 + 0.12 * k;
+        }
+      }
+
       if (dist === 0) {
         // first person: eye of the character / driver
         if (v) {

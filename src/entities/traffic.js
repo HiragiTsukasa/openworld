@@ -9,9 +9,10 @@
 //   G.traffic.remove(vehicle), G.traffic.clear()
 //   G.traffic.spawnStarter() → Vehicle | null, G.traffic.starter
 //
-// The one piece of "ambient" content: a starter car parked in the nearest parking bay to
-// `G.world.spawnPoint` (first safehouse) — spawned for every new game and at every real boot, so
-// the player always has something to drive before the real traffic module exists.
+// The one piece of "ambient" content: a starter car parked next to `G.world.spawnPoint` (first
+// safehouse; a roadside bay within 25 m, else pulled over on the nearest lane) — spawned for
+// every new game and at every real boot, so the player always has something to drive before the
+// real traffic module exists.
 
 import { G, registerSystem } from '../core/game.js';
 
@@ -52,9 +53,9 @@ export const traffic = registerSystem({
   starter: null,
 
   /**
-   * spawnStarter(id='compact') → Vehicle | null. Parks a car in the parking bay closest to the
-   * world spawn point (falls back to the curb side of the nearest lane). Replaces an earlier
-   * starter car unless somebody sits in it.
+   * spawnStarter(id='compact') → Vehicle | null. Parks a car in a roadside bay within 25 m of
+   * the world spawn point, else at the curb of the nearest lane. Replaces an earlier starter car
+   * unless somebody sits in it.
    */
   spawnStarter(id) {
     const world = G.world;
@@ -73,7 +74,7 @@ export const traffic = registerSystem({
     if (roads && roads.parkingSpots) {
       const cx = Math.floor((sp.x + 8192) / 256);
       const cz = Math.floor((sp.z + 8192) / 256);
-      let best = 60;
+      let best = 25;
       for (let ix = cx - 1; ix <= cx + 1; ix++) {
         for (let iz = cz - 1; iz <= cz + 1; iz++) {
           const spots = roads.parkingSpots(ix, iz);
@@ -94,8 +95,16 @@ export const traffic = registerSystem({
       if (r && r.lane) {
         const lp = roads.lanePoint(r.lane, r.s, {});
         if (lp && Number.isFinite(lp.x)) {
-          x = lp.x;
-          z = lp.z;
+          // a few meters down the road, pulled over to the curb (left-hand traffic: the curb is
+          // on the left of the driving direction, left = (dz, -dx))
+          const defs = G.vehicles.defs;
+          const def = defs && defs[id || 'compact'];
+          const len = def && def.dims ? def.dims.length : 4;
+          // just past the spawn point: in view of the start camera, out of the player's way
+          const ahead = Math.min(len * 0.5 + 1.3, Math.max(0, (r.lane.length || 0) - r.s - 3));
+          const side = Math.max(0, ((r.lane.width || 3.5) - 2.1) * 0.5);
+          x = lp.x + lp.dx * ahead + lp.dz * side;
+          z = lp.z + lp.dz * ahead - lp.dx * side;
           yaw = Math.atan2(lp.dx, lp.dz);
         }
       }
