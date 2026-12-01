@@ -160,7 +160,8 @@ Everything in the contract is implemented as written unless listed under **Devia
 
 ## Deviations / open points
 
-* `src/core/stubs.js` (default gameplay API stubs) and `src/world/chunks.js` are not part of
-  this slice (foundation part 1); `G.debug` / the HUD guard every optional system instead.
+* `src/core/stubs.js` does not exist: the default implementations of the gameplay APIs live in
+  the files their owners replace (see `docs/api/foundation-slice.md`). `G.debug` / the HUD still
+  guard every optional system. `src/world/chunks.js` belongs to the world slice.
 * `src/world/_testscene.js` is a temporary scene for the smoke test and must be removed (with
   its manifest line) when the real world modules land.

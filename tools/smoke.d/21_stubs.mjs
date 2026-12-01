@@ -125,7 +125,8 @@ export default async (page, h) => {
     const a = npc.pos.clone();
     G.debug.advance(8, { render: false });
     out.walked = npc.pos.distanceTo(a);
-    out.grounded = Math.abs(npc.pos.y - p.pos.y) < 0.5;
+    const wy = G.world && G.world.groundAt ? G.world.groundAt(npc.pos.x, npc.pos.z) : NaN;
+    out.grounded = Math.abs(npc.pos.y - (Number.isFinite(wy) ? wy : p.pos.y)) < 0.5;
     const events = { damage: 0, death: 0, explosion: 0, stimulus: 0 };
     const offs = [
       G.events.on('damage', () => events.damage++),

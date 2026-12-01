@@ -127,7 +127,8 @@ export default async (page, h) => {
     // 4 m to the player's right
     const car = G.vehicles.spawn('sedan', { pos: { x: p.pos.x - Math.cos(yaw) * 4, z: p.pos.z + Math.sin(yaw) * 4 }, yaw });
     G.debug.advance(1, { render: false });
-    out.restY = car.pos.y - p.pos.y;
+    const wy = G.world && G.world.groundAt ? G.world.groundAt(car.pos.x, car.pos.z) : NaN;
+    out.restY = car.pos.y - (Number.isFinite(wy) ? wy : p.pos.y);
     out.upright = !car.upsideDown;
     out.interact = (car.getInteractions(p)[0] || {}).label;
     out.entered = p.enterVehicle(car);
