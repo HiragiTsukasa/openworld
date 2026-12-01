@@ -20,6 +20,12 @@ import { CONFIG } from '../core/config.js';
 const MODES = ['follow', 'aim', 'first', 'vehicle', 'cinematic', 'free', 'photo'];
 const PITCH_MIN = -0.75;
 const PITCH_MAX = 1.25;
+// default look pitch (rad, + = down) / look-at lift per metre of distance. Tuned for portrait:
+// the target sits in the lower third but its feet / wheels stay above the touch buttons.
+const FOOT_PITCH = 0.22;
+const FOOT_FRAME = 0.1;
+const VEHICLE_PITCH = 0.28;
+const VEHICLE_FRAME = 0.09;
 
 const _focus = new THREE.Vector3();
 const _fwd = new THREE.Vector3();
@@ -86,7 +92,7 @@ export const cameraRig = registerSystem({
   /** horizontal look heading (rad) */
   yaw: 0,
   /** look pitch (rad, + = down) */
-  pitch: 0.16,
+  pitch: FOOT_PITCH,
   /** current orbit distance (m, after collision) */
   distance: 4.4,
   /** current vertical field of view (deg) */
@@ -121,11 +127,11 @@ export const cameraRig = registerSystem({
     }
     if (mode === 'vehicle') {
       idleLook = 10;
-      this.pitch = 0.2;
+      this.pitch = VEHICLE_PITCH;
       const t = resolveTarget(this);
       if (t) this.yaw = t.yaw;
     } else if (prev === 'vehicle' && mode === 'follow') {
-      this.pitch = 0.16;
+      this.pitch = FOOT_PITCH;
     }
     if (prev === 'first' || mode === 'first' || mode === 'vehicle' || prev === 'vehicle') curDist = -1; // re-seed
   },
@@ -264,7 +270,7 @@ export const cameraRig = registerSystem({
       const v = t.vehicle;
       let dist;
       let focusH;
-      let frame = 0.24; // look-at lift per metre of distance (lower-third framing)
+      let frame = FOOT_FRAME; // look-at lift per metre of distance
       let minDist = 0.6;
       let shoulder = 0;
 
@@ -284,10 +290,11 @@ export const cameraRig = registerSystem({
           dist = (d.length * 0.95 + 3.4 + Math.max(0, d.height - 1.6) * 1.6) * (vehicleZoom === 1 ? 1.6 : 1);
           focusH = d.height * 0.7 + 0.25;
           minDist = d.length * 0.5;
+          frame = VEHICLE_FRAME;
           // settle behind the vehicle when the player is not looking around
           if (dt > 0 && idleLook > 1.1 && sp > 1.5) {
             this.yaw = dampAngle(this.yaw, v.speed < -2 ? t.yaw + Math.PI : t.yaw, 2.6, dt);
-            this.pitch = damp(this.pitch, 0.2, 1.5, dt);
+            this.pitch = damp(this.pitch, VEHICLE_PITCH, 1.5, dt);
           }
         }
         fovTarget = CONFIG.CAMERA_FOV - 2 + Math.min(1, sp / Math.max(20, v.def.maxSpeed)) * 12;

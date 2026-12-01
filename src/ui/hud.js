@@ -1127,6 +1127,11 @@ export const hud = registerSystem({
   /** visible → true while the HUD is shown. */
   visible: true,
 
+  /** the radar canvas (108 css px, square); `G.minimap` draws into it when it sets `ownsRadar` */
+  get minimapCanvas() {
+    return nodes ? nodes.minimap : null;
+  },
+
   /**
    * setVisible(show) — shows / hides the whole HUD (cutscenes, photo mode).
    * @param {boolean} show
@@ -1142,7 +1147,8 @@ export const hud = registerSystem({
   refresh() {
     if (!nodes) return;
     refreshHud();
-    drawMinimap();
+    if (G.minimap && G.minimap.ownsRadar && typeof G.minimap.draw === 'function') G.minimap.draw();
+    else drawMinimap();
   },
 
   init() {
@@ -1200,7 +1206,8 @@ export const hud = registerSystem({
     minimapTimer -= rdt;
     if (minimapTimer <= 0 && this.visible) {
       minimapTimer = 0.1;
-      drawMinimap();
+      // the basic radar, until a minimap module takes the canvas over
+      if (!(G.minimap && G.minimap.ownsRadar)) drawMinimap();
     }
   },
 });

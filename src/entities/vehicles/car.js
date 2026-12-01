@@ -148,7 +148,8 @@ export function createCar(vehicle, opts) {
 
       const active = drive !== 0 || handbrake || Math.abs(c.steer) > 0.01 || (brake > 0 && abs > 0.05);
       if (body.isSleeping()) {
-        if (!active || !hasDriver) return;
+        // inputs wake the car (AI drivers have no occupant, so do not ask for a driver here)
+        if (!active) return;
         body.wakeUp();
       }
 
