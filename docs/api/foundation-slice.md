@@ -37,6 +37,10 @@ replace an already registered system, so load order never matters while both exi
 `src/core/stubs.js` from the source tree in ARCHITECTURE §2 does not exist: the stubs live in the
 files their owners will replace.
 
+`src/manifest.js`: the slice's import lines sit right after `./render/materials.js` (not at
+the end) so the world slice's removal of the `_testscene.js` line merges cleanly (verified with a
+trial merge of `mod/f-world`: all smoke scenarios pass on the placeholder world).
+
 Edits to files of foundation part 1: `ui/hud.js` (radar hand-over `G.hud.minimapCanvas` +
 `G.minimap.ownsRadar`, prompt position), `tools/smoke.d/00_core.mjs` (`debug.teleport` check now
 accepts a player).
@@ -137,7 +141,7 @@ accepts a player).
 * `G.shops.register / open / buy`, `G.missions.register / start / complete / fail`,
   `G.news.post`, `G.sandbox.spawn(kind, id, opts)` / `setCheat`, `G.gadgets.equip`,
   `G.photo.enter / exit`.
-* UI: `G.minimap.open()` (panel `'map'`), `G.phone.open(appId?)` (panel `'phone'`; apps without
+* UI: `G.minimap.open()` (panel `'map'`, `setZoom(0|1|2)` = 3 km / 8 km / whole map), `G.phone.open(appId?)` (panel `'phone'`; apps without
   `render` are launchers that only run `onOpen`), `G.menus.showTitle / openPause / openSettings`
   (panel `'settings'`), `G.markers.destination(pos, opts)`. Phone apps registered by the slice:
   `map`, `news`, `camera`, `creative`, `settings`. The title screen is skipped in test mode.
@@ -150,8 +154,9 @@ accepts a player).
   `createCharacter`, `G.vehicleModels.create` = `createVehicleModel`.
 * The slice was developed on the flat test scene; every world query is guarded
   (`G.world?.groundAt` with a physics raycast fallback, `waterLevelAt`, `surfaceAt`, `isWater`,
-  `districtAt`, `nearestPoi`, `spawnPoint`, `G.roads.nearestLane / lanePoint`). Swimming, boats on
-  water, surface grip and the map image could therefore only be exercised without a world.
+  `districtAt`, `nearestPoi`, `spawnPoint`, `G.roads.nearestLane / lanePoint`). On the world slice
+  the smoke scenarios, driving on roads, the radar and the full map were checked through a trial
+  merge; swimming, boats on water and surface grip were not exercised yet.
 * NPCs / animals move analytically on the ground height (no character controller): they avoid
   walls with one forward ray and do not climb steps > 0.6 m.
 * `fx.lightFlash` keeps ONE point light in the scene (intensity 0 when idle) so the light count —
