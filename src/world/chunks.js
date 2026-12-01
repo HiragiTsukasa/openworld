@@ -134,12 +134,18 @@ function* applyLod(chunk, lod) {
   const list = providers.slice();
   if (lod < 0) list.reverse();
   for (let i = 0; i < list.length; i++) {
-    yield* callSetLOD(list[i], chunk, lod, prev);
+    const p = list[i];
+    // a provider registered after this chunk was loaded has nothing here yet
+    const late = chunk.late ? chunk.late.indexOf(p) : -1;
+    if (late >= 0) {
+      chunk.late.splice(late, 1);
+      if (lod < 0) continue;
+      yield* callSetLOD(p, chunk, lod, -1);
+      if (chunk.physics) callSetPhysics(p, chunk, true);
+    } else {
+      yield* callSetLOD(p, chunk, lod, prev);
+    }
     yield;
-  }
-  if (chunk.late) {
-    // late providers that were not part of the snapshot are up to date after a full pass
-    for (let i = chunk.late.length - 1; i >= 0; i--) if (list.indexOf(chunk.late[i]) >= 0) chunk.late.splice(i, 1);
   }
   chunk.lod = lod;
   if (lod >= 0 && prev < 0) loaded++;
@@ -312,6 +318,36 @@ export const chunksSystem = registerSystem({
       });
     }
     return provider;
+  },
+
+  /**
+   * unregisterProvider(name) → true when a provider was removed. Its content is unloaded
+   * synchronously (`setPhysics(chunk, false)` / `setLOD(chunk, -1)` for every loaded chunk).
+   */
+  unregisterProvider(name) {
+    let provider = null;
+    for (let i = providers.length - 1; i >= 0; i--) {
+      if (providers[i].name === name) {
+        provider = providers[i];
+        providers.splice(i, 1);
+      }
+    }
+    if (!provider) return false;
+    chunks.forEach((chunk) => {
+      if (chunk.late) {
+        const at = chunk.late.indexOf(provider);
+        if (at >= 0) {
+          chunk.late.splice(at, 1);
+          return;
+        }
+      }
+      if (chunk.lod < 0) return;
+      if (chunk.physics) callSetPhysics(provider, chunk, false);
+      // run the (possibly time-sliced) unload to completion
+      const it = callSetLOD(provider, chunk, -1, chunk.lod);
+      for (let guard = 0; guard < 100000 && !it.next().done; guard++);
+    });
+    return true;
   },
 
   /** get(cx, cz) → chunk | null (a chunk with `lod === -1` is still being generated). */

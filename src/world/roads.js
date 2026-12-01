@@ -415,6 +415,21 @@ function buildParking() {
       }
     }
   }
+  // bays of parking lots (built by the world module), indexed by their own position
+  const lots = G.world && G.world.lots ? G.world.lots : NO_SPOTS;
+  for (let i = 0; i < lots.length; i++) {
+    const spots = lots[i].spots;
+    if (!spots) continue;
+    for (let k = 0; k < spots.length; k++) {
+      const key = chunkKey(spots[k].x, spots[k].z);
+      let list = parkingByChunk.get(key);
+      if (!list) {
+        list = [];
+        parkingByChunk.set(key, list);
+      }
+      list.push(spots[k]);
+    }
+  }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -830,23 +845,7 @@ export const roads = registerSystem({
    * parking lots). The returned array is shared — do not modify it.
    */
   parkingSpots(cx, cz) {
-    const key = cx * 64 + cz;
-    let list = parkingByChunk.get(key);
-    if (list && list.merged) return list;
-    const world = G.world;
-    const lots = world && world.lotsInChunk ? world.lotsInChunk(cx, cz) : NO_SPOTS;
-    let extra = null;
-    for (let i = 0; i < lots.length; i++) {
-      const spots = lots[i].spots;
-      if (!spots || spots.length === 0) continue;
-      if (!extra) extra = [];
-      for (let k = 0; k < spots.length; k++) extra.push(spots[k]);
-    }
-    if (!list && !extra) return NO_SPOTS;
-    list = (list || []).concat(extra || []);
-    list.merged = true;
-    parkingByChunk.set(key, list);
-    return list;
+    return parkingByChunk.get(cx * 64 + cz) || NO_SPOTS;
   },
 });
 
