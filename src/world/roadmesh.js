@@ -163,7 +163,7 @@ function triangulate(poly) {
   }
 }
 
-function buildChunk(chunk, lod, b) {
+function* buildChunk(chunk, lod, b) {
   const world = G.world;
   const terrain = G.terrain;
   const curb = G.roads.curbHeight;
@@ -184,6 +184,7 @@ function buildChunk(chunk, lod, b) {
 
   // ---- strips -----------------------------------------------------------------------------
   for (let e = 0; e < b.edges.length; e++) {
+    if (e % 6 === 5) yield;
     const seg = b.edges[e].seg;
     const k = b.edges[e].k;
     const p0 = seg.strip[k];
@@ -313,6 +314,7 @@ function buildChunk(chunk, lod, b) {
 
   // ---- intersections -------------------------------------------------------------------------
   for (let i = 0; i < b.nodes.length; i++) {
+    if (i % 2 === 1) yield;
     const n = b.nodes[i];
     const flatten = !!(n.mainSegment && n.mainSegment.flatten);
     const tint = near ? typeTint[n.mainSegment ? n.mainSegment.type : 'street'] || typeTint.street : typeFar[n.mainSegment ? n.mainSegment.type : 'street'] || typeFar.street;
@@ -399,6 +401,7 @@ function buildChunk(chunk, lod, b) {
     }
   }
 
+  yield;
   const meshes = [];
   const add = (geo, material, name, shadow) => {
     if (!geo) return null;
@@ -499,7 +502,7 @@ export const roadmesh = registerSystem({
           return;
         }
         yield;
-        const built = buildChunk(chunk, lod, b);
+        const built = yield* buildChunk(chunk, lod, b);
         dropMeshes(chunk, d);
         d.meshes = built.meshes;
         d.collision = built.collision;

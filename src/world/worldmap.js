@@ -806,8 +806,8 @@ export const world = registerSystem({
     if (tileIsDeepOcean(cx, cz)) {
       tile.fill(SEA_FLOOR);
     } else {
-      for (let row = 0; row < VERTS; row += 13) {
-        fillTileRows(tile, cx, cz, row, Math.min(VERTS, row + 13));
+      for (let row = 0; row < VERTS; row += 9) {
+        fillTileRows(tile, cx, cz, row, Math.min(VERTS, row + 9));
         yield;
       }
     }

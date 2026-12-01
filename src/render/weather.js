@@ -29,35 +29,39 @@ const TRANSITION_SEC = 12;
 const BOX = 36;
 const BOX_H = 24;
 const RAIN_COUNT = 2600;
-const SNOW_COUNT = 700;
+const SNOW_COUNT = 2400;
 
 const PRECIP_VERT = /* glsl */ `
 uniform vec3 uCam;
 uniform float uTime;
 uniform vec3 uFall;      // fall velocity (m/s)
 uniform float uStreak;   // streak length in seconds of fall (lines), 0 for points
-uniform float uSize;
+uniform float uSize;     // flake diameter in meters (points)
+uniform float uSway;
 attribute float seed;
 attribute float tip;
 varying float vAlpha;
 void main() {
   float speed = 0.75 + 0.5 * seed;
   vec3 p = position + uFall * (uTime * speed);
-  p.x += sin(uTime * 0.9 + seed * 40.0) * uSize * 0.02;
+  p.xz += vec2(sin(uTime * 0.9 + seed * 40.0), cos(uTime * 0.7 + seed * 23.0)) * uSway;
   vec3 rel = mod(p - uCam + vec3(${(BOX / 2).toFixed(1)}, ${(BOX_H / 2).toFixed(1)}, ${(BOX / 2).toFixed(1)}), vec3(${BOX.toFixed(1)}, ${BOX_H.toFixed(1)}, ${BOX.toFixed(1)})) - vec3(${(BOX / 2).toFixed(1)}, ${(BOX_H / 2).toFixed(1)}, ${(BOX / 2).toFixed(1)});
   vec3 world = uCam + rel - uFall * (tip * uStreak);
   vec4 mv = viewMatrix * vec4(world, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = uSize * 60.0 / max(1.0, -mv.z);
+  gl_PointSize = clamp(uSize * 600.0 / max(0.5, -mv.z), 1.5, 10.0);
   vAlpha = smoothstep(${(BOX / 2).toFixed(1)}, ${(BOX / 2 - 8).toFixed(1)}, length(rel.xz));
 }`;
 
 const PRECIP_FRAG = /* glsl */ `
 uniform vec3 uColor;
 uniform float uOpacity;
+uniform float uRound;
 varying float vAlpha;
 void main() {
-  gl_FragColor = vec4(uColor, uOpacity * vAlpha);
+  float a = uOpacity * vAlpha;
+  if (uRound > 0.5) a *= smoothstep(0.5, 0.25, length(gl_PointCoord - 0.5));
+  gl_FragColor = vec4(uColor, a);
 }`;
 
 function makePrecip(count, lines) {
@@ -95,7 +99,9 @@ function makePrecip(count, lines) {
       uTime: { value: 0 },
       uFall: { value: new THREE.Vector3(0, -20, 0) },
       uStreak: { value: lines ? 0.04 : 0 },
-      uSize: { value: lines ? 1 : 5 },
+      uSize: { value: lines ? 0 : 0.075 },
+      uSway: { value: lines ? 0 : 0.3 },
+      uRound: { value: lines ? 0 : 1 },
       uColor: { value: new THREE.Color(lines ? 0xd4dde6 : 0xf4f8ff) },
       uOpacity: { value: 0 },
     },
@@ -204,8 +210,10 @@ export const weather = registerSystem({
     if (!rain) return;
     rain.visible = this.rainIntensity > 0.02;
     snow.visible = this.snowIntensity > 0.02;
-    rain.material.uniforms.uOpacity.value = 0.3 + 0.4 * this.rainIntensity;
-    snow.material.uniforms.uOpacity.value = 0.35 + 0.5 * this.snowIntensity;
+    // unlit particles: dim them with the ambient light so they do not glow at night
+    const lit = 0.25 + 0.75 * (G.sky && typeof G.sky.ambient === 'number' ? G.sky.ambient : 1);
+    rain.material.uniforms.uOpacity.value = (0.3 + 0.4 * this.rainIntensity) * lit;
+    snow.material.uniforms.uOpacity.value = (0.35 + 0.5 * this.snowIntensity) * lit;
     const wx = this.windDir.x * this.windSpeed;
     const wz = this.windDir.z * this.windSpeed;
     rain.material.uniforms.uFall.value.set(wx * 0.5, -22, wz * 0.5);
