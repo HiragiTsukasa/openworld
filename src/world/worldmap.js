@@ -176,6 +176,28 @@ function buildGridLots() {
     [[4, 2], [3, 2], [2, 4], [2, 3], [5, 2]], // residential
     [[2, 1], [1, 2], [2, 2], [1, 1]], // industrial
   ];
+  // the park / plaza take the block nearest to the planned one that has a road on all four sides
+  const enclosed = (i, j) =>
+    i >= 0 && j >= 0 && i < GRID_N - 1 && j < GRID_N - 1 &&
+    net.gridSeg.has('v:' + i + ':' + j) && net.gridSeg.has('v:' + (i + 1) + ':' + j) &&
+    net.gridSeg.has('h:' + i + ':' + j) && net.gridSeg.has('h:' + i + ':' + (j + 1));
+  const nearestEnclosed = (want, avoid) => {
+    let best = want;
+    let bestD = Infinity;
+    for (let i = 0; i < GRID_N - 1; i++) {
+      for (let j = 0; j < GRID_N - 1; j++) {
+        if (!enclosed(i, j) || (avoid && avoid.i === i && avoid.j === j)) continue;
+        const d = Math.abs(i - want.i) + Math.abs(j - want.j) + (i === want.i || j === want.j ? 0 : 0.5);
+        if (d < bestD) {
+          bestD = d;
+          best = { i, j };
+        }
+      }
+    }
+    return best;
+  };
+  const plazaBlock = nearestEnclosed(PLAZA_BLOCK, null);
+  const parkBlock = nearestEnclosed(PARK_BLOCK, plazaBlock);
   for (let i = 0; i < GRID_N - 1; i++) {
     for (let j = 0; j < GRID_N - 1; j++) {
       const xL = (i - mid) * GRID_STEP;
@@ -215,7 +237,7 @@ function buildGridLots() {
         const ns = side === 'N' || side === 'S';
         return addLot(cx, cz, ns ? lw : ld, ns ? ld : lw, YAW[side], zone, kind, CITY_Y);
       };
-      const special = i === PARK_BLOCK.i && j === PARK_BLOCK.j ? 'park' : i === PLAZA_BLOCK.i && j === PLAZA_BLOCK.j ? 'plaza' : null;
+      const special = i === parkBlock.i && j === parkBlock.j ? 'park' : i === plazaBlock.i && j === plazaBlock.j ? 'plaza' : null;
       const pick = rng.pick(PATTERNS[di]);
       if (special) {
         place((x0 + x1) * 0.5, (z0 + z1) * 0.5, bw, bd, widest(), special, special);
