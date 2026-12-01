@@ -4,7 +4,7 @@
 // * Takes over the HUD radar canvas (`G.hud.minimapCanvas`; hud.js stops drawing its own radar
 //   while `G.minimap.ownsRadar` is true): rotating map from `G.world.mapImage` when the world
 //   provides one, blips / waypoint / search area from the `G.ui.minimap` store, player arrow.
-// * Full map panel ('map', the HUD map button): whole island, tap = waypoint.
+// * Full map panel ('map', the HUD map button): 3 zoom steps around the player, tap = waypoint.
 // The blip store stays in hud.js — `G.ui.minimap.addBlip / removeBlip / setWaypoint /
 // setSearchArea` are the public entry points (§18); the methods here delegate to them.
 
@@ -71,9 +71,37 @@ function mapExtent() {
   return ext;
 }
 
+/** full-map window: side length in meters per zoom step (0 = the whole map) */
+const SPANS = [3000, 8000, 0];
+const SPAN_LABELS = ['周辺', '広域', '全体'];
+let zoom = 0;
+const win = { x0: 0, z0: 0, x1: 1, z1: 1 };
+/** world rectangle shown by the full map: a square around the player, clamped to the map */
+function fullWindow() {
+  mapExtent();
+  const span = SPANS[zoom];
+  const w = ext.x1 - ext.x0;
+  const d = ext.z1 - ext.z0;
+  if (!(span > 0) || span >= Math.min(w, d)) {
+    win.x0 = ext.x0;
+    win.z0 = ext.z0;
+    win.x1 = ext.x1;
+    win.z1 = ext.z1;
+    return win;
+  }
+  focus(_p);
+  const cx = Math.max(ext.x0 + span / 2, Math.min(ext.x1 - span / 2, _p.x));
+  const cz = Math.max(ext.z0 + span / 2, Math.min(ext.z1 - span / 2, _p.z));
+  win.x0 = cx - span / 2;
+  win.z0 = cz - span / 2;
+  win.x1 = cx + span / 2;
+  win.z1 = cz + span / 2;
+  return win;
+}
+
 function toMap(x, z) {
-  uv.u = (x - ext.x0) / (ext.x1 - ext.x0);
-  uv.v = (z - ext.z0) / (ext.z1 - ext.z0);
+  uv.u = (x - win.x0) / (win.x1 - win.x0);
+  uv.v = (z - win.z0) / (win.z1 - win.z0);
   return uv;
 }
 
@@ -126,6 +154,14 @@ export const minimap = registerSystem({
     this.range = Math.max(40, Math.min(600, Number(m) || 140));
     timer = 0;
   },
+
+  /** setZoom(step) — full map zoom: 0 = around the player (3 km), 1 = wide (8 km), 2 = whole map. */
+  setZoom(step) {
+    zoom = (((step | 0) % SPANS.length) + SPANS.length) % SPANS.length;
+    this.zoom = zoom;
+  },
+  /** current full-map zoom step */
+  zoom: 0,
 
   /** open() — opens the full map panel. */
   open() {
@@ -278,14 +314,19 @@ export const minimap = registerSystem({
     return true;
   },
 
-  /** drawFull(canvas) — draws the whole-island map (panel 'map'). */
+  /** drawFull(canvas) — draws the full map (panel 'map') for the current zoom step. */
   drawFull(canvas) {
     const ctx = canvas.getContext('2d');
     const size = canvas.width;
-    const e = mapExtent();
+    fullWindow();
+    const e = ext;
     ctx.clearRect(0, 0, size, size);
-    if (e.image) ctx.drawImage(e.image, 0, 0, size, size);
-    else {
+    if (e.image) {
+      const img = e.image;
+      const kx = img.width / (e.x1 - e.x0);
+      const kz = img.height / (e.z1 - e.z0);
+      ctx.drawImage(img, (win.x0 - e.x0) * kx, (win.z0 - e.z0) * kz, (win.x1 - win.x0) * kx, (win.z1 - win.z0) * kz, 0, 0, size, size);
+    } else {
       ctx.fillStyle = '#101826';
       ctx.fillRect(0, 0, size, size);
       ctx.strokeStyle = 'rgba(255,255,255,0.1)';
@@ -349,15 +390,21 @@ export const minimap = registerSystem({
           if (!(r.width > 0)) return;
           const u = (ev.clientX - r.left) / r.width;
           const v = (ev.clientY - r.top) / r.height;
-          mapExtent();
-          ui.minimap.setWaypoint(ext.x0 + u * (ext.x1 - ext.x0), ext.z0 + v * (ext.z1 - ext.z0));
+          fullWindow();
+          ui.minimap.setWaypoint(win.x0 + u * (win.x1 - win.x0), win.z0 + v * (win.z1 - win.z0));
           if (G.audio) G.audio.play('ui_tap');
           this.drawFull(canvas);
         });
         body.appendChild(canvas);
-        const row = el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:10px' });
-        row.appendChild(el('div', { class: 'mg-sub', text: 'タップで目的地を設定', style: 'flex:1' }));
-        row.appendChild(onTap(el('button', { class: 'mg-btn', text: '目的地を消す', attrs: { type: 'button' } }), () => {
+        body.appendChild(el('div', { class: 'mg-sub', text: 'マップをタップして目的地を設定', style: 'margin-top:8px;text-align:center' }));
+        const row = el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px' });
+        const zoomBtn = onTap(el('button', { class: 'mg-btn', text: '表示: ' + SPAN_LABELS[zoom], style: 'flex:1', attrs: { type: 'button' } }), () => {
+          this.setZoom(zoom + 1);
+          zoomBtn.textContent = '表示: ' + SPAN_LABELS[zoom];
+          this.drawFull(canvas);
+        });
+        row.appendChild(zoomBtn);
+        row.appendChild(onTap(el('button', { class: 'mg-btn', text: '目的地を消す', style: 'flex:1', attrs: { type: 'button' } }), () => {
           ui.minimap.setWaypoint(null);
           this.drawFull(canvas);
         }));

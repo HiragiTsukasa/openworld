@@ -5,10 +5,6 @@
 import './render/renderer.js';
 import './render/textures.js';
 import './render/materials.js';
-import './ui/theme.js';
-import './ui/hud.js';
-import './ui/touch.js';
-import './world/_testscene.js';
 import './entities/character.js';
 import './entities/vehicles/models.js';
 import './entities/vehicles/vehicle.js';
@@ -55,3 +51,7 @@ import './gameplay/news.js';
 import './gameplay/sandbox.js';
 import './gameplay/gadgets.js';
 import './gameplay/photomode.js';
+import './ui/theme.js';
+import './ui/hud.js';
+import './ui/touch.js';
+import './world/_testscene.js';
