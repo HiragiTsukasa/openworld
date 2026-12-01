@@ -21,6 +21,14 @@ function createTank(vehicle) {
   const parts = model.parts;
   const reverseMax = def.maxSpeed * 0.45;
   const hasCannon = !!def.flags.cannon;
+  // the hull slides on the ground (the controller owns forward / lateral speed), so it needs
+  // almost no contact friction
+  const MIN = G.physics.RAPIER.CoefficientCombineRule.Min;
+  for (let i = 0; i < body.numColliders(); i++) {
+    const col = body.collider(i);
+    col.setFriction(0.02);
+    col.setFrictionCombineRule(MIN);
+  }
   let turretYaw = 0; // local
   let barrelPitch = 0;
   let cooldown = 0;

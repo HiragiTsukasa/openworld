@@ -45,6 +45,10 @@ let collider = null;
 let moveGroups = 0;
 let ragdollGroups = 0;
 let vy = 0;
+// commanded horizontal velocity (kept separately from the measured `velocity`, so a blocked tick
+// of the character controller does not cost the player its speed)
+let wishX = 0;
+let wishZ = 0;
 let airTime = 0;
 let fallSpeed = 0;
 let stateTimer = 0;
@@ -139,6 +143,7 @@ export const player = registerSystem({
     _prev.copy(this.pos);
     this.velocity.set(0, 0, 0);
     vy = 0;
+    wishX = wishZ = 0;
     airTime = 0;
     fallSpeed = 0;
     if (Number.isFinite(yaw)) this.yaw = yaw;
@@ -219,6 +224,7 @@ export const player = registerSystem({
     _prev.copy(this.pos);
     this.yaw = yaw;
     vy = 0;
+    wishX = wishZ = 0;
     this.velocity.set(0, 0, 0);
     _t.x = x;
     _t.y = y + HALF + SKIN;
@@ -429,6 +435,7 @@ export const player = registerSystem({
   },
 
   _endRagdoll(silent) {
+    wishX = wishZ = 0;
     if (collider) collider.setCollisionGroups(moveGroups);
     this._setState('foot');
     if (this.character) {
@@ -529,7 +536,9 @@ export const player = registerSystem({
       else speed = mag < 0.5 ? (mag / 0.5) * WALK * 1.25 : WALK * 1.25 + ((mag - 0.5) / 0.5) * (RUN - WALK * 1.25);
       if (this.abilities.superSpeed) speed *= 2.4;
       if (this.grounded) {
-        if (vy < 0) vy = -2; // keep pressed to the ground (slopes, steps)
+        // no downward push on the ground: Rapier's controller occasionally blocks a whole tick
+        // when pressed into the floor; snap-to-ground keeps contact on slopes and steps
+        if (vy < 0) vy = 0;
         if (can && input.btn('jump').pressed) {
           vy = Math.sqrt(2 * -GRAVITY * JUMP_HEIGHT) * (this.abilities.superJump ? 2.8 : 1);
           this.crouching = false;
@@ -547,8 +556,8 @@ export const player = registerSystem({
     const accel = (this.grounded || swimming ? 45 : 10) * dt;
     const tvx = dx * speed;
     const tvz = dz * speed;
-    let hvx = this.velocity.x;
-    let hvz = this.velocity.z;
+    let hvx = wishX;
+    let hvz = wishZ;
     const ex = tvx - hvx;
     const ez = tvz - hvz;
     const el = Math.sqrt(ex * ex + ez * ez);
@@ -560,6 +569,8 @@ export const player = registerSystem({
       hvz += (ez / el) * accel;
     }
 
+    wishX = hvx;
+    wishZ = hvz;
     if (!this.grounded && vy < fallSpeed) fallSpeed = vy;
     const wasGrounded = this._sweep(hvx, vy, hvz, dt);
 
@@ -625,7 +636,7 @@ export const player = registerSystem({
   _tickRagdoll(dt) {
     // knocked down: slide with the knock velocity, then get up (or stay down when dead)
     vy += GRAVITY * dt;
-    if (this.grounded && vy < 0) vy = -2;
+    if (this.grounded && vy < 0) vy = 0;
     const drag = Math.max(0, 1 - (this.grounded ? 4 : 0.4) * dt);
     knock.x *= drag;
     knock.z *= drag;

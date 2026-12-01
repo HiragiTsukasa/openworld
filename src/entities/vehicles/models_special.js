@@ -189,7 +189,8 @@ function buildArmour(def) {
   bp.headlightPos.push([W * 0.26, hullTop - 0.2, L / 2 - 0.7], [-W * 0.26, hullTop - 0.2, L / 2 - 0.7]);
   bp.exhausts.push([W * 0.3, hullTop, -L / 2 + 0.3]);
   bp.enginePos = [0, hullTop - 0.3, -L * 0.3];
-  boxCollider(bp, W / 2, (hullTop - 0.25) / 2, L * 0.48, 0, 0.25 + (hullTop - 0.25) / 2, 0);
+  // the hull box reaches the ground: tracks / wheels of armour have no suspension (tank.js slides it)
+  boxCollider(bp, W / 2, (hullTop - 0.03) / 2, L * 0.48, 0, 0.03 + (hullTop - 0.03) / 2, 0);
   boxCollider(bp, tr * 0.85, th / 2, tr * 0.95, 0, ty + th / 2, tz - tr * 0.2);
   return bp;
 }
@@ -225,7 +226,8 @@ function buildUfo(def) {
   const R = d.width / 2;
   const H = d.height;
   const cy = d.groundClearance + 0.55;
-  bp.metal.push(ellipsoid(R, 0.55, R, 0, cy, 0, 24, 10), cyl(R * 0.5, R * 0.72, 0.3, 'y', 0, cy - 0.5, 0, 20));
+  bp.paint.push(ellipsoid(R, 0.55, R, 0, cy, 0, 24, 10));
+  bp.metal.push(cyl(R * 0.5, R * 0.72, 0.3, 'y', 0, cy - 0.5, 0, 20));
   bp.glass.push(ellipsoid(R * 0.42, H - cy - 0.2, R * 0.42, 0, cy + 0.25, 0, 16, 10));
   const n = 10;
   for (let i = 0; i < n; i++) {

@@ -381,6 +381,7 @@ export function instantiate(bp, opts) {
       else if (zone in damage) damage[zone] = a;
       let total = 0;
       for (const k in damage) total += damage[k];
+      if (total === 0) for (let i = 0; i < glassMeshes.length; i++) glassMeshes[i].visible = true; // repaired
       const wreck = total / 5 > 0.85;
       if (wreck !== model.burnt) {
         model.burnt = wreck;

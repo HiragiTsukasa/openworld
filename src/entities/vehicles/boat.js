@@ -63,8 +63,10 @@ function createBoat(vehicle) {
         av.z = ux * 5 + av.z * 0.5;
         av.y += (yawRate - av.y) * Math.min(1, 4 * dt);
         body.setAngvel(av, true);
-      } else if (drive !== 0 && Math.abs(vf) < 1.5 && vehicle.groundBelow(0.6) < 0.4) {
-        vf += drive * def.accel * 0.25 * dt; // beached: crawl
+      } else if (drive !== 0 && Math.abs(vf) < 2.5 && vehicle.groundBelow(0.6) < 0.4) {
+        vf += (drive * 1.8 - vf) * Math.min(1, 8 * dt); // beached: crawl (so a stranded boat can be freed)
+        av.y += (-c.steer * 0.5 - av.y) * Math.min(1, 4 * dt);
+        body.setAngvel(av, true);
       } else {
         return;
       }
