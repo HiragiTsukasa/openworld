@@ -160,7 +160,8 @@ Everything in the contract is implemented as written unless listed under **Devia
 
 ## Deviations / open points
 
-* `src/core/stubs.js` (default gameplay API stubs) and `src/world/chunks.js` are not part of
-  this slice (foundation part 1); `G.debug` / the HUD guard every optional system instead.
-* `src/world/_testscene.js` is a temporary scene for the smoke test and must be removed (with
-  its manifest line) when the real world modules land.
+* `src/core/stubs.js` (default gameplay API stubs) is not part of the foundation slices so far;
+  `G.debug` / the HUD guard every optional system instead.
+* The temporary `src/world/_testscene.js` is gone: the placeholder world (`docs/api/world.md`)
+  provides the ground, sky and lighting. The core smoke scenario builds its own small physics
+  fixture far out at sea.

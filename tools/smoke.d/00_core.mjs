@@ -260,28 +260,49 @@ export default async (page, h) => {
     const R = P.RAPIER;
     const res = {};
     const down = { x: 0, y: -1, z: 0 };
+    // fixture: a flat test ground (top at y = 0) far out at sea, where no world colliders are
+    // streamed in, plus two rows of bound dynamic boxes resting on it
+    const FX = 7000;
+    const FZ = 7000;
+    const fixture = { groundCollider: null, boxes: [] };
+    window.__smokeFixture = fixture;
+    fixture.groundCollider = P.addStatic(R.ColliderDesc.cuboid(200, 0.5, 200), { pos: { x: FX, y: -0.5, z: FZ }, groups: 'TERRAIN' });
+    for (let i = 0; i < 6; i++) {
+      const mesh = new G.renderer.THREE.Object3D();
+      const boxEnt = { type: 'prop', name: 'testbox' + i, pos: mesh.position, radius: 0.87, alive: true, mesh, body: null };
+      boxEnt.body = P.addBody({
+        type: 'dynamic',
+        pos: { x: FX + ((i % 3) - 1) * 1.02, y: 0.5 + Math.floor(i / 3) * 1.001, z: FZ + 4 },
+        colliders: [R.ColliderDesc.cuboid(0.5, 0.5, 0.5).setFriction(0.8)],
+        mass: 40,
+        entity: boxEnt,
+      });
+      P.bind(boxEnt.body, mesh);
+      G.entities.add(boxEnt);
+      fixture.boxes.push(boxEnt);
+    }
     // ray against the test ground (far from the props)
-    const hit = P.raycast({ x: 60, y: 10, z: -60 }, down, 100);
-    res.ground = hit ? { y: hit.point.y, d: hit.distance, ny: hit.normal.y, terrain: hit.collider === G.testscene.groundCollider } : null;
-    res.miss = P.raycast({ x: 60, y: 10, z: -60 }, { x: 0, y: 1, z: 0 }, 100) === null;
-    res.groupMiss = P.raycast({ x: 60, y: 10, z: -60 }, down, 100, { groups: P.GROUPS.VEHICLE }) === null;
+    const hit = P.raycast({ x: FX + 60, y: 10, z: FZ - 60 }, down, 100);
+    res.ground = hit ? { y: hit.point.y, d: hit.distance, ny: hit.normal.y, terrain: hit.collider === fixture.groundCollider } : null;
+    res.miss = P.raycast({ x: FX + 60, y: 10, z: FZ - 60 }, { x: 0, y: 1, z: 0 }, 100) === null;
+    res.groupMiss = P.raycast({ x: FX + 60, y: 10, z: FZ - 60 }, down, 100, { groups: P.GROUPS.VEHICLE }) === null;
     // a collider added this tick is visible to queries immediately (no step in between)
     const entity = { type: 'smoke_phys', name: 'pad' };
-    const pad = P.addStatic(R.ColliderDesc.cuboid(2, 0.5, 2), { pos: { x: 60, y: 3, z: -60 }, entity });
-    const hit2 = P.raycast({ x: 60, y: 10, z: -60 }, down, 100);
+    const pad = P.addStatic(R.ColliderDesc.cuboid(2, 0.5, 2), { pos: { x: FX + 60, y: 3, z: FZ - 60 }, entity });
+    const hit2 = P.raycast({ x: FX + 60, y: 10, z: FZ - 60 }, down, 100);
     res.pending = hit2 ? { y: hit2.point.y, entity: hit2.entity === entity } : null;
     res.entityOf = P.entityOf(pad) === entity;
-    const sc = P.spherecast({ x: 60, y: 10, z: -60 }, down, 0.5, 100);
+    const sc = P.spherecast({ x: FX + 60, y: 10, z: FZ - 60 }, down, 0.5, 100);
     res.sphere = sc ? sc.distance : null;
     let overlaps = 0;
-    P.overlapSphere({ x: 60, y: 3, z: -60 }, 1, (c, e) => {
+    P.overlapSphere({ x: FX + 60, y: 3, z: FZ - 60 }, 1, (c, e) => {
       if (e === entity) overlaps++;
     });
     res.overlap = overlaps;
     G.debug.advance(2 / 60, { render: false });
-    const hit3 = P.raycast({ x: 60, y: 10, z: -60 }, down, 100, { excludeCollider: pad });
+    const hit3 = P.raycast({ x: FX + 60, y: 10, z: FZ - 60 }, down, 100, { excludeCollider: pad });
     res.exclude = hit3 ? hit3.point.y : null;
-    const hit4 = P.raycast({ x: 60, y: 10, z: -60 }, down, 100);
+    const hit4 = P.raycast({ x: FX + 60, y: 10, z: FZ - 60 }, down, 100);
     res.afterStep = hit4 ? hit4.point.y : null;
 
     // dynamic body: falls, lands, contact callback, binding, explosion, removal
@@ -289,7 +310,7 @@ export default async (page, h) => {
     const boxEntity = { type: 'smoke_phys', name: 'crate' };
     const body = P.addBody({
       type: 'dynamic',
-      pos: { x: 70, y: 4, z: -60 },
+      pos: { x: FX + 70, y: 4, z: FZ - 60 },
       colliders: [R.ColliderDesc.cuboid(0.5, 0.5, 0.5)],
       mass: 25,
       entity: boxEntity,
@@ -314,7 +335,7 @@ export default async (page, h) => {
     res.contactImpulse = contactImpulse;
     res.contactNormalY = contactNormalY;
     res.sleeping = body.isSleeping();
-    const pushed = P.applyExplosion({ x: 70, y: 0, z: -61 }, 6, 400);
+    const pushed = P.applyExplosion({ x: FX + 70, y: 0, z: FZ - 61 }, 6, 400);
     G.debug.advance(0.25, { render: false });
     res.pushed = pushed;
     res.flewY = body.translation().y;
@@ -325,7 +346,7 @@ export default async (page, h) => {
     const statsAfter = P.stats();
     res.removed = statsBefore.bodies - statsAfter.bodies;
     // gravity scale, extra colliders, bind / unbind / syncBinding
-    const floater = P.addBody({ type: 'dynamic', pos: { x: 80, y: 5, z: -60 }, colliders: [R.ColliderDesc.ball(0.4)], mass: 3 });
+    const floater = P.addBody({ type: 'dynamic', pos: { x: FX + 80, y: 5, z: FZ - 60 }, colliders: [R.ColliderDesc.ball(0.4)], mass: 3 });
     const extra = P.addCollider(floater, R.ColliderDesc.ball(0.2).setTranslation(0, 0.5, 0), { entity: boxEntity });
     res.extraCollider = floater.numColliders() === 2 && P.entityOf(extra) === boxEntity;
     const obj2 = new G.renderer.THREE.Object3D();
@@ -337,7 +358,7 @@ export default async (page, h) => {
     G.debug.advance(0.25, { render: false });
     // the bound object is interpolated: with exact 1/60 s frames it trails the body by one tick
     res.falls = floater.translation().y < 4.9 && Math.abs(obj2.position.y - floater.translation().y) < 0.12;
-    floater.setTranslation({ x: 80, y: 30, z: -60 }, true);
+    floater.setTranslation({ x: FX + 80, y: 30, z: FZ - 60 }, true);
     P.syncBinding(floater);
     res.synced = obj2.position.y === 30;
     P.unbind(floater);
@@ -346,7 +367,7 @@ export default async (page, h) => {
     P.remove(floater);
     res.maskOk = P.mask([P.GROUPS.VEHICLE], [P.GROUPS.TERRAIN, P.GROUPS.STATIC]) === ((P.GROUPS.VEHICLE << 16) | P.GROUPS.TERRAIN | P.GROUPS.STATIC) >>> 0;
     // test boxes from the scene are bound and resting on the ground
-    res.boxY = G.testscene.boxes.map((b) => Math.round(b.mesh.position.y * 100) / 100);
+    res.boxY = fixture.boxes.map((b) => Math.round(b.mesh.position.y * 100) / 100);
     return res;
   });
   h.assert(phys.ground && Math.abs(phys.ground.y) < 1e-3 && Math.abs(phys.ground.d - 10) < 1e-3, 'raycast hits the test ground at y=0 (' + JSON.stringify(phys.ground) + ')');
@@ -375,6 +396,7 @@ export default async (page, h) => {
     let payload = null;
     const off = G.events.on('tap:world', (p) => (payload = p));
     G.debug.cam(0, 6, -10, 0, 0, 4);
+    G.debug.settle();
     G.input.simulate({ taps: [{ x: G.renderer.width / 2, y: G.renderer.height / 2 }] });
     G.debug.advance(1 / 60, { render: false });
     off();
@@ -389,6 +411,7 @@ export default async (page, h) => {
     const res = {};
     const t = G.debug.teleport(25, -40);
     res.teleport = t;
+    res.groundY = G.world.groundAt(25, -40);
     res.camNear = G.camera.position.distanceTo(new G.renderer.THREE.Vector3(25, t.y + 3.2, -49)) < 0.01;
     G.debug.cam(10, 5, -10, 0, 1, 0);
     G.debug.advance(1 / 60, { render: false });
@@ -422,7 +445,7 @@ export default async (page, h) => {
     G.camera.lookAt(0, 2.4, 6);
     return res;
   });
-  h.assert(dbg.teleport && Math.abs(dbg.teleport.y) < 1e-3 && dbg.camNear, 'debug.teleport finds the ground and moves the camera');
+  h.assert(dbg.teleport && Math.abs(dbg.teleport.y - dbg.groundY) < 1e-3 && dbg.camNear, 'debug.teleport finds the ground and moves the camera');
   h.assert(dbg.cam[0] === 10 && dbg.cam[1] === 5 && dbg.cam[2] === -10, 'debug.cam overrides the camera');
   h.assert(dbg.registered, 'debug.register');
   h.assert(dbg.quality && dbg.qEvents === 2, 'debug.setQuality switches presets and emits quality:change');
@@ -503,7 +526,7 @@ export default async (page, h) => {
     ui.minimap.setWaypoint(40, 60);
     ui.minimap.setSearchArea(-30, 20, 40);
     ui.marker.add({ id: 'smoke', pos: { x: 0, y: 0, z: 8 }, label: '目的地', icon: 'flag', color: '#ffd24a', beam: true });
-    const ent = G.testscene.boxes[0];
+    const ent = window.__smokeFixture.boxes[0];
     ui.speechBubble(ent, 'こんにちは!', 5);
     ui.floatText({ x: 1, y: 1.5, z: 4 }, '+¥500', { color: '#86f7a4' });
     ui.setHudMode('vehicle');
@@ -563,6 +586,16 @@ export default async (page, h) => {
     G.ui.minimap.setWaypoint(null);
     G.ui.minimap.setSearchArea(null);
     G.ui.marker.remove('smoke');
+    // remove the physics fixture again
+    const fixture = window.__smokeFixture;
+    if (fixture) {
+      for (const b of fixture.boxes) {
+        G.physics.remove(b.body);
+        G.entities.remove(b);
+      }
+      G.physics.remove(fixture.groundCollider);
+      window.__smokeFixture = null;
+    }
   });
 
   // ---- save registry (storage is disabled in test mode; the registry still round-trips) -------
