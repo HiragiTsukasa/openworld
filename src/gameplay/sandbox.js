@@ -1,7 +1,7 @@
 // MUGEN CITY — sandbox / creative tools (G.sandbox, ARCHITECTURE §16).
 //
 // FOUNDATION STUB — to be replaced by the `sandbox` module (keep the API). Spawning and cheats
-// work through the public APIs of the other systems; the phone app 「クリエイティブ」 exposes them.
+// work through the public APIs of the other systems; the phone app 「クリエイト」 exposes them.
 //
 //   G.sandbox.spawn(kind, id, opts) → entity | value | null
 //       kind: 'vehicle' | 'npc' | 'animal' | 'weapon' | 'item' | 'money' | 'explosion' | 'fire'
@@ -177,7 +177,7 @@ export const sandbox = registerSystem({
     if (!G.ui || !G.ui.registerPhoneApp) return;
     G.ui.registerPhoneApp({
       id: 'creative',
-      name: 'クリエイティブ',
+      name: 'クリエイト',
       icon: 'plus',
       order: 60,
       render: (container) => {

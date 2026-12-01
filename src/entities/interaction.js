@@ -204,7 +204,10 @@ export const interaction = registerSystem({
     }
     // enter / exit button: on foot only while a vehicle is in reach; default layout otherwise
     let wantEnter = null;
-    if (player && player.state === 'foot' && !player.vehicle) wantEnter = !!(player.nearestVehicle && player.nearestVehicle());
+    // (hidden too while the interact button already offers 乗る for a vehicle — one button is enough)
+    if (player && player.state === 'foot' && !player.vehicle) {
+      wantEnter = !!(player.nearestVehicle && player.nearestVehicle()) && !(best && best.id === 'enter' && bestEntity.type === 'vehicle');
+    }
     else if (player && player.state !== 'vehicle') wantEnter = false;
     if (wantEnter !== enterShown) {
       enterShown = wantEnter;
