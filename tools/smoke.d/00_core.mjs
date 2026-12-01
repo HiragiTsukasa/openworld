@@ -419,6 +419,8 @@ export default async (page, h) => {
     G.debug.camRelease();
     G.debug.register('smokeHelper', () => 42);
     res.registered = G.debug.smokeHelper() === 42;
+    // with a player, debug.teleport moves the player (the camera rig follows) instead of the camera
+    if (G.player && G.player.teleport) res.camNear = Math.hypot(G.player.pos.x - 25, G.player.pos.z + 40) < 0.05;
     const prevQ = G.quality.level;
     let qEvents = 0;
     const off = G.events.on('quality:change', () => qEvents++);

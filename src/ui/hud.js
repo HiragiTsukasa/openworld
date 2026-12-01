@@ -56,11 +56,11 @@ const CSS = `
 .mg-banner.mission{--bn:rgba(255,210,74,.85)}.mg-banner.pass{--bn:rgba(75,224,138,.9)}
 .mg-banner.fail,.mg-banner.down{--bn:rgba(255,84,104,.95)}.mg-banner.down .t,.mg-banner.busted .t{font-size:46px}
 .mg-banner.busted{--bn:rgba(80,140,255,.95)}
-.mg-prompt{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 306px);transform:translateX(-50%);max-width:80%;
+.mg-prompt{position:absolute;left:50%;top:41%;transform:translateX(-50%);max-width:80%;
   display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:20px;font-weight:700;font-size:14px;
   background:var(--mg-panel);border:1px solid rgba(54,224,255,.5);box-shadow:var(--mg-glow);white-space:nowrap}
 .mg-prompt svg{color:var(--mg-accent)}
-#ui.mg-desktop .mg-prompt{bottom:calc(var(--sab,0px) + 90px)}
+#ui.mg-desktop .mg-prompt{top:auto;bottom:calc(var(--sab,0px) + 90px)}
 .mg-world-item{position:absolute;left:0;top:0;will-change:transform;pointer-events:none}
 .mg-bubble{transform-origin:50% 100%;max-width:190px;padding:6px 10px;border-radius:12px;background:rgba(250,250,252,.95);
   color:#14161c;font:700 12px/1.3 var(--mg-font);box-shadow:0 3px 10px rgba(0,0,0,.35);white-space:normal;text-align:center}
@@ -1127,6 +1127,11 @@ export const hud = registerSystem({
   /** visible → true while the HUD is shown. */
   visible: true,
 
+  /** the radar canvas (108 css px, square); `G.minimap` draws into it when it sets `ownsRadar` */
+  get minimapCanvas() {
+    return nodes ? nodes.minimap : null;
+  },
+
   /**
    * setVisible(show) — shows / hides the whole HUD (cutscenes, photo mode).
    * @param {boolean} show
@@ -1142,7 +1147,8 @@ export const hud = registerSystem({
   refresh() {
     if (!nodes) return;
     refreshHud();
-    drawMinimap();
+    if (G.minimap && G.minimap.ownsRadar && typeof G.minimap.draw === 'function') G.minimap.draw();
+    else drawMinimap();
   },
 
   init() {
@@ -1200,7 +1206,8 @@ export const hud = registerSystem({
     minimapTimer -= rdt;
     if (minimapTimer <= 0 && this.visible) {
       minimapTimer = 0.1;
-      drawMinimap();
+      // the basic radar, until a minimap module takes the canvas over
+      if (!(G.minimap && G.minimap.ownsRadar)) drawMinimap();
     }
   },
 });
