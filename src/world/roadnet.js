@@ -737,7 +737,6 @@ export function flattenHeight(net, x, z, h) {
   if (!bucket) return h;
   let best = Infinity;
   let y = 0;
-  let half = 0;
   for (let i = 0; i < bucket.length; i++) {
     const seg = bucket[i].seg;
     const k = bucket[i].k;
@@ -749,11 +748,9 @@ export function flattenHeight(net, x, z, h) {
     if (d < best) {
       best = d;
       y = a.y + (b.y - a.y) * _c.t;
-      half = seg.half;
     }
   }
   if (best === Infinity) return h;
-  void half;
   if (best <= FLAT_MARGIN) return y;
   if (best >= FLAT_MARGIN + FLAT_BLEND) return h;
   const u = (best - FLAT_MARGIN) / FLAT_BLEND;
