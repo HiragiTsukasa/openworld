@@ -73,6 +73,20 @@ function tinyCanvas(hex, a) {
   return c;
 }
 
+function tinyData(hex, a) {
+  return new Uint8Array([(hex >> 16) & 255, (hex >> 8) & 255, hex & 255, Math.round((a === undefined ? 1 : a) * 255)]);
+}
+
+/** canvas → {data, width, height} with rows bottom-up (for DataTextures fed a canvas) */
+function canvasData(c) {
+  const w = c.width;
+  const h = c.height;
+  const src = c.getContext('2d').getImageData(0, 0, w, h).data;
+  const data = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) data.set(src.subarray(y * w * 4, (y + 1) * w * 4), (h - 1 - y) * w * 4);
+  return { data, width: w, height: h };
+}
+
 function setupTex(tex, srgb, clamp) {
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.wrapS = tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
@@ -105,7 +119,7 @@ function createSet(key, def, fallback) {
   const clamp = !!def.clamp;
   const set = {
     key,
-    map: canvasTex(tinyCanvas(def.base === undefined ? 0x808080 : def.base, def.baseAlpha), !def.data, clamp),
+    map: def.dataMap ? dataTex(1, 1, tinyData(def.base === undefined ? 0x808080 : def.base, def.baseAlpha), !def.data, clamp) : canvasTex(tinyCanvas(def.base === undefined ? 0x808080 : def.base, def.baseAlpha), !def.data, clamp),
     normalMap: null,
     roughnessMap: null,
     emissiveMap: null,
@@ -139,8 +153,17 @@ function createSet(key, def, fallback) {
 
 function swapImage(tex, img) {
   if (!tex || !img) return;
-  if (img.data && img.width && !(img instanceof HTMLCanvasElement)) tex.image = { data: img.data, width: img.width, height: img.height };
-  else tex.image = img;
+  const isCanvas = typeof HTMLCanvasElement !== 'undefined' && img instanceof HTMLCanvasElement;
+  if (tex.isDataTexture) tex.image = isCanvas ? canvasData(img) : { data: img.data, width: img.width, height: img.height };
+  else if (!isCanvas && img.data) {
+    // data image for a canvas texture: paint it into a canvas (rows bottom-up → top-down)
+    const c = makeCanvas(img.width, img.height);
+    const ctx = c.getContext('2d');
+    const id = ctx.createImageData(img.width, img.height);
+    for (let y = 0; y < img.height; y++) id.data.set(img.data.subarray((img.height - 1 - y) * img.width * 4, (img.height - y) * img.width * 4), y * img.width * 4);
+    ctx.putImageData(id, 0, 0);
+    tex.image = c;
+  } else tex.image = img;
   tex.dispose();
   tex.needsUpdate = true;
 }

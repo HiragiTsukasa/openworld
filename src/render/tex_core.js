@@ -632,6 +632,119 @@ export function* normalCanvas(H, size, strength, o) {
 }
 
 /**
+ * rectNormal(heightCanvas, strength) → canvas: Sobel normal map from the R channel of a height
+ * canvas of any aspect (clamped edges), time-sliced. Same convention as normalCanvas.
+ */
+export function* rectNormal(hc, strength) {
+  const w = hc.width;
+  const h = hc.height;
+  const src = hc.getContext('2d').getImageData(0, 0, w, h).data;
+  const out = makeCanvas(w, h);
+  const octx = out.getContext('2d');
+  const img = octx.createImageData(w, h);
+  const d = img.data;
+  const S = new Slicer();
+  const k = (strength * (w / 256)) / 255;
+  const at = (x, y) => src[((y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)) * 4];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) * k;
+      const dy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) * k;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const j = (y * w + x) * 4;
+      d[j] = (-dx * inv * 0.5 + 0.5) * 255;
+      d[j + 1] = (dy * inv * 0.5 + 0.5) * 255;
+      d[j + 2] = (inv * 0.5 + 0.5) * 255;
+      d[j + 3] = 255;
+    }
+    if (S.due()) yield;
+  }
+  octx.putImageData(img, 0, 0);
+  return out;
+}
+
+/**
+ * alphaData(ctx, passes = 6) → {data, width, height} for a DataTexture (rows bottom-up): the
+ * canvas RGBA with the colour of transparent texels dilated from their opaque neighbours (and the
+ * mean colour beyond), so mipmaps of alpha-cut textures keep their colour instead of fading to
+ * black at the edges. Pair with `dataMap: true` in the texture definition.
+ */
+export function* alphaData(ctx, passes = 6) {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const src = ctx.getImageData(0, 0, w, h).data;
+  const n = w * h;
+  const rgb = new Float32Array(n * 3);
+  let filled = new Uint8Array(n);
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  let cnt = 0;
+  for (let i = 0; i < n; i++) {
+    if (src[i * 4 + 3] >= 24) {
+      filled[i] = 1;
+      rgb[i * 3] = src[i * 4];
+      rgb[i * 3 + 1] = src[i * 4 + 1];
+      rgb[i * 3 + 2] = src[i * 4 + 2];
+      sr += src[i * 4];
+      sg += src[i * 4 + 1];
+      sb += src[i * 4 + 2];
+      cnt++;
+    }
+  }
+  const S = new Slicer();
+  yield;
+  for (let p = 0; p < passes; p++) {
+    const next = filled.slice();
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (filled[i]) continue;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let c = 0;
+        if (x > 0 && filled[i - 1]) (r += rgb[(i - 1) * 3]), (g += rgb[(i - 1) * 3 + 1]), (b += rgb[(i - 1) * 3 + 2]), c++;
+        if (x < w - 1 && filled[i + 1]) (r += rgb[(i + 1) * 3]), (g += rgb[(i + 1) * 3 + 1]), (b += rgb[(i + 1) * 3 + 2]), c++;
+        if (y > 0 && filled[i - w]) (r += rgb[(i - w) * 3]), (g += rgb[(i - w) * 3 + 1]), (b += rgb[(i - w) * 3 + 2]), c++;
+        if (y < h - 1 && filled[i + w]) (r += rgb[(i + w) * 3]), (g += rgb[(i + w) * 3 + 1]), (b += rgb[(i + w) * 3 + 2]), c++;
+        if (c) {
+          rgb[i * 3] = r / c;
+          rgb[i * 3 + 1] = g / c;
+          rgb[i * 3 + 2] = b / c;
+          next[i] = 1;
+        }
+      }
+      if (S.due()) yield;
+    }
+    filled = next;
+  }
+  const mr = cnt ? sr / cnt : 128;
+  const mg = cnt ? sg / cnt : 128;
+  const mb = cnt ? sb / cnt : 128;
+  const data = new Uint8Array(n * 4);
+  for (let y = 0; y < h; y++) {
+    const row = (h - 1 - y) * w;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const j = (row + x) * 4;
+      if (filled[i]) {
+        data[j] = rgb[i * 3];
+        data[j + 1] = rgb[i * 3 + 1];
+        data[j + 2] = rgb[i * 3 + 2];
+      } else {
+        data[j] = mr;
+        data[j + 1] = mg;
+        data[j + 2] = mb;
+      }
+      data[j + 3] = src[i * 4 + 3];
+    }
+    if (S.due()) yield;
+  }
+  return { data, width: w, height: h };
+}
+
+/**
  * ormCanvas(size, {ao, rough, metal, outSize}) → canvas with R = AO, G = roughness, B = metalness.
  * Each input is a Float32Array field (size²) or a constant number.
  */

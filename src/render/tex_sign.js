@@ -5,7 +5,7 @@
 // per slice) and author in fixed reference units scaled to the quality texture size.
 
 import { RNG, hashString } from '../core/rng.js';
-import { FONT_SANS, FONT_SERIF, FONT_ROUND, FONT_LATIN, Slicer, texSize, makeCanvas, css, mixHex, shade, fillTextFit, verticalText, rrect, vgrad, hgrad, flush } from './tex_core.js';
+import { FONT_SANS, FONT_SERIF, FONT_ROUND, FONT_LATIN, Slicer, texSize, makeCanvas, css, mixHex, shade, fillTextFit, verticalText, rrect, vgrad, hgrad, flush, rectNormal, alphaData } from './tex_core.js';
 import { frameTable } from './tex_ground.js';
 
 const FONTS = { sans: FONT_SANS, serif: FONT_SERIF, round: FONT_ROUND, latin: FONT_LATIN };
@@ -622,35 +622,6 @@ function refCanvas(refW, refH, base) {
   const c = makeCanvas(W, H);
   const ctx = c.getContext('2d');
   return { c, ctx, W, H, k };
-}
-
-/** Sobel normal map from a height canvas of any aspect (R channel), time-sliced */
-function* rectNormal(hc, strength) {
-  const w = hc.width;
-  const h = hc.height;
-  const src = hc.getContext('2d').getImageData(0, 0, w, h).data;
-  const out = makeCanvas(w, h);
-  const octx = out.getContext('2d');
-  const img = octx.createImageData(w, h);
-  const d = img.data;
-  const S = new Slicer();
-  const k = (strength * (w / 256)) / 255;
-  const at = (x, y) => src[((y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)) * 4];
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) * k;
-      const dy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) * k;
-      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
-      const j = (y * w + x) * 4;
-      d[j] = (-dx * inv * 0.5 + 0.5) * 255;
-      d[j + 1] = (dy * inv * 0.5 + 0.5) * 255;
-      d[j + 2] = (inv * 0.5 + 0.5) * 255;
-      d[j + 3] = 255;
-    }
-    if (S.due()) yield;
-  }
-  octx.putImageData(img, 0, 0);
-  return out;
 }
 
 /** paper / print grain + subtle fading over a canvas region */
@@ -1588,7 +1559,8 @@ function* graffitiGen(key, seed, idx) {
   }
   ctx.globalCompositeOperation = 'source-over';
   flush(ctx);
-  return { map: c, meta: {} };
+  yield;
+  return { map: yield* alphaData(ctx), meta: {} };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2391,7 +2363,7 @@ function* trafficSigns(key, seed) {
     flush(ctx);
     yield;
   }
-  return { map: c, meta: {} };
+  return { map: yield* alphaData(ctx), meta: {} };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2414,14 +2386,14 @@ export const SIGNS = {
     clamp: true,
     meta: { atlas: true, kind: 'atlas', grid: { cols: 4, rows: 4, cells: PLATE_SPECS.map((p, i) => 'plate_' + i) }, texts: PLATE_SPECS.map((p) => p.text), kinds: PLATE_SPECS.map((p) => p.kind), aspect: 2 },
   },
-  traffic_signs: { gen: trafficSigns, base: 0x000000, baseAlpha: 0, alpha: true, clamp: true, meta: { atlas: true, kind: 'atlas', frames: TS_TABLE } },
+  traffic_signs: { gen: trafficSigns, base: 0xf6f6f2, baseAlpha: 0, alpha: true, dataMap: true, clamp: true, meta: { atlas: true, kind: 'atlas', frames: TS_TABLE } },
 };
 const BB_BASE = [0xc8202a, 0x2a1f6a, 0xd0743a, 0x6fb0e8, 0x4a3050, 0x163038, 0xf6c824, 0xd8dee4];
 BILLBOARDS.forEach((b, i) => {
   SIGNS['billboard_' + (i + 1)] = { gen: billboardGen(i), base: BB_BASE[i], maps: 'm', clamp: true, meta: { kind: 'billboard', aspect: 2, title: b.title, brand: b.brand, lit: true } };
 });
 GRAFFITI.forEach((g, i) => {
-  SIGNS['graffiti_' + (i + 1)] = { gen: (key, seed) => graffitiGen(key, seed, i), base: 0x000000, baseAlpha: 0, alpha: true, clamp: true, meta: { kind: 'decal', aspect: 2, tag: g.tag } };
+  SIGNS['graffiti_' + (i + 1)] = { gen: (key, seed) => graffitiGen(key, seed, i), base: 0x808080, baseAlpha: 0, alpha: true, dataMap: true, clamp: true, meta: { kind: 'decal', aspect: 2, tag: g.tag } };
 });
 VENDING.forEach((v, i) => {
   SIGNS['vending_' + (i + 1)] = { gen: (key, seed) => vendingGen(key, seed, i), base: v.body, maps: 'nre', rough: 0.4, clamp: true, meta: { kind: 'vending', aspect: 0.5, metres: { w: 1.0, h: 1.83 }, brand: v.brand } };

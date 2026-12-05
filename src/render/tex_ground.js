@@ -7,7 +7,7 @@
 import { RNG } from '../core/rng.js';
 import {
   texSize, makeCanvas, css, lut, fbm, worley, blur, warp, white, sstep, overlay, readRGB, crack, wrapDraw,
-  surfaceOut, Slicer, normalCanvas, flush, ormCanvas, imgCanvas, FONT_SANS, fillTextFit, rrect, cavity,
+  surfaceOut, Slicer, normalCanvas, flush, ormCanvas, imgCanvas, FONT_SANS, fillTextFit, rrect, cavity, alphaData,
 } from './tex_core.js';
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -1321,7 +1321,8 @@ function* roadMarkings(key, seed) {
     if ((i & 32767) === 0 && S2.due()) yield;
   }
   ctx.putImageData(img, 0, 0);
-  return { map: c, meta: { atlas: true, frames: RM_TABLE, kind: 'decal' } };
+  yield;
+  return { map: yield* alphaData(ctx, 4), meta: { atlas: true, frames: RM_TABLE, kind: 'decal' } };
 }
 
 function drawTurnArrow(ctx, x, y, w, h, dir, straight) {
@@ -1517,7 +1518,7 @@ function* manhole(key, seed) {
     }
     if ((y & 31) === 0) yield;
   }
-  const map = imgCanvas(img);
+  const map = yield* alphaData(imgCanvas(img).getContext('2d'), 3);
   const normalMap = yield* normalCanvas(H, S, 5, { wrap: false, outSize: S / 2 });
   const ao = yield* cavity(H, S, 3, 2);
   const roughnessMap = yield* ormCanvas(S, { ao, rough: R, metal: M, outSize: S / 2 });
@@ -1632,7 +1633,7 @@ export const GROUND = {
   gravel: G_DEF(gravel, 0x8a867f, { rough: 0.8, meta: { tile: 2 } }),
   farmland: G_DEF(farmland, 0x5f4a33, { rough: 0.9, meta: { tile: 6 } }),
   forest_floor: G_DEF(forestFloor, 0x3d3020, { rough: 0.88, meta: { tile: 3 } }),
-  road_markings: { gen: roadMarkings, base: 0xffffff, baseAlpha: 0, maps: '', alpha: true, clamp: true, meta: { atlas: true, frames: RM_TABLE } },
-  manhole: { gen: manhole, base: 0x45423e, baseAlpha: 0, maps: 'nr', alpha: true, clamp: true, rough: 0.7 },
+  road_markings: { gen: roadMarkings, base: 0xffffff, baseAlpha: 0, maps: '', alpha: true, dataMap: true, clamp: true, meta: { atlas: true, frames: RM_TABLE } },
+  manhole: { gen: manhole, base: 0x45423e, baseAlpha: 0, maps: 'nr', alpha: true, dataMap: true, clamp: true, rough: 0.7 },
   drain: { gen: drain, base: 0x3a3836, maps: 'nr', clamp: true, rough: 0.7 },
 };
