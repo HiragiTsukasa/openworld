@@ -55,19 +55,26 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 
+// 13-tap downsample (Jimenez 2014): stable, alias-free bloom chain
 const FRAG_DOWN = /* glsl */ `
 precision highp float;
 uniform sampler2D tSrc;
 uniform vec2 uTexel;
 in vec2 vUv;
 out vec4 outColor;
+vec3 t(vec2 o) { return texture(tSrc, vUv + uTexel * o).rgb; }
 void main() {
-  vec3 s = texture(tSrc, vUv).rgb * 4.0;
-  s += texture(tSrc, vUv + uTexel * vec2(-1.0, -1.0)).rgb;
-  s += texture(tSrc, vUv + uTexel * vec2( 1.0, -1.0)).rgb;
-  s += texture(tSrc, vUv + uTexel * vec2(-1.0,  1.0)).rgb;
-  s += texture(tSrc, vUv + uTexel * vec2( 1.0,  1.0)).rgb;
-  outColor = vec4(s * 0.125, 1.0);
+  vec3 A = t(vec2(-2.0, 2.0)), B = t(vec2(0.0, 2.0)), C = t(vec2(2.0, 2.0));
+  vec3 D = t(vec2(-1.0, 1.0)), E = t(vec2(1.0, 1.0));
+  vec3 F = t(vec2(-2.0, 0.0)), G0 = t(vec2(0.0)), H = t(vec2(2.0, 0.0));
+  vec3 I = t(vec2(-1.0, -1.0)), J = t(vec2(1.0, -1.0));
+  vec3 K = t(vec2(-2.0, -2.0)), L = t(vec2(0.0, -2.0)), M = t(vec2(2.0, -2.0));
+  vec3 s = (D + E + I + J) * 0.125;
+  s += (A + B + G0 + F) * 0.03125;
+  s += (B + C + H + G0) * 0.03125;
+  s += (F + G0 + L + K) * 0.03125;
+  s += (G0 + H + M + L) * 0.03125;
+  outColor = vec4(s, 1.0);
 }`;
 
 const FRAG_UP = /* glsl */ `
@@ -87,10 +94,40 @@ void main() {
   outColor = vec4(s * (uWeight / 16.0), 1.0);
 }`;
 
+// screen-space light shafts: radial accumulation of the bright pass towards the sun
+const FRAG_RAYS = /* glsl */ `
+precision highp float;
+uniform sampler2D tSrc;
+uniform vec2 uSun;
+uniform float uAspect;
+uniform float uDensity;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+  vec2 delta = (vUv - uSun) * (uDensity / 22.0);
+  // per-pixel jitter of the march start hides the sample banding
+  vec3 p3 = fract(vec3(gl_FragCoord.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  float jit = fract((p3.x + p3.y) * p3.z);
+  vec2 uv = vUv + delta * jit;
+  float w = 1.0;
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 22; i++) {
+    uv -= delta;
+    vec2 q = (uv - uSun) * vec2(uAspect, 1.0);
+    // only the sky around / above the sun emits shafts (not its reflection on the ground)
+    float near = smoothstep(0.55, 0.0, length(q)) * smoothstep(-0.06, 0.0, uv.y - uSun.y);
+    acc += min(texture(tSrc, uv).rgb, vec3(8.0)) * w * near;
+    w *= 0.94;
+  }
+  outColor = vec4(acc * (1.0 / 22.0) * smoothstep(-0.45, 0.0, vUv.y - uSun.y), 1.0);
+}`;
+
 const FRAG_COMPOSITE = /* glsl */ `
 precision highp float;
 uniform sampler2D tScene;
 uniform sampler2D tBloom;
+uniform sampler2D tRays;
 uniform vec2 uTexel;
 uniform float uTime;
 uniform float uExposure;
@@ -98,13 +135,19 @@ uniform float uBloom;
 uniform float uSaturation;
 uniform float uContrast;
 uniform vec3 uTint;
+uniform vec3 uLift;
+uniform vec3 uGamma;
+uniform vec3 uGain;
+uniform vec3 uRays;
 uniform float uVignette;
 uniform float uDamage;
 uniform float uUnderwater;
 uniform float uBlur;
 uniform float uSpeed;
+uniform float uRadial;
 uniform float uGrain;
 uniform float uFade;
+uniform float uSharpen;
 in vec2 vUv;
 out vec4 outColor;
 
@@ -138,13 +181,46 @@ vec3 acesFilmic(vec3 color) {
 vec3 linearToSRGB(vec3 c) {
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
+vec3 fetch(vec2 uv) { return max(texture(tScene, uv).rgb, vec3(0.0)); }
+float lumT(vec3 c) { float l = dot(c, vec3(0.299, 0.587, 0.114)); return l / (1.0 + l); }
 
 void main() {
   vec2 uv = vUv;
   if (uUnderwater > 0.001) {
-    uv += uUnderwater * 0.0035 * vec2(sin(uv.y * 34.0 + uTime * 2.3), cos(uv.x * 29.0 + uTime * 1.9));
+    uv += uUnderwater * 0.0032 * vec2(sin(uv.y * 31.0 + uTime * 2.1), cos(uv.x * 27.0 + uTime * 1.7));
   }
-  vec3 col = texture(tScene, uv).rgb;
+  vec3 col;
+#if AA == 1
+  {
+    // FXAA (console-style) on tone-mapped luma of the HDR scene
+    vec3 rgbNW = fetch(uv + vec2(-1.0, -1.0) * uTexel);
+    vec3 rgbNE = fetch(uv + vec2( 1.0, -1.0) * uTexel);
+    vec3 rgbSW = fetch(uv + vec2(-1.0,  1.0) * uTexel);
+    vec3 rgbSE = fetch(uv + vec2( 1.0,  1.0) * uTexel);
+    vec3 rgbM  = fetch(uv);
+    float lNW = lumT(rgbNW), lNE = lumT(rgbNE), lSW = lumT(rgbSW), lSE = lumT(rgbSE), lM = lumT(rgbM);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-6.0), vec2(6.0)) * uTexel;
+    vec3 rgbA = 0.5 * (fetch(uv + dir * (1.0 / 3.0 - 0.5)) + fetch(uv + dir * (2.0 / 3.0 - 0.5)));
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (fetch(uv + dir * -0.5) + fetch(uv + dir * 0.5));
+    float lB = lumT(rgbB);
+    col = (lMax - lMin < 0.04) ? rgbM : ((lB < lMin || lB > lMax) ? rgbA : rgbB);
+    if (uSharpen > 0.001) {
+      vec3 avg = (rgbNW + rgbNE + rgbSW + rgbSE) * 0.25;
+      col = max(col + (rgbM - avg) * uSharpen, col * 0.6);
+    }
+  }
+#else
+  col = fetch(uv);
+  if (uSharpen > 0.001) {
+    vec3 avg = (fetch(uv + vec2(uTexel.x, 0.0)) + fetch(uv - vec2(uTexel.x, 0.0)) + fetch(uv + vec2(0.0, uTexel.y)) + fetch(uv - vec2(0.0, uTexel.y))) * 0.25;
+    col = max(col + (col - avg) * uSharpen, col * 0.6);
+  }
+#endif
   if (uBlur > 0.001) {
     // golden-angle disc, rotated per pixel so the taps dissolve into fine grain
     vec3 acc = col;
@@ -153,26 +229,38 @@ void main() {
     for (int i = 0; i < 12; i++) {
       float a = float(i) * 2.39996323 + rot;
       float rr = r * sqrt((float(i) + 0.5) / 12.0);
-      acc += texture(tScene, uv + vec2(cos(a), sin(a)) * rr * uTexel).rgb;
+      acc += fetch(uv + vec2(cos(a), sin(a)) * rr * uTexel);
     }
     col = mix(col, acc / 13.0, clamp(uBlur * 2.0, 0.0, 1.0));
   }
-  col = max(col, vec3(0.0));
+  vec2 q = vUv * 2.0 - 1.0;
+  float r2 = dot(q, q) * 0.5;
+  if (uRadial > 0.001) {
+    // radial (zoom) blur towards the screen centre, stronger at the edges
+    vec3 acc = col;
+    vec2 dv = (vec2(0.5) - uv) * uRadial * 0.07 * smoothstep(0.05, 0.9, r2);
+    float jit = hash12(gl_FragCoord.xy + uTime);
+    for (int i = 1; i <= 6; i++) acc += fetch(uv + dv * (float(i) - jit) / 6.0);
+    col = acc / 7.0;
+  }
   col += texture(tBloom, uv).rgb * uBloom;
+  col += texture(tRays, uv).rgb * uRays;
   col *= uExposure;
-  col *= mix(vec3(1.0), vec3(0.42, 0.78, 0.95), uUnderwater);
+  col *= mix(vec3(1.0), vec3(0.45, 0.8, 0.95), uUnderwater);
 
   col = acesFilmic(col);
 
-  // grading (display-referred)
+  // grading (display-referred linear): lift / gamma / gain, saturation, tint
+  col = col * uGain + uLift * (1.0 - col);
+  col = pow(max(col, vec3(0.0)), 1.0 / max(uGamma, vec3(0.2)));
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(l), col, uSaturation);
   col *= uTint;
   col = linearToSRGB(clamp(col, 0.0, 1.0));
-  col = (col - 0.5) * uContrast + 0.5;
+  // contrast as a soft S-curve (no clipping)
+  vec3 sc = col * col * (3.0 - 2.0 * col);
+  col = mix(col, sc, clamp((uContrast - 1.0) * 2.5, -1.0, 1.0));
 
-  vec2 q = vUv * 2.0 - 1.0;
-  float r2 = dot(q, q) * 0.5;
   col *= 1.0 - uVignette * smoothstep(0.2, 1.05, r2);
   if (uSpeed > 0.001) {
     float ang = atan(q.y, q.x) * 46.0;
@@ -183,38 +271,14 @@ void main() {
     float streak = step(0.86, n) * profile * smoothstep(0.55, 1.35, length(q)) * (0.5 + 0.5 * hash12(vec2(seg, 3.0)));
     col += vec3(streak * uSpeed * 0.28);
   }
-  if (uUnderwater > 0.001) col = mix(col, vec3(0.03, 0.22, 0.32), uUnderwater * 0.22 * (0.5 + r2));
+  if (uUnderwater > 0.001) col = mix(col, vec3(0.02, 0.2, 0.28), uUnderwater * 0.2 * (0.5 + r2));
   col = mix(col, vec3(0.62, 0.02, 0.03), clamp(uDamage, 0.0, 1.0) * (0.18 + 0.82 * smoothstep(0.15, 1.0, r2)));
   col = mix(col, vec3(0.0), uFade);
+  // dithering + subtle film grain (stronger in the darks)
   float n = hash12(gl_FragCoord.xy + fract(uTime) * 61.0);
-  col += (n - 0.5) * (1.0 / 255.0 + uGrain * 0.08);
+  float lg = dot(col, vec3(0.333));
+  col += (n - 0.5) * (1.0 / 255.0 + uGrain * 0.08 * (1.0 - 0.6 * lg));
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
-}`;
-
-const FRAG_FXAA = /* glsl */ `
-precision highp float;
-uniform sampler2D tSrc;
-uniform vec2 uTexel;
-in vec2 vUv;
-out vec4 outColor;
-void main() {
-  const vec3 W = vec3(0.299, 0.587, 0.114);
-  vec3 rgbNW = texture(tSrc, vUv + vec2(-1.0, -1.0) * uTexel).rgb;
-  vec3 rgbNE = texture(tSrc, vUv + vec2( 1.0, -1.0) * uTexel).rgb;
-  vec3 rgbSW = texture(tSrc, vUv + vec2(-1.0,  1.0) * uTexel).rgb;
-  vec3 rgbSE = texture(tSrc, vUv + vec2( 1.0,  1.0) * uTexel).rgb;
-  vec3 rgbM  = texture(tSrc, vUv).rgb;
-  float lumaNW = dot(rgbNW, W), lumaNE = dot(rgbNE, W), lumaSW = dot(rgbSW, W), lumaSE = dot(rgbSE, W), lumaM = dot(rgbM, W);
-  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
-  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-  vec2 dir = vec2(-((lumaNW + lumaNE) - (lumaSW + lumaSE)), ((lumaNW + lumaSW) - (lumaNE + lumaSE)));
-  float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 1.0 / 128.0);
-  float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
-  dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uTexel;
-  vec3 rgbA = 0.5 * (texture(tSrc, vUv + dir * (1.0 / 3.0 - 0.5)).rgb + texture(tSrc, vUv + dir * (2.0 / 3.0 - 0.5)).rgb);
-  vec3 rgbB = rgbA * 0.5 + 0.25 * (texture(tSrc, vUv + dir * -0.5).rgb + texture(tSrc, vUv + dir * 0.5).rgb);
-  float lumaB = dot(rgbB, W);
-  outColor = vec4((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB, 1.0);
 }`;
 
 const ENV_VERT = /* glsl */ `
@@ -259,14 +323,15 @@ let fsGeo = null;
 let fsMesh = null;
 let fsCam = null;
 let rtScene = null;
-let rtLdr = null;
+let rtRays = null;
 /** @type {THREE.WebGLRenderTarget[]} */
 const bloomMips = [];
 let matPrefilter = null;
 let matDown = null;
 let matUp = null;
 let matComposite = null;
-let matFxaa = null;
+let matRays = null;
+let aaMode = -1;
 
 const hooks = { beforeScene: [], afterScene: [], afterPost: [] };
 const hookCtx = { three: null, scene: null, camera: null, target: null, width: 0, height: 0, dt: 0, stage: '' };
@@ -288,19 +353,42 @@ const POST_DEFAULTS = {
   underwater: 0,
   blur: 0,
   speedLines: 0,
-  grain: 0,
+  grain: 0.12,
   fade: 0,
+  godRays: 1,
+  sharpen: 0,
+  radialBlur: 0,
   bloomStrength: 0.5,
   bloomThreshold: 1.0,
   bloomKnee: 0.5,
   bloomRadius: 0.7,
 };
-const UNIFORM_OF = {
-  exposure: 'uExposure', saturation: 'uSaturation', contrast: 'uContrast', vignette: 'uVignette',
-  damageFlash: 'uDamage', underwater: 'uUnderwater', blur: 'uBlur', speedLines: 'uSpeed', grain: 'uGrain',
-  fade: 'uFade', bloomStrength: 'uBloom',
-};
 const postParams = Object.assign({}, POST_DEFAULTS);
+/** user / gameplay tint (post.set('tint')) */
+const postTint = new THREE.Color(1, 1, 1);
+/**
+ * Scene grading driven by the sky / weather every frame (multiplied with the post params):
+ * exposure, saturation, contrast, lift / gamma / gain (THREE.Color), rays (0..1 light-shaft
+ * strength), sunColor (THREE.Color, shaft tint), tint (THREE.Color).
+ */
+const grade = {
+  exposure: 1,
+  saturation: 1,
+  contrast: 1,
+  lift: new THREE.Color(0, 0, 0),
+  gamma: new THREE.Color(1, 1, 1),
+  gain: new THREE.Color(1, 1, 1),
+  tint: new THREE.Color(1, 1, 1),
+  rays: 0,
+  sunColor: new THREE.Color(1, 0.9, 0.75),
+};
+const _sunNdc = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+
+function smooth01(x) {
+  const t = x < 0 ? 0 : x > 1 ? 1 : x;
+  return t * t * (3 - 2 * t);
+}
 
 function makePassMaterial(fragmentShader, uniforms, additive) {
   const m = new THREE.RawShaderMaterial({
@@ -347,11 +435,11 @@ function disposeTargets() {
     if (rtScene.depthTexture) rtScene.depthTexture.dispose();
     rtScene.dispose();
   }
-  if (rtLdr) rtLdr.dispose();
+  if (rtRays) rtRays.dispose();
   for (let i = 0; i < bloomMips.length; i++) bloomMips[i].dispose();
   bloomMips.length = 0;
   rtScene = null;
-  rtLdr = null;
+  rtRays = null;
 }
 
 function buildTargets() {
@@ -378,7 +466,15 @@ function buildTargets() {
       if (w <= 4 || h <= 4) break;
     }
   }
-  if (q.get('fxaa')) rtLdr = makeTarget(bufferW, bufferH, { hdr: false, name: 'ldr' });
+  // light shafts on the higher tiers (quarter resolution, fed by the bloom bright pass)
+  if (bloomMips.length >= 2 && (q.get('cloudQuality') | 0) >= 2) rtRays = makeTarget(bloomMips[1].width, bloomMips[1].height, { hdr, name: 'rays' });
+  // FXAA inside the composite whenever MSAA is off
+  const mode = samples > 0 ? 0 : 1;
+  if (mode !== aaMode && matComposite) {
+    aaMode = mode;
+    matComposite.defines.AA = mode;
+    matComposite.needsUpdate = true;
+  }
   lastInfo.msaa = samples;
   needsTargets = false;
 }
@@ -400,7 +496,6 @@ function applySize(self) {
   if (needsTargets || !rtScene) buildTargets();
   else if (sizeChanged) {
     rtScene.setSize(w, h);
-    if (rtLdr) rtLdr.setSize(w, h);
     let mw = w;
     let mh = h;
     for (let i = 0; i < bloomMips.length; i++) {
@@ -408,6 +503,7 @@ function applySize(self) {
       mh = Math.max(2, mh >> 1);
       bloomMips[i].setSize(mw, mh);
     }
+    if (rtRays && bloomMips.length >= 2) rtRays.setSize(bloomMips[1].width, bloomMips[1].height);
   }
   camera.aspect = cssW / cssH;
   camera.updateProjectionMatrix();
@@ -472,7 +568,7 @@ function drawPass(material, target) {
 }
 
 function setTint(value) {
-  const u = matComposite.uniforms.uTint.value;
+  const u = postTint;
   if (value && value.isColor) u.copy(value);
   else if (Array.isArray(value)) u.setRGB(value[0], value[1], value[2]);
   else u.set(value);
@@ -510,6 +606,9 @@ export const renderer = registerSystem({
   /** the THREE namespace, for modules that want constants without importing */
   THREE,
 
+  /** Scene grading set by the sky every frame (see `grade` above); multiplied with `post`. */
+  grade,
+
   /** Post-processing controls. */
   post: {
     /** current parameter values (read-only snapshot object, updated by set) */
@@ -535,17 +634,12 @@ export const renderer = registerSystem({
       }
       if (key === 'tint') {
         postParams.tint = value;
-        if (matComposite) setTint(value);
+        setTint(value);
         return;
       }
       const v = Number(value);
       if (!Number.isFinite(v)) return;
       postParams[key] = v;
-      if (!matComposite) return;
-      const uniform = UNIFORM_OF[key];
-      if (uniform) matComposite.uniforms[uniform].value = v;
-      else if (key === 'bloomThreshold') matPrefilter.uniforms.uThreshold.value.x = v;
-      else if (key === 'bloomKnee') matPrefilter.uniforms.uThreshold.value.y = v;
     },
 
     /**
@@ -641,8 +735,15 @@ export const renderer = registerSystem({
     matComposite = makePassMaterial(FRAG_COMPOSITE, {
       tScene: { value: null },
       tBloom: { value: null },
+      tRays: { value: null },
       uTexel: { value: new THREE.Vector2() },
       uTime: { value: 0 },
+      uLift: { value: new THREE.Vector3(0, 0, 0) },
+      uGamma: { value: new THREE.Vector3(1, 1, 1) },
+      uGain: { value: new THREE.Vector3(1, 1, 1) },
+      uRays: { value: new THREE.Vector3(0, 0, 0) },
+      uRadial: { value: 0 },
+      uSharpen: { value: 0 },
       uExposure: { value: postParams.exposure },
       uBloom: { value: postParams.bloomStrength },
       uSaturation: { value: postParams.saturation },
@@ -656,7 +757,13 @@ export const renderer = registerSystem({
       uGrain: { value: 0 },
       uFade: { value: 0 },
     });
-    matFxaa = makePassMaterial(FRAG_FXAA, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
+    matComposite.defines = { AA: 0 };
+    matRays = makePassMaterial(FRAG_RAYS, {
+      tSrc: { value: null },
+      uSun: { value: new THREE.Vector2(0.5, 0.5) },
+      uAspect: { value: 0.46 },
+      uDensity: { value: 0.85 },
+    });
     setTint(postParams.tint);
     this._blackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
     this._blackTex.needsUpdate = true;
@@ -681,6 +788,15 @@ export const renderer = registerSystem({
       if (e.reason === 'level' || e.reason === 'detect') {
         needsTargets = true;
         applyQualitySettings();
+      }
+      // apply now: the canvas back buffer always matches G.quality.pixelRatio after the event
+      // (deferring to the next render left a window where the two disagreed)
+      if (three && !this.contextLost) {
+        try {
+          applySize(this);
+        } catch (err) {
+          reportError(err, 'renderer', 'quality:change');
+        }
       }
     });
 
@@ -741,11 +857,15 @@ export const renderer = registerSystem({
     runHooks('afterScene', rtScene, dt);
 
     const uni = matComposite.uniforms;
+    const P = postParams;
     let bloomTex = this._blackTex;
-    if (this.post.enabled && bloomMips.length > 0 && postParams.bloomStrength > 0) {
+    let raysTex = this._blackTex;
+    let raysOn = false;
+    if (this.post.enabled && bloomMips.length > 0 && P.bloomStrength > 0) {
       // prefilter + downsample chain
       matPrefilter.uniforms.tSrc.value = rtScene.texture;
       matPrefilter.uniforms.uTexel.value.set(1 / bufferW, 1 / bufferH);
+      matPrefilter.uniforms.uThreshold.value.set(P.bloomThreshold, Math.max(1e-3, P.bloomKnee));
       drawPass(matPrefilter, bloomMips[0]);
       for (let i = 1; i < bloomMips.length; i++) {
         const src = bloomMips[i - 1];
@@ -753,8 +873,15 @@ export const renderer = registerSystem({
         matDown.uniforms.uTexel.value.set(1 / src.width, 1 / src.height);
         drawPass(matDown, bloomMips[i]);
       }
+      // light shafts from the bright pass (before the upsample chain overwrites it)
+      raysOn = this._raysSetup(activeCamera);
+      if (raysOn) {
+        matRays.uniforms.tSrc.value = bloomMips[Math.min(2, bloomMips.length - 1)].texture;
+        drawPass(matRays, rtRays);
+        raysTex = rtRays.texture;
+      }
       // additive upsample chain back to mip 0
-      const radius = postParams.bloomRadius;
+      const radius = P.bloomRadius;
       let norm = 1;
       let w = 1;
       for (let i = bloomMips.length - 1; i > 0; i--) {
@@ -767,28 +894,72 @@ export const renderer = registerSystem({
         norm += w;
       }
       bloomTex = bloomMips[0].texture;
-      uni.uBloom.value = postParams.bloomStrength / norm;
+      uni.uBloom.value = P.bloomStrength / norm;
     } else {
       uni.uBloom.value = 0;
     }
 
+    const on = this.post.enabled;
     uni.tScene.value = rtScene.texture;
     uni.tBloom.value = bloomTex;
+    uni.tRays.value = raysTex;
+    if (!raysOn) uni.uRays.value.set(0, 0, 0);
     uni.uTexel.value.set(1 / bufferW, 1 / bufferH);
     uni.uTime.value = G.time.now % 3600;
-    if (rtLdr) {
-      drawPass(matComposite, rtLdr);
-      matFxaa.uniforms.tSrc.value = rtLdr.texture;
-      matFxaa.uniforms.uTexel.value.set(1 / bufferW, 1 / bufferH);
-      drawPass(matFxaa, null);
+    uni.uExposure.value = P.exposure * (on ? grade.exposure : 1);
+    uni.uSaturation.value = on ? P.saturation * grade.saturation : 1;
+    uni.uContrast.value = on ? P.contrast * grade.contrast : 1;
+    uni.uTint.value.copy(postTint);
+    if (on) {
+      uni.uTint.value.multiply(grade.tint);
+      uni.uLift.value.set(grade.lift.r, grade.lift.g, grade.lift.b);
+      uni.uGamma.value.set(grade.gamma.r, grade.gamma.g, grade.gamma.b);
+      uni.uGain.value.set(grade.gain.r, grade.gain.g, grade.gain.b);
     } else {
-      drawPass(matComposite, null);
+      uni.uLift.value.set(0, 0, 0);
+      uni.uGamma.value.set(1, 1, 1);
+      uni.uGain.value.set(1, 1, 1);
     }
+    uni.uVignette.value = on ? P.vignette : 0;
+    uni.uDamage.value = P.damageFlash;
+    uni.uUnderwater.value = P.underwater;
+    uni.uBlur.value = P.blur;
+    uni.uSpeed.value = P.speedLines;
+    uni.uRadial.value = Math.max(P.radialBlur, P.speedLines * 0.6);
+    uni.uGrain.value = on ? P.grain : 0;
+    uni.uFade.value = P.fade;
+    // sharpen to compensate a reduced render scale (the browser upscales the canvas)
+    const rs = G.quality.renderScale || 1;
+    uni.uSharpen.value = on ? Math.min(0.9, Math.max(0, (1 - rs) * 1.4) + P.sharpen) : 0;
+    drawPass(matComposite, null);
 
     runHooks('afterPost', null, dt);
 
     lastInfo.postCalls = info.render.calls - lastInfo.drawCalls;
     lastInfo.frame = G.time.frame;
+  },
+
+  /** light-shaft pass parameters for this frame → true when the pass should run */
+  _raysSetup(cam) {
+    if (!rtRays || bloomMips.length < 2 || overrideScene) return false;
+    const k = grade.rays * postParams.godRays;
+    if (!(k > 0.01)) return false;
+    const sky = G.sky;
+    if (!sky || !sky.sunDir) return false;
+    cam.getWorldDirection(_camDir);
+    const facing = _camDir.dot(sky.sunDir);
+    if (facing < 0.05) return false;
+    _sunNdc.copy(sky.sunDir).multiplyScalar(1000).add(cam.getWorldPosition(_v)).project(cam);
+    const sx = _sunNdc.x * 0.5 + 0.5;
+    const sy = _sunNdc.y * 0.5 + 0.5;
+    if (sx < -0.25 || sx > 1.25 || sy < -0.25 || sy > 1.25) return false;
+    matRays.uniforms.uSun.value.set(sx, sy);
+    matRays.uniforms.uAspect.value = this.width / Math.max(1, this.height);
+    const edge = Math.max(Math.abs(sx - 0.5), Math.abs(sy - 0.5));
+    const s = k * smooth01((facing - 0.05) / 0.5) * smooth01((0.75 - edge) / 0.3) * 0.6;
+    const c = grade.sunColor;
+    matComposite.uniforms.uRays.value.set(c.r * s, c.g * s, c.b * s);
+    return true;
   },
 
   /**
