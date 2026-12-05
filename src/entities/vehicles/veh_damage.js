@@ -64,8 +64,23 @@ export function processContacts(v, dt) {
   h.count = 0;
   h.impulse = 0;
   const mass = v.def.mass;
-  const dv = impulse / mass;
+  let dv = impulse / mass;
+  if (v.mode === 'physics') {
+    // contact impulses include penetration recovery (spawned / teleported into something):
+    // never count more than the velocity actually changed over the step
+    const pv = v._preVel;
+    const ax = v.velocity.x - pv.x;
+    const ay = v.velocity.y - pv.y + 14.7 * dt;
+    const az = v.velocity.z - pv.z;
+    const real = Math.sqrt(ax * ax + ay * ay + az * az);
+    if (real + 0.4 < dv) dv = real + 0.4;
+  }
   if (dv < 0.6) return;
+  // settling in right after a spawn / teleport is not a crash
+  if (now - v._spawnT < 1) {
+    if (v.mode === 'rail' || (v.mode === 'frozen' && v._autoFrozen)) v._promote(true);
+    return;
+  }
 
   // a hit wakes kinematic / auto-frozen vehicles up
   if (v.mode === 'rail' || (v.mode === 'frozen' && v._autoFrozen)) v._promote(true);
@@ -395,6 +410,7 @@ export function explodeVehicle(v, info) {
   } else if (G.fx && G.fx.explosion) G.fx.explosion(_v, big ? 1.8 : 1.2);
   // the wreck keeps burning for a while
   attachFireFx(v, big ? 1.4 : 1);
+  v.onFire = true; // burning wreck (no fuse any more: tickCondition only drains intact vehicles)
   v._wreckSmoke = 0;
   if (speed > 25) emitStimulus('stunt', v.pos, 60, 1, instigator);
 }
@@ -403,7 +419,7 @@ export function explodeVehicle(v, info) {
 
 /** tickCondition(v, dt) — fire fuse, wreck timers, alarm, water, flip recovery (fixed tick). */
 export function tickCondition(v, dt) {
-  if (v.onFire) {
+  if (v.onFire && !v.wrecked) {
     v._fireTimer -= dt;
     v.health = Math.max(1, v.health - v.maxHealth * 0.02 * dt);
     if (v._fireTimer <= 0) v.explode({ type: 'fire', instigator: v._fireInstigator || null });
@@ -412,7 +428,10 @@ export function tickCondition(v, dt) {
     if (v._wreckTimer > 0) v._wreckTimer -= dt;
     if (v._wreckBurn > 0) {
       v._wreckBurn -= dt;
-      if (v._wreckBurn <= 0) detachFireFx(v);
+      if (v._wreckBurn <= 0) {
+        detachFireFx(v);
+        v.onFire = false;
+      }
     }
   }
   if (v.alarmActive) {

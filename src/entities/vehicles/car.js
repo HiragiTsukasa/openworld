@@ -185,6 +185,7 @@ export class CarController {
     this.driftT = 0; // seconds in the current drift
     this._driftOff = 0;
     this._driftPush = 0;
+    this._pushT = 0;
     this._velAng = 0;
     this._velYawRate = 0;
     this.burnout = 0;
@@ -235,6 +236,12 @@ export class CarController {
     this.steerAngle = 0;
     this.shiftT = 0;
     this.idleT = 0;
+  }
+
+  /** onPush() — someone pushes the car by hand: release the parking brake for a moment */
+  onPush() {
+    this._pushT = 1.2;
+    if (this.body.isSleeping()) this.body.wakeUp();
   }
 
   setControls() {
@@ -310,6 +317,10 @@ export class CarController {
       drive = 0;
       if (v.wrecked || this.wrecked) brake = Math.max(brake, 0.35);
     }
+    // being pushed by hand: brakes released for a moment so the car rolls
+    const pushing = this._pushT > 0 && !v.driver;
+    if (this._pushT > 0) this._pushT -= dt;
+    if (pushing) brake = 0;
     const handbrake = !!c.handbrake && !v.wrecked;
     this.drive = drive;
     this.brakeIn = brake;
@@ -335,10 +346,15 @@ export class CarController {
       }
       const tq = T.cvt ? 1 : torqueCurve(this.rpmN, T.peak) / 0.95;
       force = drive * fb * tq * (0.3 + 0.7 * (v.engineHealth / 100));
+      // uphill: low gears give back most of the slope's pull
+      const fy = 2 * (q.y * q.z - q.w * q.x);
+      if (fy > 0.03 && this.contacts >= 2) force += drive * T.mass * T.g * fy * T.gradeAssist * clamp01(1.4 - abs / T.vmax);
       if (abs > lim) force = 0;
       if (this.burnout > 0.3) force *= 0.15; // held by the brake: wheels spin, car creeps
     } else if (drive < 0) {
       force = -speed > T.reverseMax ? 0 : drive * T.mass * Math.min(T.accel, 4) * 0.75;
+      const fy = 2 * (q.y * q.z - q.w * q.x);
+      if (fy < -0.03 && this.contacts >= 2 && force !== 0) force += drive * T.mass * T.g * -fy * T.gradeAssist;
     }
     if (!this.boosting && this.boost < 1) this.boost = Math.min(1, this.boost + dt / 14);
     this.load = clamp01(Math.abs(drive) * (this.shiftT > 0 ? 0.2 : 1));
@@ -387,8 +403,8 @@ export class CarController {
     const frontBrake = (brakeTotal * 0.6) / this.nFront;
     const rearBrake = (brakeTotal * 0.4) / this.nRear;
     const coast = drive <= 0.02 && drive >= -0.02 && brake === 0; // engine braking only off-throttle
-    const hold = coast && abs < 0.6 && drive === 0;
-    const coastImp = ((hold ? 7 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
+    const hold = coast && abs < 0.6 && drive === 0 && !pushing;
+    const coastImp = ((hold ? 7 : pushing ? 0.12 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
     const handImp = (T.braking * (this._vt > 0 ? 0.8 : 0.5) * T.mass * dt) / this.nRear;
     for (let i = 0; i < n; i++) {
       const w = L[i];
@@ -402,7 +418,7 @@ export class CarController {
       if (rearLocked) b = handImp;
       else if (brake > 0) b = w.front ? frontBrake : rearBrake;
       else if (coast) b = coastImp;
-      if (w.popped && ef === 0) b += (0.8 * T.mass * dt) / n;
+      if (w.popped && ef === 0) b += ((pushing ? 0.3 : 0.8) * T.mass * dt) / n;
       vc.setWheelBrake(i, b);
       let mu = T.mu * this.grips[i] * (w.front ? T.frontBias : T.rearBias);
       if (!w.front) mu *= this.hbGrip * powerOS;

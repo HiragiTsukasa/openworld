@@ -283,6 +283,7 @@ export class Vehicle {
     this._proxy = new THREE.Object3D();
     this._hit = { impulse: 0, other: null, point: new THREE.Vector3(), normal: new THREE.Vector3(), otherBody: null, static: false, count: 0 };
     this._preVel = new THREE.Vector3();
+    this._spawnT = -10; // game time of the last spawn / teleport (collision damage grace)
     this._upY = 1;
     this._nearCam = false;
     this._camD2 = 0;
@@ -626,6 +627,7 @@ export class Vehicle {
   /** setTransform(x, y, z, yaw) — teleports the vehicle (keeps the mode, clears velocities). */
   setTransform(x, y, z, yaw) {
     if (!this.body) return;
+    this._spawnT = G.time.game;
     if (!Number.isFinite(y)) y = groundHeight(x, z, this.pos.y) + 0.05;
     _t.x = x;
     _t.y = y;
@@ -855,8 +857,10 @@ export class Vehicle {
   /** extinguish() — puts the fire out (the vehicle keeps its damage; a wreck stops burning). */
   extinguish() {
     putOutFire(this);
-    if (this.wrecked) this._wreckBurn = Math.min(this._wreckBurn, 0);
-    else if (this.health < this.maxHealth * 0.16) this.health = this.maxHealth * 0.16;
+    if (this.wrecked) {
+      this._wreckBurn = Math.min(this._wreckBurn, 0);
+      this.onFire = false;
+    } else if (this.health < this.maxHealth * 0.16) this.health = this.maxHealth * 0.16;
   }
 
   /** explode(info) — destroys the vehicle: occupants are thrown out and hurt, a burnt wreck stays. */
@@ -1019,12 +1023,15 @@ export class Vehicle {
       } else if (driver !== player && driver.type !== 'player') {
         out.push(I.jack);
       }
-      if (!this.locked && this.seats.length > 1 && this.freeSeat(true) > 0 && !isTwoWheeler(this.def)) out.push(I.passenger);
+      // ride along: only when someone else drives (an empty car is simply entered)
+      if (driver && !this.locked && this.seats.length > 1 && this.freeSeat(true) > 0 && !isTwoWheeler(this.def)) out.push(I.passenger);
       const damaged = this.health < this.maxHealth * 0.9 || this.engineHealth < 80 || hasPopped(this);
       if (damaged && !this.driver && !this.onFire) out.push(I.repair);
     }
     if (!upright && !this.wrecked && this.def.mass <= 8000 && !this.driver) out.push(I.flip);
-    if ((!this.driver || this.wrecked) && this.def.mass <= 4000 && this.mode !== 'frozen' && upright) out.push(I.push);
+    // push: wrecks and dead vehicles (a tap on a healthy one enters it)
+    const stuck = this.wrecked || this.flooded || this.engineHealth <= 0;
+    if (stuck && !this.driver && this.def.mass <= 4000 && this.mode !== 'frozen' && upright) out.push(I.push);
     I.enter.icon = this.inputContext === 'bike' ? 'bike' : this.inputContext === 'boat' ? 'boat' : this.inputContext === 'heli' ? 'heli' : this.inputContext === 'plane' ? 'plane' : 'car';
     return out;
   }
@@ -1496,6 +1503,7 @@ export const vehicles = registerSystem({
     v.radioStation = (seed >>> 5) % 9 === 0 ? -1 : ((seed >>> 3) % 7);
     if (o.engineOn) v.engineOn = v.canRunEngine();
     if (o.damaged) v.takeDamage(v.maxHealth * (typeof o.damaged === 'number' ? clamp(o.damaged, 0, 0.84) : 0.5), { type: 'collision', zone: (seed & 1) ? 'front' : 'left' });
+    v._spawnT = G.time.game;
     G.entities.add(v);
     list.push(v);
     if (o.mode && o.mode !== 'physics') v.setMode(o.mode);
