@@ -156,6 +156,28 @@ export function exitDriver(d) {
   return npc;
 }
 
+/**
+ * ensureDriver(d) → the visible driver of an AI vehicle (seats one now when there is none, even
+ * over the occupant cap: taxis / buses the player rides need a face at the wheel).
+ */
+export function ensureDriver(d) {
+  const v = d && d.vehicle;
+  if (!v || !v.seats || !v.seats[0]) return null;
+  if (v.driver) return v.driver.type === 'player' ? null : v.driver;
+  const npc = seatOccupant(v, 0, d.preset || presetFor(v), ((v.seed || 1) ^ 0x5bd1) >>> 0);
+  if (npc) track(d, npc);
+  return npc;
+}
+
+/** seatExtra(d, seat, preset, seed) → a passenger NPC seated and owned by the driver's occupants */
+export function seatExtra(d, seat, preset, seed) {
+  const v = d && d.vehicle;
+  if (!v) return null;
+  const npc = seatOccupant(v, seat, preset || presetFor({ def: { id: 'x' }, pos: v.pos, seed }), seed >>> 0);
+  if (npc) track(d, npc);
+  return npc;
+}
+
 /** returnDriver(d, npc) → true when the NPC is back in the driver seat */
 export function returnDriver(d, npc) {
   const v = d.vehicle;

@@ -21,6 +21,10 @@ import { laneOf, polyPoint } from './trf_path.js';
 import { dispatch as svcDispatch, servicesInit, servicesTick, servicesClear, serviceJobs } from './trf_services.js';
 import { occupantStats, clearOrphans } from './trf_occupants.js';
 import { startArgue } from './trf_react.js';
+import { transit } from './trf_transit.js';
+import { Bus } from './trf_bus.js';
+import { Taxi } from './trf_taxi.js';
+import { spawnRacer, convoy } from './trf_race.js';
 
 const list = [];
 const parked = [];
@@ -255,6 +259,19 @@ export const traffic = registerSystem({
     return v;
   },
 
+  /**
+   * spawnRacer(defId, route [{x, z}], skill 0..1, opts) → {vehicle, driver, progress()} | null —
+   * an AI street racer for missions (race mode over the checkpoints; see trf_race.js).
+   */
+  spawnRacer(defId, route, skill, opts) {
+    return spawnRacer(this, defId, route, skill, opts);
+  },
+
+  /** convoy(defs [id], route [{x, z}], opts) → {vehicles, drivers, leader, alive(), clear()} | null */
+  convoy(defs, route, opts) {
+    return convoy(this, defs, route, opts);
+  },
+
   /** legacy alias: spawn(id, {pos, yaw, mode, target, …}) */
   spawn(id, opts) {
     return this.spawnAI(id || 'sedan', Object.assign({ keep: true }, opts || {}));
@@ -274,6 +291,11 @@ export const traffic = registerSystem({
 
   /** clear() — removes every traffic vehicle, parked car and service vehicle. */
   clear() {
+    try {
+      transit.clear();
+    } catch (err) {
+      reportError(err, 'traffic', 'transit clear');
+    }
     for (let i = list.length - 1; i >= 0; i--) this.remove(list[i]);
     this.clearParked();
     servicesClear();
@@ -537,11 +559,12 @@ export const traffic = registerSystem({
         list.splice(i, 1);
         continue;
       }
-      if (G.player && (v.driver === G.player || G.player.vehicle === v)) {
+      if (G.player && v.driver === G.player) {
         this._playerDrives(v);
         continue;
       }
-      if (v._trfKeep) continue;
+      // the player rides along (taxi / bus passenger): keep it
+      if (v._trfKeep || v._trfRide || (G.player && G.player.vehicle === v)) continue;
       const d = Math.hypot(v.pos.x - pp.x, v.pos.z - pp.z);
       let kill = d > this.despawnR || jumped && d > 120;
       if (!kill && d > this.despawnHiddenR && !visible(v.pos, 5)) kill = true;
@@ -589,6 +612,8 @@ export const traffic = registerSystem({
       const v = this.spawnAI(id, { lane, s: c.s, mode, persona, ambient: true });
       if (!v) return false;
       v._trfAmbient = true;
+      if (id === 'bus') Bus.adopt(v);
+      else if (id === 'taxi') Taxi.adopt(v);
       if (id === 'police' || id === 'police_suv') v.patrol = true;
       return true;
     }
