@@ -11,6 +11,10 @@
 //   * wet sand / banks (darker, glossy), tinted sea bed under the water
 // The far variant (TERRAIN_FAR) reads only the average colours and discards fragments in chunks
 // that have a near mesh (coverage mask, one texel per chunk).
+// Macro texture (whole world, 8–16 m / texel, built by terrain.js from the height grid): RG =
+// ground normal xz, B = cavity (valleys / gullies darker, ridges lighter), A = slope-free
+// variation. It gives distant terrain (LOD 1 / far mesh) erosion-scale shading detail far below
+// its vertex spacing, and macro colour variation everywhere (anti-tiling at distance).
 
 import * as THREE from 'three';
 import { G } from '../core/game.js';
@@ -22,6 +26,9 @@ const HALF = CONFIG.WORLD_HALF;
 const SIDE = CONFIG.CHUNKS_PER_SIDE;
 
 const V_HEAD = `
+attribute vec2 morph;
+uniform vec4 uMtRingPos;
+uniform vec4 uMtRingR;
 attribute vec4 splatA;
 attribute vec4 splatB;
 attribute vec4 splatC;
@@ -35,11 +42,22 @@ varying vec3 vMtNrm;
 `;
 
 const V_BEGIN = `
+#ifndef TERRAIN_FAR
+{
+  // geomorph towards the next coarser level near the outer edge of the vertex's LOD ring
+  vec2 mtP = position.xz - uMtRingPos.xy;
+  vec2 mtA = uMtRingPos.zw;
+  float mtT = clamp(dot(mtP, mtA) / max(dot(mtA, mtA), 1e-3), 0.0, 1.0);
+  float mtD = length(mtP - mtA * mtT);
+  vec2 mtR = morph.y < 0.5 ? uMtRingR.xy : uMtRingR.zw;
+  transformed.y += morph.x * smoothstep(mtR.x, mtR.y, mtD);
+}
+#endif
 vMtA = splatA;
 vMtB = splatB;
 vMtC = splatC;
 vMtTint = tintW;
-vMtPos = position;
+vMtPos = transformed;
 vMtNrm = normal;
 `;
 
@@ -48,6 +66,7 @@ uniform sampler2DArray tMtAlbedo;
 uniform sampler2DArray tMtNormal;
 uniform sampler2D tMtMask;
 uniform sampler2D tMtNoise;
+uniform sampler2D tMtMacro;
 uniform vec3 uMtAvg[${NL}];
 uniform float uMtInvTile[${NL}];
 uniform float uMtRough[${NL}];
@@ -78,6 +97,16 @@ for (int i = 0; i < ${NL}; i++) {
 }
 float mtDist = length(vViewPosition);
 vec3 mtN = normalize(vMtNrm);
+vec4 mtMac = texture2D(tMtMacro, (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)});
+vec2 mtMxz = mtMac.rg * 2.0 - 1.0;
+vec3 mtMN = vec3(mtMxz.x, sqrt(max(0.0, 1.0 - dot(mtMxz, mtMxz))), mtMxz.y);
+#ifdef TERRAIN_FAR
+float mtMacK = 1.0;
+#else
+float mtMacK = smoothstep(50.0, 240.0, mtDist);
+#endif
+// distant ground: the 8 m macro normal carries the gullies / ridges the coarse mesh cannot
+mtN = normalize(mix(mtN, mtMN, mtMacK * 0.85));
 vec3 mtCol = mtAvg;
 vec4 mtNr = vec4(0.5, 0.5, 1.0, 0.0);
 float mtFade = 1.0;
@@ -99,11 +128,13 @@ float mtFade = 1.0;
       if (w < 0.03) continue;
       float li = float(i);
       // planar projection from above, side projection on steep faces (blended in between)
-      vec2 uv = (mtSide > 0.5 ? mtSideUv : mtUv) * uMtInvTile[i];
+      // side projection only for the stone layers (rock, cliff); soft layers stay planar
+      float sideL = (i == 8 || i == 9) ? mtSide : 0.0;
+      vec2 uv = (sideL > 0.5 ? mtSideUv : mtUv) * uMtInvTile[i];
       vec4 c = texture(tMtAlbedo, vec3(uv, li));
-      if (mtSide > 0.2 && mtSide < 0.8) {
+      if (sideL > 0.2 && sideL < 0.8) {
         vec2 uvo = (mtSide > 0.5 ? mtUv : mtSideUv) * uMtInvTile[i];
-        c = mix(c, texture(tMtAlbedo, vec3(uvo, li)), 0.5 - abs(mtSide - 0.5));
+        c = mix(c, texture(tMtAlbedo, vec3(uvo, li)), 0.5 - abs(sideL - 0.5));
       }
 #ifdef TERRAIN_HQ
       vec2 uv2 = mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.29 + vec2(0.37, 0.71);
@@ -126,6 +157,18 @@ float mtFade = 1.0;
   }
 #endif
 mtCol *= vMtTint.rgb * 2.0;
+// sedimentary strata on bare stone (bands follow altitude, warped by noise)
+{
+  float mtStone = mtW[8] + mtW[9];
+  if (mtStone > 0.05) {
+    float mtWarp = texture2D(tMtNoise, vMtPos.xz * 0.0041 + 0.53).r;
+    float mtSt = sin(vMtPos.y * 0.62 + mtWarp * 7.0) * 0.6 + sin(vMtPos.y * 0.17 + mtWarp * 3.0) * 0.4;
+    mtCol *= 1.0 + mtStone * 0.16 * mtSt;
+  }
+}
+// cavity + macro variation (valleys darker / ridges lighter, broad patches at every distance)
+float mtCav = mtMac.b * 2.0 - 1.0;
+mtCol *= clamp(1.0 + mtCav * (0.32 + 0.25 * mtMacK), 0.55, 1.35) * (0.9 + 0.2 * texture2D(tMtNoise, vMtPos.xz * 0.0013 + 0.17).b);
 // wet shore sand / river banks
 mtCol *= 1.0 - 0.36 * vMtTint.a;
 // sea bed: absorbed reds below the surface
@@ -141,8 +184,11 @@ float roughnessFactor = roughness * mix(mtRough, 0.28, vMtTint.a * 0.85);
 `;
 
 const F_NORMAL = `
-#if defined(TERRAIN_NORMALS) && !defined(TERRAIN_FAR)
-if (mtFade < 0.999) {
+#if defined(TERRAIN_FAR) || !defined(TERRAIN_NORMALS)
+normal = normalize((viewMatrix * vec4(mtN, 0.0)).xyz);
+#else
+if (mtFade >= 0.999) normal = normalize((viewMatrix * vec4(mtN, 0.0)).xyz);
+else {
   vec3 mtT = normalize(vec3(1.0, 0.0, 0.0) - mtN * mtN.x);
   vec3 mtB = cross(mtT, mtN);
   vec3 mtTn = mtNr.xyz * 2.0 - 1.0;
@@ -158,10 +204,13 @@ const shared = {
   tMtNormal: { value: null },
   tMtMask: { value: null },
   tMtNoise: { value: null },
+  tMtMacro: { value: null },
   uMtAvg: { value: LAYER_COLOR.map((c) => new THREE.Color().setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace)) },
   uMtInvTile: { value: LAYERS.map(() => 1 / 3) },
   uMtRough: { value: LAYERS.map((k) => (k === 'snow' ? 0.6 : k === 'sand' ? 0.85 : 0.93)) },
   uMtFade: { value: new THREE.Vector2(70, 420) },
+  uMtRingPos: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uMtRingR: { value: new THREE.Vector4(200, 320, 800, 1100) },
 };
 
 function patch(mat, far, tier) {
@@ -226,7 +275,7 @@ function srgbToLinear(v) {
 }
 
 /**
- * createTerrainMaterials({tier, size}) → {near, far, mask, setMask(cx, cz, on), fill(), dispose()}. tier 0 (low: one sample, no normal maps) .. 2 (high: anti-tiling + normals).
+ * createTerrainMaterials({tier, size}) → {near, far, mask, setMask(cx, cz, on), setMorph(...), fill(), dispose()}. tier 0 (low: one sample, no normal maps) .. 2 (high: anti-tiling + normals).
  */
 export function createTerrainMaterials(opts) {
   const tier = opts.tier;
@@ -271,7 +320,7 @@ export function createTerrainMaterials(opts) {
   shared.tMtNormal.value = tN;
   shared.tMtMask.value = mask;
   shared.tMtNoise.value = G.textures ? G.textures.get('noise') : null;
-  const fade = tier >= 2 ? [80, 460] : tier === 1 ? [60, 340] : [40, 220];
+  const fade = tier >= 2 ? [110, 650] : tier === 1 ? [80, 460] : [50, 260];
   shared.uMtFade.value.set(fade[0], fade[1]);
 
   const near = patch(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 }), false, tier);
@@ -328,6 +377,18 @@ export function createTerrainMaterials(opts) {
     near,
     far,
     mask,
+    /**
+     * setMorph(ring {x, z, ax, az}, start0, end0, start1, end1): geomorph rings (metres from the
+     * ring capsule) for LOD 0 → 1 and LOD 1 → far
+     */
+    setMorph(ring, s0, e0, s1, e1) {
+      shared.uMtRingPos.value.set(ring.x, ring.z, ring.ax, ring.az);
+      shared.uMtRingR.value.set(s0, Math.max(s0 + 1, e0), s1, Math.max(s1 + 1, e1));
+    },
+    /** setMacro(texture) — the whole-world macro normal / cavity texture (see header) */
+    setMacro(tex) {
+      shared.tMtMacro.value = tex;
+    },
     /** set the coverage bit of a chunk (true: a near mesh is drawn there) */
     setMask(cx, cz, on) {
       const i = cz * SIDE + cx;

@@ -203,6 +203,24 @@ export function splatAt(x, z, h, ny, out) {
     if (coast < 16) wet = Math.max(wet, 1 - smooth(0, 16, coast));
   }
 
+  // 焔島: barren volcanic rock and dark ash above the green foot of the volcano
+  {
+    const vx = x - 1500;
+    const vz = z - 6000;
+    const dv = Math.sqrt(vx * vx + vz * vz);
+    if (dv < 1500) {
+      const k = smooth(1450, 950, dv + 160 * n2) * smooth(18, 110, h + 40 * n1);
+      if (k > 0) {
+        mix(out, L.GRAVEL, k * 0.55);
+        mix(out, L.ROCK, k * smooth(-0.3, 0.6, n3 + n1) * 0.6);
+        const g = 1 - 0.5 * k;
+        out[12] *= g * (1 + 0.08 * k);
+        out[13] *= g * 0.96;
+        out[14] *= g * 0.92;
+      }
+    }
+  }
+
   // mountains: rock outcrops at altitude, scree, snow above the snow line
   const mtn = reg[CH.MTN];
   if (mtn > 40 || h > 300) {
@@ -212,9 +230,11 @@ export function splatAt(x, z, h, ny, out) {
   }
 
   // slopes: rock on steep ground, cliffs on very steep ground
-  const rock = smooth(0.11, 0.23, slope + 0.03 * n3);
+  // (dune slip faces stay sand up to ~40°)
+  const duneK = desert * smooth(0.15, 0.55, reg[CH.DUNE] + 0.2 * n2);
+  const rock = smooth(0.11, 0.23, slope + 0.03 * n3) * (1 - duneK * smooth(0.36, 0.2, slope));
   if (rock > 0) mix(out, desert > 0.3 ? L.CLIFF : L.ROCK, rock);
-  const cliffw = smooth(0.26, 0.4, slope + 0.04 * n1);
+  const cliffw = smooth(0.26, 0.4, slope + 0.04 * n1) * (1 - duneK * 0.85);
   if (cliffw > 0) mix(out, L.CLIFF, cliffw);
 
   // snow cap (not on cliffs)
@@ -246,6 +266,14 @@ function finish(out, x, z, h, wet, a) {
   for (let i = 0; i < 12; i++) out[i] /= sum;
   // macro brightness / hue variation (breaks up texture repetition at distance)
   const v = a.s(x / 260 + 11.3, z / 260 - 5.7) * 0.6 + a.s(x / 61, z / 61) * 0.4;
+  // bare rock reads as weathered grey-brown stone, darker in the gullies of big faces
+  const rk = out[L.ROCK] + out[L.CLIFF] * 0.8 + out[L.GRAVEL] * 0.35;
+  if (rk > 0) {
+    const g = 1 - rk * (0.34 + 0.08 * v);
+    out[12] *= g * (1 + 0.05 * rk);
+    out[13] *= g;
+    out[14] *= g * (1 - 0.07 * rk);
+  }
   const b = 1 + 0.1 * v;
   out[12] *= b * (1 + 0.04 * v);
   out[13] *= b;

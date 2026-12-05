@@ -119,7 +119,7 @@ export const CONES = [
   // 無限岳 summit (flat observatory summit ~110 m radius)
   [-700, -2970, 230, 1300, 1.6, 0, 0, 120],
   // 焔島 volcano with crater
-  [1500, 6000, 400, 1150, 1.25, 240, 85, 0],
+  [1500, 6000, 470, 1180, 1.75, 230, 95, 0],
   // lighthouse island knoll
   [5550, -820, 22, 230, 1.5, 0, 0, 0],
 ];
@@ -342,13 +342,15 @@ export function smoothOpen(ctrl, step) {
 
 /** islet outline (flat [x, z, ...]) from its ellipse + deterministic wobble */
 export function isletOutline(I, noise) {
-  const n = 48;
+  const n = 72;
   const ctrl = [];
   const c = Math.cos(I.rot);
   const s = Math.sin(I.rot);
   for (let i = 0; i < n; i++) {
     const a = (i / n) * Math.PI * 2;
-    const w = 1 + I.wobble * noise.fbm(Math.cos(a) * 1.3 + I.x * 0.001, Math.sin(a) * 1.3 + I.z * 0.001, 3);
+    // broad lobes + smaller headlands / coves
+    const w = 1 + I.wobble * noise.fbm(Math.cos(a) * 1.3 + I.x * 0.001, Math.sin(a) * 1.3 + I.z * 0.001, 3) +
+      I.wobble * 0.55 * noise.s(Math.cos(a) * 4.1 + I.z * 0.002, Math.sin(a) * 4.1 - I.x * 0.002);
     const lx = Math.cos(a) * I.rx * w;
     const lz = Math.sin(a) * I.rz * w;
     ctrl.push([I.x + lx * c - lz * s, I.z + lx * s + lz * c]);

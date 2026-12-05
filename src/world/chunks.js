@@ -62,6 +62,8 @@ const view = { x: 0, z: 1, valid: false };
 const pending = new Set();
 const _v = new THREE.Vector3();
 const _probe = { x0: 0, z0: 0, x1: 0, z1: 0 };
+/** the capsule the rings were last measured from: (x, z) → (x + ax, z + az) */
+const ring = { x: 0, z: 0, ax: 0, az: 0, version: 0 };
 let inflight = 0;
 let alive = 0;
 const counters = { jobs: 0, loads: 0, unloads: 0, promotedUnloads: 0 };
@@ -326,6 +328,11 @@ function setWant(chunk, d, dp) {
 function retarget(x, z) {
   lastX = x;
   lastZ = z;
+  ring.x = x;
+  ring.z = z;
+  ring.ax = ahead.x;
+  ring.az = ahead.z;
+  ring.version++;
   lastAX = ahead.x;
   lastAZ = ahead.z;
   dirty = false;
@@ -446,6 +453,11 @@ export const chunksSystem = registerSystem({
   providers,
   /** current streaming focus {x, z} */
   focus,
+  /**
+   * {x, z, ax, az, version}: the travel capsule the LOD rings were last measured from (chunk
+   * LODs follow it, so LOD geomorphing uses it rather than the live focus)
+   */
+  ring,
 
   /**
    * registerProvider({name, order, *setLOD(chunk, lod, prevLod), setPhysics(chunk, active)}) →

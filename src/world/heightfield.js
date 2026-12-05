@@ -390,8 +390,11 @@ export function coastAt(x, z) {
 
 function coastNoise(x, z, beach, cliff) {
   const a = N.a;
-  const amp = 55 * (1 - beach * 0.75) + 40 * cliff;
-  return amp * a.fbm(x / 650, z / 650, 3) + 14 * (1 - beach) * a.s(x / 110, z / 110) + 5 * (1 - beach) * a.s(x / 37, z / 37);
+  const wild = (1 - beach) * (1 - rch(CH.CITY));
+  const amp = 55 * (1 - beach * 0.75) + 40 * cliff + 70 * wild;
+  // headlands and coves on the wild (non-beach, non-city) coasts, smooth arcs on beaches
+  return amp * a.fbm(x / 650, z / 650, 3) + 120 * wild * a.s(x / 1700 + 5.3, z / 1700 - 2.2) +
+    18 * (1 - beach) * a.s(x / 110, z / 110) + 6 * (1 - beach) * a.s(x / 37, z / 37);
 }
 
 function cone(x, z, c) {
@@ -707,7 +710,7 @@ function* carveLake() {
     minZ = Math.min(minZ, o2[i + 1]);
     maxZ = Math.max(maxZ, o2[i + 1]);
   }
-  const pad = 260;
+  const pad = 420;
   const ix0 = Math.max(0, Math.floor((minX - pad + HALF) / GS));
   const ix1 = Math.min(GN - 1, Math.ceil((maxX + pad + HALF) / GS));
   const iz0 = Math.max(0, Math.floor((minZ - pad + HALF) / GS));
@@ -724,13 +727,20 @@ function* carveLake() {
       if (sd > 0) {
         const depth = L.depth * smooth(0, 260, sd) + 1.2 * smooth(0, 30, sd);
         H[g] = Math.min(h0, lv - 0.4 - depth);
-      } else if (sd > -140 && dDam > 170) {
-        // rim: the basin always holds the water
+      } else {
         const e = -sd;
-        const rim = lv + 0.5 + e * 0.06;
-        const k = 1 - smooth(40, 140, e);
-        const want = h0 < rim ? h0 + (rim - h0) * k : h0;
-        H[g] = Math.max(want, e < 6 ? lv + 0.5 : -Infinity);
+        let h = h0;
+        if (e < 140 && dDam > 170) {
+          // rim: the basin always holds the water
+          const rim = lv + 0.5 + e * 0.06;
+          const k = 1 - smooth(40, 140, e);
+          h = h0 < rim ? h0 + (rim - h0) * k : h0;
+          if (e < 6 && h < lv + 0.5) h = lv + 0.5;
+        }
+        // banks: the basin walls rise gradually (no cliff where the outline cuts a slope)
+        const cap = lv + 0.8 + e * 0.32 + Math.max(0, e - 70) * 0.42 + 6 * N.a.s(x / 140 + 3.1, z / 140);
+        if (h > cap) h = cap + (h - cap) * smooth(pad - 90, pad, e);
+        H[g] = h;
       }
     }
     if ((iz & 31) === 31) yield;

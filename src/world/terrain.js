@@ -4,13 +4,19 @@
 //   LOD 0   4 m lattice — exactly the lattice of G.world.heightAt and of the heightfield collider
 //   LOD 1   16 m lattice
 //   far     one permanent mesh of the whole archipelago on a 64 m lattice (the LOD 2 ring and
-//           everything beyond); it is sunk below the true surface by its local interpolation error
-//           and discards its fragments in chunks that have a near mesh (coverage mask), so near
-//           and far never overlap and the ground never has holes, whatever the streaming state
+//           everything beyond); it discards its fragments in chunks that have a near mesh
+//           (coverage mask), so near and far never overlap and the ground never has holes,
+//           whatever the streaming state
+//
+// Geomorphing: every near vertex carries the height of the next coarser level at its position
+// (LOD 0 → the 16 m lattice, LOD 1 → the far mesh); the vertex shader blends towards it as the
+// vertex approaches the outer edge of its ring (measured from G.chunks.ring, the capsule the
+// rings were computed from). Edges shared with a coarser neighbour therefore lie exactly on the
+// coarser surface (no T-junction cracks, no popping walls); a short skirt (≥ the local LOD
+// error) only covers transitional states while a neighbour is still being generated.
 //
 // Near meshes live in slot pools of BatchedMeshes (one draw call per pool page) with world-space
-// vertices; every near mesh has a skirt deeper than the far sink + LOD error, so LOD borders
-// never show cracks. Splat weights, macro tint and wetness come from surface.js per vertex;
+// vertices. Splat weights, macro tint and wetness come from surface.js per vertex;
 // terrainmat.js turns them into the textured ground.
 //
 // Other providers that must sit on the *visible* ground of a coarse LOD (far road ribbons ...)
@@ -41,10 +47,11 @@ let mats = null;
 let root = null;
 let farMesh = null;
 let farJob = null;
+let macroTex = null;
 /** far lattice heights (sunk) */
 let farH = null;
 /** per chunk: max far sink inside the chunk (skirt depth) */
-const chunkSink = new Float32Array(SIDE * SIDE).fill(4);
+const _cr = { x: 0, z: 0, ax: 0, az: 0 };
 let pool0 = null;
 let pool1 = null;
 const stats = { builds: 0, farBuilds: 0, farMs: 0, farTris: 0 };
@@ -173,9 +180,10 @@ function writeSplat(v, x, z, h, ny, sa, sb, sc, tw) {
   tw[o + 3] = _sp[15] * 255;
 }
 
-function makeGeometry(pos, nor, sa, sb, sc, tw, index, box) {
+function makeGeometry(pos, nor, sa, sb, sc, tw, index, box, morph) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('morph', new THREE.BufferAttribute(morph || new Float32Array((pos.length / 3) * 2), 2));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3, true));
   geo.setAttribute('splatA', new THREE.BufferAttribute(sa, 4, true));
   geo.setAttribute('splatB', new THREE.BufferAttribute(sb, 4, true));
@@ -221,6 +229,8 @@ function* buildChunkGeometry(chunk, lod) {
   const sb = new Uint8Array(total * 4);
   const sc = new Uint8Array(total * 4);
   const tw = new Uint8Array(total * 4);
+  // geomorph: (coarser-level height − height, lod)
+  const mo = new Float32Array(total * 2);
   const inv2 = 1 / (2 * step);
   let minY = Infinity;
   let maxY = -Infinity;
@@ -243,6 +253,8 @@ function* buildChunkGeometry(chunk, lod) {
       nor[v * 3 + 1] = Math.round(nl * 127);
       nor[v * 3 + 2] = Math.round(nz * nl * 127);
       writeSplat(v, x, z, h, nl, sa, sb, sc, tw);
+      mo[v * 2] = coarseHeight(lod, tile, ix, iz, x, z) - h;
+      mo[v * 2 + 1] = lod;
     }
     if (lod === 0 && (iz & 7) === 7) yield;
   }
@@ -262,8 +274,14 @@ function* buildChunkGeometry(chunk, lod) {
       index[k++] = b + 1;
     }
   }
-  // skirt: each border vertex duplicated below by more than the far sink + LOD error
-  const depth = (lod === 0 ? 2 : 5) + chunkSink[chunk.cz * SIDE + chunk.cx] * 1.1;
+  // skirt: each border vertex duplicated below by more than the local LOD error (only seen
+  // while a neighbour is still at another level)
+  let err = 0;
+  for (let i = 0; i < nv * nv; i++) {
+    const e = Math.abs(mo[i * 2]);
+    if (e > err) err = e;
+  }
+  const depth = (lod === 0 ? 1.5 : 3) + Math.min(60, err * 1.25);
   const ring = [];
   for (let i = 0; i < n; i++) ring.push(i);
   for (let i = 0; i < n; i++) ring.push(i * nv + n);
@@ -277,6 +295,8 @@ function* buildChunkGeometry(chunk, lod) {
     pos[d * 3 + 1] = pos[s * 3 + 1] - depth;
     pos[d * 3 + 2] = pos[s * 3 + 2];
     for (let c = 0; c < 3; c++) nor[d * 3 + c] = nor[s * 3 + c];
+    mo[d * 2] = mo[s * 2];
+    mo[d * 2 + 1] = lod;
     for (let c = 0; c < 4; c++) {
       sa[d * 4 + c] = sa[s * 4 + c];
       sb[d * 4 + c] = sb[s * 4 + c];
@@ -296,7 +316,28 @@ function* buildChunkGeometry(chunk, lod) {
     index[k++] = b; index[k++] = c; index[k++] = d;
   }
   const box = new THREE.Box3(new THREE.Vector3(x0, minY - depth, z0), new THREE.Vector3(x0 + CHUNK, maxY, z0 + CHUNK));
-  return makeGeometry(pos, nor, sa, sb, sc, tw, index, box);
+  return makeGeometry(pos, nor, sa, sb, sc, tw, index, box, mo);
+}
+
+/** height of the next coarser level at a lattice vertex (same diagonal split as the meshes) */
+function coarseHeight(lod, tile, ix, iz, x, z) {
+  if (lod !== 0 || !tile) return farHeight(x, z);
+  // LOD 0 vertex (4 m index ix, iz) inside a 16 m LOD 1 cell
+  let cx = ix >> 2;
+  let cz = iz >> 2;
+  if (cx > 15) cx = 15;
+  if (cz > 15) cz = 15;
+  const fx = (ix - cx * 4) / 4;
+  const fz = (iz - cz * 4) / 4;
+  const o = cz * 4 * TILE_VERTS + cx * 4;
+  const h10 = tile[o + 4];
+  const h01 = tile[o + 4 * TILE_VERTS];
+  if (fx + fz <= 1) {
+    const h00 = tile[o];
+    return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+  }
+  const h11 = tile[o + 4 * TILE_VERTS + 4];
+  return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -359,8 +400,8 @@ function* buildFar() {
           if (v > s) s = v;
         }
       }
-      const h = at(2 * i, 2 * j);
-      nH[j * FNX + i] = h > -40 ? h - s : h;
+      // the far mesh lies on the true heights at its nodes (near meshes geomorph onto it)
+      nH[j * FNX + i] = at(2 * i, 2 * j) + 0 * s;
     }
   }
   const total = FNX * FNZ;
@@ -430,18 +471,6 @@ function* buildFar() {
       index[k++] = b + 1;
     }
   }
-  // per-chunk skirt depth: max sink inside the chunk
-  chunkSink.fill(2);
-  for (let j = 0; j < FNZ - 1; j++) {
-    for (let i = 0; i < FNX - 1; i++) {
-      const s = cell[j * (FNX - 1) + i];
-      const cx = Math.floor((FAR.x0 + i * step + half + HALF) / CHUNK);
-      const cz = Math.floor((FAR.z0 + j * step + half + HALF) / CHUNK);
-      if (cx < 0 || cz < 0 || cx >= SIDE || cz >= SIDE) continue;
-      const o = cz * SIDE + cx;
-      if (s > chunkSink[o]) chunkSink[o] = s;
-    }
-  }
   const box = new THREE.Box3(new THREE.Vector3(FAR.x0, minY, FAR.z0), new THREE.Vector3(FAR.x1, maxY, FAR.z1));
   const geo = makeGeometry(pos, nor, sa, sb, sc, tw, index, box);
   geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
@@ -482,6 +511,51 @@ function farHeight(x, z) {
   }
   const h11 = farH[a + FNX + 1];
   return h11 + (hz1 - h11) * (1 - fx) + (hx1 - h11) * (1 - fz);
+}
+
+/**
+ * generator → DataTexture: whole-world macro texture from the 8 m height grid (RG normal xz,
+ * B cavity, A 255). size 2048 (8 m / texel) or 1024 (16 m).
+ */
+function* buildMacro(size) {
+  const H = HF.state.H;
+  const GN = HF.GN;
+  const st = (GN - 1) / size; // grid nodes per texel (1 or 2)
+  const data = new Uint8Array(size * size * 4);
+  const inv = 1 / (2 * st * HF.GS);
+  const r = 3 * st;
+  const hAt = (i, j) => H[(j < 0 ? 0 : j >= GN ? GN - 1 : j) * GN + (i < 0 ? 0 : i >= GN ? GN - 1 : i)];
+  for (let j = 0; j < size; j++) {
+    const gj = j * st;
+    for (let i = 0; i < size; i++) {
+      const gi = i * st;
+      const o = (j * size + i) * 4;
+      const h = hAt(gi, gj);
+      const nx = (hAt(gi - st, gj) - hAt(gi + st, gj)) * inv;
+      const nz = (hAt(gi, gj - st) - hAt(gi, gj + st)) * inv;
+      const nl = 1 / Math.sqrt(nx * nx + 1 + nz * nz);
+      data[o] = Math.round((nx * nl * 0.5 + 0.5) * 255);
+      data[o + 1] = Math.round((nz * nl * 0.5 + 0.5) * 255);
+      // cavity: mean of 8 neighbours ~24 m away minus the height (valley > 0)
+      const m = (hAt(gi - r, gj) + hAt(gi + r, gj) + hAt(gi, gj - r) + hAt(gi, gj + r) +
+        hAt(gi - r, gj - r) + hAt(gi + r, gj - r) + hAt(gi - r, gj + r) + hAt(gi + r, gj + r)) * 0.125;
+      let c = h < -2 ? 0 : (h - m) * 0.045;
+      if (c > 0.5) c = 0.5;
+      else if (c < -0.5) c = -0.5;
+      data[o + 2] = Math.round((0.5 + c) * 255);
+      data[o + 3] = 255;
+    }
+    if ((j & 31) === 31) yield;
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function startFarJob() {
@@ -589,7 +663,8 @@ export const terrain = registerSystem({
     pool0 = new SlotPool('lod0', vertexCount(0), indexCount(0), 12, mats.near);
     pool1 = new SlotPool('lod1', vertexCount(1), indexCount(1), 64, mats.near);
     mats.fill();
-    // the far mesh is built while loading (≈ 0.1–0.2 s), sliced so the loading screen stays alive
+    // the far mesh and the macro texture are built while loading (≈ 0.2–0.4 s), sliced so the
+    // loading screen stays alive
     const it = buildFar();
     let t = performance.now();
     for (let n = 0; n < 1e6; n++) {
@@ -599,6 +674,21 @@ export const terrain = registerSystem({
         t = performance.now();
       }
     }
+    const t0 = performance.now();
+    const mit = buildMacro(tier === 0 ? 1024 : 2048);
+    for (let n = 0; n < 1e6; n++) {
+      const r = mit.next();
+      if (r.done) {
+        macroTex = r.value;
+        break;
+      }
+      if (performance.now() - t > 40) {
+        await nextTask();
+        t = performance.now();
+      }
+    }
+    stats.macroMs = Math.round(performance.now() - t0);
+    mats.setMacro(macroTex);
     G.chunks.registerProvider(provider);
     G.events.on('world:heights', () => {
       // heights changed (road / lot flattener): rebuild the far mesh and every loaded chunk
@@ -610,12 +700,26 @@ export const terrain = registerSystem({
   update() {
     // ground textures that were not ready at init are copied in as they arrive (whenReady)
     if (mats && mats.filledCount < S.LAYERS.length && (++fillTick & 127) === 0) mats.fill();
+    // geomorph rings follow the capsule the chunk LODs were computed from
+    const C = G.chunks;
+    const r = C && C.ring;
+    if (r && mats) {
+      _cr.x = r.x;
+      _cr.z = r.z;
+      _cr.ax = r.ax;
+      _cr.az = r.az;
+      const rad = C.radii || {};
+      const r0 = rad.lod0 || CONFIG.LOD0_RADIUS;
+      const r1 = rad.lod1 || CONFIG.LOD1_RADIUS;
+      mats.setMorph(_cr, Math.max(r0 - 80, r0 * 0.6, (rad.physics || 0) + 20), r0, r1 * 0.72, r1);
+    }
   },
 
   /**
-   * lodHeight(x, z, lod) → height of the *visible* terrain of a LOD at a point: LOD 0 is
+   * lodHeight(x, z, lod) → height of the terrain of a LOD at a point: LOD 0 is
    * G.world.heightAt; LOD 1 interpolates the 16 m lattice like the mesh; LOD 2 (and beyond) is
-   * the sunk far mesh. Lets far-LOD geometry of other providers hug the coarse ground.
+   * the far mesh (64 m). Lets far-LOD geometry of other providers hug the coarse ground. (Near
+   * the outer edge of a ring the rendered mesh geomorphs towards the next level.)
    */
   lodHeight(x, z, lod) {
     if (!(lod > 0)) return HF.heightAt(x, z);
@@ -649,6 +753,7 @@ export const terrain = registerSystem({
       builds: stats.builds,
       farBuilds: stats.farBuilds,
       farMs: stats.farMs,
+      macroMs: stats.macroMs || 0,
       layers: mats ? mats.filledCount : 0,
     };
   },
@@ -665,6 +770,8 @@ export const terrain = registerSystem({
         farMesh = null;
       }
       if (root && root.parent) root.parent.remove(root);
+      if (macroTex) macroTex.dispose();
+      macroTex = null;
       if (mats) mats.dispose();
     } catch (err) {
       reportError(err, 'terrain', 'dispose');
