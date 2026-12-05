@@ -808,7 +808,7 @@ function* districtStreets(G, di, def, P, rng, noise, water) {
         for (let q = 0; q <= 8; q++) {
           const t = a0 + ((a1 - a0) * q) / 8;
           pos(alongU ? t : mid, alongU ? mid : t, tmp);
-          if (!okPoint(tmp.x, tmp.z, false)) {
+          if (!okPoint(tmp.x, tmp.z, true)) {
             bad = true;
             break;
           }

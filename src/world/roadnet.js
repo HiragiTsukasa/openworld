@@ -1008,11 +1008,12 @@ export function corridorAt(net, x, z, out, refY) {
  * roadFlatten(net, x, z, h, out) → out {y, w}: terrain height with the road corridors of all
  * non-bridge roads levelled into the natural height h (exactly the road profile across the
  * roadway, sidewalks and a small margin; blended back over 6–20 m depending on the cut / fill);
- * w = 1 inside the levelled corridor, 0 outside any influence.
+ * w = 1 inside the levelled corridor, 0 outside any influence; out.road = the road profile height.
  */
 export function roadFlatten(net, x, z, h, out) {
   out.y = h;
   out.w = 0;
+  out.road = h;
   const bucket = net.flatHash.at(x, z);
   if (!bucket) return out;
   let best = Infinity;
@@ -1030,6 +1031,7 @@ export function roadFlatten(net, x, z, h, out) {
     }
   }
   if (best === Infinity) return out;
+  out.road = y;
   if (best <= 0) {
     out.y = y;
     out.w = 1;

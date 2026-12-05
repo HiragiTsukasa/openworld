@@ -3,9 +3,9 @@
 // Base layer (1024², 16 m / px, rendered once while loading): depth-shaded sea (turquoise
 // shallows → deep blue), hill-shaded land coloured from the same splat rules as the terrain
 // shader (surface.js), a light district tint in the city / towns, crisp rivers and the lake.
-// Overlays are layers painted in order on every redraw: 'lots' 20, 'roads' 30 (the placeholder
-// network; the road stage replaces it under the same name), 'labels' 90, plus anything other
-// modules add with G.world.addMapLayer.
+// Overlays are layers painted in order on every redraw: 'lots' 20, 'roads' 30 (by class:
+// expressways + ramps, arterials, streets, alleys, rural, dashed dirt tracks, runway / taxiways,
+// bridges outlined), 'labels' 90, plus anything other modules add with G.world.addMapLayer.
 
 import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
@@ -327,26 +327,75 @@ export function createMap(opts) {
     }
   }, 20);
 
+  // road styles: [fill colour, px width at least, casing colour]; widths follow the real width
+  const ROAD_STYLE = {
+    expressway: ['#3fd6c8', 2.6, '#0d3b3f'],
+    ramp: ['#7fe4da', 1.4, '#0d3b3f'],
+    arterial: ['#ffd77a', 2.0, 'rgba(48,40,24,0.9)'],
+    rural: ['#f4ead2', 1.5, 'rgba(48,44,40,0.85)'],
+    street: ['#ffffff', 1.1, 'rgba(40,44,56,0.8)'],
+    alley: ['#d8d8dc', 0.7, 'rgba(40,44,56,0.6)'],
+    dirt: ['#a3825a', 1.0, null],
+    runway: ['#5b5f66', 3, '#e8e8e8'],
+    taxiway: ['#6d7178', 1.6, null],
+  };
+  const ROAD_ORDER = ['dirt', 'runway', 'taxiway', 'alley', 'street', 'rural', 'arterial', 'ramp', 'expressway'];
+
   addLayer('roads', (ctx) => {
     const net = opts.net();
     if (!net) return;
-    const stroke = (seg, width, color, dash) => {
+    const path = (seg) => {
       const pts = seg.points;
       ctx.beginPath();
       ctx.moveTo(m.px(pts[0].x), m.py(pts[0].z));
       for (let k = 1; k < pts.length; k++) ctx.lineTo(m.px(pts[k].x), m.py(pts[k].z));
-      ctx.lineWidth = width;
-      ctx.strokeStyle = color;
-      ctx.setLineDash(dash || []);
-      ctx.stroke();
     };
+    const styleOf = (seg) => (seg.ramp && seg.type === 'expressway' ? 'ramp' : seg.type in ROAD_STYLE ? seg.type : 'street');
+    const widthOf = (seg, st) => Math.max(st[1], seg.width * m.scale);
+    const groups = {};
+    for (const k of ROAD_ORDER) groups[k] = [];
+    for (const seg of net.segments) groups[styleOf(seg)].push(seg);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    const widthOf = (seg) => (seg.type === 'arterial' ? 3.4 : seg.type === 'dirt' ? 1.5 : 2.2);
-    for (const seg of net.segments) if (seg.type !== 'dirt') stroke(seg, widthOf(seg) + 1.6, 'rgba(40,44,56,0.85)');
-    for (const seg of net.segments) {
-      if (seg.type === 'dirt') stroke(seg, widthOf(seg), '#9a7b52', [4, 3]);
-      else stroke(seg, widthOf(seg), seg.type === 'arterial' ? '#ffe39a' : seg.type === 'rural' ? '#efe6cf' : '#ffffff');
+    // casings (bridges get a pale outline instead)
+    for (const k of ROAD_ORDER) {
+      const st = ROAD_STYLE[k];
+      if (!st[2]) continue;
+      for (const seg of groups[k]) {
+        path(seg);
+        ctx.lineWidth = widthOf(seg, st) + (seg.bridge ? 2.6 : 1.4);
+        ctx.strokeStyle = seg.bridge ? 'rgba(236,240,248,0.95)' : st[2];
+        ctx.setLineDash([]);
+        ctx.stroke();
+      }
+    }
+    for (const k of ROAD_ORDER) {
+      const st = ROAD_STYLE[k];
+      for (const seg of groups[k]) {
+        path(seg);
+        ctx.lineWidth = widthOf(seg, st);
+        ctx.strokeStyle = seg.bridge && k !== 'expressway' && k !== 'ramp' ? '#c9ccd4' : st[0];
+        ctx.setLineDash(k === 'dirt' ? [3, 2.5] : []);
+        ctx.stroke();
+        if (seg.bridge && (seg.bridgeKind === 'suspension' || seg.bridgeKind === 'cable')) {
+          // towers of the big bridges
+          const n = seg.points.length;
+          for (const f of [0.28, 0.72]) {
+            const p = seg.points[Math.min(n - 1, Math.round(f * (n - 1)))];
+            ctx.fillStyle = seg.bridgeKind === 'suspension' ? '#ff5a4a' : '#ffffff';
+            ctx.fillRect(m.px(p.x) - 2, m.py(p.z) - 2, 4, 4);
+          }
+        }
+      }
+    }
+    ctx.setLineDash([]);
+    // runway centre lines
+    for (const seg of groups.runway) {
+      path(seg);
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = '#ffffff';
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
     }
     ctx.setLineDash([]);
   }, 30);
