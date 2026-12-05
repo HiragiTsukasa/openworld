@@ -33,6 +33,8 @@ const TREE_WIND = { strength: 0.22, speed: 1, height: 7, flutter: 0.035 };
 const MARGIN = 8; // rebuild slack (m): pools include this much beyond the fade ends
 const S_STUMP = SP.stump.index, S_DEAD = SP.dead.index, S_FRUIT = SP.fruit.index, S_PALM = SP.palm.index;
 const ROCKS = { rock: true, boulder: true };
+/** momentum (kN·s) that fells a tree: species `brk` × scale; small young trees of sturdy species break too */
+const brkOf = (sp, s) => (sp.brk > 0 ? sp.brk * s : sp.col && s < 0.65 ? 40 * s : 1e9);
 const rnd = (a, b, s) => (hash2(a | 0, b | 0, s) >>> 0) / 4294967296;
 const posKey = (x, z, plant) => ((Math.round(x * 2) + 16384) * 32768 + (Math.round(z * 2) + 16384)) * 2 + (plant ? 1 : 0);
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -979,7 +981,7 @@ export const vegetation = registerSystem({
     const list = [];
     this._visit(pos.x, pos.z, r, false, (d, i) => {
       const sp = this._species(d, i, false);
-      if (sp.brk > 0 && !(d.tflags[i] & (F_BROKEN | F_GONE))) list.push(d, i);
+      if (brkOf(sp, d.trees.data[i * STRIDE + 4]) < 1e9 && !(d.tflags[i] & (F_BROKEN | F_GONE))) list.push(d, i);
       return list.length >= 24;
     });
     for (let k = 0; k < list.length; k += 2) {
@@ -1109,13 +1111,13 @@ export const vegetation = registerSystem({
       S.fn = (d, i) => {
         if (d.tflags[i] & (F_BROKEN | F_GONE)) return false;
         const sp = this._species(d, i, false);
-        if (!(sp.brk > 0) || !sp.col) return false;
+        if (!sp.col) return false;
         const o = i * STRIDE, A = d.trees.data;
         const dx = A[o] - S.v.pos.x, dz = A[o + 2] - S.v.pos.z;
         const lx = dx * S.c - dz * S.s, lz = (dx * S.s + dz * S.c) * S.dir;
         const r = sp.col.r * A[o + 4];
         if (lz < 0 || lz > S.reach || Math.abs(lx) > S.w + r) return false;
-        if (S.J > sp.brk * A[o + 4]) S.hit.push(d, i);
+        if (S.J > brkOf(sp, A[o + 4])) S.hit.push(d, i);
         return false;
       };
     }
@@ -1149,7 +1151,7 @@ export const vegetation = registerSystem({
     this._visit(x, z, r, false, (d, i, d2) => {
       if (d.tflags[i] & (F_GONE | F_BROKEN)) return false;
       const sp = this._species(d, i, false);
-      if (!sp.col || (breakableOnly && !(sp.brk > 0))) return false;
+      if (!sp.col || (breakableOnly && !(brkOf(sp, d.trees.data[i * STRIDE + 4]) < 1e9))) return false;
       if (d2 < bd) {
         bd = d2;
         best = d;
@@ -1173,7 +1175,7 @@ export const vegetation = registerSystem({
     const J = (mass * (e.dv || 0)) / 1000;
     const sp = this._species(hit.d, hit.i, false);
     const o = hit.i * STRIDE;
-    if (sp.brk > 0 && J > sp.brk * hit.d.trees.data[o + 4]) {
+    if (J > brkOf(sp, hit.d.trees.data[o + 4])) {
       const vel = v && (v.velocity || (v.body && v.body.linvel && v.body.linvel()));
       if (vel && Math.hypot(vel.x, vel.z) > 0.5) _v.set(vel.x, 0, vel.z).normalize();
       else _v.set(hit.d.trees.data[o] - pt.x, 0, hit.d.trees.data[o + 2] - pt.z).normalize();
@@ -1199,7 +1201,7 @@ export const vegetation = registerSystem({
       this.burnAt(ent.pos, 2);
       return;
     }
-    if (sp.brk > 0 && ent.dmg > sp.brk * 6) {
+    if (ent.dmg > brkOf(sp, ent.d.trees.data[ent.i * STRIDE + 4]) * 6) {
       const o = ent.i * STRIDE;
       const src = (info && (info.pos || info.point)) || this._camPos;
       _v.set(ent.d.trees.data[o] - src.x, 0, ent.d.trees.data[o + 2] - src.z);
