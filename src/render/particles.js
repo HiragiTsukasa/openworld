@@ -367,6 +367,7 @@ precision highp float;
 uniform sampler2D tAtlas;
 uniform vec3 uSunCol;
 uniform vec3 uAmbient;
+uniform float uEmiK;
 varying vec4 vUv;
 varying float vBlend;
 varying vec4 vAlb;
@@ -390,7 +391,7 @@ void main() {
     vec3 light = uAmbient * (0.8 + 0.35 * n.y) + uSunCol * (diff + trans);
     col *= mix(vec3(1.0), light, vMisc.x);
   }
-  vec3 emi = vEmi.rgb;
+  vec3 emi = vEmi.rgb * uEmiK;
   if (vMisc.y > 0.0) {
     float h = tx.r;
     vec3 heat = mix(vec3(0.95, 0.22, 0.05), vec3(1.0, 0.92, 0.75), h) * (0.2 + h * 1.4);
@@ -538,6 +539,7 @@ const uniforms = {
   uSunDir: { value: new THREE.Vector3(0.4, 0.8, 0.3).normalize() },
   uSunCol: { value: new THREE.Color(1, 1, 1) },
   uAmbient: { value: new THREE.Color(0.4, 0.42, 0.45) },
+  uEmiK: { value: 1 },
   uGrid: { value: PARTICLE_GRID },
 };
 Object.assign(uniforms, FOG_UNIFORMS);
@@ -1226,6 +1228,10 @@ export const particles = registerSystem({
       if (sky.sunLight) uniforms.uSunCol.value.copy(sky.sunLight.color).multiplyScalar(sky.sunLight.intensity * 0.36);
       if (sky.ambientColor) uniforms.uAmbient.value.copy(sky.ambientColor).multiplyScalar(0.62);
     }
+    // night grading raises exposure (up to ~2.3×); keep self-lit fire from blowing out to white
+    const gr = G.renderer && G.renderer.grade;
+    const ex = gr && gr.exposure > 0 ? gr.exposure : 1;
+    uniforms.uEmiK.value = ex > 1 ? Math.pow(ex, -0.6) : 1;
     updateEmitters(dt);
     soft.flush();
     glow.flush();
