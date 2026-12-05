@@ -11,7 +11,7 @@
 
 import * as THREE from 'three';
 import { G } from '../../core/game.js';
-import { emitStimulus, playSound, stopSound, burst, zoneOf, clamp, clamp01, GB, isTwoWheeler, viewPos } from './veh_common.js';
+import { emitStimulus, playSound, stopSound, burst, zoneOf, clamp, clamp01, isTwoWheeler, viewPos } from './veh_common.js';
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -151,12 +151,16 @@ export function processContacts(v, dt) {
 /** ejectOccupants(v, speed) — throws everyone off / out (bikes on a crash, explosions). */
 export function ejectOccupants(v, speed) {
   const vel = _v2.copy(v._preVel.lengthSq() > v.velocity.lengthSq() ? v._preVel : v.velocity);
+  const sp = Math.max(speed || 0, vel.length()); // speed before the impact
+  const two = isTwoWheeler(v.def);
   for (let i = 0; i < v.seats.length; i++) {
     const occ = v.seats[i].occupant;
     if (!occ) continue;
     if (typeof occ.exitVehicle === 'function') occ.exitVehicle({ eject: true, instant: true });
     if (v.seats[i].occupant === occ) v.exit(occ, { eject: true, instant: true });
-    if (typeof occ.ragdoll === 'function') {
+    // thrown off at speed hurts (the rider's own landing / fall damage comes on top)
+    if (sp > 6 && G.combat && G.combat.dealDamage && occ.alive !== false) G.combat.dealDamage(occ, (sp - 5) * (two ? 2.6 : 1.6), { type: 'collision', source: v, instigator: null });
+    if (typeof occ.ragdoll === 'function' && occ.alive !== false) {
       const imp = new THREE.Vector3(vel.x * 0.85, 2.5 + Math.min(6, (speed || 0) * 0.2), vel.z * 0.85);
       try {
         occ.ragdoll({ impulse: imp, duration: 2.2 });
@@ -165,6 +169,8 @@ export function ejectOccupants(v, speed) {
       }
     }
   }
+  // a two-wheeler that lost its rider at speed falls over
+  if (two && sp > 4 && v.controller && 'fallen' in v.controller) v.controller.fallen = true;
 }
 
 /** addZoneDamage(v, zone, amount) — accumulates absolute 0..1 deformation per zone. */

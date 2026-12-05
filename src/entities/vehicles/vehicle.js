@@ -27,14 +27,19 @@
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../../core/game.js';
-import { VEHICLE_DEFS, VEHICLE_IDS, vehicleControllerName, vehicleInputContext } from './defs.js';
+import { VEHICLE_DEFS, VEHICLE_IDS, vehicleInputContext } from './defs.js';
 import {
-  GB, DOWN, KMH, emitStimulus, playSound, stopSound, clamp, clamp01, damp, qUp, yawQuat, groundHeight, isTwoWheeler, viewPos,
+  GB, DOWN, KMH, emitStimulus, playSound, stopSound, burst, clamp, clamp01, damp, qUp, yawQuat, groundHeight, isTwoWheeler, viewPos,
 } from './veh_common.js';
 import {
   recordContact, processContacts, applyDamage, tickCondition, tickRunOver, updateConditionFx, disposeConditionFx, startFire, putOutFire,
   explodeVehicle, lastVehicleHit, addZoneDamage,
 } from './veh_damage.js';
+import { classes, registerVehicleClass, factoryFor, colliderDescs } from './veh_registry.js';
+import { makeInteractions, hasPopped } from './veh_interact.js';
+import { env, updateDoors, updateLights, doorsOpen, updateAudio, updateTelemetry } from './veh_lamps.js';
+
+export { registerVehicleClass };
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -49,141 +54,15 @@ const _up = { x: 0, y: 0, z: 0 };
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
-/** registry: name → normalised factory (vehicle, opts) → instance */
-const classes = new Map();
 const list = [];
 const warned = new Set();
 let nextSeed = 1;
 const NO_INTERACTIONS = Object.freeze([]);
 const probeOpts = { excludeBody: null, groups: GB.TERRAIN | GB.STATIC | GB.VEHICLE | GB.PROP };
-const lightState = { head: false, tail: false, brake: false, reverse: false, indL: false, indR: false, siren: false, interior: false };
 const spawnEvent = { vehicle: null };
 const despawnEvent = { vehicle: null };
 
-/** shared per-frame environment (night / bad weather) */
-const env = { dark: false, rainy: false, t: 0 };
-
 const NULL_CONTROLLER = Object.freeze({});
-
-// ---------------------------------------------------------------------------------------------
-// controller registry
-
-function normaliseController(name, C) {
-  if (!C) return null;
-  if (typeof C === 'function') {
-    return (vehicle, opts) => {
-      const inst = new C(vehicle, opts);
-      if (typeof inst.init === 'function') inst.init(vehicle, opts);
-      return inst;
-    };
-  }
-  if (typeof C.create === 'function') {
-    return (vehicle, opts) => {
-      const inst = C.create(vehicle, opts);
-      if (inst && typeof inst.init === 'function' && !inst.__inited) inst.init(vehicle, opts);
-      return inst;
-    };
-  }
-  if (typeof C === 'object') {
-    return (vehicle, opts) => {
-      const inst = Object.create(C);
-      if (typeof inst.init === 'function') inst.init(vehicle, opts);
-      return inst;
-    };
-  }
-  reportError(new Error('registerVehicleClass(' + name + '): Controller must be a class, {create()} or a prototype object'), 'vehicles', 'registerClass');
-  return null;
-}
-
-/**
- * registerVehicleClass(className, Controller) — plugs a class controller in (see file header).
- * `className` is matched against `def.id`, `def.flags.controller`, `def.class` and
- * `vehicleControllerName(def)` (in that order). Re-registering replaces the previous one for
- * vehicles spawned afterwards.
- * @param {string} className
- * @param {Function|object} Controller
- */
-export function registerVehicleClass(className, Controller) {
-  const f = normaliseController(className, Controller);
-  if (f) classes.set(String(className), f);
-}
-
-function factoryFor(def, model) {
-  const names = [def.id, def.flags && def.flags.controller, def.class, vehicleControllerName(def)];
-  const wheeled = !!(model && model.wheels && model.wheels.length);
-  for (let i = 0; i < names.length; i++) {
-    const n = names[i];
-    // the wheeled controllers make no sense without wheels: such a vehicle stays a rigid body
-    if (!wheeled && (n === 'car' || n === 'bike')) continue;
-    if (n && classes.has(n)) return { name: n, factory: classes.get(n) };
-  }
-  return null;
-}
-
-// ---------------------------------------------------------------------------------------------
-// colliders
-
-function colliderDescs(def, model) {
-  const R = G.physics.RAPIER;
-  const d = def.dims;
-  const cols = model.colliders && model.colliders.length ? model.colliders : [{ shape: 'box', half: [d.width / 2, d.height / 2, d.length / 2], offset: [0, d.height / 2, 0] }];
-  const wheeled = model.wheels && model.wheels.length > 0;
-  // body boxes start a little above the ground so kerbs / bumps meet the wheels, not the box
-  const minBottom = wheeled ? Math.max(d.groundClearance, Math.min(0.26, d.wheelRadius * 0.8)) : -1;
-  const descs = [];
-  for (let i = 0; i < cols.length; i++) {
-    const c = cols[i];
-    const h = c.half || [0.5, 0.5, 0.5];
-    const o = c.offset || [0, 0, 0];
-    let desc = null;
-    try {
-      if (c.shape === 'cylinder') desc = R.ColliderDesc.cylinder(h[1], h[0]);
-      else if (c.shape === 'capsule') desc = R.ColliderDesc.capsule(Math.max(0.01, h[1] - h[0]), h[0]);
-      else if (c.shape === 'hull' && c.points) desc = R.ColliderDesc.convexHull(c.points instanceof Float32Array ? c.points : new Float32Array(c.points));
-    } catch (_) {
-      desc = null;
-    }
-    let ox = o[0];
-    let oy = o[1];
-    let oz = o[2];
-    if (!desc) {
-      let hx = h[0];
-      let hy = h[1];
-      let hz = h[2];
-      const bottom = oy - hy;
-      const top = oy + hy;
-      if (minBottom > 0 && bottom < minBottom && top > minBottom + 0.12) {
-        hy = (top - minBottom) / 2;
-        oy = (top + minBottom) / 2;
-      }
-      const br = Math.min(0.07, hx * 0.3, hy * 0.3, hz * 0.3);
-      desc = br > 0.01 ? R.ColliderDesc.roundCuboid(hx - br, hy - br, hz - br, br) : R.ColliderDesc.cuboid(hx, hy, hz);
-    }
-    desc.setTranslation(ox, oy, oz).setFriction(0.5).setRestitution(0.05).setDensity(0);
-    descs.push(desc);
-  }
-  // explicit mass properties: low centre of mass keeps raycast vehicles from rolling over
-  const mass = def.mass;
-  const two = isTwoWheeler(def);
-  let comY;
-  if (def.flags.comY !== undefined) comY = def.flags.comY;
-  else if (two) comY = 0.12;
-  else if (def.flags.monster) comY = d.groundClearance * 0.9;
-  else if (!wheeled) comY = d.height * 0.38;
-  else comY = d.groundClearance + (d.height - d.groundClearance) * 0.15;
-  const w = two ? Math.max(1.1, d.width) : d.width;
-  const hh = d.height * 0.7;
-  const l = d.length;
-  // (mass properties are given in the first collider's local frame)
-  const t0 = descs[0].translation;
-  descs[0].setMassProperties(
-    mass,
-    { x: -(t0 ? t0.x : 0), y: comY - (t0 ? t0.y : 0), z: -(t0 ? t0.z : 0) },
-    { x: (mass * (hh * hh + l * l)) / 12, y: (mass * (w * w + l * l)) / 12, z: (mass * (w * w + hh * hh)) / 12 },
-    { x: 0, y: 0, z: 0, w: 1 }
-  );
-  return descs;
-}
 
 // ---------------------------------------------------------------------------------------------
 // Vehicle
@@ -1005,7 +884,7 @@ export class Vehicle {
       /* ignore */
     }
     playSound('glass_break', this.pos, 0.9);
-    burst2('glass', this.pos, 10);
+    burst('glass', this.pos, 10, 1);
     emitStimulus('theft', this.pos, 25, 0.6, by || null);
     if (this.alarm) this.triggerAlarm(by);
     if (by && by === G.player && G.police && G.police.reportCrime) {
@@ -1111,201 +990,28 @@ export class Vehicle {
   }
 
   _updateDoors(dt) {
-    const ds = this._doors;
-    for (let i = 0; i < ds.length; i++) {
-      const d = ds[i];
-      if (d.target === 0 && d.t === 0) continue;
-      if (d.target === 1) {
-        d.t = Math.min(1, d.t + dt * 3.2);
-        if (d.t >= 1) {
-          d.hold -= dt;
-          if (d.hold <= 0) d.target = 0;
-        }
-      } else {
-        d.t = Math.max(0, d.t - dt * 2.8);
-        if (d.t === 0) playSound('door_close', this.pos, 0.5);
-      }
-      try {
-        d.door.open = d.t * d.t * (3 - 2 * d.t);
-      } catch (_) {
-        /* ignore */
-      }
-    }
+    updateDoors(this, dt);
   }
 
   _updateLights(dt) {
-    const model = this.model;
-    const L = lightState;
-    const ctl = this.controller;
-    const alive = !this.wrecked;
-    const running = alive && this.engineOn;
-    L.head = alive && (this.lightsMode === 'on' || (this.lightsMode === 'auto' && running && (env.dark || env.rainy)));
-    L.tail = L.head;
-    const braking = ctl.braking !== undefined ? !!ctl.braking : this.controls.brake > 0.05 && this.speed > 0.4;
-    L.brake = running && braking;
-    L.reverse = running && (ctl.reversing !== undefined ? !!ctl.reversing : this.speed < -0.4 && !!this.driver);
-    let ind = this.indicator;
-    if (this.alarmActive || (alive && !running && !!this.driver) || (this.flooded && !this.wrecked)) ind = 2;
-    L.interior = alive && env.dark && this._doorsOpen();
-    let bits = (L.head ? 1 : 0) | (L.brake ? 2 : 0) | (L.reverse ? 4 : 0) | (L.interior ? 8 : 0) | (ind === -1 ? 16 : ind === 1 ? 32 : ind === 2 ? 48 : 0) | (this.sirenOn ? 64 : 0);
-    const blinking = ind !== 0 || this.sirenOn;
-    if (bits === this._lightBits && !blinking) return;
-    this._lightBits = bits;
-    if (ind !== 0) this._indPhase += dt * 1.5;
-    if (this.sirenOn) this._sirenPhase += dt * 2.6;
-    L.indL = ind === -1 || ind === 2 ? this._indPhase + 0.001 : false;
-    L.indR = ind === 1 || ind === 2 ? this._indPhase + 0.001 : false;
-    L.siren = this.sirenOn ? this._sirenPhase + 0.001 : false;
-    try {
-      model.setLights(L);
-    } catch (_) {
-      /* model without lights */
-    }
+    updateLights(this, dt);
   }
 
   _doorsOpen() {
-    const ds = this._doors;
-    for (let i = 0; i < ds.length; i++) if (ds[i].t > 0.05) return true;
-    return false;
+    return doorsOpen(this);
   }
 
   _updateAudio(dt) {
-    if (this._hornT > 0) {
-      this._hornT -= dt;
-      if (this._hornT <= 0) this.horn(false);
-    }
-    if (this._hornSound && this._hornSound.setPos) this._hornSound.setPos(this.pos);
-    if (this.sirenOn) {
-      if (this._sirenSound && this._sirenSound.setPos) this._sirenSound.setPos(this.pos);
-      this._sirenPulse -= dt;
-      if (this._sirenPulse <= 0) {
-        this._sirenPulse = 1.5;
-        emitStimulus('siren', this.pos, 70, 0.7, this.driver || this);
-      }
-    }
-    if (this._alarmSound && this._alarmSound.setPos) this._alarmSound.setPos(this.pos);
-    const es = this.engineSound;
-    if (es) {
-      const ctl = this.controller;
-      const rpm = ctl.rpm !== undefined ? ctl.rpm : clamp01(0.15 + (Math.abs(this.speed) / Math.max(1, this.def.maxSpeed)) * 0.85);
-      engineState.rpm = rpm;
-      engineState.rpmAbs = ctl.rpmAbs !== undefined ? ctl.rpmAbs : rpm * 6000;
-      engineState.load = ctl.load !== undefined ? ctl.load : clamp01(Math.abs(this.controls.throttle));
-      engineState.speed = this.speed;
-      engineState.gear = ctl.gear !== undefined ? ctl.gear : 1;
-      engineState.throttle = this.controls.throttle;
-      engineState.boost = !!ctl.boosting;
-      engineState.damage = 1 - this.engineHealth / 100;
-      try {
-        es.update(engineState);
-        if (es.setPos) es.setPos(this.pos);
-      } catch (_) {
-        /* audio problem */
-      }
-    }
+    updateAudio(this, dt);
   }
 
   _updateTelemetry() {
-    const t = this.telemetry;
-    const ctl = this.controller;
-    t.speed = this.speed;
-    t.kmh = Math.abs(this.speed) * KMH;
-    const gi = ctl.gear !== undefined ? ctl.gear : this.speed < -0.3 ? -1 : Math.abs(this.speed) < 0.3 ? 0 : 1;
-    t.gearIndex = gi;
-    t.gear = gi < 0 ? 'R' : gi === 0 ? 'N' : GEAR_NAMES[Math.min(gi, 12)];
-    t.rpm = ctl.rpm !== undefined ? ctl.rpm : 0;
-    t.rpmAbs = ctl.rpmAbs !== undefined ? ctl.rpmAbs : 0;
-    t.throttle = this.controls.throttle;
-    t.boost = ctl.boost !== undefined ? ctl.boost : 0;
-    t.boosting = !!ctl.boosting;
-    t.health = this.health / this.maxHealth;
-    t.engine = this.engineHealth / 100;
-    t.altitude = this.pos.y;
-    const gy = G.world && G.world.heightAt ? G.world.heightAt(this.pos.x, this.pos.z) : 0;
-    t.agl = this.pos.y - Math.max(Number.isFinite(gy) ? gy : 0, 0);
-    let h = (-this.yaw * 180) / Math.PI + 180; // yaw 0 faces +Z (south) → heading 180
-    h %= 360;
-    t.heading = h < 0 ? h + 360 : h;
-    t.drift = ctl.slip !== undefined ? ctl.slip : this.slipAngle;
-    t.airborne = ctl.airborne !== undefined ? !!ctl.airborne : !this.grounded;
+    updateTelemetry(this);
   }
 }
 
-const GEAR_NAMES = ['N', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
 const EXIT_CANDIDATES = new Float32Array(14);
 const EXIT_OPTS = { excludeBody: null, groups: GB.TERRAIN | GB.STATIC | GB.VEHICLE | GB.PROP };
-const engineState = { rpm: 0, rpmAbs: 0, load: 0, speed: 0, gear: 1, throttle: 0, boost: false, damage: 0 };
-
-function burst2(preset, pos, count) {
-  const p = G.particles;
-  if (p && p.emit) {
-    try {
-      p.emit(preset, pos, { count });
-    } catch (_) {
-      /* ignore */
-    }
-  }
-}
-
-function hasPopped(v) {
-  const w = v.model.wheels;
-  for (let i = 0; i < w.length; i++) if (w[i].popped) return true;
-  return false;
-}
-
-function makeInteractions(v) {
-  const enterAs = (p, seat, passenger) => {
-    if (p && typeof p.enterVehicle === 'function') p.enterVehicle(v, seat, passenger ? { passenger: true } : undefined);
-  };
-  return {
-    enter: { id: 'enter', label: '乗る', icon: 'car', priority: 6, hold: 0, enabled: true, action: (p) => enterAs(p, 0, false) },
-    passenger: {
-      id: 'passenger', label: '助手席に乗る', icon: 'enter', priority: 3, hold: 0, enabled: true,
-      action: (p) => enterAs(p, Math.max(1, v.freeSeat(true)), true),
-    },
-    jack: {
-      id: 'jack', label: '奪う', icon: 'person', priority: 6, hold: 0, enabled: true,
-      action: (p) => {
-        if (v.locked) v.breakIn(p);
-        emitStimulus('theft', v.pos, 30, 0.8, p);
-        enterAs(p, 0, false);
-      },
-    },
-    breakIn: {
-      id: 'breakIn', label: 'こじ開ける', icon: 'lock', priority: 5, hold: 0.9, enabled: true,
-      action: (p) => {
-        v.breakIn(p);
-        enterAs(p, 0, false);
-      },
-    },
-    push: {
-      id: 'push', label: '押す', icon: 'arrow_up', priority: 1, hold: 0, enabled: true,
-      action: (p) => {
-        if (!p || !p.pos) return;
-        _v.set(v.pos.x - p.pos.x, 0, v.pos.z - p.pos.z);
-        v.push(_v, 1);
-        emitStimulus('nudge', v.pos, 10, 0.2, p);
-      },
-    },
-    flip: {
-      id: 'flip', label: 'ひっくり返す', icon: 'rotate_left', priority: 7, hold: 0.6, enabled: true,
-      action: () => v.flip(),
-    },
-    repair: {
-      id: 'repair', label: '修理', icon: 'wrench', priority: 2, hold: 2, enabled: true,
-      action: () => {
-        // roadside fix: tyres, engine running again, body patched up (not a full restoration)
-        if (v.wrecked) return;
-        const keep = Object.assign({}, v.zoneDamage);
-        const hp = Math.max(v.health, v.maxHealth * 0.75);
-        v.repair();
-        v.health = hp;
-        for (const k in keep) if (keep[k] > 0.2) v.damageZone(k, keep[k] * 0.5);
-        playSound('ui_buy', v.pos, 0.6);
-      },
-    },
-  };
-}
 
 // ---------------------------------------------------------------------------------------------
 // manager
