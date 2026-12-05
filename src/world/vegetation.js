@@ -119,7 +119,10 @@ export const vegetation = registerSystem({
       if (e && e.pos) this.burnAt(e.pos, (e.fire && e.fire.radius) || 3);
     });
     on('world:heights', () => {
-      for (const d of this.datas) d.refined = false;
+      for (const d of this.datas) {
+        d.refined = false;
+        if (d.want === 0 && !d.job) this._schedule(d);
+      }
       if (this.grass) this.grass.clearCache();
     });
     if (G.debug && G.debug.register) {
@@ -280,6 +283,10 @@ export const vegetation = registerSystem({
   // ----------------------------------------------------------------------------------------------
   // chunk data
   // ----------------------------------------------------------------------------------------------
+  /**
+   * provider entry: bookkeeping only (cheap drops happen now); generation runs in this module's
+   * own low-priority job so chunk streaming never waits for vegetation.
+   */
   *_setLOD(chunk, lod) {
     if (!chunk || !chunk.data) return;
     let d = chunk.data.vegetation;
@@ -288,64 +295,114 @@ export const vegetation = registerSystem({
       return;
     }
     if (!d) {
-      d = chunk.data.vegetation = { cx: chunk.cx, cz: chunk.cz, key: chunk.key !== undefined ? chunk.key : chunk.cx * SIDE + chunk.cz, x0: chunk.cx * CHUNK - HALF, z0: chunk.cz * CHUNK - HALF, lod: -1, trees: null, tflags: null, plants: null, pflags: null, grid: null, refined: false, canopy: null, canopyRes: 0, ents: null };
+      d = chunk.data.vegetation = { cx: chunk.cx, cz: chunk.cz, key: chunk.key !== undefined ? chunk.key : chunk.cx * SIDE + chunk.cz, x0: chunk.cx * CHUNK - HALF, z0: chunk.cz * CHUNK - HALF, lod: -1, want: -1, job: null, trees: null, tflags: null, plants: null, pflags: null, grid: null, refined: false, canopy: null, canopyRes: 0 };
       this.datas.add(d);
     }
-    const dens = Math.max(0.05, this.qDensity || 1);
-    if (lod <= 1) {
-      if (!d.trees) {
-        const t = yield* genTrees(d.cx, d.cz, dens);
-        if (chunk.data.vegetation !== d) return;
-        d.grid = t.grid;
-        t.grid = null;
-        d.trees = t;
-        d.tflags = new Uint8Array(t.n);
-        d.refined = false;
-        this._applySession(d, false);
-        this._canopyFromTrees(d);
-      }
-      if (lod === 0) {
-        if (!d.plants) {
-          if (!d.grid) {
-            d.grid = yield* coarseGrid(d.x0, d.z0);
-            if (chunk.data.vegetation !== d) return;
-          }
-          const p = yield* genPlants(d.cx, d.cz, d.grid, d.trees.angle, dens);
-          if (chunk.data.vegetation !== d) return;
-          d.plants = p;
-          d.pflags = new Uint8Array(p.n);
-          this._applySession(d, true);
-        }
-        d.grid = null;
-        if (!d.refined) {
-          yield* this._refine(d);
-          if (chunk.data.vegetation !== d) return;
-        }
-      } else {
-        d.plants = null;
-        d.pflags = null;
-        d.grid = null;
-      }
-    } else {
+    d.want = lod;
+    if (lod >= 1 && d.plants) {
+      d.plants = null;
+      d.pflags = null;
+      this._dirty(true, false, false);
+    }
+    if (lod === 2 && d.trees) {
       this._dropColliders(d);
       d.trees = null;
       d.tflags = null;
-      d.plants = null;
-      d.pflags = null;
-      d.grid = null;
       d.refined = false;
-      if (d.canopyRes !== 64) {
-        yield* this._canopyCoarse(d);
-        if (chunk.data.vegetation !== d) return;
-      }
+      this._dirty(true, true, false);
     }
-    d.lod = lod;
-    this._dirty(true, true, true);
+    if (lod >= 1) d.grid = null;
+    if (!d.job) this._schedule(d);
+  },
+
+  _schedule(d) {
+    const pr = d.want === 0 ? 33 : d.want === 1 ? 15 : 6;
+    try {
+      if (G.jobs && G.jobs.add) {
+        d.job = G.jobs.add(this._work(d), { priority: pr, key: 'veg:' + d.key });
+        return;
+      }
+    } catch (e) {
+      /* fall through: synchronous */
+    }
+    const g = this._work(d);
+    while (!g.next().done);
+  },
+
+  *_work(d) {
+    const alive = () => this.datas.has(d);
+    const dens = () => Math.max(0.05, this.qDensity || 1);
+    for (let guard = 0; guard < 8 && alive(); guard++) {
+      const lod = d.want;
+      if (lod <= 1) {
+        if (!d.trees) {
+          const t = yield* genTrees(d.cx, d.cz, dens());
+          if (!alive()) break;
+          if (d.want <= 1) {
+            d.grid = t.grid;
+            t.grid = null;
+            d.trees = t;
+            d.tflags = new Uint8Array(t.n);
+            d.refined = false;
+            this._applySession(d, false);
+            this._canopyFromTrees(d);
+          }
+          continue;
+        }
+        if (lod === 0) {
+          if (!d.plants) {
+            if (!d.grid) {
+              const gr = yield* coarseGrid(d.x0, d.z0);
+              if (!alive()) break;
+              d.grid = gr;
+            }
+            const p = yield* genPlants(d.cx, d.cz, d.grid, d.trees.angle, dens());
+            if (!alive()) break;
+            if (d.want === 0) {
+              d.plants = p;
+              d.pflags = new Uint8Array(p.n);
+              this._applySession(d, true);
+            }
+            continue;
+          }
+          d.grid = null;
+          if (!d.refined) {
+            yield* this._refine(d);
+            continue;
+          }
+        }
+      } else if (d.canopyRes !== 64) {
+        yield* this._canopyCoarse(d);
+        continue;
+      }
+      if (d.want === lod) break;
+    }
+    d.job = null;
+    if (alive()) {
+      d.lod = d.want;
+      this._dirty(true, true, true);
+      if (!this._satisfied(d)) this._schedule(d);
+    }
+  },
+
+  _satisfied(d) {
+    if (d.want <= 1 && !d.trees) return false;
+    if (d.want === 0 && (!d.plants || !d.refined)) return false;
+    if (d.want === 2 && d.canopyRes !== 64) return false;
+    return true;
   },
 
   _drop(chunk, d) {
     this._dropColliders(d);
     this.datas.delete(d);
+    if (d.job && d.job.cancel) {
+      try {
+        d.job.cancel();
+      } catch (e) {
+        /* finished */
+      }
+    }
+    d.job = null;
     d.trees = d.plants = d.canopy = d.grid = null;
     d.tflags = d.pflags = null;
     if (chunk.data.vegetation === d) delete chunk.data.vegetation;
@@ -466,8 +523,13 @@ export const vegetation = registerSystem({
       this._dirty(true, true, true);
     }
     const t0 = performance.now();
+    const lp = this._lastCam || (this._lastCam = new THREE.Vector3(1e9, 0, 1e9));
     this._readCam();
     const cx = this._camPos.x, cz = this._camPos.z;
+    // camera cut / teleport: settle every layer this frame (no half-built far set on screen)
+    const jump = lp.distanceToSquared(this._camPos) > 60 * 60;
+    lp.copy(this._camPos);
+    if (jump && this._farGen) this._farGen = null;
     const n = this._near;
     if (n.t < 0 || Math.hypot(cx - n.x, cz - n.z, this._camPos.y - (n.y || 0)) > MARGIN * 0.7 || this._t - n.t > 4) {
       n.y = this._camPos.y;
@@ -494,12 +556,20 @@ export const vegetation = registerSystem({
       f.z = cz;
       f.t = this._t;
       this._farGen = this._rebuildFar(cx, cz);
+      if (jump) {
+        try {
+          while (!this._farGen.next().done);
+        } catch (e) {
+          /* keep the previous set */
+        }
+        this._farGen = null;
+      }
     }
     const a = this._acc;
     a.canopy += dt || 0;
     const cm = this._canPos || (this._canPos = { x: 1e9, y: 0, z: 1e9 });
     if (Math.hypot(cx - cm.x, cz - cm.z, this._camPos.y - cm.y) > 120) a.canopyDirty = true;
-    if (a.canopyDirty && a.canopy > 0.8) {
+    if (a.canopyDirty && (a.canopy > 0.8 || jump)) {
       cm.x = cx;
       cm.y = this._camPos.y;
       cm.z = cz;
@@ -541,6 +611,11 @@ export const vegetation = registerSystem({
 
   fixedUpdate(dt) {
     if (!this._camPos) return;
+    try {
+      this._sweepVehicles(dt || 1 / 60);
+    } catch (e) {
+      /* never break the tick */
+    }
     const c = this._col;
     c.t += dt || 0;
     if (c.t > 0.2) {
@@ -1021,6 +1096,54 @@ export const vegetation = registerSystem({
     }
   },
 
+  /**
+   * Predictive breakaway (fixed tick, before the physics step): breakable trees in the swept box
+   * of a fast vehicle with enough momentum are felled before the chassis would stop dead against
+   * their static collider, so the vehicle ploughs through.
+   */
+  _sweepVehicles(dt) {
+    const V = G.vehicles;
+    if (!V || !V.list || !V.list.length || !this.colliders || !this.colliders.size) return;
+    const S = this._sw || (this._sw = { v: null, c: 1, s: 0, w: 1, reach: 1, J: 0, hit: [], fn: null });
+    if (!S.fn) {
+      S.fn = (d, i) => {
+        if (d.tflags[i] & (F_BROKEN | F_GONE)) return false;
+        const sp = this._species(d, i, false);
+        if (!(sp.brk > 0) || !sp.col) return false;
+        const o = i * STRIDE, A = d.trees.data;
+        const dx = A[o] - S.v.pos.x, dz = A[o + 2] - S.v.pos.z;
+        const lx = dx * S.c - dz * S.s, lz = (dx * S.s + dz * S.c) * S.dir;
+        const r = sp.col.r * A[o + 4];
+        if (lz < 0 || lz > S.reach || Math.abs(lx) > S.w + r) return false;
+        if (S.J > sp.brk * A[o + 4]) S.hit.push(d, i);
+        return false;
+      };
+    }
+    for (let k = 0; k < V.list.length; k++) {
+      const v = V.list[k];
+      if (!v || !v.body || !v.pos || (v.mode && v.mode !== 'physics') || v.wrecked) continue;
+      const spd = Math.abs(v.speed || 0);
+      if (!(spd > 4) || spd > 160) continue;
+      const dims = v.def && v.def.dims;
+      const len = (dims && dims.length) || 4.5, wid = (dims && dims.width) || 1.9;
+      const yaw = Number.isFinite(v.yaw) ? v.yaw : 0;
+      S.v = v;
+      S.c = Math.cos(yaw);
+      S.s = Math.sin(yaw);
+      S.dir = (v.speed || 0) >= 0 ? 1 : -1;
+      S.w = wid * 0.5 + 0.15;
+      S.reach = len * 0.5 + Math.min(spd * dt * 3 + 0.6, 10);
+      S.J = (((v.def && v.def.mass) || 1400) * spd) / 1000;
+      S.hit.length = 0;
+      const fx = S.s * S.dir, fz = S.c * S.dir;
+      this._visit(v.pos.x + fx * S.reach * 0.5, v.pos.z + fz * S.reach * 0.5, S.reach * 0.5 + S.w + 1, false, S.fn);
+      for (let h = 0; h < S.hit.length; h += 2) {
+        _v.set(fx, 0, fz);
+        this._fell(S.hit[h], S.hit[h + 1], _v, { type: 'collision', vehicle: v, instigator: v.driver, impulse: S.J }, spd * 0.85);
+      }
+    }
+  },
+
   _treeAt(x, z, r, breakableOnly) {
     let best = null, bi = -1, bd = Infinity;
     this._visit(x, z, r, false, (d, i, d2) => {
@@ -1100,7 +1223,7 @@ export const vegetation = registerSystem({
     if (sp.index === S_PALM && k > 0.3) this._dropCoconuts(d, i, k > 0.7 ? 2 : 1);
   },
 
-  _fell(d, i, dir, info) {
+  _fell(d, i, dir, info, push = 0) {
     if (!d.trees || d.tflags[i] & (F_BROKEN | F_GONE)) return;
     const A = d.trees.data, o = i * STRIDE;
     const code = A[o + 5];
@@ -1124,10 +1247,10 @@ export const vegetation = registerSystem({
     } catch (e) {
       /* optional */
     }
-    this._spawnLog(sp, si, v, x, y, z, yaw, s, dir, ent);
+    this._spawnLog(sp, si, v, x, y, z, yaw, s, dir, ent, push);
   },
 
-  _spawnLog(sp, si, v, x, y, z, yaw, s, dir, ent) {
+  _spawnLog(sp, si, v, x, y, z, yaw, s, dir, ent, push = 0) {
     const P = G.physics;
     if (!P || !P.addBody || !P.RAPIER || !this.root) return;
     while (this.falling.length >= 12) this._removeLog(this.falling[0]);
@@ -1147,8 +1270,9 @@ export const vegetation = registerSystem({
       _q.setFromAxisAngle(_v.set(0, 1, 0), yaw);
       const body = P.addBody({ type: 'dynamic', pos: { x, y: y + 0.6, z }, rot: { x: _q.x, y: _q.y, z: _q.z, w: _q.w }, colliders: [desc], mass, linearDamping: 0.2, angularDamping: 0.6, canSleep: true, entity: ent });
       if (body) {
-        if (body.setAngvel) body.setAngvel({ x: dir.z * 1.1, y: 0, z: -dir.x * 1.1 }, true);
-        if (body.setLinvel) body.setLinvel({ x: dir.x * 1.5, y: 0.4, z: dir.z * 1.5 }, true);
+        const lv = Math.max(1.5, push), av = 1.1 + push * 0.15;
+        if (body.setAngvel) body.setAngvel({ x: dir.z * av, y: 0, z: -dir.x * av }, true);
+        if (body.setLinvel) body.setLinvel({ x: dir.x * lv, y: 0.4, z: dir.z * lv }, true);
         if (P.bind) P.bind(body, mesh, { interpolate: true });
         ent.body = body;
       }

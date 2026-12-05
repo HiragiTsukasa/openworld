@@ -77,7 +77,7 @@ export default async (page, h) => {
           const c = G.roads && G.roads.corridorAt ? G.roads.corridorAt(x, z, corr) : null;
           if (c && c.kind > 0 && !c.bridge) {
             const raised = W.groundAt(x, z) - W.heightAt(x, z) >= 0.08;
-            if (!(raised && !isPlant)) bad.push(['road', sp, Math.round(x), Math.round(z), c.kind]);
+            if (!(raised && (!isPlant || sp === 'azalea'))) bad.push(['road', sp, Math.round(x), Math.round(z), c.kind]);
           }
           if (G.buildings && G.buildings.at && G.buildings.at(x, z)) bad.push(['building', sp, Math.round(x), Math.round(z)]);
           const water = sp === 'lotus' || sp === 'seaweed' || sp === 'reeds' || sp === 'rock' || sp === 'boulder' || sp === 'shells' || sp === 'drift';
@@ -126,6 +126,7 @@ export default async (page, h) => {
     const gen = V.provider.setLOD(fake, 1, -1);
     let guard = 0;
     while (!gen.next().done && guard++ < 1e6);
+    G.jobs.flush(20000);
     const a = real.trees, b = fake.data.vegetation && fake.data.vegetation.trees;
     let same = !!b && a.n === b.n;
     if (same) for (let i = 0; i < a.n * 8; i++) if (i % 8 !== 1 && a.data[i] !== b.data[i]) (same = false), (i = 1e9);

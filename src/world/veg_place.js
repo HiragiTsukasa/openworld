@@ -512,14 +512,37 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
       const dx = b.x - a.x, dz = b.z - a.z;
       const dl = Math.hypot(dx, dz) || 1;
       if (isMedian) {
-        if (!inChunk(x, z, x0, z0)) continue;
         const ds = cgDistrict(g, x0, z0, x, z);
         if (!ds || ds.kind !== 'city') continue;
-        // raised median only (no turn bays / openings)
-        if (G.world.groundAt(x, z) - G.world.heightAt(x, z) < 0.1) continue;
-        if (!G.roads.corridorAt(x, z, _corr).kind) continue;
         const sp = ds.style === 'beach' ? SP.palm : SP.street;
-        recs.add(x, G.world.groundAt(x, z), z, rnd(s, 1, seg.id | 0) * 6.28, sp === SP.palm ? 0.75 : 0.8 + rnd(s, 2, seg.id | 0) * 0.2, sp, sp === SP.palm ? 1 : 0, rnd(s, 3, seg.id | 0), rnd(s, 4, seg.id | 0));
+        // raised median (fellable by vehicles) + a planting strip just outside each sidewalk
+        for (const sd of [0, -1, 1]) {
+          let px = x, pz = z;
+          if (sd) {
+            let o = (seg.half || 6) + 0.5, found = false;
+            for (; o < (seg.half || 6) + 11; o += 0.5) {
+              const qx = x + (-dz / dl) * o * sd, qz = z + (dx / dl) * o * sd;
+              if (!G.roads.corridorAt(qx, qz, _corr).kind) {
+                found = true;
+                break;
+              }
+            }
+            if (!found) continue;
+            o += 1.1;
+            px = x + (-dz / dl) * o * sd;
+            pz = z + (dx / dl) * o * sd;
+            if (!inChunk(px, pz, x0, z0)) continue;
+            if (nearRoad(px, pz, 0.9) || G.world.lotAt(px, pz) || inSites(sites, px, pz)) continue;
+            if (G.buildings && G.buildings.at && G.buildings.at(px, pz)) continue;
+          } else {
+            if (!inChunk(x, z, x0, z0)) continue;
+            if (G.world.groundAt(x, z) - G.world.heightAt(x, z) < 0.1) continue;
+            if (!G.roads.corridorAt(x, z, _corr).kind) continue;
+          }
+          const y = G.world.groundAt(px, pz);
+          if (wetAt(px, pz, y, 0.3)) continue;
+          recs.add(px, y, pz, rnd(s, 1 + sd, seg.id | 0) * 6.28, sp === SP.palm ? 0.75 : 0.8 + rnd(s, 2, seg.id | 0) * 0.2, sp, sp === SP.palm ? 1 : 0, rnd(s, 3 + sd, seg.id | 0), rnd(s, 4 + sd, seg.id | 0));
+        }
       } else {
         const off = (seg.half || 4) + 7;
         for (const sd of [-1, 1]) {
@@ -694,7 +717,32 @@ export function* genPlants(cx, cz, g, angle, density = 1) {
   yield* waterPlants(recs, x0, z0);
   yield* lotPlants(recs, cx, cz, x0, z0);
   yield* crops(recs, x0, z0, g, angle);
+  yield* medianShrubs(recs, x0, z0, g);
   return recs.finish(x0, z0);
+}
+
+/** clipped azalea rows on narrow raised arterial medians (city) — passable, no colliders */
+function* medianShrubs(recs, x0, z0, g) {
+  const W = G.world;
+  for (const seg of segmentsNear(x0, z0, 4)) {
+    if (seg.type !== 'arterial' || !seg.divided || !(seg.median >= 1.4) || seg.median >= 3 || seg.bridge || !seg.cum) continue;
+    const total = seg.length || 0;
+    for (let s = 10, k = 0; s < total - 10; s += 2.3, k++) {
+      let i = 0;
+      while (i < seg.cum.length - 2 && seg.cum[i + 1] < s) i++;
+      const a = seg.points[i], b = seg.points[i + 1];
+      const t = (s - seg.cum[i]) / Math.max(1e-3, seg.cum[i + 1] - seg.cum[i]);
+      const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+      if (!inChunk(x, z, x0, z0)) continue;
+      const ds = cgDistrict(g, x0, z0, x, z);
+      if (!ds || ds.kind !== 'city') continue;
+      const y = W.groundAt(x, z);
+      if (y - W.heightAt(x, z) < 0.1) continue;
+      const v = rnd(seg.id | 0, (s / 60) | 0, 51) < 0.5 ? 0 : 1;
+      recs.add(x, y, z, Math.atan2(b.x - a.x, b.z - a.z) + (k & 1) * 0.6, 0.62 + rnd(k, 2, seg.id | 0) * 0.12, SP.azalea, v, rnd(k, 3, seg.id | 0), rnd(k, 4, seg.id | 0));
+    }
+    yield;
+  }
 }
 
 /** lotus on ponds / quiet lake shallows, reeds along the shore */

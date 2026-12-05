@@ -24,8 +24,8 @@ export const SPECIES = [
   { id: 'dead', jp: '枯れ木', kind: 'tree', h: 8, col: { r: 0.24, h: 3.5 }, brk: 12, fuel: 1, variants: 2, shadow: true },
   { id: 'willow', jp: 'ヤナギ', kind: 'tree', h: 8, col: { r: 0.36, h: 2.8 }, brk: 0, fuel: 0.5, variants: 1, shadow: true },
   { id: 'fruit', jp: '柿の木', kind: 'tree', h: 5.5, col: { r: 0.18, h: 2.2 }, brk: 18, fuel: 0.6, variants: 2, shadow: true, fruit: 'kaki' },
-  { id: 'street', jp: 'イチョウ', kind: 'tree', h: 9, col: { r: 0.24, h: 3.5 }, brk: 28, fuel: 0.6, variants: 1, shadow: true },
-  { id: 'stump', jp: '切り株', kind: 'tree', h: 0.6, col: { r: 0.3, h: 0.6 }, brk: 0, fuel: 0.3, variants: 1, shadow: true },
+  { id: 'street', jp: 'イチョウ', kind: 'tree', h: 9, col: { r: 0.2, h: 3.5 }, brk: 12, fuel: 0.6, variants: 1, shadow: true },
+  { id: 'stump', jp: '切り株', kind: 'tree', h: 0.6, col: null, brk: 0, fuel: 0.3, variants: 1, shadow: true },
   // ---- plants ------------------------------------------------------------------------------
   { id: 'bush', jp: '茂み', kind: 'plant', h: 1.2, col: null, fuel: 0.7, variants: 1, fade: 110, rustle: 0.9 },
   { id: 'azalea', jp: 'ツツジ', kind: 'plant', h: 1, col: null, fuel: 0.6, variants: 2, fade: 100, rustle: 0.8 },
