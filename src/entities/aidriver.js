@@ -1418,7 +1418,7 @@ class Driver {
     else if (v.mode === 'rail' && this.distP > R) this.wantPhys = false;
     else this.wantPhys = this.distP < R;
     // never in rail while off the path or upside down
-    if (v.mode === 'physics' && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0)) this.wantPhys = true;
+    if (v.mode === 'physics' && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0 || this.blockKind || Math.abs(this.latOff) > 0.6 || Math.abs(this.latErr) > 1)) this.wantPhys = true;
   }
 
   // ---- modes --------------------------------------------------------------------------------------
@@ -2107,6 +2107,8 @@ class Driver {
     ctl.handbrake = true;
     ctl.boost = false;
     v.setControls(ctl);
+    // standing still for good: a frozen (fixed) body costs nothing and still blocks
+    if (v.mode === 'physics' && Math.abs(v.speed) < 0.15 && this.hopeT > 2 && !v.upsideDown) v.setMode('frozen');
     if (this.indicator !== 2 && v.setIndicator) {
       this.indicator = 2;
       v.setIndicator(2);
@@ -2399,8 +2401,9 @@ export const aiDrivers = registerSystem({
     let forced = 0;
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
-      if (d.wantPhys && d.railAllowed && d.laneMode && !d.hopeless) _byDist.push(d);
-      else if (!d.wantPhys && !d.hopeless) d.lod = 'rail';
+      if (d.hopeless) d.lod = 'physics'; // parked as a frozen body (see _hopelessTick), no cost
+      else if (d.wantPhys && d.railAllowed && d.laneMode) _byDist.push(d);
+      else if (!d.wantPhys) d.lod = 'rail';
       else {
         d.lod = 'physics';
         forced++;
@@ -2409,7 +2412,8 @@ export const aiDrivers = registerSystem({
     const slots = Math.max(2, this.maxPhysics - forced);
     if (_byDist.length > slots) {
       _byDist.sort(byDistP);
-      for (let i = 0; i < _byDist.length; i++) _byDist[i].lod = i < slots ? 'physics' : 'rail';
+      // (a kinematic rail car right next to the player would shove physics bodies around)
+      for (let i = 0; i < _byDist.length; i++) _byDist[i].lod = i < slots || _byDist[i].distP < 32 ? 'physics' : 'rail';
     } else for (let i = 0; i < _byDist.length; i++) _byDist[i].lod = 'physics';
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];

@@ -409,7 +409,7 @@ export const traffic = registerSystem({
     let rail = 0;
     for (let i = 0; i < list.length; i++) {
       if (list[i].mode === 'rail') rail++;
-      else phys++;
+      else if (list[i].mode === 'physics') phys++;
     }
     const occ = occupantStats();
     const T = G.aiDrivers ? G.aiDrivers.telemetry : null;

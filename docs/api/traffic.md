@@ -97,7 +97,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 **Leaders**
 - Vehicles: their footprint is rotated into the path frame, so a car standing across the road blocks it.
 - Characters on or stepping into the path.
-- A ~3 Hz ray probe for static, prop and debris colliders inside the corridor.
+- A ray probe for static, prop and debris colliders inside the corridor. Four rays take turns (knee and bonnet height at the centre, knee height at both front corners). They follow the road grade and ignore the road surface.
 
 **Junctions and signals.** Left-hand traffic.
 - **Signal:** stop at red. On yellow, go only when the car cannot stop comfortably (the "amber gamble"); a car that took the gamble clears the line during the all-red. Right turns yield to oncoming traffic. Spill-back: a car does not enter when its exit is blocked.
@@ -125,7 +125,8 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 - Stuck: reverses with steering, never into a vehicle behind it, at most 3 times per 30 s.
 - Flipped for more than 3 s: hopeless.
 - Off the road: re-acquires the nearest lane, or drives directly.
-- Hopeless cars emit `traffic:hopeless {driver, vehicle, why}`. The traffic manager despawns them once unseen, or keeps them as wrecks for the tow truck.
+- Stuck when long blocked with no way round: backs out towards the lane, then gives up.
+- Hopeless cars emit `traffic:hopeless {driver, vehicle, why}`. They stop with hazards on and become a frozen body (free, still solid); others pass them. A stuck car retries every 14 s. The traffic manager despawns hopeless cars once unseen.
 
 **Rail mode (far):**
 - The same longitudinal model at about 4 Hz thinking.
@@ -240,4 +241,4 @@ Every dispatch emits `traffic:dispatch {job}`.
 - An ambulance is dispatched to a corpse stub.
 - After a teleport and `clear()`, nothing leaks.
 
-Seeded runs of 3 minutes at the busiest junction cluster near spawn measure 0–0.02 collisions per vehicle-minute, a mean lane error of about 0.07 m and 0 red runs.
+The smoke run uses a stand-alone junction and measures 0 collisions and 0 red runs. Seeded 3-minute runs at the overlapping 1054/3320 junction cluster near spawn measure 0–0.09 collisions per vehicle-minute, a mean lane error of about 0.05–0.3 m and 0 red runs, with a few late-amber entries.
