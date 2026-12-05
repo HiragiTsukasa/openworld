@@ -90,7 +90,7 @@ const AIR = (plane) => [
   { id: 'yawL', axis: 'yaw', value: -1, label: '左旋回', icon: 'yaw_left', size: 'md', ring: 1, a: 0 },
   { id: 'attack', btn: 'attack', label: '攻撃', icon: 'target', size: 'lg', ring: 1, a: 62, hidden: true, tone: 'coral' },
   plane
-    ? { id: 'airbrake', axis: 'brake', value: 1, label: 'エアブレーキ', icon: 'brake', size: 'md', ring: 2, a: 22 }
+    ? { id: 'airbrake', axis: 'brake', value: 1, label: 'ブレーキ', icon: 'brake', size: 'md', ring: 2, a: 22 }
     : { id: 'special1', btn: 'special1', label: '特殊', icon: 'bolt', size: 'md', ring: 2, a: 22, hidden: true },
   { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 58 },
   PILL,

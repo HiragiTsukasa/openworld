@@ -51,7 +51,7 @@ const CSS = `
 .mg-mv-ct b{display:block;font-size:17px;font-weight:900;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mg-mv-ct span{display:block;font-size:12.5px;color:var(--mg-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mg-mv-ca{display:flex;gap:8px;margin-top:12px}
-.mg-mv-ca .mg-btn{flex:1;min-height:46px;font-size:14px}
+.mg-mv-ca .mg-btn{flex:1;min-height:46px;font-size:14px;padding:0 10px;white-space:nowrap;min-width:0}
 .mg-mv-legend{position:absolute;left:calc(var(--sal,0px) + 10px);right:calc(var(--sar,0px) + 10px);bottom:calc(var(--sab,0px) + 10px);max-height:62%;overflow-y:auto;
   padding:6px 14px 14px;border-radius:20px;background:linear-gradient(180deg,rgba(24,28,46,.96),rgba(12,14,26,.97));border:1px solid var(--mg-line-hi);
   box-shadow:0 18px 50px rgba(0,0,0,.6);pointer-events:auto;animation:mg-slide-up .2s ease-out;overscroll-behavior:contain}
@@ -212,6 +212,24 @@ function poiVisible(q, st) {
   return true;
 }
 
+const labelBoxes = [];
+let labelN = 0;
+/** label declutter: true when the box overlaps an earlier label of this frame */
+function labelHit(x, y, hw, hh) {
+  for (let i = 0; i < labelN; i++) {
+    const b = labelBoxes[i];
+    if (Math.abs(b.x - x) < b.hw + hw && Math.abs(b.y - y) < b.hh + hh) return true;
+  }
+  let b = labelBoxes[labelN];
+  if (!b) b = labelBoxes[labelN] = { x: 0, y: 0, hw: 0, hh: 0 };
+  b.x = x;
+  b.y = y;
+  b.hw = hw;
+  b.hh = hh;
+  labelN++;
+  return false;
+}
+
 function drawPin(ctx, x, y, s, color) {
   // teardrop pin, tip at (x, y)
   ctx.beginPath();
@@ -293,9 +311,10 @@ function draw() {
   // ---- screen space (css px scaled by dpr) ----
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   V.placedN = 0;
+  labelN = 0;
   // district labels (large districts with a centre at the origin are skipped)
   const ds = G.world && G.world.districts;
-  if (ds && V.zoom < 1.1) {
+  if (ds && V.zoom < 1.1 && V.zoom > 0.14) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const fs = Math.round(Math.max(12, Math.min(20, 11 + V.zoom * 20)));
@@ -307,6 +326,8 @@ function draw() {
       const x = sxOf(d.center.x);
       const y = syOf(d.center.z) - 28;
       if (x < -60 || x > V.w + 60 || y < -20 || y > V.h + 20) continue;
+      const tw = ctx.measureText(d.name).width / 2 + 6;
+      if (labelHit(x, y, tw, fs * 0.7)) continue;
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(5,7,14,.8)';
       ctx.strokeText(d.name, x, y);

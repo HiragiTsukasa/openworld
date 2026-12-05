@@ -29,7 +29,7 @@ const CSS = `
 .mg-confirm .mg-cf-tx{text-align:center;color:#d5dae6;font-size:14.5px;line-height:1.6;margin-bottom:18px;white-space:pre-wrap}
 .mg-confirm .mg-cf-btns{display:flex;gap:10px}
 .mg-confirm .mg-cf-btns .mg-btn{flex:1}
-.mg-wheel-host{background:radial-gradient(circle at 50% 52%,rgba(6,8,16,.35),rgba(6,8,16,.78) 70%);touch-action:none;animation:mg-fade-in .15s}
+.mg-wheel-host{background:radial-gradient(circle at 50% 52%,rgba(6,8,16,.62),rgba(6,8,16,.88) 72%);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);touch-action:none;animation:mg-fade-in .15s}
 .mg-wheel{position:absolute;left:50%;top:52%;width:var(--d);height:var(--d);margin:calc(var(--d) / -2) 0 0 calc(var(--d) / -2);
   animation:mg-wheel-in .22s cubic-bezier(.2,.9,.3,1.2)}
 .mg-wheel svg.ring{position:absolute;inset:0;overflow:visible}
@@ -45,6 +45,7 @@ const CSS = `
   background:radial-gradient(circle at 35% 28%,rgba(255,120,160,.4),rgba(60,12,30,.9) 72%)}
 .mg-wheel-item.cur{border-color:var(--mg-cyan)}
 .mg-wheel-item.disabled{opacity:.35}
+.mg-wheel.compact .mg-wheel-item .wl{display:none}
 .mg-wheel-center{position:absolute;left:50%;top:50%;width:var(--c);height:var(--c);margin:calc(var(--c) / -2) 0 0 calc(var(--c) / -2);border-radius:50%;
   display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:10px;pointer-events:auto;cursor:pointer;
   background:radial-gradient(circle,rgba(20,24,40,.95),rgba(10,12,22,.92));border:1px solid rgba(255,255,255,.14);
@@ -158,6 +159,12 @@ function sectorPath(cx, cy, r0, r1, a0, a1) {
   return 'M' + p(r1, a0) + 'A' + r1 + ' ' + r1 + ' 0 ' + large + ' 1 ' + p(r1, a1) + 'L' + p(r0, a1) + 'A' + r0 + ' ' + r0 + ' 0 ' + large + ' 0 ' + p(r0, a0) + 'Z';
 }
 
+function itemSub(it) {
+  if (it.sub) return String(it.sub);
+  if (it.badge !== undefined && it.badge !== null && it.badge !== '') return '残弾 ' + it.badge;
+  return '';
+}
+
 function wheelHover(i) {
   if (i === wheel.hover) return;
   if (wheel.hover >= 0 && wheel.nodes[wheel.hover]) wheel.nodes[wheel.hover].classList.remove('on');
@@ -168,8 +175,13 @@ function wheelHover(i) {
     wheel.hl.style.opacity = it ? '1' : '0';
     if (it) wheel.hl.style.transform = 'rotate(' + ((i * 360) / wheel.items.length).toFixed(2) + 'deg)';
   }
-  if (wheel.nameNode) wheel.nameNode.textContent = it ? it.label || '' : (wheel.opts && wheel.opts.title) || '';
-  if (wheel.subNode) wheel.subNode.textContent = it && it.sub ? it.sub : '';
+  const show = it || wheel.curItem;
+  if (wheel.nameNode) {
+    const t = show ? show.label || '' : '選択';
+    wheel.nameNode.textContent = t;
+    wheel.nameNode.style.fontSize = t.length > 9 ? '11.5px' : t.length > 6 ? '13px' : '';
+  }
+  if (wheel.subNode) wheel.subNode.textContent = show ? itemSub(show) : '';
   if (it) G.input.vibrate(6);
 }
 
@@ -566,7 +578,7 @@ ui.registerPanel('wheel', {
     svg.setAttribute('height', String(D));
     const ring = document.createElementNS(NS, 'path');
     ring.setAttribute('d', sectorPath(c, c, g.rIn, g.rOut, 0, Math.PI * 2 - 0.0001));
-    ring.setAttribute('fill', 'rgba(14,17,30,0.72)');
+    ring.setAttribute('fill', 'rgba(14,17,30,0.86)');
     ring.setAttribute('stroke', 'rgba(255,255,255,0.12)');
     svg.appendChild(ring);
     for (let i = 0; i < n; i++) {
@@ -602,10 +614,16 @@ ui.registerPanel('wheel', {
       node.appendChild(b);
       wheel.nodes.push(b);
     }
+    if ((Math.PI * 2 * rItem) / Math.max(1, n) < 108) node.classList.add('compact');
+    let curIt = null;
+    for (let i = 0; i < n; i++) if (o.current !== undefined && items[i].id === o.current) curIt = items[i];
+    wheel.curItem = curIt;
     const center = el('div', { class: 'mg-wheel-center' });
-    center.appendChild(el('div', { class: 'wt', text: o.title ? 'SELECT' : '' }));
-    wheel.nameNode = el('div', { class: 'wn', text: o.title || '' });
-    wheel.subNode = el('div', { class: 'ws' });
+    center.appendChild(el('div', { class: 'wt', text: o.title || '' }));
+    wheel.nameNode = el('div', { class: 'wn', text: curIt ? curIt.label || '' : '選択' });
+    wheel.subNode = el('div', { class: 'ws', text: curIt ? itemSub(curIt) : '' });
+    const t0 = wheel.nameNode.textContent;
+    wheel.nameNode.style.fontSize = t0.length > 9 ? '11.5px' : t0.length > 6 ? '13px' : '';
     center.appendChild(wheel.nameNode);
     center.appendChild(wheel.subNode);
     onTap(center, () => cancelWheel(), { sound: false });

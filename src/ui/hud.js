@@ -19,7 +19,7 @@ import { ui, icon, el, esc, injectCSS, onTap, weaponIcon, ICONS } from './theme.
 import { initPanels, tickPanels } from './panels.js';
 
 const CSS = `
-.mg-hud{position:absolute;inset:0;pointer-events:none;transition:opacity .25s;--mg-radar:clamp(100px,29vw,128px);--mg-flow-top:190px}
+.mg-hud{position:absolute;inset:0;pointer-events:none;container:mghud / inline-size;transition:opacity .25s;--mg-radar:clamp(100px,29vw,128px);--mg-flow-top:190px}
 .mg-hud.mg-off{opacity:0;visibility:hidden}
 .mg-hud[data-mode=cinematic] .mg-hide-cine,.mg-hud[data-mode=photo] .mg-hide-cine,.mg-hud[data-mode=hidden] .mg-hide-cine{display:none!important}
 #ui.mg-panel-open .mg-hud .mg-hide-panel{opacity:0;visibility:hidden}
@@ -43,7 +43,7 @@ const CSS = `
 .mg-vrow.ar .mg-vbar>i{background:linear-gradient(90deg,#1fb8d6,#6ff3f5)}
 .mg-vrow.ar.empty{visibility:hidden}
 /* vehicle block */
-.mg-veh{display:none;flex-direction:column;gap:5px;padding:7px 9px 8px;border-radius:14px;
+.mg-veh{display:none;flex-direction:column;gap:5px;padding:7px 9px 8px;border-radius:14px;min-width:146px;align-self:flex-start;
   background:linear-gradient(180deg,rgba(20,24,40,.72),rgba(8,10,20,.62));border:1px solid rgba(255,255,255,.1);box-shadow:0 6px 18px rgba(0,0,0,.35)}
 .mg-hud[data-mode=vehicle] .mg-veh,.mg-hud[data-mode=boat] .mg-veh,.mg-hud[data-mode=aircraft] .mg-veh{display:flex}
 .mg-spd{display:flex;align-items:baseline;gap:5px;line-height:1}
@@ -63,9 +63,9 @@ const CSS = `
 .mg-hz i{position:absolute;left:-50%;top:-50%;width:200%;height:200%;
   background:linear-gradient(180deg,#3a8fd8 0,#79c1f2 49.5%,#fff 49.5%,#fff 50.5%,#8a6a42 50.5%,#5a4128 100%)}
 .mg-hz b{position:absolute;left:8px;right:8px;top:50%;height:2px;margin-top:-1px;background:#ffd23f;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
-.mg-alt{flex:1;display:flex;flex-direction:column;gap:2px;font:700 11px var(--mg-num);color:var(--mg-dim)}
-.mg-alt b{font:800 15px var(--mg-num);color:#fff;font-variant-numeric:tabular-nums}
-.mg-stall{display:none;padding:2px 7px;border-radius:6px;background:var(--mg-coral);color:#fff;font:800 11px var(--mg-font);animation:mg-blink .5s infinite}
+.mg-alt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;font:700 10.5px var(--mg-num);color:var(--mg-dim);white-space:nowrap}
+.mg-alt b{font:800 16px var(--mg-num);color:#fff;font-variant-numeric:tabular-nums}
+.mg-stall{display:none;margin-left:auto;padding:3px 7px;border-radius:6px;background:var(--mg-coral);color:#fff;font:800 11px var(--mg-font);animation:mg-blink .5s infinite}
 .mg-stall.on{display:inline-block}
 /* ---- top-right ---- */
 .mg-tr{position:absolute;right:calc(var(--sar,0px) + 12px);top:calc(var(--sat,0px) + 10px);display:flex;flex-direction:column;align-items:flex-end;gap:5px}
@@ -78,8 +78,9 @@ const CSS = `
 .mg-money{position:relative;font:800 25px/1.05 var(--mg-num);font-variant-numeric:tabular-nums;color:var(--mg-yellow);letter-spacing:.01em;
   text-shadow:0 2px 0 rgba(90,60,0,.55),0 0 14px rgba(255,210,63,.28),0 1px 3px rgba(0,0,0,.9)}
 .mg-money.tick{color:#fff3b8}
-.mg-deltas{position:relative;height:0;width:100%}
-.mg-delta{position:absolute;right:0;top:-2px;padding:2px 8px;border-radius:9px;font:800 13px var(--mg-num);white-space:nowrap;opacity:0;
+.mg-mrow{position:relative}
+.mg-deltas{position:absolute;right:100%;top:50%;margin-right:8px;height:0;width:0}
+.mg-delta{position:absolute;right:0;top:-12px;padding:2px 8px;border-radius:9px;font:800 13px var(--mg-num);white-space:nowrap;opacity:0;
   font-variant-numeric:tabular-nums;background:rgba(20,40,28,.82);color:#7cf5ae;border:1px solid rgba(61,220,151,.5)}
 .mg-delta.neg{background:rgba(48,12,22,.85);color:#ff8aa6;border-color:rgba(255,61,113,.55)}
 .mg-wanted{display:flex;gap:2px;height:22px;align-items:center}
@@ -112,8 +113,9 @@ const CSS = `
 .mg-objective .os{font-size:12px;color:var(--mg-dim)}
 .mg-objective.flash{animation:mg-obj-flash .9s}
 @keyframes mg-obj-flash{0%{box-shadow:0 0 0 0 rgba(255,61,113,.8)}100%{box-shadow:0 0 0 14px rgba(255,61,113,0)}}
-.mg-feed{display:flex;flex-direction:column;align-items:center;gap:6px;width:min(100%,400px)}
-.mg-toast{display:flex;align-items:center;gap:10px;width:100%;min-height:42px;padding:6px 12px 6px 7px;border-radius:13px;
+.mg-feed{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:min(100%,400px)}
+@container mghud (max-width: 560px){#ui.mg-touch .mg-feed{width:calc(100% - 62px);align-self:flex-start}}
+.mg-toast{display:flex;align-items:center;gap:10px;max-width:100%;min-height:42px;padding:6px 12px 6px 7px;border-radius:13px;
   background:linear-gradient(180deg,rgba(22,26,44,.86),rgba(10,12,22,.84));border:1px solid rgba(255,255,255,.1);
   box-shadow:0 8px 20px rgba(0,0,0,.35);font-weight:700;font-size:13.5px;line-height:1.35;animation:mg-toast-in .32s cubic-bezier(.2,.9,.3,1.15)}
 .mg-toast .ti{flex:none;width:30px;height:30px;border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--mg-cyan);background:rgba(45,226,230,.14)}
@@ -139,10 +141,13 @@ const CSS = `
 .mg-banner{position:absolute;left:0;right:0;top:34%;display:flex;flex-direction:column;align-items:center;text-align:center;
   --dur:3s;animation:mg-ban-in .55s cubic-bezier(.2,.9,.3,1.1) both}
 .mg-banner.out{animation:mg-ban-out .45s forwards}
+.mg-banner{isolation:isolate}
+.mg-hud.mg-big .mg-feed{opacity:0;transition:opacity .25s}
+.mg-feed{transition:opacity .25s}
 .mg-banner .bt{font-weight:900;letter-spacing:.12em;text-indent:.12em;line-height:1.1;text-shadow:0 2px 0 rgba(0,0,0,.35),0 4px 24px rgba(0,0,0,.6)}
 .mg-banner .bs{margin-top:8px;font-weight:700;font-size:14px;letter-spacing:.1em;text-indent:.1em;color:#e6e9f2;text-shadow:var(--mg-ts)}
 .mg-banner .bk{font:800 11px var(--mg-font);letter-spacing:.32em;text-indent:.32em;padding:3px 12px;border-radius:6px;margin-bottom:8px}
-.mg-banner.area{top:21%}
+.mg-banner.area{top:39%}
 .mg-banner.area .bt{font-size:30px;color:#fff}
 .mg-banner.area .bl{width:min(70%,300px);height:2px;background:linear-gradient(90deg,transparent,var(--mg-cyan),transparent);margin:8px 0;
   animation:mg-ban-line .7s .1s cubic-bezier(.2,.9,.3,1) both}
@@ -374,7 +379,7 @@ function buildHud() {
   altBox.appendChild(vsNum);
   air.appendChild(hz);
   air.appendChild(altBox);
-  air.appendChild(stall);
+  spd.appendChild(stall);
   veh.appendChild(air);
   const vh = bar('vh', 'wrench');
   const nz = bar('nz', 'nitro');
@@ -402,15 +407,17 @@ function buildHud() {
   mkBtn('phone', 'phone', 'スマホ');
   mkBtn('pause', 'pause', 'ポーズ');
   tr.appendChild(topbar);
+  const mrow = el('div', { class: 'mg-mrow' });
   const money = el('div', { class: 'mg-money', text: '¥0' });
-  tr.appendChild(money);
+  mrow.appendChild(money);
   const deltaHost = el('div', { class: 'mg-deltas' });
   for (let i = 0; i < 3; i++) {
     const d = el('div', { class: 'mg-delta' });
     deltaHost.appendChild(d);
     deltas.nodes.push(d);
   }
-  tr.appendChild(deltaHost);
+  mrow.appendChild(deltaHost);
+  tr.appendChild(mrow);
   const wanted = el('div', { class: 'mg-wanted none' });
   for (let i = 0; i < 6; i++) wanted.appendChild(el('span', { html: icon('star', 19) }));
   tr.appendChild(wanted);
@@ -419,7 +426,7 @@ function buildHud() {
   root.appendChild(tr);
 
   // flow
-  const flow = el('div', { class: 'mg-flow mg-hide-cine' });
+  const flow = el('div', { class: 'mg-flow mg-hide-cine mg-hide-panel' });
   const objective = el('div', { class: 'mg-objective mg-hidden' });
   const feed = el('div', { class: 'mg-feed' });
   flow.appendChild(objective);
@@ -806,8 +813,14 @@ function showToast(t) {
 
 function pumpToasts() {
   const now = G.time.now;
+  // while a banner holds the stage the feed is hidden: visible toasts keep their time
+  const held = bannerExpire > 0 || bannerOutAt > 0;
   for (let i = toasts.length - 1; i >= 0; i--) {
     const t = toasts[i];
+    if (held && !t.out) {
+      t.expire += G.time.realDt || 0;
+      continue;
+    }
     if (t.out > 0) {
       if (now >= t.out || G.flags.test) {
         t.node.remove();
@@ -821,7 +834,7 @@ function pumpToasts() {
   let live = 0;
   for (let i = 0; i < toasts.length; i++) if (!toasts[i].out) live++;
   const max = S.maxToasts || 3;
-  while (toastQueue.length && live < max) {
+  while (!held && toastQueue.length && live < max) {
     showToast(toastQueue.shift());
     live++;
   }
@@ -856,9 +869,12 @@ function moneyDelta(delta) {
 function damageArc(dir) {
   // dir: direction the damage travelled (source → player); the source lies at −dir
   if (!N || !dir) return;
-  const cam = G.cameraRig;
-  if (cam && cam.getForward) cam.getForward(_fwd);
-  else if (G.player) {
+  const cam = G.camera;
+  if (cam && cam.matrixWorld) {
+    const m = cam.matrixWorld.elements;
+    _fwd.x = -m[8];
+    _fwd.z = -m[10];
+  } else if (G.player) {
     _fwd.x = Math.sin(G.player.yaw || 0);
     _fwd.z = Math.cos(G.player.yaw || 0);
   }
@@ -964,7 +980,8 @@ const api = {
     const o = opts || {};
     const style = o.style || 'area';
     const b = N.banner;
-    const kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'pass' ? 'ミッション完了' : style === 'fail' ? 'ミッション失敗' : '';
+    let kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'pass' ? 'ミッション完了' : style === 'fail' ? 'ミッション失敗' : '';
+    if (kick === title) kick = style === 'pass' ? 'クリア' : style === 'fail' ? '失敗' : '';
     let html = '';
     if (style === 'mission' || style === 'pass' || style === 'fail' || style === 'down' || style === 'busted') html += '<div class="band"></div>';
     if (kick) html += '<div class="bk">' + esc(kick) + '</div>';
@@ -981,6 +998,8 @@ const api = {
     const dur = o.duration > 0 ? o.duration : 3;
     bannerExpire = G.time.now + dur;
     bannerOutAt = 0;
+    // big moments clear the stage: the notification feed steps aside while the banner shows
+    root.classList.add('mg-big');
   },
 
   /**
@@ -1295,6 +1314,17 @@ export const hud = registerSystem({
     }
     layoutFlow();
     keyHints(G.input.context);
+    // the flow (objective + feed) sits below whichever top cluster is taller; re-measure when
+    // their size changes (vehicle block appearing, wanted stars, ...) without polling layout
+    if (typeof ResizeObserver === 'function') {
+      try {
+        const ro = new ResizeObserver(() => layoutFlow());
+        ro.observe(N.tl);
+        ro.observe(N.tr);
+      } catch (_) {
+        /* layoutFlow on mode changes / resize still runs */
+      }
+    }
   },
 
   start() {
@@ -1323,6 +1353,7 @@ export const hud = registerSystem({
     if (bannerOutAt > 0 && (now >= bannerOutAt || G.flags.test)) {
       bannerOutAt = 0;
       N.banner.style.display = 'none';
+      root.classList.remove('mg-big');
     }
     if (S.bloom > 0) S.bloom = Math.max(0, S.bloom - rdt * 3);
     if (!this.visible) return;
