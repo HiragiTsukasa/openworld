@@ -12,6 +12,7 @@
 //   G.sky.ambient               0..1 overall ambient brightness scalar
 //   G.sky.skyColorAt(dir, out)  analytic clear-sky colour in a direction (matches the dome / fog)
 //   G.sky.envMap                current PMREM environment texture (also scene.environment)
+//   G.sky.fogReach              current far range of the distance fog (m); grows with camera altitude
 //   G.sky.setHour(h)            passthrough to G.time.setHour + immediate refresh
 //
 // Everything is driven by G.time.hour / day and G.weather (cloudCover, cloudDark, fogDensity,
@@ -618,6 +619,7 @@ export const sky = registerSystem({
     FOG_UNIFORMS.mgFogR.value.set(reach * 0.8, reach, 8, 0);
     // base range at ground level; _follow stretches it with the camera altitude
     this._fogReach = reach;
+    if (!(this.fogReach > 0)) this.fogReach = reach;
     FOG_UNIFORMS.mgFogS.value.set(sunDir.x, sunDir.y, sunDir.z, 1);
     FOG_UNIFORMS.mgFogA.value.set(horA.r, horA.g, horA.b, 0);
     FOG_UNIFORMS.mgFogB.value.set(horS.r, horS.g, horS.b, 0);
@@ -684,6 +686,7 @@ export const sky = registerSystem({
       const k = 1 + Math.min(3.2, alt / 320);
       const reach = this._fogReach * k;
       FOG_UNIFORMS.mgFogR.value.set(reach * (0.8 + 0.08 * (k - 1)), reach, 8, 0);
+      this.fogReach = reach;
       if (cam.isPerspectiveCamera) {
         const far = Math.max(CONFIG.CAMERA_FAR || 9000, reach * 1.08);
         if (Math.abs(cam.far - far) > far * 0.02) {

@@ -12,6 +12,9 @@
 //       nearest sea point whose whole disc of `radius` m is at least `minDepth` deep.
 //   G.debug.findShore(x, z, opts?)      → {x, y, z, seaX, seaZ, yaw} | null
 //       a dry beach point near (x, z) with open sea in direction `yaw` (seaX / seaZ ≈ 400 m out).
+//   G.debug.findClearSpot(x, z, opts?)  → {x, y, z} | null
+//       nearest dry point (roads and lots allowed) with `radius` m free of colliders — where a
+//       vehicle or prop can be dropped next to the player.
 //
 // All are deterministic for a given world (no RNG), allocation-light and never throw.
 
@@ -279,6 +282,44 @@ export function findShore(x, z, opts) {
   return null;
 }
 
+/**
+ * findClearSpot(x, z, opts) — opts: {radius = 2.5, maxR = 60, step = 3, maxSlope = 0.25}.
+ * Nearest dry point (ring search) whose disc of `radius` m is gentle and free of static / prop /
+ * vehicle colliders (sphere tests at 0.6 m and 1.6 m above the ground).
+ */
+export function findClearSpot(x, z, opts) {
+  const o = opts || {};
+  const W = G.world;
+  if (!W) return null;
+  const radius = o.radius || 2.5;
+  const maxR = o.maxR || 60;
+  const step = o.step || 3;
+  const maxSlope = o.maxSlope || 0.25;
+  const groups = groupsMask();
+  loadAround(x, z);
+  for (let r = 0; r <= maxR; r += step) {
+    const n = r === 0 ? 1 : Math.max(6, Math.round((2 * Math.PI * r) / step));
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const px = x + Math.cos(a) * r;
+      const pz = z + Math.sin(a) * r;
+      if (!W.inBounds(px, pz) || W.isWater(px, pz)) continue;
+      const y = W.groundAt(px, pz);
+      let lo = y;
+      let hi = y;
+      for (let k = 0; k < 4; k++) {
+        const hh = W.groundAt(px + (k === 0 ? radius : k === 1 ? -radius : 0), pz + (k === 2 ? radius : k === 3 ? -radius : 0));
+        if (hh < lo) lo = hh;
+        if (hh > hi) hi = hh;
+      }
+      if (hi - lo > maxSlope * radius * 2) continue;
+      if (blocked(px, y + 0.6 + radius * 0.5, pz, radius, groups) || blocked(px, y + 1.6 + radius * 0.5, pz, radius, groups)) continue;
+      return { x: px, y, z: pz };
+    }
+  }
+  return null;
+}
+
 /** registers the helpers on G.debug (called by roads.js start) */
 export function registerTestSpots() {
   const D = G.debug;
@@ -295,4 +336,5 @@ export function registerTestSpots() {
   D.register('findOpenGround', wrap(findOpenGround));
   D.register('findSeaSpot', wrap(findSeaSpot));
   D.register('findShore', wrap(findShore));
+  D.register('findClearSpot', wrap(findClearSpot));
 }
