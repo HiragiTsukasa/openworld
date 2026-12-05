@@ -356,27 +356,30 @@ const list = [
 
   // ---- aircraft (models: models_special.js) -------------------------------------------------
   def('helicopter', 'ソラノ', 'ハヤブサ', 'heli', 'heli', [10.2, 2.4, 3.2], 1900, 230, 6.0, {
-    name: 'ヘリコプター「はやぶさ」', rows: [[1.1, 2, 1.0], [-0.1, 2, 1.0]], doors: 2, engine: 'heli', price: 85000000, rarity: 0.4, colors: PALETTES.air, districts: ['air'],
+    name: 'ヘリコプター「はやぶさ」', axles: [], seats: [{ x: -0.38, y: 0.72, z: 1.55, role: 'driver', h: 1.1 }, { x: 0.38, y: 0.72, z: 1.55, role: 'passenger', h: 1.1 }, { x: -0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }, { x: 0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }], doors: 2, engine: 'heli', price: 85000000, rarity: 0.4, colors: PALETTES.air, districts: ['air'],
     spawn: { traffic: 0.2, parked: 0.5 }, flags: {},
   }),
   def('police_heli', 'ソラノ', 'ハヤブサ', 'heli', 'heli', [10.2, 2.4, 3.2], 2000, 240, 6.4, {
-    name: '無限県警 ヘリ', rows: [[1.1, 2, 1.0], [-0.1, 2, 1.0]], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0x1d3f7a], livery: { c2: 0xf4f4f2 }, districts: ['air'],
+    name: '無限県警 ヘリ', axles: [], seats: [{ x: -0.38, y: 0.72, z: 1.55, role: 'driver', h: 1.1 }, { x: 0.38, y: 0.72, z: 1.55, role: 'passenger', h: 1.1 }, { x: -0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }, { x: 0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0x1d3f7a], livery: { c2: 0xf4f4f2 }, districts: ['air'],
     spawn: { traffic: 0, parked: 0 }, flags: { emergency: 'police', searchlight: true, siren: true },
   }),
   def('news_heli', 'ソラノ', 'ハヤブサ', 'heli', 'heli', [10.2, 2.4, 3.2], 1900, 225, 6.0, {
-    name: '報道ヘリ', rows: [[1.1, 2, 1.0], [-0.1, 2, 1.0]], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0xf4f4f2], livery: { c2: 0xd43c2c }, districts: ['air'],
+    name: '報道ヘリ', axles: [], seats: [{ x: -0.38, y: 0.72, z: 1.55, role: 'driver', h: 1.1 }, { x: 0.38, y: 0.72, z: 1.55, role: 'passenger', h: 1.1 }, { x: -0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }, { x: 0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0xf4f4f2], livery: { c2: 0xd43c2c }, districts: ['air'],
     spawn: { traffic: 0.05, parked: 0.1 }, flags: { news: true, stripe: 0xd43c2c },
   }),
   def('prop_plane', 'ソラノ', 'ツバメ', 'plane', 'prop', [8.3, 10.8, 2.7], 1100, 260, 5.0, {
-    name: 'プロペラ機「つばめ」', wheelRadius: 0.22, clearance: 0.55, rows: [[0.4, 2, 1.2], [-0.6, 2, 1.2]], doors: 2, engine: 'prop', price: 42000000, rarity: 0.4,
+    name: 'プロペラ機「つばめ」', wheelRadius: 0.24, clearance: 0.55, axles: [axle(2.85, 0, 0.22, 0.12, 1), axle(0.55, 2.7, 0.24, 0.14, 0)],
+    seats: [{ x: -0.3, y: 0.8, z: 0.85, role: 'driver', h: 1.12 }, { x: 0.3, y: 0.8, z: 0.85, role: 'passenger', h: 1.12 }, { x: -0.3, y: 0.8, z: -0.3, role: 'passenger', h: 1.12 }, { x: 0.3, y: 0.8, z: -0.3, role: 'passenger', h: 1.12 }], doors: 2, engine: 'prop', price: 42000000, rarity: 0.4,
     colors: PALETTES.air, districts: ['air'], spawn: { traffic: 0.2, parked: 0.6 }, flags: { takeoff: 30 },
   }),
   def('jet', 'ソラノ', 'リュウセイ', 'plane', 'jet', [15.5, 14.2, 4.6], 6800, 780, 9.0, {
-    name: 'ビジネスジェット「流星」', wheelRadius: 0.3, clearance: 0.9, rows: [[4.2, 2, 1.7], [1.5, 2, 1.7], [0.2, 2, 1.7], [-1.1, 2, 1.7]], doors: 1, engine: 'jet',
+    name: 'ビジネスジェット「流星」', wheelRadius: 0.36, clearance: 0.9, axles: [axle(5.4, 0.26, 0.3, 0.12, 1), axle(-0.8, 3.2, 0.36, 0.2, 0)],
+    seats: [{ x: -0.42, y: 1.28, z: 4.3, role: 'driver', h: 1.68 }, { x: 0.42, y: 1.28, z: 4.3, role: 'passenger', h: 1.68 }, { x: -0.45, y: 1.28, z: 2.4, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: 2.4, role: 'passenger', h: 1.7 }, { x: -0.45, y: 1.28, z: 0.9, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: 0.9, role: 'passenger', h: 1.7 }, { x: -0.45, y: 1.28, z: -0.6, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: -0.6, role: 'passenger', h: 1.7 }, { x: -0.45, y: 1.28, z: -2.1, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: -2.1, role: 'passenger', h: 1.7 }], doors: 1, engine: 'jet',
     price: 980000000, rarity: 0.08, colors: [0xf4f4f2], districts: ['air'], spawn: { traffic: 0.05, parked: 0.3 }, flags: { takeoff: 55 },
   }),
   def('seaplane', 'ソラノ', 'カモメ', 'plane', 'prop', [9.0, 11.4, 3.3], 1500, 240, 4.6, {
-    name: '水上飛行機「かもめ」', wheelRadius: 0.2, clearance: 0.95, rows: [[0.5, 2, 1.65], [-0.5, 2, 1.65]], doors: 2, engine: 'prop', price: 56000000, rarity: 0.15,
+    name: '水上飛行機「かもめ」', wheelRadius: 0.2, clearance: 0.95, axles: [axle(2.3, 2.6, 0.2, 0.1, 1), axle(0.0, 2.6, 0.2, 0.1, 0)],
+    seats: [{ x: -0.3, y: 1.16, z: 0.85, role: 'driver', h: 1.5 }, { x: 0.3, y: 1.16, z: 0.85, role: 'passenger', h: 1.5 }, { x: -0.3, y: 1.16, z: -0.3, role: 'passenger', h: 1.5 }, { x: 0.3, y: 1.16, z: -0.3, role: 'passenger', h: 1.5 }], doors: 2, engine: 'prop', price: 56000000, rarity: 0.15,
     colors: PALETTES.air, districts: ['air', 'water'], spawn: { traffic: 0.1, parked: 0.3 }, flags: { floats: true, amphibious: true, takeoff: 28 },
   }),
 

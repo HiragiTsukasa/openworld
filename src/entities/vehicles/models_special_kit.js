@@ -572,16 +572,16 @@ function blurTexture() {
       // one blade per texture repeat: a soft streak trailing the blade
       const d = u < 0.5 ? u : 1 - u;
       const streak = Math.exp(-d * d * 60) * 0.55 + Math.exp(-u * 9) * 0.35;
-      let a = 0.1 + 0.42 * streak * (0.35 + 0.65 * v);
+      let a = 0.12 + 0.45 * streak * (0.35 + 0.65 * v);
       let r = 28;
       let g = 30;
       let b = 34;
-      if (v > 0.9) {
-        // painted tips: a pale ring
-        a = Math.max(a, 0.5);
-        r = 235;
-        g = 214;
-        b = 92;
+      if (v > 0.93) {
+        // painted tips: a faint pale ring
+        a = Math.max(a, 0.22);
+        r = 210;
+        g = 196;
+        b = 120;
       }
       a *= smooth(0.0, 0.12, v);
       const i = (y * w + x) * 4;
@@ -596,6 +596,7 @@ function blurTexture() {
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = THREE.RepeatWrapping;
   t.wrapT = THREE.ClampToEdgeWrapping;
+  t.flipY = false; // canvas row 0 = hub (uv.y 0)
   t.name = 'vehicle_blur';
   TEX.blur = t;
   return t;
@@ -1078,7 +1079,7 @@ export function instantiateSpecial(bp, opts) {
       if (s.level > 0.08) spinning = true;
       if (s.disc !== undefined && s.disc >= 0) uBlur[s.disc] = s.level * 0.9;
       model.blur[s.name] = s.level;
-      if (s.blades) {
+      if (s.blades && !s.blades.userData.wreckHide) {
         const hide = s.level > 0.55;
         const sc = hide ? 0.0001 : 1;
         if (s.blades.scale.x !== sc) s.blades.scale.setScalar(sc);
@@ -1193,10 +1194,14 @@ export function instantiateSpecial(bp, opts) {
       const r = wreck[i];
       if (!r.bone) continue;
       if (w) {
-        if (r.hide) r.bone.scale.setScalar(0.0001);
+        if (r.hide) {
+          r.bone.scale.setScalar(0.0001);
+          r.bone.userData.wreckHide = true;
+        }
         if (r.rot) r.bone.rotation.set(r.base.x + r.rot[0], r.base.y + r.rot[1], r.base.z + r.rot[2]);
       } else {
         r.bone.scale.setScalar(1);
+        r.bone.userData.wreckHide = false;
         r.bone.rotation.copy(r.base);
       }
     }
