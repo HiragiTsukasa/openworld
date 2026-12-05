@@ -25,6 +25,7 @@ for (let i = 0; i < 4; i++) CELLS.push(['billboard_' + i, 448, 224]);
 for (let i = 0; i < 4; i++) CELLS.push(['container_' + i, 448, 96]);
 for (let i = 0; i < 6; i++) CELLS.push(['nobori_' + i, 80, 360]);
 for (let i = 0; i < 4; i++) CELLS.push(['aboard_' + i, 176, 240]);
+for (let i = 0; i < 3; i++) CELLS.push(['flag_' + i, 192, 128]);
 CELLS.push(['atm', 256, 320], ['phone_sign', 256, 80], ['post_label', 128, 128], ['hydrant_sign', 96, 224], ['construction', 256, 256], ['danger', 128, 128], ['bus_sign', 160, 160], ['newspaper', 256, 192], ['poster_0', 128, 176], ['poster_1', 128, 176], ['poleplate_0', 56, 240], ['poleplate_1', 56, 240], ['meter', 128, 160], ['shrine', 128, 176], ['map', 384, 256], ['recycle', 160, 64], ['shelter_ad', 256, 384], ['ice', 192, 128], ['white', 16, 16]);
 
 const DESIGN = { plate: [384, 96], vending: [256, 512], billboard: [512, 256], container: [512, 112] };
@@ -204,6 +205,8 @@ export class PropAtlas {
         return drawNobori(g, +idx, w, h);
       case 'aboard':
         return drawABoard(g, +idx, w, h);
+      case 'flag':
+        return drawFlag(g, +idx, w, h);
       case 'poster':
         return drawPoster(g, +idx, w, h);
       case 'poleplate':
@@ -684,6 +687,57 @@ function drawNobori(g, idx, w, h) {
   const px = Math.min(w * 0.78, step * 0.86);
   g.font = font(px);
   for (let i = 0; i < n; i++) g.fillText(text[i], w / 2, 34 + step * (i + 0.5));
+}
+
+/** fictional flags: 無限市 city flag (∞ emblem), a festival flag, a company flag */
+function drawFlag(g, idx, w, h) {
+  if (idx === 0) {
+    g.fillStyle = '#1d4f9c';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = h * 0.09;
+    const cx = w / 2, cy = h / 2, r = h * 0.17;
+    g.beginPath();
+    g.ellipse(cx - r, cy, r, r * 0.8, 0, 0, Math.PI * 2);
+    g.stroke();
+    g.beginPath();
+    g.ellipse(cx + r, cy, r, r * 0.8, 0, 0, Math.PI * 2);
+    g.stroke();
+    g.fillStyle = '#2de2e6';
+    g.fillRect(0, h * 0.86, w, h * 0.06);
+    return;
+  }
+  if (idx === 1) {
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = '#d7263d';
+    for (let i = 0; i < 4; i++) g.fillRect(0, (i * 2 + 1) * (h / 8), w, h / 8);
+    g.fillStyle = '#d7263d';
+    g.font = font(h * 0.3);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    g.arc(w / 2, h / 2, h * 0.27, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#d7263d';
+    g.fillText('祭', w / 2, h / 2 + h * 0.02);
+    return;
+  }
+  g.fillStyle = '#f4f1ea';
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = '#ff3d71';
+  g.beginPath();
+  g.moveTo(w * 0.12, h * 0.75);
+  g.lineTo(w * 0.32, h * 0.22);
+  g.lineTo(w * 0.52, h * 0.75);
+  g.closePath();
+  g.fill();
+  g.fillStyle = '#20252b';
+  g.font = font(h * 0.2);
+  g.textAlign = 'left';
+  g.textBaseline = 'middle';
+  g.fillText('星浦建設', w * 0.5, h * 0.5);
 }
 
 const MENUS = [

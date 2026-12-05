@@ -45,15 +45,16 @@ function makeGlowTexture() {
   cv.height = 64;
   const g = cv.getContext('2d');
   const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  r.addColorStop(0, 'rgba(255,255,255,0.9)');
-  r.addColorStop(0.35, 'rgba(255,255,255,0.45)');
-  r.addColorStop(0.7, 'rgba(255,255,255,0.12)');
+  r.addColorStop(0, 'rgba(255,255,255,0.42)');
+  r.addColorStop(0.3, 'rgba(255,255,255,0.24)');
+  r.addColorStop(0.65, 'rgba(255,255,255,0.07)');
   r.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = r;
   g.fillRect(0, 0, 64, 64);
   const l = g.createLinearGradient(0, 0, 0, 64);
-  l.addColorStop(0, 'rgba(255,255,255,0.55)');
-  l.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+  l.addColorStop(0, 'rgba(255,255,255,0.2)');
+  l.addColorStop(0.25, 'rgba(255,255,255,0.09)');
+  l.addColorStop(0.7, 'rgba(255,255,255,0.015)');
   l.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = l;
   g.fillRect(64, 0, 64, 64);
@@ -151,6 +152,17 @@ export class PropRender {
     cloth.customProgramCacheKey = () => 'props-cloth';
     const glow = new THREE.MeshBasicMaterial({ map: this.glowTex, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false, opacity: 0 });
     glow.name = 'props_glow';
+    // light cones (u > 0.5) fade where their surface is seen edge-on, so they read as a soft
+    // volume instead of a solid triangle; ground pools (u < 0.5) are left alone
+    glow.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying float vGlowF;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvGlowF = abs(dot(normalize(normalMatrix * normal), normalize(-mvPosition.xyz)));');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vGlowF;')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\nif (vMapUv.x > 0.5) diffuseColor.a *= vGlowF * vGlowF;\n#endif');
+    };
+    glow.customProgramCacheKey = () => 'props-glow';
     return { paint, paintB, sign, signB, glass, glassB, cloth, glow };
   }
 
@@ -663,7 +675,7 @@ export class PropRender {
     const M = this.mats;
     M.sign.emissiveIntensity = 0.25 + night * 1.35;
     M.signB.emissiveIntensity = M.sign.emissiveIntensity;
-    M.glow.opacity = Math.max(0, night * 1.1 - 0.1);
+    M.glow.opacity = Math.max(0, night * 0.95 - 0.08);
     const glowOn = M.glow.opacity > 0.01;
     if (this.far) {
       this.far.pts.visible = night > 0.05 && this.far.count > 0;

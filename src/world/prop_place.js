@@ -481,18 +481,22 @@ export function* placeChunk(cd, env) {
 
       // hydrants
       if (prof.hydrant > 0 && hasWalk) {
-        stations(prof.hydrant, side > 0 ? 17 : 61, (s) => {
+        // alternate sides: one hydrant every `hydrant` m along the street
+        stations(prof.hydrant * 2, side > 0 ? 17 : 17 + prof.hydrant, (s, k) => {
           curb(s, q);
           const it = P.add('hydrant', st === 'downtown' ? 1 : 0, q.x, q.z, rot(-1), { r: 0.3 });
-          if (it) {
+          if (it && (k & 1) === 0) {
             stripAt(strip, s + 1.2, tmp);
             P.add('hydrant_sign', 0, tmp.x + tmp.nx * curbLat * side, tmp.z + tmp.nz * curbLat * side, rot(-1), { r: 0.15 });
           }
         });
       }
       // guard rails (pedestrian fence on sidewalks; W-beam on rural roads), not across driveways
-      if (hasWalk && prof.guard > 0 && ((hash2(seg.id | 0, side, 3) % 100) / 100 < prof.guard || big)) {
+      // runs of ~40 m on some stretches (arterials more often), with gaps for crossings / entrances
+      if (hasWalk && prof.guard > 0 && (hash2(seg.id | 0, side, 3) % 100) / 100 < prof.guard * (big ? 1.6 : 0.6)) {
         stations(3.2, 4.5, (s) => {
+          const run = Math.floor((s - strip[0].s) / 44);
+          if (hash2(seg.id | 0, run, side + 7) % 100 > 55) return;
           if (((s / 3.2) | 0) % 7 === 3) return; // gaps
           stripAt(strip, s, tmp);
           const gx = tmp.x + tmp.nx * (half + 0.22) * side;
@@ -515,10 +519,10 @@ export function* placeChunk(cd, env) {
         });
       }
       // bollards at the strip ends (not on ramps — those are inside the corner)
-      if (hasWalk && prof.bollard > 0 && sr.chance(prof.bollard * 0.6)) {
+      if (hasWalk && prof.bollard > 0 && sr.chance(prof.bollard * 0.35)) {
         for (const [s0, dir] of [[strip[0].s + 1.0, 1], [strip[strip.length - 1].s - 1.0, -1]]) {
           if (s0 < sA || s0 >= sB) continue;
-          for (let i = 0; i < 3; i++) {
+          for (let i = 0; i < 2; i++) {
             curb(s0 + dir * i * 1.1, q);
             P.add('bollard', st === 'downtown' ? 0 : st === 'residential' ? 2 : 1, q.x, q.z, rot(-1), { r: 0.2 });
           }
@@ -702,6 +706,11 @@ export function* placeChunk(cd, env) {
         const pl = L(lx + 5, -2.6);
         P.add('street_light', 1, pl.x, pl.z, lyaw(0), { r: 0.3, where: 'any' });
       }
+      // a fountain where the paths cross (big parks without a pond there)
+      if (w >= 40 && d >= 40 && !inPond(0, 0) && !lampsOnly) {
+        const c = L(0, 0);
+        P.add('fountain', 1, c.x, c.z, lyaw(0), { r: 2.4, where: 'any' });
+      }
       // playground / shrine corner, picnic tables, drinking fountain
       if (w >= 30 && d >= 30) {
         const cx = -w * 0.25, cz = d * 0.24;
@@ -731,6 +740,15 @@ export function* placeChunk(cd, env) {
       for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
         const p = L(sx * (w / 2 - 2.2), sz * (d / 2 - 2.2));
         P.add('street_light', st === 'oldtown' ? 1 : 0, p.x, p.z, lyaw(sz > 0 ? 0 : Math.PI), { r: 0.3, where: 'any' });
+      }
+      // centre fountain + a row of flags at the back
+      if (w >= 16 && d >= 16) {
+        const c = L(0, 0);
+        P.add('fountain', w >= 26 && d >= 26 ? 0 : 1, c.x, c.z, lyaw(0), { r: w >= 26 && d >= 26 ? 3.3 : 2.4, where: 'any' });
+        for (let i = -1; i <= 1; i++) {
+          const fp = L(i * 2.6, -d / 2 + 2.2);
+          P.add('flag', (i + 1) % 3, fp.x, fp.z, lyaw(Math.PI / 2), { r: 0.3, where: 'any' });
+        }
       }
       const b = L(-w / 2 + 4, d / 2 - 1.5);
       P.add('bicycle_rack', 0, b.x, b.z, lyaw(0), { r: 1.5, where: 'any' });
@@ -763,6 +781,12 @@ export function* placeChunk(cd, env) {
           const cz = front + apron * 0.45;
           const kind = lr.pick(['barrels', 'barrels', 'pallets', 'crates', 'gas', 'tires', 'dumpster']);
           industrialCluster(P, lr, kind, L, lyaw, cx, cz);
+        }
+      } else if ((lot.zone === 'office' || b0.type === 'hotel' || b0.type === 'tower') && apron > 4 && w > 14 && lr.chance(0.35)) {
+        // corporate flags on the forecourt
+        for (let i = 0; i < 3; i++) {
+          const fp = L(-w / 2 + 2.5 + i * 2.2, d / 2 - 1.6);
+          P.add('flag', 2 - (i % 2) * 2, fp.x, fp.z, lyaw(Math.PI / 2), { r: 0.3, where: 'any' });
         }
       } else if ((lot.zone === 'house' || lot.zone === 'residential') && b0.door && lr.chance(0.5)) {
         // a bicycle or a planter next to the front door

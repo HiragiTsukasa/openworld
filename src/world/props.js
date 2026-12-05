@@ -87,6 +87,7 @@ class PropEntity {
     this.name = def.jp;
     this.rec = rec;
     this.pos = new THREE.Vector3(rec.pos.x, rec.pos.y, rec.pos.z);
+    this.yaw = rec.yaw;
     const t = props.render ? props.render.template(def.id, rec.v) : null;
     this.radius = Math.max(0.25, Math.min(2.5, t ? t.r * 0.6 : 0.6));
     this.alive = true;
@@ -188,6 +189,8 @@ export const props = registerSystem({
   _sigT: 0,
   _repairT: 0,
   _placeCache: new Map(),
+  _loaded: [],
+  _fp: new Map(),
   _offs: [],
 
   init() {
@@ -315,6 +318,39 @@ export const props = registerSystem({
     return n;
   },
 
+  /**
+   * inspect(pos, r, kind?) → [{kind, key, state (0 placed | 1 loose | 2 gone), moved, dark, x, y, z,
+   * yaw, sig, signal, entity}] — read-only snapshot of the records near `pos` (tests, debug).
+   * `sig` = car state × 4 + pedestrian state currently shown by a traffic light (1 green, 2
+   * yellow, 3 red; ped 1 walk, 2 wait), −1 when not evaluated yet.
+   */
+  inspect(pos, r, kind) {
+    const out = [];
+    if (!pos) return out;
+    const kid = kind ? KIND_ID[kind] : -1;
+    const R = r > 0 ? r : 30;
+    this._forRecs(pos, R, (rec) => {
+      if (kid >= 0 && rec.def.id !== kid) return;
+      const p = rec.body ? rec.body.translation() : rec.pos;
+      if ((p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > R * R) return;
+      out.push({
+        kind: rec.def.kind, key: rec.key, state: rec.state, moved: !!rec.moved, dark: !!rec.dark, x: p.x, y: p.y, z: p.z, yaw: rec.yaw,
+        sig: rec.sig, signal: rec.ex && rec.ex.sig ? { node: rec.ex.node, seg: rec.ex.seg, xseg: rec.ex.xseg } : null, entity: rec.ent || null, free: !!rec.free,
+      });
+    });
+    return out;
+  },
+
+  /** refreshSignals() — re-evaluate every visible traffic light now (normally 4 Hz) */
+  refreshSignals() {
+    this._updateSignals();
+  },
+
+  /** entity(pos, r, kind?) alias of nearest() kept for sandbox / missions */
+  entity(pos, r, kind) {
+    return this.nearest(pos, r, kind);
+  },
+
   /** stats() → counters for debug / tests */
   stats() {
     let recs = 0, visible = 0, lod0 = 0, lod1 = 0, meshes = 0, tris = 0, colliders = 0, lamps = 0;
@@ -432,6 +468,7 @@ export const props = registerSystem({
       list.push(rec);
     }
     cd.list = list;
+    cd.grid = null;
   },
 
   /** lamp anchors of a record in world space → cb(x, y, z, r, c[3]) */
@@ -509,6 +546,7 @@ export const props = registerSystem({
   },
 
   _dropMeshes(cd) {
+    cd.rebakeAt = 0;
     if (cd.rebake) {
       cd.rebake.cancel();
       cd.rebake = null;
@@ -529,6 +567,7 @@ export const props = registerSystem({
     }
     // LOD1 keeps records only as lamps
     cd.list = null;
+    cd.grid = null;
     cd.pools = null;
     if (cd.items) this._lampsFromItems(cd);
   },
@@ -859,13 +898,22 @@ export const props = registerSystem({
     this.farDirty = true;
   },
 
+  /** rebake the chunk mesh ~1.5 s later (resting loose props / repairs merged back in) */
   _queueRebake(cd) {
+    if (cd.rebake || cd.rebakeAt || !G.jobs || !cd.meshes) return;
+    cd.rebakeAt = (G.time ? G.time.now : 0) + 1.5;
+  },
+
+  _startRebake(cd) {
+    cd.rebakeAt = 0;
     if (cd.rebake || !G.jobs || !cd.meshes) return;
     const self = this;
     cd.rebake = G.jobs.add(
       function* () {
-        if (G.jobs.sleep) yield G.jobs.sleep(1.5);
-        if (!cd.alive || !cd.meshes || !cd.list) return;
+        if (!cd.alive || !cd.meshes || !cd.list) {
+          cd.rebake = null;
+          return;
+        }
         const bake = cd.list.filter((r) => r.state === 1 && !r.body && !r.carried);
         if (!bake.length) {
           cd.rebake = null;
@@ -926,7 +974,7 @@ export const props = registerSystem({
     const type = info.type || 'bullet';
     const pt = info.point || rec.ent.pos;
     if (type === 'bullet') {
-      emitFx(def.mat === 'metal' ? 'spark' : def.mat === 'wood' ? 'splinter' : def.mat === 'glass' ? 'glass' : 'grit', pt, { normal: info.normal || undefined, scale: 0.6 });
+      emitFx(def.mat === 'metal' ? 'spark' : def.mat === 'wood' ? 'wood' : def.mat === 'glass' ? 'glass' : def.mat === 'concrete' ? 'concrete' : 'debris', pt, { normal: info.normal || undefined, scale: 0.6 });
       sound(def.mat === 'wood' ? 'hit_wood' : def.mat === 'glass' ? 'hit_glass' : 'hit_metal', pt, 0.6);
     }
     if (type === 'fire' && !def.flammable) return 0;
@@ -964,7 +1012,7 @@ export const props = registerSystem({
       return true;
     }
     if (mode === 'shatter') {
-      emitFx(def.mat === 'plastic' ? 'debris' : def.mat === 'wood' ? 'wood' : def.mat === 'metal' ? 'debris_metal' : 'debris', at, { scale: 0.8 });
+      emitFx(def.mat === 'plastic' ? 'debris' : def.mat === 'wood' ? 'wood' : def.mat === 'metal' ? 'debris' : 'debris', at, { scale: 0.8 });
       if (def.flammable && info.type === 'fire') emitFx('ember', at, { scale: 0.8 });
       this._gone(rec);
       return true;
@@ -1006,7 +1054,7 @@ export const props = registerSystem({
     if (!wasLight) {
       this.saved.set(rec.key, { t: gameHours(), gone: false, pos: { ...rec.pos }, quat: { x: 0, y: 0, z: 0, w: 1 }, hp: rec.hp });
       emitFx(def.mat === 'concrete' ? 'concrete' : 'spark_shower', _v.set(rec.orig.x, rec.orig.y + 0.2, rec.orig.z), { scale: def.size === 'big' ? 1 : 0.6 });
-      emitFx('debris_metal', _v, { scale: 0.5 });
+      emitFx('debris', _v, { scale: 0.5 });
       sound(def.size === 'big' ? 'crash_big' : 'crash_small', at, 0.8);
     }
     if (def.interact === 'hydrant' && !rec.jet) this._startJet(rec);
@@ -1246,6 +1294,12 @@ export const props = registerSystem({
       } });
     } else if (def.kind === 'newspaper_stand' && intact) {
       out.push({ id: 'read', label: '新聞を読む', icon: 'news', priority: 2, action: () => this._news() });
+    } else if (k === 'drink' && intact) {
+      out.push({ id: 'drink', label: '水を飲む', icon: 'heal', priority: 2, action: () => {
+        if (G.player && G.player.heal) G.player.heal(5);
+        sound('splash', rec.pos, 0.4);
+        notify('冷たい水で一息ついた', 'good', 'heal');
+      } });
     } else if (def.kind === 'can') {
       out.push({ id: 'drink', label: '飲む', icon: 'coffee', priority: 2, action: () => {
         if (G.player && G.player.heal) G.player.heal(8);
@@ -1340,6 +1394,123 @@ export const props = registerSystem({
     notify('新聞: ' + (h || HEADLINES[(Math.random() * HEADLINES.length) | 0]), 'info', 'news');
   },
 
+  // ---- vehicles ploughing through props -------------------------------------------------------------
+
+  /**
+   * Predictive breakaway (fixed tick, before the physics step): anchored props in the swept box of
+   * a fast vehicle break away BEFORE the chassis would stop dead against their fixed collider, so
+   * the car ploughs through and the momentum exchange happens between dynamic bodies. Heavy props
+   * need more momentum (utility poles stop a kei car, not a bus); light render-only props in the
+   * path get a body so even far AI traffic scatters them.
+   */
+  fixedUpdate(dt) {
+    const V = G.vehicles;
+    if (!V || !V.list || !V.list.length || !this.chunks.size) return;
+    for (let i = 0; i < V.list.length; i++) {
+      const v = V.list[i];
+      if (!v || !v.body || !v.pos || (v.mode && v.mode !== 'physics') || v.wrecked) continue;
+      const sp = Math.abs(v.speed || 0);
+      if (!(sp > 4)) continue;
+      const d = v.def && v.def.dims;
+      if (!d) continue;
+      try {
+        this._sweep(v, sp, d, dt || 1 / 60);
+      } catch (err) {
+        warn('sweep', err);
+      }
+    }
+  },
+
+  _sweep(v, sp, d, dt) {
+    const reach = sp * dt * 3 + 0.6;
+    const R = d.length * 0.5 + reach + 2.6;
+    const P = v.pos;
+    const yaw = Number.isFinite(v.yaw) ? v.yaw : 0;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const fwd = (v.speed || 0) >= 0;
+    const vm = (v.def && v.def.mass) || 1200;
+    const c0x = Math.floor((P.x - R + HALF) / CHUNK), c1x = Math.floor((P.x + R + HALF) / CHUNK);
+    const c0z = Math.floor((P.z - R + HALF) / CHUNK), c1z = Math.floor((P.z + R + HALF) / CHUNK);
+    for (let cx = c0x; cx <= c1x; cx++) {
+      for (let cz = c0z; cz <= c1z; cz++) {
+        const cd = this.chunks.get(cx * 64 + cz);
+        if (!cd || !cd.list || !cd.coll) continue;
+        const grid = cd.grid || this._grid(cd);
+        const g0x = Math.floor((P.x - R) / 8), g1x = Math.floor((P.x + R) / 8);
+        const g0z = Math.floor((P.z - R) / 8), g1z = Math.floor((P.z + R) / 8);
+        for (let gx = g0x; gx <= g1x; gx++) {
+          for (let gz = g0z; gz <= g1z; gz++) {
+            const cell = grid.get(gx * 4099 + gz);
+            if (!cell) continue;
+            for (let k = 0; k < cell.length; k++) {
+              const rec = cell[k];
+              if (rec.state !== 0 || rec.body || rec.moved || rec.baking) continue;
+              const m = rec.def.mode;
+              if (m === 'static') continue;
+              const dx = rec.pos.x - P.x, dz = rec.pos.z - P.z;
+              const dy = rec.pos.y - P.y;
+              if (dy > d.height || dy < -1.6) continue;
+              const lx = dx * c - dz * s;
+              const lz = dx * s + dz * c;
+              // the prop footprint projected on the vehicle axes (SAT along the vehicle frame)
+              const fp = this._footprint(rec);
+              const a = rec.yaw - yaw;
+              const ca = Math.abs(Math.cos(a)), sa = Math.abs(Math.sin(a));
+              const ex = fp[0] * ca + fp[1] * sa + 0.15;
+              const ez = fp[0] * sa + fp[1] * ca + 0.15;
+              if (Math.abs(lx) > d.width * 0.5 + ex) continue;
+              const front = d.length * 0.5;
+              if (fwd ? lz + ez < front - 0.6 || lz - ez > front + reach : lz - ez > -front + 0.6 || lz + ez < -front - reach) continue;
+              if (m === 'light') {
+                if (!this._makeBody(rec, true)) continue;
+                this._register(rec);
+                continue;
+              }
+              const need = rec.def.breakDv * Math.sqrt(Math.max(1, rec.def.mass / (0.2 * vm)));
+              if (sp < need) continue;
+              const ent = this._ent(rec);
+              if (ent.broken) continue;
+              const info = { type: 'collision', source: v, instigator: v.driver || null, point: new THREE.Vector3(rec.pos.x, rec.pos.y + 0.6, rec.pos.z), dir: v.velocity ? v.velocity.clone().normalize() : null, impulse: sp * 80 };
+              if (G.destruction && G.destruction.break) G.destruction.break(ent, info);
+              else if (this._break(rec, info) !== false) G.events.emit('prop:break', { prop: ent, kind: rec.def.kind, pos: ent.pos, info });
+            }
+          }
+        }
+      }
+    }
+  },
+
+  /** [hx, hz] collider half extents of a record's kind / variant in its own frame (cached) */
+  _footprint(rec) {
+    const key = rec.def.id * 1024 + rec.v;
+    let fp = this._fp.get(key);
+    if (fp) return fp;
+    let hx = 0.1, hz = 0.1;
+    for (const cc of rec.def.col(rec.v)) {
+      const o = cc.o || [0, 0, 0];
+      const rx = cc.b ? cc.b[0] : cc.c ? cc.c[1] : cc.s || 0.2;
+      const rz = cc.b ? cc.b[2] : cc.c ? cc.c[1] : cc.s || 0.2;
+      hx = Math.max(hx, Math.abs(o[0]) + rx);
+      hz = Math.max(hz, Math.abs(o[2]) + rz);
+    }
+    fp = [hx, hz];
+    this._fp.set(key, fp);
+    return fp;
+  },
+
+  /** 8 m cell index of a LOD0 chunk's records (positions of resting records never change) */
+  _grid(cd) {
+    const grid = new Map();
+    for (const rec of cd.list) {
+      const key = Math.floor(rec.pos.x / 8) * 4099 + Math.floor(rec.pos.z / 8);
+      let cell = grid.get(key);
+      if (!cell) grid.set(key, (cell = []));
+      cell.push(rec);
+    }
+    cd.grid = grid;
+    return grid;
+  },
+
   // ---- per frame ---------------------------------------------------------------------------------------
 
   update(dt) {
@@ -1388,8 +1559,14 @@ export const props = registerSystem({
       this._repairT = 5;
       this._repair();
     }
-    const loaded = [];
-    for (const cd of this.chunks.values()) if (cd.meshes) loaded.push(cd);
+    const loaded = this._loaded;
+    loaded.length = 0;
+    const tnow = G.time ? G.time.now : 0;
+    for (const cd of this.chunks.values()) {
+      if (!cd.meshes) continue;
+      loaded.push(cd);
+      if (cd.rebakeAt && tnow >= cd.rebakeAt) this._startRebake(cd);
+    }
     this.render.update(dt, loaded);
   },
 

@@ -63,6 +63,8 @@ export const DEFS = {
   lantern_post: { jp: '提灯', mode: 'anchor', mass: 30, hp: 30, mat: 'wood', size: 'small', brk: 'topple', variants: 1, lamp: true, flammable: true, col: () => [box(0.07, 1.35, 0.07)] },
   small_torii: { jp: '鳥居', mode: 'static', mass: 600, hp: 600, mat: 'wood', size: 'big', brk: 'none', variants: 1, col: () => [cyl(1.15, 0.1, -0.85), cyl(1.15, 0.1, 0.85), box(1.3, 0.2, 0.12, 0, 2.25, 0)] },
   billboard: { jp: '看板', mode: 'static', mass: 3000, hp: 3000, mat: 'metal', size: 'big', brk: 'none', variants: 4, col: () => [cyl(3.1, 0.28), box(3.1, 1.6, 0.12, 0, 7.0, 0)] },
+  fountain: { jp: '噴水', mode: 'static', mass: 9000, hp: 9000, mat: 'concrete', size: 'big', brk: 'none', variants: 2, interact: 'drink', col: (v) => [cyl(0.3, v === 1 ? 2.2 : 3.1), cyl(0.9, 0.35, 0, 1.2, 0)] },
+  flag: { jp: '旗', mode: 'anchor', mass: 60, hp: 50, mat: 'metal', size: 'big', brk: 'topple', variants: 3, col: () => [cyl(4.0, 0.06), cyl(0.12, 0.2)] },
   nobori: { jp: 'のぼり旗', mode: 'light', mass: 5, hp: 10, mat: 'plastic', size: 'small', brk: 'topple', variants: 6, flammable: true, col: () => [cyl(1.6, 0.04), box(0.22, 0.9, 0.02, 0.23, 2.15, 0)] },
   fence: { jp: 'フェンス', mode: 'static', mass: 400, hp: 400, mat: 'concrete', size: 'small', brk: 'none', variants: 4, col: (v) => [box(1.25, v === 1 ? 0.63 : v === 2 ? 0.5 : 0.92, v === 2 ? 0.35 : 0.08)] },
   atm: { jp: 'ATM', mode: 'anchor', mass: 500, hp: 160, mat: 'metal', size: 'small', brk: 'topple', variants: 1, interact: 'atm', breakDv: 8, col: () => [box(0.48, 0.95, 0.4)] },

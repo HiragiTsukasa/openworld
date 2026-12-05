@@ -378,17 +378,17 @@ export const MODELS = {
   hydrant(k, v) {
     const col = v === 1 ? 0xe3b21f : 0xc92a2a;
     paint(k, col, 0.42, 0.3);
-    k.cyl(0, 0, 0, 0.17, 0.17, 0.1, 12, true);
-    k.cyl(0, 0.1, 0, 0.13, 0.12, 0.62, 12, false);
-    k.sphere(0, 0.72, 0, 0.13, 12, 4, 0.8, Math.PI / 2);
-    k.cyl(0, 0.82, 0, 0.04, 0.03, 0.07, 6, true);
+    k.cyl(0, 0, 0, 0.17, 0.17, 0.1, 8, true);
+    k.cyl(0, 0.1, 0, 0.13, 0.12, 0.62, 8, false);
+    k.sphere(0, 0.72, 0, 0.13, 8, 3, 0.8, Math.PI / 2);
+    k.cyl(0, 0.82, 0, 0.04, 0.03, 0.07, 5, true);
     for (const sx of [-1, 1]) {
-      k.tube(0, 0.5, 0, sx * 0.2, 0.5, 0, 0.055, 8, true);
+      k.tube(0, 0.5, 0, sx * 0.2, 0.5, 0, 0.055, 6, false);
       k.c(0xb8b8b0).m(0.3, 0.9);
-      k.cyl(sx * 0.21, 0.45, 0, 0.065, 0.065, 0.1, 8, true);
+      k.cyl(sx * 0.21, 0.45, 0, 0.065, 0.065, 0.1, 6, true);
       paint(k, col, 0.42, 0.3);
     }
-    k.tube(0, 0.42, 0, 0, 0.42, 0.18, 0.06, 8, true);
+    k.tube(0, 0.42, 0, 0, 0.42, 0.18, 0.06, 6, true);
   },
 
   hydrant_sign(k, v, A) {
@@ -404,8 +404,8 @@ export const MODELS = {
   bollard(k, v) {
     if (v === 1) {
       concrete(k, 0xb8b4aa);
-      k.cyl(0, 0, 0, 0.16, 0.14, 0.55, 12, false);
-      k.sphere(0, 0.55, 0, 0.14, 12, 3, 0.6, Math.PI / 2);
+      k.cyl(0, 0, 0, 0.16, 0.14, 0.55, 8, false);
+      k.sphere(0, 0.55, 0, 0.14, 8, 2, 0.6, Math.PI / 2);
       return;
     }
     if (v === 2) {
@@ -418,10 +418,10 @@ export const MODELS = {
       return;
     }
     galv(k);
-    k.cyl(0, 0, 0, 0.065, 0.065, 0.82, 10, false);
-    k.sphere(0, 0.82, 0, 0.065, 10, 3, 0.7, Math.PI / 2);
+    k.cyl(0, 0, 0, 0.065, 0.065, 0.82, 7, false);
+    k.sphere(0, 0.82, 0, 0.065, 7, 2, 0.7, Math.PI / 2);
     k.c(0xf2c21b).m(0.4, 0.1);
-    k.cyl(0, 0.62, 0, 0.068, 0.068, 0.08, 10, false);
+    k.cyl(0, 0.62, 0, 0.068, 0.068, 0.08, 7, false);
   },
 
   guard_rail(k, v) {
@@ -436,10 +436,10 @@ export const MODELS = {
     }
     // pedestrian guard fence, white pipes (3 m)
     paint(k, 0xf0f0ea, 0.4, 0.35);
-    for (const x of [-1.45, 0, 1.45]) k.cyl(x, 0, 0, 0.035, 0.035, 0.85, 8, true);
-    k.tube(-1.5, 0.82, 0, 1.5, 0.82, 0, 0.032, 6);
-    k.tube(-1.5, 0.3, 0, 1.5, 0.3, 0, 0.025, 6);
-    for (let x = -1.3; x < 1.35; x += 0.26) if (Math.abs(x) > 0.08) k.tube(x, 0.3, 0, x, 0.82, 0, 0.012, 3);
+    for (const x of [-1.45, 1.45]) k.cyl(x, 0, 0, 0.035, 0.035, 0.85, 6, true);
+    k.tube(-1.5, 0.82, 0, 1.5, 0.82, 0, 0.032, 5);
+    k.tube(-1.5, 0.3, 0, 1.5, 0.3, 0, 0.025, 4);
+    for (let x = -1.2; x < 1.25; x += 0.4) k.box(x, 0.56, 0, 0.022, 0.52, 0.022, 51);
   },
 
   traffic_cone(k) {
@@ -877,6 +877,63 @@ export const MODELS = {
     k.cyl(0, 0.9, 0, 0.26, 0.26, 0.022, 14, true);
     k.c(0xd8dcdf).m(0.2, 0.95);
     k.tube(0, 0.92, 0, 0, 1.02, 0.08, 0.018, 5, true);
+  },
+
+  fountain(k, v) {
+    // round granite basin with a rolled rim, water surface, tiered centre column (v 1 smaller)
+    const R = v === 1 ? 2.2 : 3.1;
+    concrete(k, 0xb9b2a6);
+    k.lathe(0, 0, [[R, 0], [R + 0.06, 0.04], [R + 0.06, 0.46], [R - 0.02, 0.56], [R - 0.3, 0.56], [R - 0.34, 0.5], [R - 0.34, 0.12]], 28);
+    k.c(0x4f5a5e).m(0.9, 0);
+    k.cyl(0, 0.1, 0, R - 0.34, R - 0.34, 0.02, 28, true);
+    concrete(k, 0xc4beb2);
+    k.lathe(0, 0, [[0.42, 0], [0.38, 0.2], [0.24, 0.32], [0.2, 0.9], [0.24, 1.0]], 14, 0.12);
+    k.lathe(0, 0, [[0.24, 1.0], [0.95, 1.05], [1.0, 1.14], [0.92, 1.2], [0.2, 1.24]], 18, 0.12);
+    k.lathe(0, 0, [[0.16, 1.24], [0.13, 1.8], [0.5, 1.84], [0.52, 1.92], [0.46, 1.96], [0.1, 1.98]], 12, 0.12);
+    k.sphere(0, 2.18, 0, 0.12, 10, 5);
+    // water: basin pool + upper bowl (glass slot, tinted)
+    k.s(SLOT.GLASS).c(0x3f7f95).m(0.05, 0);
+    k.cyl(0, 0.38, 0, R - 0.35, R - 0.35, 0.01, 28, true);
+    k.cyl(0, 1.3, 0, 0.9, 0.9, 0.01, 18, true);
+    k.s(SLOT.PAINT);
+  },
+
+  flag(k, v, A) {
+    // flagpole with a waving flag (CLOTH slot: vertex colour r = flex weight)
+    galv(k);
+    k.cyl(0, 0, 0, 0.2, 0.18, 0.24, 10, true);
+    k.cyl(0, 0.24, 0, 0.06, 0.04, 7.8, 8, false);
+    k.c(0xd8b440).m(0.3, 0.9);
+    k.sphere(0, 8.1, 0, 0.07, 8, 4);
+    k.s(SLOT.CLOTH);
+    const uv = A.uv('flag_' + (v % 3));
+    const P = k.parts[SLOT.CLOTH];
+    const cols = 6;
+    const rows = 3;
+    const W = 1.8;
+    const H = 1.2;
+    const y0 = 6.75;
+    for (const face of [1, -1]) {
+      const base = P.count;
+      for (let j = 0; j <= rows; j++) {
+        for (let i = 0; i <= cols; i++) {
+          const fx = i / cols;
+          const fy = j / rows;
+          k.col[0] = Math.round(Math.min(1, fx * 1.1) * 255);
+          k.col[1] = 255;
+          k.col[2] = 255;
+          k._v(P, 0.05 + fx * W, y0 + fy * H, face * 0.004, 0, 0, face, face > 0 ? uv[0] + fx * (uv[2] - uv[0]) : uv[2] - fx * (uv[2] - uv[0]), uv[1] + fy * (uv[3] - uv[1]));
+        }
+      }
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          const a = base + j * (cols + 1) + i;
+          if (face > 0) P.i.push(a, a + 1, a + cols + 2, a, a + cols + 2, a + cols + 1);
+          else P.i.push(a, a + cols + 2, a + 1, a, a + cols + 1, a + cols + 2);
+        }
+      }
+    }
+    k.s(SLOT.PAINT);
   },
 
   beach_umbrella(k, v) {
