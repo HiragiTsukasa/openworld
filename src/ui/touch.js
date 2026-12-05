@@ -725,17 +725,19 @@ function layoutSet(set) {
     top = Math.max(top, 30 * S + sliderH + 18);
   }
   const clusterH = Math.max(top, pcy + r2 + sizeOf('sm') / 2) + 10;
-  // action pill + utility column above the cluster
-  const pillB = clusterH + 6;
-  const pill = set.recs.get('interact');
-  if (pill) anchor(pill.node, 14, pillB, 0, 0);
+  // utility row right above the cluster, contextual action pill above it
   const uSz = sizeOf('sm');
-  let uB = pillB + 52 + 12;
+  const utilB = clusterH + 2;
+  let nUtil = 0;
   set.recs.forEach((rec) => {
     const d = rec.def;
     if (d.util === undefined) return;
-    anchor(rec.node, 14, uB + d.util * (uSz + 10), uSz, uSz);
+    nUtil++;
+    anchor(rec.node, 14 + d.util * (uSz + 10), utilB, uSz, uSz);
   });
+  const pillB = nUtil ? utilB + uSz + 12 : clusterH + 6;
+  const pill = set.recs.get('interact');
+  if (pill) anchor(pill.node, 14, pillB, 0, 0);
   for (const r of set.steer) {
     const w = Math.round(78 * S);
     const left = r.def.value < 0;
@@ -781,6 +783,7 @@ function syncCtlHeight() {
   if (h !== syncCtlHeight.last) {
     syncCtlHeight.last = h;
     ui.root.style.setProperty('--mg-ctl-h', h + 'px');
+    G.events.emit('ui:controls', { height: h });
   }
 }
 syncCtlHeight.last = -1;

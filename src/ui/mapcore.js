@@ -446,6 +446,41 @@ export function drawRoads(ctx, vx0, vz0, vx1, vz1, mPerPx, theme) {
   tracePass(ctx, segs, vx0, vz0, vx1, vz1, 0.78, minW * 1.35, 1);
 }
 
+const LOT_FILL = {
+  park: '#2d5a3a',
+  plaza: '#3d3f4c',
+  parking: '#323745',
+  farm: '#4f4a2f',
+  industrial: '#3a3841',
+  house: '#433e52',
+};
+
+/**
+ * drawLots(ctx, vx0, vz0, vx1, vz1, mPerPx) — crisp lot footprints (G.world.lots) in world
+ * coordinates, over the blurry map image when zoomed in.
+ */
+export function drawLots(ctx, vx0, vz0, vx1, vz1, mPerPx) {
+  const lots = G.world && G.world.lots;
+  if (!lots || !lots.length) return;
+  const inset = Math.min(2, mPerPx * 1.5);
+  let last = '';
+  for (let i = 0; i < lots.length; i++) {
+    const l = lots[i];
+    const r = (l.w > l.d ? l.w : l.d) * 0.75;
+    if (l.cx + r < vx0 || l.cx - r > vx1 || l.cz + r < vz0 || l.cz - r > vz1) continue;
+    const f = LOT_FILL[l.zone] || '#3a3f55';
+    if (f !== last) {
+      ctx.fillStyle = f;
+      last = f;
+    }
+    ctx.save();
+    ctx.translate(l.cx, l.cz);
+    ctx.rotate(-(l.yaw || 0));
+    ctx.fillRect(-l.w * 0.5 + inset, -l.d * 0.5 + inset, l.w - inset * 2, l.d - inset * 2);
+    ctx.restore();
+  }
+}
+
 /** drawRoute(ctx, mPerPx, widthPx) — the GPS line in world coordinates */
 export function drawRoute(ctx, mPerPx, widthPx, from) {
   const r = store.route;

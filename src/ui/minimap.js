@@ -11,7 +11,7 @@
 import { G, registerSystem } from '../core/game.js';
 import { ui } from './theme.js';
 import { poiStyle } from './poi.js';
-import { store, blipApi, blipPos, focusPos, mapExtent, updateRoute, drawRoads, drawRoute, drawBadge, drawArrow, copsNear, entityYaw } from './mapcore.js';
+import { store, blipApi, blipPos, focusPos, mapExtent, updateRoute, drawRoads, drawLots, drawRoute, drawBadge, drawArrow, copsNear, entityYaw } from './mapcore.js';
 import { mapView } from './mapview.js';
 
 // the blip store is the public §18 entry point
@@ -201,6 +201,7 @@ function drawRadar() {
     }
     ctx.stroke();
   }
+  drawLots(ctx, vx0, vz0, vx1, vz1, mPerPx);
   drawRoads(ctx, vx0, vz0, vx1, vz1, mPerPx, null);
 
   // police search area + cop vision cones

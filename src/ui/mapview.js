@@ -6,7 +6,7 @@
 import { G } from '../core/game.js';
 import { ui, el, icon, esc, injectCSS, onTap, iconButton } from './theme.js';
 import { POI_CATEGORIES, POI_TYPES, poiStyle } from './poi.js';
-import { store, blipApi, blipPos, focusPos, mapExtent, drawRoads, drawRoute, drawBadge, drawArrow } from './mapcore.js';
+import { store, blipApi, blipPos, focusPos, mapExtent, drawRoads, drawLots, drawRoute, drawBadge, drawArrow } from './mapcore.js';
 
 const CSS = `
 .mg-mapview{background:#070b14;touch-action:none;overflow:hidden}
@@ -281,6 +281,7 @@ function draw() {
     ctx.fillRect(vx0, vz0, vx1 - vx0, vz1 - vz0);
   }
   const mPerPx = 1 / k;
+  if (V.zoom > 0.3) drawLots(ctx, vx0, vz0, vx1, vz1, mPerPx);
   drawRoads(ctx, vx0, vz0, vx1, vz1, mPerPx, { minPx: V.zoom > 0.6 ? 1.4 : 1 });
 
   // search area

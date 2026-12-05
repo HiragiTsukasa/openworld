@@ -19,7 +19,7 @@ import { ui, icon, el, esc, injectCSS, onTap, weaponIcon, ICONS } from './theme.
 import { initPanels, tickPanels } from './panels.js';
 
 const CSS = `
-.mg-hud{position:absolute;inset:0;pointer-events:none;container:mghud / inline-size;transition:opacity .25s;--mg-radar:clamp(100px,29vw,128px);--mg-flow-top:190px}
+.mg-hud{position:absolute;inset:0;pointer-events:none;container:mghud / inline-size;transition:opacity .25s;--mg-radar:clamp(100px,min(29vw,17vh),156px);--mg-flow-top:190px}
 .mg-hud.mg-off{opacity:0;visibility:hidden}
 .mg-hud[data-mode=cinematic] .mg-hide-cine,.mg-hud[data-mode=photo] .mg-hide-cine,.mg-hud[data-mode=hidden] .mg-hide-cine{display:none!important}
 #ui.mg-panel-open .mg-hud .mg-hide-panel{opacity:0;visibility:hidden}
@@ -79,8 +79,8 @@ const CSS = `
   text-shadow:0 2px 0 rgba(90,60,0,.55),0 0 14px rgba(255,210,63,.28),0 1px 3px rgba(0,0,0,.9)}
 .mg-money.tick{color:#fff3b8}
 .mg-mrow{position:relative}
-.mg-deltas{position:absolute;right:100%;top:50%;margin-right:8px;height:0;width:0}
-.mg-delta{position:absolute;right:0;top:-12px;padding:2px 8px;border-radius:9px;font:800 13px var(--mg-num);white-space:nowrap;opacity:0;
+.mg-deltas{position:absolute;right:0;top:100%;height:0;width:0;z-index:2}
+.mg-delta{position:absolute;right:0;top:2px;padding:2px 8px;border-radius:9px;font:800 13px var(--mg-num);white-space:nowrap;opacity:0;
   font-variant-numeric:tabular-nums;background:rgba(20,40,28,.82);color:#7cf5ae;border:1px solid rgba(61,220,151,.5)}
 .mg-delta.neg{background:rgba(48,12,22,.85);color:#ff8aa6;border-color:rgba(255,61,113,.55)}
 .mg-wanted{display:flex;gap:2px;height:22px;align-items:center}
@@ -130,10 +130,10 @@ const CSS = `
 .mg-toast.out{animation:mg-toast-out .3s forwards}
 @keyframes mg-toast-in{from{transform:translateY(-12px) scale(.96);opacity:0}to{transform:none;opacity:1}}
 @keyframes mg-toast-out{to{transform:translateY(-8px);opacity:0}}
-.mg-radio{position:absolute;left:50%;top:var(--mg-flow-top);transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:8px 16px 8px 8px;
-  border-radius:16px;background:linear-gradient(120deg,rgba(122,92,255,.5),rgba(255,61,113,.42));border:1px solid rgba(255,255,255,.2);
-  box-shadow:0 10px 26px rgba(0,0,0,.4);opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s,transform .3s;white-space:nowrap}
-.mg-radio.on{opacity:1;visibility:visible;transform:translateX(-50%) translateY(4px)}
+.mg-radio{display:none;align-items:center;gap:10px;padding:7px 16px 7px 7px;max-width:100%;
+  border-radius:16px;background:linear-gradient(120deg,rgba(122,92,255,.62),rgba(255,61,113,.5));border:1px solid rgba(255,255,255,.2);
+  box-shadow:0 10px 26px rgba(0,0,0,.4);white-space:nowrap;animation:mg-slide-down .3s}
+.mg-radio.on{display:flex}
 .mg-radio .ri{width:34px;height:34px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.3)}
 .mg-radio .rn{font-weight:800;font-size:15px}
 .mg-radio .rg{font-size:11.5px;color:rgba(255,255,255,.75)}
@@ -432,8 +432,9 @@ function buildHud() {
   flow.appendChild(objective);
   flow.appendChild(feed);
   root.appendChild(flow);
+  // radio popup: first in the flow, pushes the objective down while it shows
   const radio = el('div', { class: 'mg-radio mg-hide-cine', html: '<div class="ri">' + icon('radio', 20) + '</div><div><div class="rn"></div><div class="rg"></div></div>' });
-  root.appendChild(radio);
+  flow.insertBefore(radio, flow.firstChild);
 
   // centre
   const vig = el('div', { class: 'mg-vig mg-hide-cine' });
@@ -495,8 +496,11 @@ function layoutFlow() {
     const b = N.tr.getBoundingClientRect();
     const bottom = Math.max(a.bottom, b.bottom) - r.top;
     if (bottom > 0 && Number.isFinite(bottom)) setVar(root, '--mg-flow-top', Math.round(bottom + 10) + 'px');
-    // short screens: fewer stacked toasts
-    S.maxToasts = r.height < 700 ? 2 : r.height < 820 ? 3 : 4;
+    // as many stacked toasts as fit between the objective and the on-screen controls
+    const obj = N.objective.classList.contains('mg-hidden') ? 0 : N.objective.getBoundingClientRect().height + 6;
+    const ctl = G.touch && G.touch.clusterHeight > 0 ? G.touch.clusterHeight : 90;
+    const avail = r.height - (bottom + 10) - obj - ctl - 12;
+    S.maxToasts = Math.max(1, Math.min(4, Math.floor(avail / 50)));
   } catch (_) {
     /* ignore */
   }
@@ -863,7 +867,7 @@ function moneyDelta(delta) {
       ],
       { duration: 1800, easing: 'ease-out' }
     );
-  } else node.style.opacity = '1';
+  }
 }
 
 function damageArc(dir) {
@@ -1020,6 +1024,7 @@ const api = {
     N.objective.innerHTML = '<div class="oi">' + icon('flag', 15) + '</div><div><div class="ol">目標</div><div class="ot">' + esc(text) + '</div>' + (sub ? '<div class="os">' + esc(sub) + '</div>' : '') + '</div>';
     N.objective.classList.remove('mg-hidden');
     if (!fresh) restartAnim(N.objective, 'flash');
+    layoutFlow();
   },
 
   /**
@@ -1295,6 +1300,7 @@ export const hud = registerSystem({
       showRadio(s ? s.name : 'ラジオ オフ', s ? s.genre || '' : '');
     });
     G.events.on('input:context', (e) => keyHints(e && e.context));
+    G.events.on('ui:controls', () => layoutFlow());
     G.events.on('renderer:resize', () => layoutFlow());
     G.events.on('game:pause', (e) => {
       // basic pause screen until the menus module provides its own
@@ -1321,6 +1327,7 @@ export const hud = registerSystem({
         const ro = new ResizeObserver(() => layoutFlow());
         ro.observe(N.tl);
         ro.observe(N.tr);
+        ro.observe(N.objective);
       } catch (_) {
         /* layoutFlow on mode changes / resize still runs */
       }
