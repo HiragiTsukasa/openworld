@@ -256,11 +256,15 @@ export default async (page, h) => {
   // ---- quality switching -------------------------------------------------------------------------
   const ql = await h.evalG((G) => {
     const out = {};
+    const prev = G.quality.level;
     for (const lvl of ['low', 'medium', 'high']) {
       G.quality.set(lvl);
       G.debug.advance(0.5, { render: true });
       out[lvl] = G.vegetation.stats();
     }
+    // later scenarios measure budgets at the suite's quality
+    G.quality.set(prev);
+    G.debug.advance(0.3, { render: true });
     return { low: out.low.grass, lowDraws: out.low.drawCalls, high: out.high.grass, highDraws: out.high.drawCalls };
   });
   h.log('quality ' + JSON.stringify(ql));

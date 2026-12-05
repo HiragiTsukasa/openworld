@@ -26,7 +26,10 @@ bark-strip atlas built from the `leaves_*` / `bark_*` textures + own painted car
 | `colliderList()` | `[{key, x, y, z, r, hh, rock}]` (tests) |
 | `provider` | the chunk provider object |
 
-Events listened: `vehicle:collision` (breaks small trees: vehicle mass × Δv / 1000 > species
+Vehicles: a predictive sweep (fixed tick, before the physics step) fells breakable trees in the
+swept box of a fast vehicle whose momentum (mass × speed / 1000) exceeds species `brk` × scale,
+so it ploughs through (the trunk becomes a dynamic body pushed ahead).
+Events listened: `vehicle:collision` (fallback for slower hits: vehicle mass × Δv / 1000 > species
 `brk` × scale; weaker hits shake leaves, palms drop coconuts), `explosion` (fells breakable trees
 within 0.6 × radius, shakes the rest), `fire:start` (`burnAt(pos, fire.radius || 3)`),
 `quality:change`, `world:heights` (re-seat trees on the new ground).
@@ -50,6 +53,8 @@ Plants: `bush`, `azalea` ツツジ, `hedge` 生け垣, `fern`, `flowers`, `reeds
 
 ## Distribution (veg_place)
 
+Generation runs in this module's own low-priority `G.jobs` jobs (key `veg:<chunk key>`;
+the provider hook only does bookkeeping, so chunk streaming never waits for vegetation).
 Per chunk from a coarse 16 m grid of terrain splat weights (approximate heights, no tile fills),
 district, slope, altitude and coast distance: forests with noise-driven clumps and clearings,
 altitude bands (lowland broadleaf / bamboo groves / sakura patches → cedar & maple slopes → pine /
@@ -58,7 +63,8 @@ snags. Excluded: roads / sidewalks (corridor + 2.8 m), lots (except compositions
 landmark sites, airports, steep rock / snow / concrete. Compositions: park lots (sakura avenue
 along the paths, quadrant groves, hedge borders with path gaps, azaleas around the fountain),
 house gardens (small pines / fruit trees / shrubs), shrine / temple cedar + sakura rings,
-street trees on raised arterial medians (palms in beach districts), rural tree lines, orchards,
+street trees (イチョウ, palms in beach districts) on raised arterial medians and in the strip
+just outside each sidewalk, clipped azalea rows on narrow medians, rural tree lines, orchards,
 beach-resort palms. Plants on a 3.2 m grid by context (forest floor, meadow, dunes, beach,
 desert, wetland, under water, ponds), crops in rows aligned to the field direction (rice paddies,
 vegetable rows, corn). Records `[x, y, z, yaw, scale, code, tint, rank]` sorted into 8 × 8 cells
@@ -83,7 +89,7 @@ of 32 m; LOD 0 chunks re-seat trees on `groundAt`.
 ## Physics & interaction
 
 Trunk / boulder colliders exist around the player (radius ≈ 0.45 × physicsRadius, ≤ 96 added per
-0.2 s), removed outside or when a chunk leaves physics / LOD ≤ 1. Felled trees: stump collider
+0.2 s), removed outside or when a chunk leaves physics / LOD ≤ 1. Felled trees: passable stump
 + dynamic trunk body (bound mesh, ≤ 12, removed after 90 s). Bushes / tall grass / reeds / hedges
 / corn are passable and rustle (leaf particles + `footstep_grass`). Interactions (entities near
 the player): ヤシの木を揺らす (coconuts: small dynamic bodies, 「ココナッツを拾う」 →
