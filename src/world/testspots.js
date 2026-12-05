@@ -48,7 +48,7 @@ function loadAround(x, z) {
 }
 
 /**
- * findDriveSpot(x, z, opts) — opts: {length = 80, left = 1.6, right = 1.6, maxR = 2500,
+ * findDriveSpot(x, z, opts) — opts: {length = 80, left = 1.2, right = 1.2, maxR = 2500,
  * types = ['street', 'arterial', 'rural'], maxGrade = 0.05, maxTurn = 0.05, traffic = true,
  * tries = 30}. `left` / `right` are measured from the lane centre to the driver's left / right.
  */
@@ -58,8 +58,8 @@ export function findDriveSpot(x, z, opts) {
   const W = G.world;
   if (!R || !R.lanes || !W) return null;
   const length = o.length || 80;
-  const left = o.left !== undefined ? o.left : 1.6;
-  const right = o.right !== undefined ? o.right : 1.6;
+  const left = o.left !== undefined ? o.left : 1.2;
+  const right = o.right !== undefined ? o.right : 1.2;
   const maxR = o.maxR || 2500;
   const types = o.types || ['street', 'arterial', 'rural'];
   const maxGrade = o.maxGrade || 0.05;
