@@ -489,6 +489,11 @@ function buildClusterLots() {
     const s = Math.sin(C.rot);
     const gap = 12; // the lane between the two rows
     const span = C.n * C.w + (C.n - 1) * 3;
+    // one flat pad for the whole cluster (lots + lane) at its mean natural height
+    let ysum = 0;
+    for (let k = 0; k < 5; k++) ysum += HF.baseHeight(C.x + (k - 2) * span * 0.2 * c, C.z + (k - 2) * span * 0.2 * s);
+    const y = Math.round(Math.max(1.5, ysum / 5) * 10) / 10;
+    addPad(C.x, C.z, span + 4, 2 * C.d + gap + 4, -C.rot, y);
     for (let row = 0; row < 2; row++) {
       for (let k = 0; k < C.n; k++) {
         // local frame: u along the lane, v across (row 0 north of the lane, row 1 south)
@@ -503,10 +508,7 @@ function buildClusterLots() {
         if (net && rectClearance(net, cx, cz, Math.hypot(C.w, C.d) * 0.5, Math.hypot(C.w, C.d) * 0.5) < 2) continue;
         if (HF.coastAt(cx, cz) < 30) continue;
         const [zone, kind] = C.mix[(row * C.n + k) % C.mix.length];
-        const y = Math.round(Math.max(1.5, HF.baseHeight(cx, cz)) * 10) / 10;
-        const lot = addLot(cx, cz, C.w, C.d, yaw, zone, kind, y);
-        addPad(cx, cz, C.w, C.d, yaw, y);
-        list.push(lot);
+        list.push(addLot(cx, cz, C.w, C.d, yaw, zone, kind, y));
       }
     }
   }

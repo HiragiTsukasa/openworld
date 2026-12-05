@@ -496,8 +496,8 @@ function natural(x, z) {
     const step = 17;
     const q = rel / step;
     const fq = q - Math.floor(q);
-    const terr = (Math.floor(q) + smooth(0.62, 0.9, fq)) * step;
-    const m = desert * 0.85;
+    const terr = (Math.floor(q) + smooth(0.5, 0.94, fq)) * step;
+    const m = desert * 0.8 * smooth(5, 28, rel);
     h = base + rel * (1 - m) + terr * m;
     const mesa = b.fbm(x / 520, z / 520, 3);
     h += desert * 26 * smooth(0.12, 0.3, mesa);

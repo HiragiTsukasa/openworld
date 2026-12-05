@@ -174,8 +174,8 @@ export default async (page, h) => {
       }
     }
     Object.assign(res, { failed, offRoad, points, jumps, endsOff, worst });
-    // far apart: city centre → the beach at the end of the rural road
-    const beach = W.nearestPoi(0, 0, 'pier');
+    // far apart: city centre → the pier at the end of the rural road (ムゲン湾)
+    const beach = W.nearestPoi(2600, -1000, 'pier');
     const long = R.findPath(-300, 20, beach.x, beach.z);
     res.long = long ? { length: long.length, lanes: long.lanes.length } : null;
 
@@ -346,7 +346,7 @@ export default async (page, h) => {
       return { n, worst, misses, minH, maxH, ready: G.chunks.isReady(cx, cz) };
     };
     const res = {};
-    res.hills = probe(1560, -830, 110, false);
+    res.hills = probe(600, -2200, 110, false);
     res.rural = probe(1250, -440, 90, false);
     res.coast = probe(0, 2960, 100, false);
     res.city = probe(-110, -110, 90, true);

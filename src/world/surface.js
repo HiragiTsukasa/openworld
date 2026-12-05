@@ -149,9 +149,9 @@ export function splatAt(x, z, h, ny, out) {
     mix(out, L.GRAVEL, gravel);
     mix(out, L.SAND, sand);
     // reddish desert tint
-    out[12] *= 1 + 0.18 * desert;
-    out[13] *= 1 + 0.02 * desert;
-    out[14] *= 1 - 0.12 * desert;
+    out[12] *= 1 + 0.04 * desert;
+    out[13] *= 1 - 0.13 * desert;
+    out[14] *= 1 - 0.34 * desert;
   }
 
   // city ground: worn grass, dirt and concrete patches between the lots

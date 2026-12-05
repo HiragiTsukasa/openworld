@@ -14,9 +14,18 @@ export const PLATEAU_R = 900;
 /** the plateau blends back into the natural terrain over this distance */
 export const PLATEAU_BLEND = 260;
 
-/** baseHeight(x, z) → natural terrain height (metres) before road / lot flattening */
+/**
+ * baseHeight(x, z) → ground height the placeholder roads follow: the natural terrain with the flat
+ * city plateau (CITY_Y inside PLATEAU_R, blending back over PLATEAU_BLEND)
+ */
 export function baseHeight(x, z) {
-  return hfBase(x, z);
+  const r2 = x * x + z * z;
+  if (r2 <= PLATEAU_R * PLATEAU_R) return CITY_Y;
+  const h = hfBase(x, z);
+  const R = PLATEAU_R + PLATEAU_BLEND;
+  if (r2 >= R * R) return h;
+  const u = (Math.sqrt(r2) - PLATEAU_R) / PLATEAU_BLEND;
+  return CITY_Y + (h - CITY_Y) * u * u * (3 - 2 * u);
 }
 
 /** coastDistance(x, z) → metres inland from the shoreline (negative at sea) */
