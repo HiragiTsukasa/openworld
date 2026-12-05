@@ -146,10 +146,22 @@ class PropEntity {
 
 function seatOf() {
   const rec = this.rec;
-  if (rec.state !== 0 || rec.moved) return null;
-  const s = Math.sin(rec.yaw), c = Math.cos(rec.yaw);
+  if (rec.state === 2 || (rec.ent && rec.ent.broken) || !props._upright(rec)) return null;
+  let x = rec.pos.x, y = rec.pos.y, z = rec.pos.z, yaw = rec.yaw;
+  const r = rec.body ? rec.body.rotation() : rec.moved ? rec.quat : null;
+  if (rec.body) {
+    const t = rec.body.translation();
+    x = t.x;
+    y = t.y;
+    z = t.z;
+  }
+  if (r) {
+    _v.set(0, 0, 1).applyQuaternion(_q.set(r.x, r.y, r.z, r.w));
+    yaw = Math.atan2(_v.x, _v.z);
+  }
+  const s = Math.sin(yaw), c = Math.cos(yaw);
   const f = rec.def.interact === 'shelter' ? 0.05 : 0.32;
-  return { pos: new THREE.Vector3(rec.pos.x + s * f, rec.pos.y, rec.pos.z + c * f), yaw: rec.yaw };
+  return { pos: new THREE.Vector3(x + s * f, y, z + c * f), yaw };
 }
 
 // ---- system ----------------------------------------------------------------------------------------
@@ -1359,7 +1371,7 @@ export const props = registerSystem({
     const def = rec.def;
     const out = [];
     if (rec.state === 2) return out;
-    const intact = rec.state === 0 && !rec.moved;
+    const intact = !(rec.ent && rec.ent.broken) && !rec.looted && this._upright(rec);
     const k = def.interact;
     if (k === 'vending' && intact) {
       out.push({
@@ -1393,7 +1405,31 @@ export const props = registerSystem({
         this._removeFree(rec);
       } });
     }
+    // our own entries hide G.interaction's built-ins, so offer carrying / pushing explicitly
+    const ent = rec.ent;
+    const I = G.interaction;
+    if (out.length && ent && ent.carryable && I && (player || G.player || {}).carrying !== ent && typeof I.carry === 'function') {
+      const heavy = (def.mass || 10) > 40;
+      out.push({
+        id: heavy ? 'push' : 'carry', label: heavy ? '押す' : '持つ', icon: heavy ? 'push' : 'interact', priority: 1,
+        action: () => (heavy ? I.shove && I.shove(ent) : I.carry(ent)),
+      });
+    }
     return out;
+  },
+
+  /** standing roughly upright (a knocked-over machine / bin offers nothing) */
+  _upright(rec) {
+    let r = null;
+    if (rec.body) {
+      try {
+        r = rec.body.rotation();
+      } catch (_) {
+        r = null;
+      }
+    } else if (rec.moved && rec.quat) r = rec.quat;
+    if (!r) return true;
+    return 1 - 2 * (r.x * r.x + r.z * r.z) > 0.8;
   },
 
   _buy(rec, player) {
@@ -1496,7 +1532,8 @@ export const props = registerSystem({
       const v = V.list[i];
       if (!v || !v.body || !v.pos || (v.mode && v.mode !== 'physics') || v.wrecked) continue;
       const sp = Math.abs(v.speed || 0);
-      if (!(sp > 4)) continue;
+      // (a teleported body can report absurd speeds for a tick: nothing to plough through then)
+      if (!(sp > 4) || sp > 160) continue;
       const d = v.def && v.def.dims;
       if (!d) continue;
       try {
@@ -1508,7 +1545,7 @@ export const props = registerSystem({
   },
 
   _sweep(v, sp, d, dt) {
-    const reach = sp * dt * 3 + 0.6;
+    const reach = Math.min(sp * dt * 3 + 0.6, 10);
     const R = d.length * 0.5 + reach + 2.6;
     const P = v.pos;
     const yaw = Number.isFinite(v.yaw) ? v.yaw : 0;
@@ -1522,8 +1559,10 @@ export const props = registerSystem({
         const cd = this.chunks.get(cx * 64 + cz);
         if (!cd || !cd.list || !cd.coll) continue;
         const grid = cd.grid || this._grid(cd);
-        const g0x = Math.floor((P.x - R) / 8), g1x = Math.floor((P.x + R) / 8);
-        const g0z = Math.floor((P.z - R) / 8), g1z = Math.floor((P.z + R) / 8);
+        // grid cells of this chunk only
+        const bx = cx * CHUNK - HALF, bz = cz * CHUNK - HALF;
+        const g0x = Math.floor(Math.max(P.x - R, bx - 8) / 8), g1x = Math.floor(Math.min(P.x + R, bx + CHUNK + 8) / 8);
+        const g0z = Math.floor(Math.max(P.z - R, bz - 8) / 8), g1z = Math.floor(Math.min(P.z + R, bz + CHUNK + 8) / 8);
         for (let gx = g0x; gx <= g1x; gx++) {
           for (let gz = g0z; gz <= g1z; gz++) {
             const cell = grid.get(gx * 4099 + gz);
@@ -1538,6 +1577,33 @@ export const props = registerSystem({
       const rec = this.free[k];
       if (Math.abs(rec.pos.x - P.x) < R && Math.abs(rec.pos.z - P.z) < R) this._sweepRec(rec, v, sp, d, P, c, s, yaw, fwd, reach, vm);
     }
+    // heavy loose debris (a fallen vending machine, rails) is shoved aside instead of wedging the car
+    if (sp > 6) for (const rec of this.bodies) this._shove(rec, v, sp, d, P, c, s, fwd, vm);
+  },
+
+  _shove(rec, v, sp, d, P, c, s, fwd, vm) {
+    const b = rec.body;
+    if (!b || rec.carried || rec.def.mass <= 0.2 * vm) return; // lighter ones: vphys run-over
+    const t = b.translation();
+    const dx = t.x - P.x, dz = t.z - P.z;
+    if (Math.abs(dx) > 9 || Math.abs(dz) > 9) return;
+    const dy = t.y - P.y;
+    if (dy > d.height || dy < -1.6) return;
+    const lx = dx * c - dz * s;
+    const lz = dx * s + dz * c;
+    const fp = this._footprint(rec);
+    const r = Math.max(fp[0], fp[1]) + 0.2;
+    if (Math.abs(lx) > d.width * 0.5 + r) return;
+    const gap = (fwd ? lz : -lz) - r - d.length * 0.5; // bumper → prop
+    if (gap > 0.6 || gap < -d.length * 0.5) return;
+    const vv = v.body.linvel();
+    const ux = vv.x / sp, uz = vv.z / sp;
+    const lv = b.linvel();
+    if (lv.x * ux + lv.z * uz >= sp * 0.85) return;
+    // sideways away from the vehicle axis (right = (cos, −sin) in this frame)
+    const side = (lx >= 0 ? 1 : -1) * Math.min(3, 1 + sp * 0.12);
+    b.setLinvel({ x: vv.x * 1.05 + c * side, y: Math.max(lv.y, 1.0), z: vv.z * 1.05 - s * side }, true);
+    b.setAngvel({ x: (Math.random() - 0.5) * 2, y: (Math.random() - 0.5) * 3, z: (Math.random() - 0.5) * 2 }, true);
   },
 
   _sweepRec(rec, v, sp, d, P, c, s, yaw, fwd, reach, vm) {
@@ -1750,22 +1816,20 @@ export const props = registerSystem({
     if (!this.saved.size) return;
     const now = gameHours();
     const f = focus();
-    for (const [key, s] of this.saved) {
+    // (snapshot: entries are deleted while iterating)
+    for (const [key, s] of Array.from(this.saved)) {
       if (now - s.t <= REPAIR_HOURS) continue;
       // only out of sight: the prop pops back on the next chunk build / rebake
       const p = s.pos;
       if (p && Math.hypot(p.x - f.x, p.z - f.z) < 90) continue;
-      this.saved.delete(key);
       const parts = key.split(':');
       const x = Number(parts[1]) / 10, z = Number(parts[2]) / 10;
+      if (Math.hypot(x - f.x, z - f.z) < 90) continue; // its home spot is in sight too
+      this.saved.delete(key);
       const cd = this.chunks.get(chunkKeyOf(x, z));
       if (!cd || !cd.list) continue;
       for (const rec of cd.list) {
         if (rec.key !== key || rec.body || rec.carried) continue;
-        if (Math.hypot(rec.orig.x - f.x, rec.orig.z - f.z) < 90) {
-          this.saved.set(key, s);
-          continue;
-        }
         if (rec.dyn) {
           this.render.removeDyn(rec.dyn);
           rec.dyn = null;
