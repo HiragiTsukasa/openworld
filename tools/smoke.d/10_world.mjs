@@ -140,9 +140,10 @@ export default async (page, h) => {
       // left-hand traffic: dir +1 lanes lie on the left of a → b (negative lateral)
       const p = R.lanePoint(lane, lane.length * 0.5);
       const info = R.roadInfoAt(p.x, p.z, p.y);
-      // one-way carriageways are centred; at grade separations the other road may answer
+      // one-way carriageways are centred; at grade separations the other road may answer; a
+      // very short segment's lane midpoint can lie inside a junction polygon (no side there)
       if (!info) wrongSide++;
-      else if (info.segment === lane.segment && !lane.segment.oneWay && (lane.dir > 0 ? info.lateral >= 0 : info.lateral <= 0)) wrongSide++;
+      else if (info.segment === lane.segment && !info.node && !lane.segment.oneWay && (lane.dir > 0 ? info.lateral >= 0 : info.lateral <= 0)) wrongSide++;
       const seg = lane.segment;
       const ax = seg.b.x - seg.a.x;
       const az = seg.b.z - seg.a.z;
@@ -373,6 +374,8 @@ export default async (page, h) => {
         } else {
           if (G.roads.corridorAt(x, z).kind === 2) continue;
           want = W.heightAt(x, z);
+          // raised road furniture (arterial medians) stands 15 cm above the terrain
+          if (Math.abs(W.groundAt(x, z) - want) > 0.01) continue;
         }
         n++;
         minH = Math.min(minH, want);

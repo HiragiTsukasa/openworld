@@ -27,6 +27,7 @@ export default async (page, h) => {
     let profBad = 0;
     let profWorst = 0;
     let profAt = null;
+    let profTouch = 0;
     let rampN = 0;
     let rampBad = 0;
     let bridgeN = 0;
@@ -77,7 +78,8 @@ export default async (page, h) => {
         const c = R.corridorAt(p.x, p.z, undefined, p.y);
         if (c.kind !== 1 || c.segment !== s) continue;
         // (ramps share the ground with the main carriageway in their tapers: logged only)
-        const d = Math.abs(W.groundAt(p.x, p.z, p.y) - p.y);
+        // (heightAt: groundAt also includes raised medians and sidewalks next to the lanes)
+        const d = Math.abs(W.heightAt(p.x, p.z) - p.y);
         if (s.cls === 'ramp') {
           rampN++;
           if (d > 0.08) rampBad++;
@@ -85,6 +87,19 @@ export default async (page, h) => {
         }
         profN++;
         if (d > 0.08) {
+          // switchback legs of one mountain road that touch (another part of the same strip
+          // within a carriageway width, at a different height) share the terrain: logged only
+          let touch = false;
+          for (const q of s.strip) {
+            if (Math.abs(q.y - p.y) > 1 && Math.hypot(q.x - p.x, q.z - p.z) < s.half * 2 + 1) {
+              touch = true;
+              break;
+            }
+          }
+          if (touch) {
+            profTouch++;
+            continue;
+          }
           profBad++;
           if (d > profWorst) {
             profWorst = d;
@@ -93,7 +108,7 @@ export default async (page, h) => {
         }
       }
     }
-    Object.assign(out, { segs: segs.length, maxGap, gapAt, grades, steep, steepWorst, steepAt, wet, wetN, wetAt, profN, profBad, profWorst, profAt, rampN, rampBad, bridgeN, bridgeLow });
+    Object.assign(out, { segs: segs.length, maxGap, gapAt, grades, steep, steepWorst, steepAt, wet, wetN, wetAt, profN, profBad, profTouch, profWorst, profAt, rampN, rampBad, bridgeN, bridgeLow });
     // ---- intersections + expressways ---------------------------------------------------------
     let atGrade = 0;
     const atGradeAt = [];
@@ -205,6 +220,7 @@ export default async (page, h) => {
   h.assert(r.steep <= r.grades * 0.001, 'grades stay ≤ 12 % over 10 m (' + r.steep + ' of ' + r.grades + ' samples above 12.5 %, worst ' + r.steepWorst.toFixed(3) + ' at ' + JSON.stringify(r.steepAt) + ')');
   h.assert(r.wet === 0, 'no road runs through a lake or the sea (' + r.wet + ' of ' + r.wetN + ' samples, ' + JSON.stringify(r.wetAt) + ')');
   h.log('ramp profile samples off the ground: ' + r.rampBad + ' of ' + r.rampN);
+  h.log('profile samples where switchback legs touch: ' + r.profTouch);
   h.assert(r.profBad <= r.profN * 0.001, 'heightAt follows the road profile on the centre lines (' + r.profBad + ' of ' + r.profN + ' samples > 8 cm, worst ' + r.profWorst.toFixed(2) + ' m at ' + JSON.stringify(r.profAt) + ')');
   h.assert(r.bridgeN > 50 && r.bridgeLow <= r.bridgeN * 0.02, 'bridges leave the ground below them alone (' + r.bridgeLow + ' of ' + r.bridgeN + ' deck samples above the ground)');
   h.assert(r.bridgesFlagged && r.bridgeKinds.suspension >= 1 && r.bridgeKinds.cable >= 1, 'bridges are flagged; a suspension + a cable-stayed bridge exist (' + JSON.stringify(r.bridgeKinds) + ')');

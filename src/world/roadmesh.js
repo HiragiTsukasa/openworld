@@ -51,8 +51,7 @@ const FAR_COL = [];
 let batches = [];
 let root = null;
 let sdfTex = null;
-export const DBG = { strip: 0, furn: 0, mark: 0 };
-const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0 };
+const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0, slices: 0, slicesLong: 0 };
 
 function chunkKeyOf(x, z) {
   return Math.floor((x + HALF) / CHUNK) * 64 + Math.floor((z + HALF) / CHUNK);
@@ -449,6 +448,8 @@ function* buildChunk(chunk, lod, b) {
     if (now > B.deadline) {
       const used = now - (B.deadline - SLICE_MS);
       if (used > stats.sliceMax) stats.sliceMax = used;
+      stats.slices++;
+      if (used > 6) stats.slicesLong++;
       work += used;
       yield;
       B.deadline = performance.now() + SLICE_MS;
@@ -465,18 +466,11 @@ function* buildChunk(chunk, lod, b) {
     const { seg, k } = b.edges[e];
     const ti = performance.now();
     if (lod === 0) {
-      const d0 = performance.now();
       stripEdge0(B, seg, k);
-      const d1 = performance.now();
       if (seg.bridge) bridgeEdge(B, seg, k);
       else edgeFurniture(B, seg, k);
       B.deck = null;
-      const d2 = performance.now();
       markEdge(B, seg, k);
-      const d3 = performance.now();
-      DBG.strip = Math.max(DBG.strip, d1 - d0);
-      DBG.furn = Math.max(DBG.furn, d2 - d1);
-      DBG.mark = Math.max(DBG.mark, d3 - d2);
     } else if (!sdfSegment(seg)) {
       // ground roads beyond the near ring are painted by the terrain (rm_sdf.js)
       if (lod === 1 || seg.type !== 'dirt') stripEdgeFar(B, seg, k);
@@ -934,16 +928,38 @@ export const roadmesh = registerSystem({
     return out;
   },
 
+  /** profileNodes(lod, top) → the `top` slowest far-LOD junction builds [{id, ms, poly, sdf}] (debug) */
+  profileNodes(lod = 2, top = 5) {
+    const out = [];
+    const hAt = G.world.heightAt.bind(G.world);
+    for (const n of G.roads.nodes) {
+      const cx = Math.floor((n.x + HALF) / CHUNK);
+      const cz = Math.floor((n.z + HALF) / CHUNK);
+      const chunk = { cx, cz, key: cx * 64 + cz, x0: cx * CHUNK - HALF, z0: cz * CHUNK - HALF, x1: (cx + 1) * CHUNK - HALF, z1: (cz + 1) * CHUNK - HALF, data: {} };
+      const B = new Builder(chunk, lod);
+      const t0 = performance.now();
+      const sdf = sdfNode(n, hAt);
+      if (!sdf) nodeFar(B, n);
+      const t1 = performance.now();
+      bridgeNode(B, n);
+      const t2 = performance.now();
+      B.deck = null;
+      B.release();
+      out.push({ id: n.id, ms: +(t2 - t0).toFixed(2), far: +(t1 - t0).toFixed(2), poly: n.poly ? n.poly.length / 2 : 0, sdf, y: +(n.y - hAt(n.x, n.z)).toFixed(2) });
+    }
+    return out.sort((a, b) => b.ms - a.ms).slice(0, top);
+  },
+
   /** resetStats() — clears the timing maxima (after loading, before a measurement) */
   resetStats() {
     stats.maxMs = stats.sliceMax = stats.itemMax = stats.addMs = stats.geoMs = stats.colliderMs = 0;
     stats.itemWhat = '';
-    DBG.strip = DBG.furn = DBG.mark = 0;
+    stats.slices = stats.slicesLong = 0;
   },
 
   /** stats() → {batches: {name: {live, verts, ...}}, builds [lod0, lod1, lod2], maxMs, sliceMax, colliders, colliderMs, drawCalls} */
   stats() {
-    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, drawCalls: 0, dbg: Object.assign({}, DBG) };
+    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, slices: stats.slices, slicesLong: stats.slicesLong, drawCalls: 0 };
     for (const b of batches) {
       out.batches[b.name] = b.stats();
       if (b.live > 0) out.drawCalls++;

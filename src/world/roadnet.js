@@ -1077,6 +1077,54 @@ function buildIndices(net) {
   trimCorners(net);
 }
 
+/**
+ * liftOverlaps(net) — short grade-separated pieces (expressway approaches) whose carriageway
+ * covers another road ≥ 4 m below without a registered crossing become viaduct decks, so the
+ * ground keeps the lower road and both stay drivable.
+ */
+function liftOverlaps(net) {
+  const box = (s) => {
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    for (const p of s.points) {
+      if (p.x < x0) x0 = p.x;
+      if (p.x > x1) x1 = p.x;
+      if (p.z < z0) z0 = p.z;
+      if (p.z > z1) z1 = p.z;
+    }
+    return { x0, z0, x1, z1 };
+  };
+  const others = net.segments.filter((o) => !o.bridge && !o.gradeSep).map((o) => ({ o, b: box(o) }));
+  for (const s of net.segments) {
+    if (s.bridge || !s.gradeSep || s.length > 400) continue;
+    const b = box(s);
+    const r = s.half + 1;
+    let lift = false;
+    for (const { o, b: ob } of others) {
+      if (ob.x0 > b.x1 + r || ob.x1 < b.x0 - r || ob.z0 > b.z1 + r || ob.z1 < b.z0 - r) continue;
+      if (o.a === s.a || o.a === s.b || o.b === s.a || o.b === s.b) continue;
+      for (const p of o.points) {
+        for (let k = 0; k + 1 < s.points.length && !lift; k++) {
+          const a = s.points[k];
+          const c = s.points[k + 1];
+          closestOnSeg(p.x, p.z, a.x, a.z, c.x, c.z, _c);
+          if (_c.d2 > r * r) continue;
+          if (a.y + (c.y - a.y) * _c.t - p.y > 4) lift = true;
+        }
+        if (lift) break;
+      }
+      if (lift) break;
+    }
+    if (lift) {
+      s.bridge = true;
+      s.flatten = false;
+      s.bridgeKind = 'viaduct';
+    }
+  }
+}
+
 const _tc = { kind: 0, segment: null, node: null, lateral: 0, y: 0, bridge: false };
 
 /** true when some carriageway (strip or junction polygon) covers (x, z) near height y */
@@ -1195,6 +1243,7 @@ export function corridorAt(net, x, z, out, refY) {
     let node = null;
     let lat = 0;
     let bridge = false;
+    let over = 0;
     if (item.node) {
       const n = item.node;
       if (n.poly && pointInPoly(x, z, n.poly)) {
@@ -1244,18 +1293,23 @@ export function corridorAt(net, x, z, out, refY) {
       kind = d <= sg.half ? 1 : 2;
       seg = sg;
       lat = d * side;
-      y = a.y + (b.y - a.y) * tu;
+      y = a.y + (b.y - a.y) * (len2 > 4 ? tu : t);
+      // (interior joints only; the 0.5 m end tolerance towards a junction is not penalised)
+      if ((tu < 0 && k > 0) || (tu > 1 && k < strip.length - 2)) over = (tu - t) * (tu - t) * len2;
       bridge = sg.bridge;
     }
     const top = kind === 2 ? y + CURB_H : y;
     let score;
     // with refY: the surface nearest to refY among those not more than 1.5 m above it (a deck
     // overhead never wins; the roadway beats its own sidewalk / neighbouring pieces at equal height)
-    if (useRef) score = (top <= refY + 1.5 ? 1000 : 0) - Math.abs(top - refY) + (kind === 1 ? 0.01 : 0);
+    // (a carriageway beats any sidewalk within 0.5 m of it: no paving is drawn over a roadway)
+    if (useRef) score = (top <= refY + 1.5 ? 1000 : 0) - Math.abs(top - refY) + (kind === 1 ? 0.5 : 0);
     else score = (bridge ? 0 : 1000) + (kind === 1 ? 10 : 0);
     // neighbouring pieces of one strip overlap at the joints: the nearest projection wins (a
     // strip reaching into a junction polygon keeps the point)
     score -= node ? 0.002 : Math.abs(lat) * 1e-4;
+    // a piece reached past its end (joint overlap) loses to a true projection at a similar height
+    if (over > 0) score -= Math.sqrt(over) * 0.05;
     if (score > bestScore) {
       bestScore = score;
       out.kind = kind;
@@ -1557,6 +1611,7 @@ export function* buildRoadNet(opts) {
   }
   net.segments = net.segments.filter((s) => !s.dead);
   net.segments.forEach((s, i) => (s.id = i));
+  liftOverlaps(net);
   // bridge names + list
   for (const s of net.segments) {
     if (!s.bridge) continue;

@@ -13,10 +13,20 @@ export function sdfSegment(seg) {
 
 /** true when the node lies on the ground and touches a painted segment */
 export function sdfNode(n, heightAt) {
-  if (!n.poly || n.poly.length < 6) return false;
+  // (cached; a junction touching a bridge keeps its own geometry: the terrain under a ground
+  // road is flattened to it, so no height query is needed — a cold height tile costs ms)
+  if (n._sdf !== undefined) return n._sdf;
+  void heightAt;
   let ok = false;
-  for (let i = 0; i < n.segments.length; i++) if (sdfSegment(n.segments[i])) ok = true;
-  return ok && Math.abs(n.y - heightAt(n.x, n.z)) < 1.0;
+  let deck = false;
+  if (n.poly && n.poly.length >= 6) {
+    for (let i = 0; i < n.segments.length; i++) {
+      if (sdfSegment(n.segments[i])) ok = true;
+      if (n.segments[i].bridge) deck = true;
+    }
+  }
+  n._sdf = ok && !deck;
+  return n._sdf;
 }
 
 /**
