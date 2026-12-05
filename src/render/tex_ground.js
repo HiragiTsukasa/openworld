@@ -1351,9 +1351,8 @@ function* roadMarkings(key, seed) {
     d[j + 2] *= g;
     if ((i & 32767) === 0 && S2.due()) yield;
   }
-  ctx.putImageData(img, 0, 0);
   yield;
-  return { map: yield* alphaData(ctx, 4), meta: { atlas: true, frames: RM_TABLE, kind: 'decal' } };
+  return { map: yield* alphaData(img, 4), meta: { atlas: true, frames: RM_TABLE, kind: 'decal' } };
 }
 
 function drawTurnArrow(ctx, x, y, w, h, dir, straight) {
@@ -1599,6 +1598,7 @@ function* drain(key, seed) {
     d[j + 2] *= k;
     R[i] = H[i] > 0.1 ? 0.55 : 0.9;
   }
+  yield;
   // non-square: build normal from a square resample is unnecessary — Sobel on W × Hh directly
   const map = imgCanvas(img);
   const normalMap = makeCanvas(W, Hh);
@@ -1607,10 +1607,14 @@ function* drain(key, seed) {
     const nimg = nctx.createImageData(W, Hh);
     const nd = nimg.data;
     for (let y = 0; y < Hh; y++) {
+      const r0 = Math.max(0, y - 1) * W;
+      const r1 = y * W;
+      const r2 = Math.min(Hh - 1, y + 1) * W;
       for (let x = 0; x < W; x++) {
-        const at = (xx, yy) => H[Math.min(Hh - 1, Math.max(0, yy)) * W + Math.min(W - 1, Math.max(0, xx))];
-        const dx = (at(x + 1, y) - at(x - 1, y)) * 6;
-        const dy = (at(x, y + 1) - at(x, y - 1)) * 6;
+        const xl = x > 0 ? x - 1 : 0;
+        const xr = x < W - 1 ? x + 1 : W - 1;
+        const dx = (H[r1 + xr] - H[r1 + xl]) * 6;
+        const dy = (H[r2 + x] - H[r0 + x]) * 6;
         const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
         const j = (y * W + x) * 4;
         nd[j] = (-dx * inv * 0.5 + 0.5) * 255;
@@ -1621,6 +1625,7 @@ function* drain(key, seed) {
     }
     nctx.putImageData(nimg, 0, 0);
   }
+  yield;
   const orm = makeCanvas(W, Hh);
   {
     const octx = orm.getContext('2d');

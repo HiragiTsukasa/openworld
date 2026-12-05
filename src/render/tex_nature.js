@@ -1067,19 +1067,22 @@ function* chrome(key, seed) {
   flush(ox);
   yield;
   const L = readRGB(ox);
+  // smudges / dried water spots: soft patches of higher roughness and a slightly duller tone
+  const smudge = yield* fbm(S, { period: 4, octaves: 4, seed: seed + 5 });
   const img = newImg(S);
   const d = img.data;
   const H = new Float32Array(N);
   const R = new Float32Array(N);
   for (let i = 0; i < N; i++) {
     const s = L[i * 4] / 255;
+    const m = sstep(0.5, 0.72, smudge[i]);
     const j = i * 4;
-    d[j] = 236 - s * 10;
-    d[j + 1] = 240 - s * 10;
-    d[j + 2] = 244 - s * 8;
+    d[j] = 236 - s * 10 - m * 14;
+    d[j + 1] = 240 - s * 10 - m * 13;
+    d[j + 2] = 244 - s * 8 - m * 11;
     d[j + 3] = 255;
     H[i] = 0.5 - s * 0.12;
-    R[i] = 0.06 + s * 0.16;
+    R[i] = 0.05 + s * 0.16 + m * 0.16;
   }
   return yield* surfaceOut({ size: S, img, H, normal: 0.8, rough: R, metal: 1, aoK: 0, ormSize: S / 2, meta: { tile: 0.4, kind: 'material' } });
 }

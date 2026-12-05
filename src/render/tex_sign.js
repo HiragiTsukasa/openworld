@@ -1978,7 +1978,16 @@ function* vendingGen(key, seed, idx) {
   flush(ox);
   yield;
   const normalMap = yield* rectNormal(hc, 2.5);
-  return { map: c, normalMap, roughnessMap: oc, emissiveMap: e, meta: {} };
+  yield;
+  // normal / ORM / emissive at half resolution: the albedo carries the fine print
+  const half = (src) => {
+    const o = makeCanvas(src.width >> 1, src.height >> 1);
+    const ox = o.getContext('2d');
+    ox.imageSmoothingQuality = 'high';
+    ox.drawImage(src, 0, 0, o.width, o.height);
+    return o;
+  };
+  return { map: c, normalMap: half(normalMap), roughnessMap: half(oc), emissiveMap: half(e), meta: {} };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -976,7 +976,9 @@ function* painted(seed, S, draw, o) {
   const H = new Float32Array(N);
   const R = new Float32Array(N);
   const gk = o.grime === undefined ? 0.15 : o.grime;
+  const SL = new Slicer();
   for (let i = 0; i < N; i++) {
+    if ((i & 32767) === 0 && SL.due()) yield;
     const j = i * 4;
     const k = 1 + (grime[i] - 0.5) * gk * 2 + (fine[i] - 0.5) * 0.06 + (white(i, seed) - 0.5) * (o.grain === undefined ? 0.05 : o.grain);
     d[j] *= k;
@@ -1309,14 +1311,18 @@ function* container(key, seed) {
   const col = CONTAINER_COLS[idx % CONTAINER_COLS.length];
   const brand = CONTAINER_BRANDS[idx % CONTAINER_BRANDS.length];
   // one tile = one 40 ft side: U along the length (12.2 m), V across the height (2.6 m)
-  const S = texSize(1024);
-  return yield* painted(seed, S, (cx, hx, s, rng) => {
+  const S = texSize(512);
+  return yield* painted(seed, S, function* (cx, hx, s, rng) {
     cx.fillStyle = css(col);
     cx.fillRect(0, 0, s, s);
     // trapezoidal corrugation (vertical): 0.278 m pitch → ~44 per side
     const n = 44;
     const w = s / n;
     for (let k = 0; k < n; k++) {
+      if (k % 11 === 10) {
+        flush(cx);
+        yield;
+      }
       const x = k * w;
       cx.fillStyle = hgrad(cx, x, x + w, [[0, css(shade(col, 0.82))], [0.15, css(shade(col, 1.08))], [0.5, css(shade(col, 1.08))], [0.65, css(shade(col, 0.82))], [1, css(shade(col, 0.88))]]);
       cx.fillRect(x, s * 0.04, w + 1, s * 0.92);
@@ -1330,6 +1336,8 @@ function* container(key, seed) {
     hx.fillStyle = 'rgb(220,220,220)';
     hx.fillRect(0, 0, s, s * 0.04);
     hx.fillRect(0, s * 0.96, s, s * 0.04);
+    flush(cx);
+    yield;
     // fictional brand + logo + ID code
     cx.fillStyle = 'rgba(245,245,240,0.92)';
     fillTextFit(cx, brand, s * 0.5, s * 0.42, s * 0.62, s * 0.2, { family: '"Arial Black","Helvetica Neue",Arial,' + FONT_SANS, weight: '900', squeeze: 0.5 });
@@ -1346,6 +1354,8 @@ function* container(key, seed) {
     cx.textAlign = 'left';
     cx.fillText(brand.slice(0, 3).replace(/\s/g, 'X') + 'U ' + (100000 + rng.int(899999)) + ' ' + rng.int(9), s * 0.78, s * 0.12);
     cx.fillText('45G1', s * 0.78, s * 0.17);
+    flush(cx);
+    yield;
     // dents + rust at the rails
     for (let k = 0; k < 18; k++) {
       const x = rng.next() * s;
@@ -1361,7 +1371,7 @@ function* container(key, seed) {
 function* roofFlat(key, seed) {
   // flat roof: grey waterproof membrane sheets with seams + scattered gravel ballast
   const S = texSize(512);
-  return yield* painted(seed, S, (cx, hx, s, rng) => {
+  return yield* painted(seed, S, function* (cx, hx, s, rng) {
     cx.fillStyle = '#7a7c7c';
     cx.fillRect(0, 0, s, s);
     for (let k = 0; k < 4; k++) {
@@ -1385,9 +1395,10 @@ function* roofFlat(key, seed) {
       hx.beginPath();
       hx.arc(x, y, r, 0, 6.283);
       hx.fill();
-      if ((k & 1023) === 0) {
+      if ((k & 511) === 511) {
         flush(cx);
         flush(hx);
+        yield;
       }
     }
   }, { rough: 0.9, normal: 4, grime: 0.2, meta: { tile: 4 } });
@@ -1457,6 +1468,6 @@ Object.assign(BUILD, {
   corrugated: M(corrugated, 0xa9b0b4, { rough: 0.42, metal: 0.85, meta: { tile: 1.2 } }),
   tiles: M(tiles, 0xe8eaea, { rough: 0.15, meta: { tile: 1 } }),
   shoji: M(shoji, 0xeee8d8, { maps: 'nre', rough: 0.9, meta: { tile: 1.8 } }),
-  glass: M(glass, 0xcfe0e6, { rough: 0.05, meta: { tile: 2 } }),
+  glass: M(glass, 0xcfe0e6, { maps: 'r', rough: 0.05, meta: { tile: 2 } }),
 });
 for (let k = 1; k <= 6; k++) BUILD['container_' + k] = M(container, CONTAINER_COLS[k - 1], { rough: 0.55, metal: 0.4, meta: { tileW: 12.2, tileH: 2.6, brand: CONTAINER_BRANDS[k - 1] } });

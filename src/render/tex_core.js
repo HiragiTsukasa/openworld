@@ -627,6 +627,7 @@ export function* normalCanvas(H, size, strength, o) {
     }
     if (S.due()) yield;
   }
+  yield;
   ctx.putImageData(img, 0, 0);
   return c;
 }
@@ -670,11 +671,13 @@ export function* rectNormal(hc, strength) {
  * black at the edges. Pair with `dataMap: true` in the texture definition.
  */
 export function* alphaData(ctx, passes = 6) {
-  const w = ctx.canvas.width;
-  const h = ctx.canvas.height;
+  // ctx: a 2D context, or an ImageData already read back (saves a put / get round trip)
+  const isImg = !!ctx.data;
+  const w = isImg ? ctx.width : ctx.canvas.width;
+  const h = isImg ? ctx.height : ctx.canvas.height;
   const S = new Slicer();
-  const src = ctx.getImageData(0, 0, w, h).data;
-  yield;
+  const src = isImg ? ctx.data : ctx.getImageData(0, 0, w, h).data;
+  if (!isImg) yield;
   const n = w * h;
   const rgb = new Float32Array(n * 3);
   let filled = new Uint8Array(n);
@@ -756,7 +759,9 @@ export function* ormCanvas(size, o) {
   const f = size / outSize;
   const pick = (v) => (typeof v === 'number' || !v ? v || 0 : downsample(v, size, f));
   const ao = o.ao === undefined ? 1 : pick(o.ao);
+  if (f > 1) yield;
   const ro = pick(o.rough === undefined ? 0.8 : o.rough);
+  if (f > 1) yield;
   const me = pick(o.metal || 0);
   const s = outSize;
   const c = makeCanvas(s, s);
@@ -771,6 +776,7 @@ export function* ormCanvas(size, o) {
     d[j + 3] = 255;
     if ((i & 16383) === 0 && S.due()) yield;
   }
+  yield;
   ctx.putImageData(img, 0, 0);
   return c;
 }
@@ -778,6 +784,7 @@ export function* ormCanvas(size, o) {
 /** cavity AO from a height field: 1 - k·max(0, blur(H) - H) */
 export function* cavity(H, size, radius, k) {
   const B = yield* blur(H, size, radius, 2);
+  yield;
   const out = new Float32Array(H.length);
   for (let i = 0; i < H.length; i++) {
     const v = 1 - Math.max(0, B[i] - H[i]) * k;
