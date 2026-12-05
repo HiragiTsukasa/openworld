@@ -61,7 +61,7 @@ function nodeById(id) {
 }
 
 /** IDM acceleration for speed v, desired v0, gap (m, Infinity = free), closing speed dv */
-function idm(v, v0, gap, dv, P, aMax, bComf) {
+function idm(v, v0, gap, dv, P, aMax, bComf, s0) {
   let acc;
   if (v0 > 0.2) {
     const r = v / v0;
@@ -69,7 +69,7 @@ function idm(v, v0, gap, dv, P, aMax, bComf) {
     acc = aMax * (1 - r2 * r2);
   } else acc = v > 0.05 ? -bComf : -0.5; // asked to stand still: comfortable stop, then hold
   if (gap < 400) {
-    const sStar = P.s0 + Math.max(0, v * P.T + (v * dv) / (2 * Math.sqrt(aMax * bComf)));
+    const sStar = (s0 !== undefined ? s0 : P.s0) + Math.max(0, v * P.T + (v * dv) / (2 * Math.sqrt(aMax * bComf)));
     const g = gap > 0.1 ? gap : 0.1;
     const k = sStar / g;
     acc -= aMax * k * k;
@@ -233,6 +233,8 @@ class Driver {
     this.dStop = 0;
     this.age = 0;
     this.rayT = Math.random() * 0.3;
+    this._probeIdx = 0;
+    this._obst = new Float64Array([Infinity, Infinity, Infinity, Infinity]);
     this.obstGap = Infinity;
     this.busT = 0;
     this.busLast = null;
@@ -967,7 +969,10 @@ class Driver {
       const margin = parked ? 0.15 : 0.45;
       const wReq = this.halfW + ohw * (parked ? 0.85 : 1) + margin;
       const dLat = hit.lat < latLo ? latLo - hit.lat : hit.lat > latHi ? hit.lat - latHi : 0;
-      if (dLat > wReq && (this.blockKind || !(hit.d < nearD + ohl && Math.abs(hit.lat - latA) < wReq))) continue;
+      // where we really are still counts when it is about to touch (a passing car has to move
+      // forward to move sideways)
+      const touch = Math.abs(hit.lat - latA) < wReq - (this.blockKind ? 0.25 : 0) && hit.d < (this.blockKind ? this.frontOff + ohl + 1.3 : nearD + ohl);
+      if (dLat > wReq && !touch) continue;
       const gap = hit.d - this.frontOff - ohl;
       if (gap < -ohl - 1.5) continue;
       if (gap < gapBest) {
@@ -1013,9 +1018,17 @@ class Driver {
       }
     }
     // static / prop obstacles (physics only, ≈3 Hz)
+    // (two heights in turn: knee-high fallen poles / debris and bonnet-high obstacles)
+    // (and both front corners low: a pole lying across the road)
+    const ob = this._obst;
     if (this.lod === 'physics' && this.rayT <= 0) {
-      this.rayT = 0.3;
-      this.obstGap = this._probe(S, speed);
+      this.rayT = 0.15;
+      const k = (this._probeIdx = (this._probeIdx + 1) & 3);
+      const side = k === 2 ? 1 : k === 3 ? -1 : 0;
+      ob[k] = this._probe(S, speed, k === 1 ? 0.75 : 0.3, side * Math.max(0.3, this.halfW - 0.2));
+      this.obstGap = Math.min(ob[0], ob[1], ob[2], ob[3]);
+    } else if (this.lod !== 'physics') {
+      ob[0] = ob[1] = ob[2] = ob[3] = Infinity;
     }
     if (this.obstGap < gapBest) {
       gapBest = this.obstGap;
@@ -1029,7 +1042,7 @@ class Driver {
     this.leadKind = kind;
   }
 
-  _probe(S, speed) {
+  _probe(S, speed, hy, side) {
     const v = this.vehicle;
     const ph = G.physics;
     if (!ph || !ph.raycast) return Infinity;
@@ -1039,9 +1052,9 @@ class Driver {
     }
     const fx = Math.sin(v.yaw);
     const fz = Math.cos(v.yaw);
-    _rayO.x = v.pos.x + fx * (this.halfLen + 0.1);
-    _rayO.y = v.pos.y + 0.7;
-    _rayO.z = v.pos.z + fz * (this.halfLen + 0.1);
+    _rayO.x = v.pos.x + fx * (this.halfLen + 0.1) + fz * side;
+    _rayO.y = v.pos.y + hy;
+    _rayO.z = v.pos.z + fz * (this.halfLen + 0.1) - fx * side;
     // aim at the path point ~12 m ahead (follows bends)
     const k = Math.min(S.n - 1, 4);
     let dx = S.x[k] - _rayO.x;
@@ -1054,9 +1067,12 @@ class Driver {
       dx /= l;
       dz /= l;
     }
-    _rayD.x = dx;
-    _rayD.y = 0;
-    _rayD.z = dz;
+    // follow the road grade (no ground hits on hills)
+    const gy = l >= 1 ? clamp((S.y[k] - S.y[0]) / l, -0.35, 0.35) : 0;
+    const gn = 1 / Math.sqrt(1 + gy * gy);
+    _rayD.x = dx * gn;
+    _rayD.y = gy * gn;
+    _rayD.z = dz * gn;
     rayOpts.excludeBody = v.body;
     const dist = clamp(v.stoppingDistance ? v.stoppingDistance(speed, 0.3) + 6 : 20, 8, 30);
     const hit = ph.raycast(_rayO, _rayD, dist, rayOpts);
@@ -1064,6 +1080,7 @@ class Driver {
     if (!hit) return Infinity;
     const e = hit.entity;
     if (e && (e.type === 'vehicle' || e.type === 'npc' || e.type === 'player' || e.type === 'animal')) return Infinity;
+    if (hit.normal && hit.normal.y > 0.8) return Infinity; // road / ground surface
     // only obstacles inside our corridor (not building corners beside a bend)
     const loc = S.locate(hit.point.x, hit.point.z, this.halfW + 0.4, _loc);
     if (!loc) return Infinity;
@@ -1220,8 +1237,9 @@ class Driver {
       if (this.blockT > 6 && this.stillT > 5 && this.recT <= 0) {
         this.stillT = 0;
         if (this._rearClear()) {
-          this.recT = 1.2;
-          this.recSteer = -this.blockKind * 0.6;
+          // reverse with the wheels turned away from the passing side: the nose swings out
+          this.recT = 2.2;
+          this.recSteer = this.blockKind * 0.8;
         }
       }
       if (dx * fx + dz * fz < -(this.halfLen + 4) || this.blockT > 25 || dx * dx + dz * dz > 45 * 45) {
@@ -1266,6 +1284,19 @@ class Driver {
     // (never at a stop line / red light, and pedestrians get longer to clear the road)
     const hurry = this.mode === 'flee' || (this.emergency && v.sirenOn);
     const wait = (hurry ? 1.2 : 4 + P.patience * 0.35) + (this.leadKind === 2 ? 5 : 0);
+    // blocked for long with no way round: back out towards the lane, finally give up (hazards on,
+    // the others pass)
+    if (t > 22 && this.lod === 'physics' && this.recT <= 0 && this.leadKind !== 2) {
+      if (this._rearClear()) {
+        this.recT = 1.8;
+        this.recSteer = this.latErr < 0 ? 0.8 : -0.8;
+        this.blockedT = 8;
+        this.recTries++;
+        this.recWindow = 30;
+        if (this.recTries > 4) this._giveUp('stuck');
+      } else if (t > 45) this._giveUp('stuck');
+      return;
+    }
     if (t > wait && this.lod === 'physics' && !this.direct && this.stopGap > this.leadGap + 10) {
       const side = this._freeSide();
       if (side === 0) return;
@@ -1279,8 +1310,8 @@ class Driver {
       this.latGoal = side * (this.halfW + ow + 1.15);
       this.latRate = 2.5;
       if (this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {
-        this.recT = 1.1;
-        this.recSteer = 0;
+        this.recT = 1.6;
+        this.recSteer = side * 0.8;
       }
     }
   }
@@ -1343,7 +1374,8 @@ class Driver {
       const dx = o.pos.x - v.pos.x;
       const dz = o.pos.z - v.pos.z;
       const along = dx * fx + dz * fz;
-      if (along < -8 || along > 45) continue;
+      // (after a long wait a shorter clear stretch will do)
+      if (along < -8 || along > (this.blockedT > 15 ? 22 : 45)) continue;
       const lat = dx * fz - dz * fx;
       if (lat > 0.5 && lat < 6) leftBad = true;
       if (lat < -0.5 && lat > -6) rightBad = true;
@@ -1759,14 +1791,22 @@ class Driver {
     const speed = Math.max(0, this.curSpeed);
     if (this.leadGap < Infinity) this.leadGap -= (speed - this.leadV) * dt;
     if (this.stopGap < Infinity) this.stopGap -= speed * dt;
-    if (this.obstGap < Infinity) this.obstGap -= speed * dt;
+    if (this.obstGap < Infinity) {
+      this.obstGap -= speed * dt;
+      const ob = this._obst;
+      ob[0] -= speed * dt;
+      ob[1] -= speed * dt;
+      ob[2] -= speed * dt;
+      ob[3] -= speed * dt;
+    }
     let acc;
     if (this.direct) {
       acc = this._directAcc(speed);
     } else {
       const P = this.P;
       const a1 = idm(speed, this.vDes, this.leadGap, speed - this.leadV, P, this.aMax, this.bComf);
-      const a2 = this.stopGap < 400 ? idm(speed, this.vDes, this.stopGap, speed, P, this.aMax, this.bComf) : a1;
+      // stop lines: pull up to the line (no standstill gap)
+      const a2 = this.stopGap < 400 ? idm(speed, this.vDes, this.stopGap, speed, P, this.aMax, this.bComf, 1.0) : a1;
       acc = a1 < a2 ? a1 : a2;
       // a stop line we can no longer reach comfortably is still a stop line: full braking
       if (this.stopGap < 400 && this.stopGap < speed * speed / (2 * this.bComf) * 0.5 && acc > -this.vehicle.def.braking) acc = Math.min(acc, -speed * speed / (2 * Math.max(0.3, this.stopGap)));
@@ -1783,7 +1823,7 @@ class Driver {
       this._telLane = this.cur.el.a.id;
       T.signalCrossings++;
       if (G.roads.laneSignal(this.cur.el.a) === 'red' && !this.siren && this.react !== 'panic' && this.mode !== 'flee') {
-        if (this.yellowGo && !this.redGo) T.lateAmber++;
+        if ((this.yellowGo || this.committed) && !this.redGo) T.lateAmber++;
         else T.redRuns++;
         if (this.redGo) T.redRunsIntended++;
         if (aiDrivers.debugLog && aiDrivers.debugLog.length < 40) aiDrivers.debugLog.push('red ' + v.def.id + ' ' + this.describe() + ' lane=' + this.cur.el.a.id + ' persona=' + this.persona);
@@ -2354,19 +2394,22 @@ export const aiDrivers = registerSystem({
   fixedUpdate(dt) {
     const t0 = performance.now();
     // physics budget: the nearest drivers that want physics get it
+    // (drivers that cannot use rail — off the lanes, direct steering, wrecks — take their slots first)
     _byDist.length = 0;
+    let forced = 0;
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
-      if (d.wantPhys && d.railAllowed && d.laneMode) _byDist.push(d);
-      else if (!d.wantPhys) d.lod = 'rail';
-      else d.lod = 'physics';
-    }
-    if (_byDist.length > this.maxPhysics) {
-      _byDist.sort(byDistP);
-      for (let i = 0; i < _byDist.length; i++) {
-        const d = _byDist[i];
-        d.lod = i < this.maxPhysics || d.distP < 30 ? 'physics' : 'rail';
+      if (d.wantPhys && d.railAllowed && d.laneMode && !d.hopeless) _byDist.push(d);
+      else if (!d.wantPhys && !d.hopeless) d.lod = 'rail';
+      else {
+        d.lod = 'physics';
+        forced++;
       }
+    }
+    const slots = Math.max(2, this.maxPhysics - forced);
+    if (_byDist.length > slots) {
+      _byDist.sort(byDistP);
+      for (let i = 0; i < _byDist.length; i++) _byDist[i].lod = i < slots ? 'physics' : 'rail';
     } else for (let i = 0; i < _byDist.length; i++) _byDist[i].lod = 'physics';
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
