@@ -26,7 +26,7 @@ import * as THREE from 'three';
 import { G, registerSystem } from '../../core/game.js';
 import {
   GRAV, GB, BodyFrame, clamp, clamp01, approach, wrapPi, rateImpulse, impulse, inertiaOf, makeHud, compass,
-  isPlayerDriver, cameraForward, ButtonLabel, btn, camDist2, waterLevelAt, burst, play, stimulus, live,
+  isPlayerDriver, cameraForward, ButtonLabel, btn, camDist2, waterLevelAt, burst, play, stimulus, live, edgeHeading,
 } from './vs_common.js';
 import { FxSet, RotorWash } from './vs_fx.js';
 import { Autopilot, Searchlight, Magnet } from './vs_air.js';
@@ -309,6 +309,15 @@ export class HeliController {
         vyT = clamp((this.altY - v.pos.y) * 0.8, -3, 3);
       }
       wyT = -c.yaw * S.yaw;
+    }
+    // the soft world edge: no outward speed command near it (it would brake the craft hard)
+    if (edgeHeading(v.pos.x, v.pos.z, vxT, vzT) === edgeHeading(v.pos.x, v.pos.z, vxT, vzT)) {
+      const L = Math.hypot(v.pos.x, v.pos.z) || 1;
+      const outV = (vxT * v.pos.x + vzT * v.pos.z) / L;
+      if (outV > 0) {
+        vxT -= (outV * v.pos.x) / L;
+        vzT -= (outV * v.pos.z) / L;
+      }
     }
     // soft-landing assist
     if (vyT < 0 && this.agl < 9) vyT = Math.max(vyT, -(0.6 + this.agl * 0.45));

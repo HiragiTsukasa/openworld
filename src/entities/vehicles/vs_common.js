@@ -389,3 +389,13 @@ export function stopHandle(h) {
 
 /** list of the vspecial controller instances alive (debug / tests) */
 export const live = new Set();
+
+/**
+ * edgeHeading(x, z, vx, vz) → heading (model yaw) back toward the island when an aircraft is
+ * within ~1 km of the soft world edge and flying outward, else NaN (the edge would brake it hard).
+ */
+export function edgeHeading(x, z, vx, vz) {
+  const lim = (CONFIG.WORLD_LIMIT || 8160) - (CONFIG.WORLD_EDGE_ZONE || 200) - 900;
+  const out = (Math.abs(x) > lim && x * vx > 0) || (Math.abs(z) > lim && z * vz > 0);
+  return out ? Math.atan2(-x, -z) : NaN;
+}
