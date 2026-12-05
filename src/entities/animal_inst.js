@@ -257,6 +257,16 @@ function groundAt(x, z, ref) {
   }
   return W && W.heightAt ? W.heightAt(x, z) : 0;
 }
+/** ground or water surface, whichever is higher */
+function surfaceY(x, z, ref) {
+  const y = groundAt(x, z, ref);
+  const W = G.world;
+  if (W && W.isWater && W.isWater(x, z)) {
+    const wl = W.waterLevelAt(x, z);
+    if (Number.isFinite(wl) && wl > y) return wl;
+  }
+  return y;
+}
 
 /**
  * Flock: {kind, def, x, z, birds[], state 'ground'|'flying', alarmT, airT, circling, alive}.
@@ -523,6 +533,7 @@ const flies = []; // {x, y, z, cx, cy, cz, phase, color, t}
 let fireflyPoints = null;
 const FIREFLIES = 48;
 const fireflyData = new Float32Array(FIREFLIES * 4);
+const fireflyBase = new Float32Array(FIREFLIES);
 let fireflyCount = 0;
 let fireflyCenter = { x: 0, y: 0, z: 0 };
 
@@ -592,7 +603,7 @@ export const Critters = {
     const fg = new THREE.BufferGeometry();
     fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(FIREFLIES * 3), 3).setUsage(THREE.DynamicDrawUsage));
     fg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(FIREFLIES * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    const fm = new THREE.PointsMaterial({ size: 0.4, map: glowTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, fog: true });
+    const fm = new THREE.PointsMaterial({ size: 0.5, map: glowTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, fog: true });
     fm.color.setRGB(3.2, 3.6, 1.2);
     fireflyPoints = new THREE.Points(fg, fm);
     fireflyPoints.frustumCulled = false;
@@ -674,7 +685,7 @@ export const Critters = {
     const tints = [0xffffff, 0xffffff, 0xffd060, 0xffa060, 0xffffff, 0xff8a70];
     const r = Math.max(1.5, (pond.radius || 6) * 0.7);
     for (let i = 0; i < n; i++) {
-      koi.push({ cx: pond.x, cz: pond.z, r: r * (0.35 + Math.random() * 0.6), a: Math.random() * 6.28, speed: (0.15 + Math.random() * 0.2) * (Math.random() < 0.5 ? -1 : 1), y: (pond.level || 0) - 0.1 - Math.random() * 0.12, x: pond.x, z: pond.z, yaw: 0, tint: tints[i % tints.length], phase: Math.random() * 6.28, feed: 0, wob: Math.random() * 6 });
+      koi.push({ cx: pond.x, cz: pond.z, r: r * (0.35 + Math.random() * 0.6), a: Math.random() * 6.28, speed: (0.15 + Math.random() * 0.2) * (Math.random() < 0.5 ? -1 : 1), y: (pond.level || 0) - 0.07 - Math.random() * 0.1, x: pond.x, z: pond.z, yaw: 0, tint: tints[i % tints.length], phase: Math.random() * 6.28, feed: 0, wob: Math.random() * 6 });
     }
   },
   /** koiFeed(x, z) — koi gather at a point for a while */
@@ -729,15 +740,18 @@ export const Critters = {
   /** setFireflies(n, center) */
   setFireflies(n, cx, cy, cz) {
     fireflyCount = Math.max(0, Math.min(FIREFLIES, n | 0));
-    fireflyCenter = { x: cx, y: cy, z: cz };
+    fireflyCenter.x = cx;
+    fireflyCenter.y = cy;
+    fireflyCenter.z = cz;
     for (let i = 0; i < fireflyCount; i++) {
       if (fireflyData[i * 4 + 3] !== 0 && Math.abs(fireflyData[i * 4] - cx) < 40 && Math.abs(fireflyData[i * 4 + 2] - cz) < 40) continue;
       const a = Math.random() * 6.28;
-      const d = 3 + Math.random() * 26;
+      const d = 2 + Math.random() * 18;
       fireflyData[i * 4] = cx + Math.cos(a) * d;
       fireflyData[i * 4 + 2] = cz + Math.sin(a) * d;
       fireflyData[i * 4 + 1] = 0.4 + Math.random() * 2.2;
       fireflyData[i * 4 + 3] = Math.random() * 100 + 1;
+      fireflyBase[i] = surfaceY(fireflyData[i * 4], fireflyData[i * 4 + 2], cy + 5);
     }
     if (fireflyPoints) fireflyPoints.visible = fireflyCount > 0;
   },
@@ -791,8 +805,8 @@ export const Critters = {
         const dz = k.fz - k.z;
         const d = Math.hypot(dx, dz);
         if (d > 0.15) {
-          k.x += (dx / d) * 0.6 * dt;
-          k.z += (dz / d) * 0.6 * dt;
+          k.x += (dx / d) * 1.3 * dt;
+          k.z += (dz / d) * 1.3 * dt;
           k.yaw = Math.atan2(dx, dz);
         }
         if (k.feed <= 0) k.a = Math.atan2(k.z - k.cz, k.x - k.cx);
@@ -806,7 +820,7 @@ export const Critters = {
         k.z += dz * Math.min(1, dt * 1.5);
         if (dx * dx + dz * dz > 1e-5) k.yaw = Math.atan2(dx, dz);
       }
-      koiPool.push(k.x, k.y, k.z, k.yaw, 0, 0, 1, 1, k.phase, 0.05, k.feed > 0 ? 9 : 5, 0, k.tint);
+      koiPool.push(k.x, k.y, k.z, k.yaw, 0, 0, 1.35, 1, k.phase, 0.05, k.feed > 0 ? 9 : 5, 0, k.tint);
     }
     koiPool.end();
     // jumping fish
@@ -880,8 +894,8 @@ export const Critters = {
       f.vz += ((az - f.z) * 1.5 - f.vz) * dt * 2;
       f.x += f.vx * dt;
       f.z += f.vz * dt;
-      const gy = groundAt(f.x, f.z, py + 5);
-      f.y = gy + f.h + Math.sin(f.t * 3.1 + f.phase) * 0.25;
+      if (!(f.gy > -1e4) || ((f.k = (f.k | 0) + 1) & 7) === 0) f.gy = surfaceY(f.x, f.z, py + 5);
+      f.y = f.gy + f.h + Math.sin(f.t * 3.1 + f.phase) * 0.25;
       if (Math.abs(f.vx) + Math.abs(f.vz) > 0.05) f.yaw = Math.atan2(f.vx, f.vz);
       if (bc && (Math.abs(f.cx - px) > 34 || Math.abs(f.cz - pz) > 34)) {
         const a = Math.random() * 6.28;
@@ -907,7 +921,7 @@ export const Critters = {
         const s = fireflyData[i * 4 + 3];
         const x = fireflyData[i * 4] + Math.sin(t * 0.3 + s) * 1.2;
         const z = fireflyData[i * 4 + 2] + Math.cos(t * 0.27 + s * 1.7) * 1.2;
-        const y = groundAt(x, z, fireflyCenter.y + 5) + fireflyData[i * 4 + 1] + Math.sin(t * 0.8 + s) * 0.3;
+        const y = fireflyBase[i] + fireflyData[i * 4 + 1] + Math.sin(t * 0.8 + s) * 0.3;
         P[i * 3] = x;
         P[i * 3 + 1] = y;
         P[i * 3 + 2] = z;

@@ -719,13 +719,24 @@ function dismount(player) {
 let leashMesh = null;
 const LEASH_SEG = 8;
 const MAX_LEASH = 3;
+const LEASH_W = 0.014;
 
+/** camera-facing ribbons (a 1 px line vanishes on a phone) */
 function makeLeashMesh() {
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_LEASH * LEASH_SEG * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const vpl = (LEASH_SEG + 1) * 2;
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_LEASH * vpl * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  const idx = [];
+  for (let l = 0; l < MAX_LEASH; l++) {
+    for (let i = 0; i < LEASH_SEG; i++) {
+      const a = l * vpl + i * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+  }
+  g.setIndex(idx);
   g.setDrawRange(0, 0);
-  const m = new THREE.LineBasicMaterial({ color: 0xb8243a, fog: true });
-  leashMesh = new THREE.LineSegments(g, m);
+  const m = new THREE.MeshBasicMaterial({ color: 0xa01c30, side: THREE.DoubleSide, fog: true });
+  leashMesh = new THREE.Mesh(g, m);
   leashMesh.frustumCulled = false;
   leashMesh.name = 'leashes';
   if (G.scene) G.scene.add(leashMesh);
@@ -760,37 +771,42 @@ const _neck = new THREE.Vector3();
 function drawLeashes() {
   if (!leashMesh) return;
   const arr = leashMesh.geometry.attributes.position.array;
+  const cam = G.camera;
   let k = 0;
+  let n = 0;
   for (const a of leashes) {
     const o = a.owner;
-    if (!o || !o.alive || !a.alive) continue;
+    if (!o || !o.alive || !a.alive || n >= MAX_LEASH) continue;
     const hb = o.character && o.character.bone ? o.character.bone('handR') : null;
     if (hb) hb.getWorldPosition(_hand);
     else _hand.set(o.pos.x, o.pos.y + 0.9, o.pos.z);
     a.rig.bones[B.NECK].getWorldPosition(_neck);
     const dist = _hand.distanceTo(_neck);
     const sag = Math.max(0.05, 1.9 - dist) * 0.35;
-    let px = _hand.x;
-    let py = _hand.y;
-    let pz = _hand.z;
-    for (let i = 1; i <= LEASH_SEG; i++) {
+    // ribbon side vector: perpendicular to the leash and the view direction
+    _v.subVectors(_neck, _hand);
+    if (cam) _v2.subVectors(_hand, cam.position);
+    else _v2.set(0, 1, 0);
+    _v.cross(_v2);
+    const l = _v.length();
+    if (l > 1e-6) _v.multiplyScalar(LEASH_W / l);
+    else _v.set(LEASH_W, 0, 0);
+    for (let i = 0; i <= LEASH_SEG; i++) {
       const u = i / LEASH_SEG;
       const x = _hand.x + (_neck.x - _hand.x) * u;
       const z = _hand.z + (_neck.z - _hand.z) * u;
       const y = _hand.y + (_neck.y - _hand.y) * u - Math.sin(u * Math.PI) * sag;
-      arr[k++] = px;
-      arr[k++] = py;
-      arr[k++] = pz;
-      arr[k++] = x;
-      arr[k++] = y;
-      arr[k++] = z;
-      px = x;
-      py = y;
-      pz = z;
+      arr[k++] = x - _v.x;
+      arr[k++] = y - _v.y;
+      arr[k++] = z - _v.z;
+      arr[k++] = x + _v.x;
+      arr[k++] = y + _v.y;
+      arr[k++] = z + _v.z;
     }
+    n++;
   }
-  leashMesh.geometry.setDrawRange(0, k / 3);
-  leashMesh.geometry.attributes.position.needsUpdate = true;
+  leashMesh.geometry.setDrawRange(0, n * LEASH_SEG * 6);
+  if (n) leashMesh.geometry.attributes.position.needsUpdate = true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1625,7 +1641,8 @@ const BIRD_BIOME = {
   snow: { crow: 0.5 },
 };
 
-const pop = { t: 0, flockT: 0, waterT: 0, insectT: 0, cicadaT: 0, herdT: 0, leashT: 0, perchT: 0, ctx: null, pondId: null, pod: null, sharkT: 0 };
+const koiPond = { x: 0, z: 0, radius: 0, level: 0 };
+const pop = { koiX: 0, koiZ: 0, t: 0, flockT: 0, waterT: 0, insectT: 0, cicadaT: 0, herdT: 0, leashT: 0, perchT: 0, ctx: null, pondId: null, pod: null, sharkT: 0 };
 
 function context(x, z) {
   const W = G.world;
@@ -1714,19 +1731,26 @@ function spawnPerchCat(ctx) {
   if (!(ctx.style === 'oldtown' || ctx.style === 'residential' || ctx.style === 'fishing') || ctx.night && chance(0.5)) return false;
   const P = G.player;
   if (!G.physics || !G.physics.raycast) return false;
-  for (let tries = 0; tries < 8; tries++) {
+  for (let tries = 0; tries < 16; tries++) {
     const ang = Math.random() * Math.PI * 2;
-    const d = rnd(18, 55);
+    const d = rnd(16, 50);
     const x = P.pos.x + Math.sin(ang) * d;
     const z = P.pos.z + Math.cos(ang) * d;
     const gy = groundY(x, z, P.pos.y + 30);
     _v.set(x, gy + 14, z);
     const hit = G.physics.raycast(_v, DOWN, 16, groundOpts);
-    if (!hit || !hit.normal || hit.normal.y < 0.85) continue;
+    if (!hit || !hit.normal || hit.normal.y < 0.62) continue;
     const h = hit.point.y - gy;
-    if (h < 1.1 || h > 9) continue;
+    if (h < 1.1 || h > 10) continue;
     if (inView(x, hit.point.y, z, 1)) continue;
-    spawn('cat', { pos: { x, y: hit.point.y + 0.01, z }, perch: true, ambient: true, bounded: false });
+    const n = hit.normal;
+    const flat = n.y > 0.97;
+    // on a pitched roof: face down the slope, body tilted with it
+    const c = spawn('cat', { pos: { x, y: hit.point.y + 0.01, z }, yaw: flat ? Math.random() * 6.28 : Math.atan2(n.x, n.z), perch: true, ambient: true, bounded: false });
+    if (c && !flat) {
+      c.perchTilt = Math.acos(Math.min(1, n.y));
+      c.group.rotation.order = 'YXZ';
+    }
     return true;
   }
   return false;
@@ -1858,10 +1882,27 @@ function updateWater(ctx, px, py, pz, dt) {
     }
   }
   const pid = best ? best.id || best.x + ',' + best.z : null;
-  if (pid !== pop.pondId) {
+  // big ponds: the koi school lives near the player's side of the shore
+  let ax = best ? best.x : 0;
+  let az = best ? best.z : 0;
+  if (best && best.radius > 10) {
+    const dx = px - best.x;
+    const dz = pz - best.z;
+    const dl = Math.hypot(dx, dz) || 1;
+    const k = Math.max(0, best.radius - 6);
+    ax = best.x + (dx / dl) * k;
+    az = best.z + (dz / dl) * k;
+  }
+  if (pid !== pop.pondId || (best && best.radius > 10 && d2(ax, az, pop.koiX, pop.koiZ) > 22 * 22)) {
     pop.pondId = pid;
-    Critters.setKoi(best, best ? 8 : 0);
-    koiEntity.setPond(best);
+    pop.koiX = ax;
+    pop.koiZ = az;
+    koiPond.x = ax;
+    koiPond.z = az;
+    koiPond.radius = best ? (best.radius > 10 ? 6 : best.radius) : 0;
+    koiPond.level = best ? best.level : 0;
+    Critters.setKoi(best ? koiPond : null, best ? 8 : 0);
+    koiEntity.setPond(best ? koiPond : null);
   }
   // fish jumping in nearby water
   pop.waterT -= dt;
@@ -2326,7 +2367,8 @@ export const animals = registerSystem({
       a.camD2 = cam ? cam.position.distanceToSquared(a.pos) : 0;
       a.far = a.camD2 > 60 * 60 && !a.rider && !a.friend;
       g.position.copy(a.pos);
-      g.rotation.y = a.yaw;
+      if (a.perchTilt) g.rotation.set(a.perchTilt, a.yaw, 0);
+      else g.rotation.y = a.yaw;
       // animate: every frame near, every 2nd frame far; skip when culled far away
       const animate = !a.far || (G.time.frame & 1) === (i & 1);
       if (animate) {
