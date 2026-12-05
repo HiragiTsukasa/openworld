@@ -247,7 +247,7 @@ export const DISTRICT_DEFS = [
   { id: 'west_range', name: '西山', type: 'mountain', style: 'rural', kind: 'nature', seed: [-3400, -3800], weight: 0, wealth: 0.2, density: 0, baseY: 300, flatness: 0.1, biome: 'mountain', color: '#8f9488' },
   { id: 'north_forest', name: '北の森', type: 'forest', style: 'rural', kind: 'nature', seed: [-1600, -4800], weight: 200, wealth: 0.2, density: 0.02, baseY: 150, flatness: 0.3, biome: 'forest', color: '#6f9a5c' },
   { id: 'nw_highland', name: '西の高原', type: 'forest', style: 'rural', kind: 'nature', seed: [-4700, -4700], weight: 200, wealth: 0.2, density: 0.02, baseY: 120, flatness: 0.3, biome: 'forest', color: '#759d5e' },
-  { id: 'lake_district', name: 'ムゲン湖畔', type: 'lake', style: 'rural', kind: 'nature', seed: [-2300, -2150], weight: 150, wealth: 0.5, density: 0.03, baseY: 175, flatness: 0.4, biome: 'forest', color: '#7aa476' },
+  { id: 'lake_district', name: 'ムゲン湖畔', type: 'lake', style: 'rural', kind: 'nature', seed: [-2300, -2150], label: [-2330, -1640], weight: 150, wealth: 0.5, density: 0.03, baseY: 175, flatness: 0.4, biome: 'forest', color: '#7aa476' },
   { id: 'west_desert', name: '西の砂漠', type: 'desert', style: 'desert', kind: 'nature', seed: [-4600, -300], weight: 400, wealth: 0.15, density: 0.01, baseY: 40, flatness: 0.4, biome: 'desert', color: '#d9c08f' },
   { id: 'canyon', name: '赤岩峡谷', type: 'canyon', style: 'desert', kind: 'nature', seed: [-4500, -1450], weight: 0, wealth: 0.15, density: 0, baseY: 20, flatness: 0.1, biome: 'desert', color: '#c99a72' },
   { id: 'east_plains', name: '東の平野', type: 'farmland', style: 'village', kind: 'nature', seed: [3200, -3100], weight: 250, wealth: 0.3, density: 0.04, baseY: 35, flatness: 0.7, biome: 'farmland', color: '#a9bc7a' },

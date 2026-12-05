@@ -1102,7 +1102,10 @@ export function* planRoads(opts) {
         // only small islands of town streets go; rural / mountain / dirt roads stay (reachable on foot)
         const streetsOnly = members.every((n) => n.edges.every((id) => { const c = G.edges[id].attrs.cls; return c === 'street' || c === 'narrow' || c === 'alley' || c === 'alley1'; }));
         meta.dropped = (meta.dropped || []).concat([[members[0].edges.length ? G.edges[members[0].edges[0]].attrs.district : null, comp.sizes[ci], streetsOnly, Math.round(members[0].x), Math.round(members[0].z), cands.length]]);
-        if (streetsOnly) for (const n of members) for (const id of n.edges.slice()) G.removeEdge(G.edges[id]);
+        // (as do scraps shorter than 150 m of any class: leftovers of overlap removal)
+        let total = 0;
+        for (const n of members) for (const id of n.edges) total += G.edges[id].len * 0.5;
+        if (streetsOnly || total < 150) for (const n of members) for (const id of n.edges.slice()) G.removeEdge(G.edges[id]);
       }
     }
   }
@@ -1110,8 +1113,116 @@ export function* planRoads(opts) {
   meta.collapsed = G.collapseShort(14, atGrade);
   meta.twoWayed = repairOneWays(G);
   G.mergeChains();
+  // (merged chains are simplified: a cut corner may now cross a neighbour)
+  meta.crossings = splitCrossings(G, (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp);
   yield 0.95;
   return { graph: G, meta };
+}
+
+/**
+ * splitCrossings(G, ok) → count: two at-grade edges whose polylines cross away from a shared node
+ * (moved ends after collapseShort, corners cut by mergeChains) get a junction node at the
+ * crossing point. Edges failing ok() (grade-separated, exclusive, ramps) are left alone.
+ */
+function splitCrossings(G, ok) {
+  const C = 40;
+  const cells = new Map();
+  const live = G.edges.filter((e) => e.alive && ok(e));
+  for (const e of live) {
+    const P = e.pts;
+    for (let k = 0; k + 1 < P.length; k++) {
+      const i0 = Math.floor(Math.min(P[k].x, P[k + 1].x) / C);
+      const i1 = Math.floor(Math.max(P[k].x, P[k + 1].x) / C);
+      const j0 = Math.floor(Math.min(P[k].z, P[k + 1].z) / C);
+      const j1 = Math.floor(Math.max(P[k].z, P[k + 1].z) / C);
+      for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
+          const key = (i + 4096) * 8192 + (j + 4096);
+          let b = cells.get(key);
+          if (!b) cells.set(key, (b = []));
+          b.push(e);
+        }
+      }
+    }
+  }
+  const hits = [];
+  const seen = new Set();
+  for (const b of cells.values()) {
+    for (let u = 0; u < b.length; u++) {
+      for (let v = u + 1; v < b.length; v++) {
+        const E = b[u];
+        const F = b[v];
+        if (E === F) continue;
+        const pk = E.id < F.id ? E.id * 1e6 + F.id : F.id * 1e6 + E.id;
+        if (seen.has(pk)) continue;
+        seen.add(pk);
+        for (let k = 0; k + 1 < E.pts.length; k++) {
+          const a = E.pts[k];
+          const a2 = E.pts[k + 1];
+          for (let m = 0; m + 1 < F.pts.length; m++) {
+            const c = F.pts[m];
+            const c2 = F.pts[m + 1];
+            const rx = a2.x - a.x;
+            const rz = a2.z - a.z;
+            const sx = c2.x - c.x;
+            const sz = c2.z - c.z;
+            const den = rx * sz - rz * sx;
+            if (Math.abs(den) < 1e-6) continue;
+            const t = ((c.x - a.x) * sz - (c.z - a.z) * sx) / den;
+            const w = ((c.x - a.x) * rz - (c.z - a.z) * rx) / den;
+            if (t <= 0 || t >= 1 || w <= 0 || w >= 1) continue;
+            const x = a.x + rx * t;
+            const z = a.z + rz * t;
+            // at (or next to) a node the two already share: that junction is the crossing
+            let near = false;
+            for (const n of [E.a, E.b, F.a, F.b]) if (Math.hypot(n.x - x, n.z - z) < 12) near = true;
+            if (!near) hits.push({ x, z });
+          }
+        }
+      }
+    }
+  }
+  let count = 0;
+  for (const h of hits) {
+    // the edges may have been split by an earlier hit: find them again at the point
+    const at = [];
+    for (const e of G.edges) {
+      if (!e.alive || !ok(e) || at.length > 2) continue;
+      const P = e.pts;
+      for (let k = 0; k + 1 < P.length; k++) {
+        const ex = P[k + 1].x - P[k].x;
+        const ez = P[k + 1].z - P[k].z;
+        const l2 = ex * ex + ez * ez;
+        if (l2 < 1e-9) continue;
+        const t = ((h.x - P[k].x) * ex + (h.z - P[k].z) * ez) / l2;
+        if (t <= 0 || t >= 1) continue;
+        if (Math.hypot(P[k].x + ex * t - h.x, P[k].z + ez * t - h.z) < 0.05) {
+          at.push({ e, k, t });
+          break;
+        }
+      }
+    }
+    if (at.length !== 2) continue;
+    const n1 = G.splitEdge(at[0].e, at[0].k, at[0].t);
+    const n2 = G.splitEdge(at[1].e, at[1].k, at[1].t);
+    if (n1 === n2) continue;
+    // merge the second split node into the first
+    for (const id of n2.edges.slice()) {
+      const f = G.edges[id];
+      G.removeEdge(f);
+      const pts = f.pts.map((p) => ({ x: p.x, z: p.z }));
+      if (f.a === n2) {
+        pts[0] = { x: n1.x, z: n1.z };
+        G.addEdge(n1, f.b, pts, f.attrs);
+      } else {
+        pts[pts.length - 1] = { x: n1.x, z: n1.z };
+        G.addEdge(f.a, n1, pts, f.attrs);
+      }
+    }
+    n2.alive = false;
+    count++;
+  }
+  return count;
 }
 
 const DROP_RANK = { arterial: 6, rural: 5, mountain: 5, street: 4, narrow: 3, alley: 2, alley1: 2, dirt: 1 };

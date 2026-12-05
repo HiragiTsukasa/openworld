@@ -532,15 +532,15 @@ export const roads = registerSystem({
   name: 'roads',
   order: 42,
 
-  /** graph nodes: {id, x, y, z, segments, arms, kind, signal, crosswalks, poly, corners, deadEnd, radius} */
+  /** graph nodes: {id, x, y, z, segments, arms, kind, control, signal, crosswalks, poly, corners, deadEnd, radius} (arms: {segment, dx, dz, priority, rule, group}) */
   nodes: [],
-  /** segments: {id, a, b, type, lanes, laneWidth, width, half, speedLimit, sidewalk, sidewalkWidth, oneWay, parking, points, cum, length, strip, lanesFwd, lanesBack, name} */
+  /** segments: {id, a, b, type, cls, lanes, laneWidth, width, half, median, speedLimit, sidewalk, sidewalkWidth, oneWay, parking, divided, ramp, gradeSep, exclusive, traffic, bridge, bridgeKind, points, cum, length, strip, lanesFwd, lanesBack, name} (see roadnet.js mkSeg) */
   segments: [],
   /** all lanes (index = lane id) */
   lanes: [],
   /** nodes with ≥ 3 segments (each has `signal` and `crosswalks`) */
   intersections: [],
-  /** {nodes: [{id, x, y, z, edges: [edgeId]}], edges: [{id, a, b, points, cum, length, type: 'sidewalk'|'crosswalk', segment, node}]} */
+  /** {nodes: [{id, x, y, z, edges: [edgeId]}], edges: [{id, a, b, points, cum, length, type: 'sidewalk'|'crosswalk' (painted, signal-timed)|'crossing' (unmarked: alley mouths, tight corners), segment, node}]} */
   sidewalkGraph: { nodes: [], edges: [] },
   /** road type table: lanes per direction, lane width, width, speed limit (m/s), sidewalk width */
   types: ROAD_TYPES,

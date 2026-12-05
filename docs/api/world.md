@@ -1,10 +1,9 @@
-# World — `G.world`, `G.terrain`, `G.chunks` (+ placeholder `G.roads` / `G.roadmesh`)
+# World — `G.world`, `G.terrain`, `G.chunks`, `G.roads`
 
-Stage 1 of the `world` module: the real **無限島** (island layout, height pipeline, biomes,
-districts, water bodies, map image, terrain rendering, streaming). Roads (`roads.js`,
-`roadnet.js`, `roadmesh.js`) are still the foundation placeholder grid around the origin;
-stage 2 replaces them with the real network and regenerates lots / POIs on it, stage 3 the road
-meshes. `G.world.placeholder === false`.
+The `world` module: the real **無限島** (island layout, height pipeline, biomes, districts,
+water bodies, map image, terrain rendering, streaming — stage 1), the road network with lanes,
+sidewalks, signals, pathfinding, terrain flattening, lots and POIs (stage 2). Stage 3 finishes the
+road meshes. `G.world.placeholder === false`.
 
 | file | role |
 |---|---|
@@ -16,11 +15,17 @@ meshes. `G.world.placeholder === false`.
 | `src/world/worldmap.js` | `G.world` system (order 40) |
 | `src/world/terrain.js`, `terrainmat.js` | `G.terrain` system (order 46): provider `terrain`, far mesh, macro texture, splat material |
 | `src/world/chunks.js` | `G.chunks` system (order 44) |
-| `src/world/landform.js` | compatibility layer for the placeholder road generator |
+| `src/world/roadplan.js`, `roadgraph.js` | planar road plan: named routes per class, interchanges, district street patterns, clean-up (acute / overlapping / crossing edges, stubs, islands) |
+| `src/world/roadnet.js` | plan → nodes / segments / heights / bridges / junction geometry / lanes / controls; `corridorAt`, `roadFlatten` |
+| `src/world/roads.js` | `G.roads` system (order 42): queries, A*, sidewalk graph, signals, parking |
+| `src/world/lots.js`, `pois.js` | lots along every street, lot pads; the POI catalogue (JP names), new-game home |
+| `src/world/roadmesh.js` | road / sidewalk / bridge meshes per chunk |
 
-Smoke: `tools/smoke.d/10_world.mjs` (API, placeholder roads, lots, colliders, streaming tour),
+Smoke: `tools/smoke.d/10_world.mjs` (API, roads, lots, colliders, streaming tour),
 `tools/smoke.d/11_island.mjs` (layout, biomes, districts, water, 100-point collider check,
-teleport + 150 m/s flight stress).
+teleport + 150 m/s flight stress), `tools/smoke.d/12_world_roads.mjs` (8 m polylines, grades,
+no wet roads, heightAt = road profile, bridges, junction controls, no at-grade expressway
+junctions, A* between all towns with chained lanes, signal cycle, lots facing streets).
 
 ## The island (deterministic from `CONFIG.WORLD_SEED`; +X east, +Z south)
 
@@ -59,12 +64,14 @@ heightAt(x, z)     = baseHeight through the flattener, cached on a 4 m lattice p
 
 * `heightAt` is **exactly** the LOD 0 terrain mesh and the Rapier heightfield collider (4 m
   lattice, each cell split along the (x1, z0)–(x0, z1) diagonal). Fast, allocation-free.
-* **Flattener hook (stage 2):** `G.world.setFlattener(fn)` with `fn(x, z, naturalHeight) →
-  height` (pure, deterministic, fast; called once per 4 m lattice vertex). It replaces the
-  stage-1 `placeholderFlatten` (plateau around the origin + lot pads + placeholder road
-  corridors), clears the tile cache, bumps `heightVersion` and emits **`world:heights
-  {version}`**: terrain rebuilds its far mesh and every loaded chunk; other height-dependent
-  providers should do the same. `getFlattener()` returns the current one (compose with it).
+* **Flattener:** `G.world.finalFlatten(x, z, h)` is installed at load: exactly the road
+  profile across roadway, sidewalks and a small margin (bridge decks leave the ground alone);
+  exactly `lot.y` inside a lot and its `PAD_APRON` (4.5 m) margin; outside, lot pads blend back
+  over 3–10 m and road corridors over 6–20 m (roads win). `G.world.setFlattener(fn)` with
+  `fn(x, z, naturalHeight) → height` (pure, deterministic, fast) replaces it, clears the tile
+  cache, bumps `heightVersion` and emits **`world:heights {version}`**: terrain rebuilds its far
+  mesh and every loaded chunk; other height-dependent providers should do the same.
+  `getFlattener()` returns the current one (compose with it).
 * `sampleHeight(x, z)` = final height without the tile cache; `heightTile(cx, cz)` /
   `heightTileJob(cx, cz)` give the 65² lattice of a chunk (`tile[iz * 65 + ix]`).
 * All queries clamp their coordinates into the world (NaN → 0) and never return NaN.
@@ -72,7 +79,7 @@ heightAt(x, z)     = baseHeight through the flattener, cached on a 4 m lattice p
 ## `G.world` queries (ARCHITECTURE §8.2) and extras
 
 ```js
-heightAt(x, z), baseHeightAt(x, z), normalAt(x, z, out?), groundAt(x, z)
+heightAt(x, z), baseHeightAt(x, z), normalAt(x, z, out?), groundAt(x, z, refY?)
 isWater(x, z), waterLevelAt(x, z)          // sea 0, lake / river / pond level, else -Infinity
 waterAt(x, z, out?) → {level, dist, kind (1 river | 2 lake | 3 pond | 0), width}
 biomeAt(x, z)      // ocean beach urban suburb industrial farmland forest mountain snow desert wetland park airport
@@ -84,9 +91,13 @@ randomLandPoint(rng?, {biome, district, nearRoad}) → {x, y, z} | null
 spawnPoint {x, y, z, yaw}, inBounds(x, z), sites, stats {ms, land, maxH, peak}, islandBox
 waterBodies, mapImage, worldToMap(x, z, out?) → {u, v}, mapToWorld(u, v, out?) → {x, z}
 redrawMap(), addMapLayer(name, draw(ctx, m), order), removeMapLayer(name)
-setFlattener(fn), getFlattener(), placeholderFlatten, heightVersion
+setFlattener(fn), getFlattener(), finalFlatten, heightVersion
 lots, lotAt(x, z), lotsInChunk(cx, cz), lotToWorld(lot, lx, lz, out?), pois, poisNear, nearestPoi, poisOfType
 ```
+
+`groundAt(x, z, refY?)` = walkable surface (terrain, road surface, sidewalks + `curbHeight`
+0.15 m; no buildings / props). Without `refY` the ground level (under a bridge: the terrain);
+with `refY` the highest deck / sidewalk at most 1.5 m above `refY` wins (standing on a bridge).
 
 ### Districts
 
@@ -117,19 +128,29 @@ of the land; a 16 m raster makes `districtAt` O(1). `null` at sea.
 
 `G.world.mapImage` — 2048² canvas (8 m / px), built while loading: depth-shaded sea, hill-shaded
 land coloured with the terrain's splat rules, district tints, rivers / lake, labels. Overlays are
-named layers painted in `order` on every `redrawMap()`: `lots` 20, `roads` 30 (placeholder roads
-— stage 2 / 3 replace this layer under the same name), `labels` 90.
+named layers painted in `order` on every `redrawMap()`: `lots` 20, `roads` 30 (drawn by class:
+expressways teal with lighter ramps, arterials amber, rural cream, streets white, alleys grey,
+dirt brown, runways grey; bridge decks pale), `labels` 90.
 `addMapLayer(name, draw(ctx, m), order)` with `m = {size, scale, px(x), py(z)}` (world → pixel);
 call `redrawMap()` after late changes.
 
-### Lots / POIs (unchanged contract; stage 2 regenerates them)
+### Lots / POIs
 
-Lots `{id, cx, cz, y, w, d, yaw, frontYaw, district (id), zone, kind, poi, seed, spots}`; `w`
-frontage, `d` depth, local +z points at the street (front edge at z = +d/2); `heightAt` inside a
-lot ≈ `lot.y` (flat pads). Stage 1 has the placeholder street grid lots downtown plus small
-clusters in every other district style (towns, port, beach, hills, campus, residential,
-industrial) so every building typology appears. POIs `{id, type, name, x, y, z, yaw, lot | null,
-district, data}`; every type of §8.2 exists, ≥ 8 safehouses.
+Lots `{id, cx, cz, y, w, d, yaw, frontYaw, district (id), zone, kind, poi, seed, spots, street,
+side, site}`; `w` frontage, `d` depth, local +z points at the street (front edge at z = +d/2,
+`LOT_SETBACK` 0.75 m behind the sidewalk); `street` = index into `G.roads.segments` of the road
+it faces, `side` ±1 (which side of that segment), `site` a reserved landmark site id (stadium,
+station, prison, ferris, hospital, terminal, base) or null. Every district gets lots along its
+streets (and rural roads), never overlapping a road corridor or each other; `heightAt` inside a
+lot = `lot.y` (flat pads). Parking lots carry bays in `spots`.
+
+POIs `{id, type, name (JP), x, y, z, yaw, lot | null, district, data}`; every type of §8.2
+exists, 14 safehouses. A POI on a lot stands 1.5 m inside its front edge, facing the street.
+The **new-game home** (first safehouse, `spawnPoint` on the sidewalk in front of it, facing the
+street) is a home in 南住宅街 nearest `HOME_HINT` (1122, 1036) on a straight two-way street with
+no left turn, bridge or parking lot just ahead (a first drive from the door is clean) and no
+building plot 10–19 m across the street; other safehouses prefer south-east facing houses near
+their district centre.
 
 ## `G.terrain` (provider `terrain`, order 46)
 
@@ -186,14 +207,41 @@ G.chunks.unregisterProvider(name), refresh(), providers
   transform, matrixAutoUpdate false: place meshes in world space), data:{}, key, wantLod}`.
 * Providers must dispose what they create and keep draw calls low (merge / instance).
 
-## Placeholder roads (`G.roads`, `G.roadmesh`) — replaced in stages 2 / 3
+## Roads (`G.roads`, ARCHITECTURE §8.3)
 
-The foundation street grid around the origin (9 × 9 streets, 110 m spacing, arterials 無限大通り
-/ 中央通り, ring road 環状線, a rural road to ムゲン湾 and a farm track) keeps working on the new
-terrain: the placeholder flattener levels a plateau (`G.world.plateauRadius`) and the corridors.
-Its API is the full §8.3 contract (see the source JSDoc of `roads.js`): `corridorAt(x, z, out?)
-→ {kind 0 off / 1 roadway / 2 sidewalk, segment, node, lateral, y}` is the single source for
-`isOnRoad`, `surfaceAt`, `groundAt` (sidewalk = road + `curbHeight` 0.15 m) and the meshes.
+≈ 585 km: ring + cross-island expressways (divided, 3 lanes in the city; 8 diamond
+interchanges, ramps meet the crossing road at grade; no tunnels), arterials, city / suburban
+streets in district patterns, alleys, rural roads to every town and POI, mountain switchbacks,
+dirt tracks, runway / taxiways (`traffic: false`), port and parking roads. Polyline points ≤ 8 m
+apart, grades ≤ 12 % (10 m baseline), no road through a lake or the sea.
+
+* **Segments** (`roads.segments[i]`): `type` (expressway arterial street alley rural dirt runway
+  taxiway) and finer `cls` (+ ramp narrow mountain expressway3 …), `lanes` per direction,
+  `laneWidth`, `width`/`half`, `median`, `divided`, `oneWay`, `ramp`, `gradeSep` (expressway:
+  no at-grade junctions), `exclusive`/`traffic` (runways), `points` with heights, `cum`,
+  `length`, `strip`, `lanesFwd`/`lanesBack`, `name`.
+* **Bridges**: `segment.bridge === true` with `bridgeKind` `beam` (water) | `viaduct` (valley,
+  overpass) | `cable` (ムゲンベイブリッジ) | `suspension` (焔島大橋); `roads.bridges` lists
+  `{segment, kind, name, length, deck}`. Decks never touch the terrain below; a road crossing
+  under a grade-separated road gets ≥ 7.4 m clearance (the upper one becomes an overpass
+  bridge). `corridorAt` / `isOnRoad` / `roadInfoAt` / `groundAt` take an optional `y` to pick
+  the deck or the road below.
+* **Intersections** are nodes with a `radius`, `poly`, `corners`, `arms` (`{segment, dx, dz,
+  priority, rule, group}`) and `control` `signal | stop | priority | none`; `approachRule(node,
+  segment)` → `signal | priority | stop | yield | none`, `laneRule(lane)`; `signalState(node,
+  segment)` → `green | yellow | red | none` on a global clock (`signalTiming`), `laneSignal`,
+  `crossingState` for pedestrians.
+* **Lanes** (left-hand traffic): each lane has `next` (connected lanes across the node, with
+  `turns`), no U-turns except at dead ends; ramps join / leave the expressway lanes. `lanePoint`,
+  `connectorPoint`, `nearestLane`, `randomLaneNear(x, z, minR, maxR, rng)` (lanes with
+  `traffic !== false`), `findPath(ax, az, bx, bz)` (A*, → `{points, lanes, length}`).
+* **Sidewalks**: `sidewalkGraph` edges `sidewalk | crosswalk | crossing`; `nearestSidewalk`,
+  `randomSidewalkNear`, `sidewalkPoint`, `walkPath`. `parkingSpots(cx, cz)` → roadside bays
+  and parking-lot bays of a chunk.
+* Per-frame queries (`corridorAt`, `isOnRoad`, `roadInfoAt`, `nearestLane`, `lanePoint`,
+  `signalState`, …) are allocation-free (pass `out` or read the returned shared object at once);
+  spawn / planning helpers (`randomLaneNear`, `randomSidewalkNear`, `findPath`, `walkPath`)
+  return fresh objects; `parkingSpots` returns the chunk's stored array (do not mutate).
 
 ## Notes for other modules
 

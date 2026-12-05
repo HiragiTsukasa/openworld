@@ -159,8 +159,8 @@ function sitePois() {
 // new-game home
 // ------------------------------------------------------------------------------------------------
 
-/** the new-game home: a house in 南町 near this point, on a quiet straight street */
-const HOME_HINT = { district: 'res_south', x: 611, z: 1732 };
+/** the new-game home: a home in 南住宅街 near this point (north edge, by the city centre), on a straight two-way street */
+const HOME_HINT = { district: 'res_south', x: 1122, z: 1036 };
 const _hp = { x: 0, z: 0 };
 
 /**
@@ -229,7 +229,7 @@ function streetFaults(net, lot, lotWorld, tmpC, limit) {
 }
 
 /** the home lot: a house / apartment lot of the hint district with a good street, nearest the hint */
-function pickHome(net, lots, lotWorld, tmpC) {
+function pickHome(net, lots, lotWorld, lotAt, tmpC) {
   const H = HOME_HINT;
   const cands = lots.filter((l) => l.district === H.district && !l.poi && !l.site && (l.zone === 'house' || l.zone === 'residential') && l.w * l.d >= 200);
   cands.sort((a, b) => Math.hypot(a.cx - H.x, a.cz - H.z) - Math.hypot(b.cx - H.x, b.cz - H.z));
@@ -239,14 +239,36 @@ function pickHome(net, lots, lotWorld, tmpC) {
     const F = lotWorld(l, 0, l.d * 0.5 + LOT_SETBACK + 1.25, _hp);
     return parking.some((q) => Math.hypot(q.cx - F.x, q.cz - F.z) < 30 + Math.max(q.w, q.d) * 0.5);
   };
+  // the front door looks out over open ground (a park, a field, a wide road): no building plot
+  // 10–19 m ahead of the spawn across the street, so the opening scenes have room
+  const q = { x: 0, z: 0 };
+  const blockedAhead = (l) => {
+    const S = lotWorld(l, 0, l.d * 0.5 + LOT_SETBACK + 1.25, _hp);
+    const sx = S.x;
+    const sz = S.z;
+    const fx = Math.sin(l.yaw);
+    const fz = Math.cos(l.yaw);
+    let n = 0;
+    for (let a = 10; a <= 19; a += 3) {
+      for (let b = -7; b <= 7; b += 3.5) {
+        q.x = sx + fx * a + fz * b;
+        q.z = sz + fz * a - fx * b;
+        const o = lotAt(q.x, q.z);
+        if (o && (q.x - o.cx) * Math.sin(o.yaw) + (q.z - o.cz) * Math.cos(o.yaw) < o.d * 0.5 - 2) n++;
+      }
+    }
+    return n;
+  };
   let best = null;
   let bestBad = Infinity;
   for (const l of cands) {
-    const bad = streetFaults(net, l, lotWorld, tmpC, Math.min(bestBad - 1, 60));
-    if (bad < bestBad && !nearParking(l)) {
-      bestBad = bad;
+    const bad = streetFaults(net, l, lotWorld, tmpC, Math.min(bestBad - 1, 1500) / 25) * 25;
+    if (bad >= bestBad || nearParking(l)) continue;
+    const score = bad + (lotAt ? blockedAhead(l) : 0);
+    if (score < bestBad) {
+      bestBad = score;
       best = l;
-      if (bad === 0) break;
+      if (score === 0) break;
     }
   }
   return best;
@@ -328,7 +350,7 @@ export function buildPois(ctx) {
 
   // ---- the new-game home: a house on a straight street (see HOME_HINT) ------------------------
   // (its district's programme goes first, so its safehouse is the first one = the spawn)
-  const home = pickHome(net, lots, ctx.lotWorld, tmpC);
+  const home = pickHome(net, lots, ctx.lotWorld, ctx.lotAt, tmpC);
   const order = home ? [home.district, ...ORDER.filter((d) => d !== home.district)] : ORDER;
 
   // ---- district programmes + basic services ----------------------------------------------------
