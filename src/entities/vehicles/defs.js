@@ -337,19 +337,20 @@ const list = [
 
   // ---- boats (models: models_special.js) ----------------------------------------------------
   def('speedboat', 'ナミカゼ', 'トビウオ', 'boat', 'speedboat', [7.2, 2.4, 1.7], 1700, 110, 5.2, {
-    name: 'スピードボート「飛魚」', rows: [[-0.4, 2, 1.0], [-1.6, 2, 1.0]], doors: 0, engine: 'outboard', price: 9800000, rarity: 0.5,
+    name: 'スピードボート「飛魚」', axles: [], seats: [{ x: -0.45, y: 0.5, z: 0.1, role: 'driver', h: 1.12 }, { x: 0.45, y: 0.5, z: 0.05, role: 'passenger', h: 0.92 }, { x: -0.45, y: 0.5, z: -2.4, role: 'passenger', h: 0.98 }, { x: 0.45, y: 0.5, z: -2.4, role: 'passenger', h: 0.98 }], doors: 0, engine: 'outboard', price: 9800000, rarity: 0.5,
     colors: PALETTES.boat, districts: ['water'], spawn: { traffic: 0.4, parked: 0.6 }, flags: { noDoors: true, openTop: true },
   }),
   def('jetski', 'ナミカゼ', 'スプラッシュ', 'boat', 'jetski', [3.1, 1.2, 1.1], 320, 100, 6.5, {
-    name: '水上バイク', seats: [{ x: 0, y: 0.42, z: -0.3, role: 'driver', h: 0.98 }, { x: 0, y: 0.44, z: -0.8, role: 'passenger', h: 1.0 }], doors: 0, engine: 'jetski',
+    name: '水上バイク', axles: [], seats: [{ x: 0, y: 0.42, z: -0.3, role: 'driver', h: 0.98 }, { x: 0, y: 0.44, z: -0.8, role: 'passenger', h: 1.0 }], doors: 0, engine: 'jetski',
     price: 1900000, rarity: 0.5, colors: PALETTES.bright, districts: ['water'], spawn: { traffic: 0.3, parked: 0.4 }, flags: { noDoors: true, openTop: true, ride: true },
   }),
   def('fishing_boat', 'ハマ造船', 'タイリョウ', 'boat', 'fishing', [10.5, 3.2, 3.4], 7800, 44, 1.6, {
-    name: '漁船「大漁丸」', rows: [[0.8, 1, 1.45], [-2.0, 2, 1.45]], centre: true, doors: 0, engine: 'marine', price: 12000000, rarity: 0.5,
+    name: '漁船「大漁丸」', axles: [], seats: [{ x: 0, y: 1.1, z: 0.7, role: 'driver', h: 1.1 }, { x: 0.95, y: 0.98, z: -2.2, role: 'passenger', h: 1.4 }, { x: -0.95, y: 0.98, z: -2.2, role: 'passenger', h: 1.4 }], doors: 0, engine: 'marine', price: 12000000, rarity: 0.5,
     colors: [0xf4f4f2, 0x2b6ea8], districts: ['water'], spawn: { traffic: 0.3, parked: 0.8 }, flags: { noDoors: true },
   }),
   def('yacht', 'ハマ造船', 'シラナミ', 'boat', 'yacht', [17, 4.6, 5.2], 24000, 62, 1.9, {
-    name: 'クルーザー「白波」', rows: [[2.5, 2, 3.05], [0, 2, 3.05], [-3.5, 2, 3.05]], doors: 0, engine: 'marine', price: 180000000, rarity: 0.08,
+    name: 'クルーザー「白波」', axles: [],
+    seats: [{ x: -0.5, y: 3.95, z: -0.2, role: 'driver', h: 4.55 }, { x: 0.75, y: 3.95, z: -0.1, role: 'passenger', h: 4.37 }, { x: -0.6, y: 3.95, z: -2.35, role: 'passenger', h: 4.4 }, { x: 0.6, y: 3.95, z: -2.35, role: 'passenger', h: 4.4 }, { x: -0.9, y: 1.15, z: -7.3, role: 'passenger', h: 1.67 }, { x: 0.9, y: 1.15, z: -7.3, role: 'passenger', h: 1.67 }], doors: 0, engine: 'marine', price: 180000000, rarity: 0.08,
     colors: [0xf4f4f2], districts: ['water'], spawn: { traffic: 0.1, parked: 0.3 }, flags: { noDoors: true, luxury: true },
   }),
 

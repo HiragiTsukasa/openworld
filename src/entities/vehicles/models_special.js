@@ -5,7 +5,9 @@
 // parts.propeller (aeroplanes, spins about Z), parts.turret (yaw) → parts.barrel (pitch) for
 // armour. Blueprints are cached per vehicle id.
 
-import { newBlueprint, instantiate, sideProfile, topProfile, box, cyl, ellipsoid, addWheel, boxCollider } from './modelkit.js';
+import { newBlueprint, instantiate, sideProfile, topProfile, box, cyl, ellipsoid, addWheel, boxCollider, Kit } from './modelkit.js';
+import { finishSpecial, instantiateSpecial, newSx } from './models_special_kit.js';
+import { buildSpeedboat, buildJetski, buildFishing, buildYacht } from './models_boats.js';
 
 const cache = new Map();
 
@@ -246,19 +248,48 @@ function buildUfo(def) {
   return bp;
 }
 
+const NEW_BUILDERS = {
+  speedboat: buildSpeedboat,
+  jetski: buildJetski,
+  fishing: buildFishing,
+  yacht: buildYacht,
+};
+
+const kitCache = new Map();
+
+/**
+ * specialBlueprint(def, lod) → cached Kit blueprint (+ extras) for a special vehicle id / lod.
+ * @param {object} def
+ * @param {number} lod 0 | 1
+ */
+export function specialBlueprint(def, lod) {
+  const l = lod === 1 ? 1 : 0;
+  const key = def.id + '|' + l;
+  let bp = kitCache.get(key);
+  if (bp) return bp;
+  const build = NEW_BUILDERS[def.flags.body];
+  if (!build) return null;
+  const k = new Kit(def, l);
+  if (def.livery) k.livery = { c2: def.livery.c2 !== undefined ? def.livery.c2 : 0x141416, c3: def.livery.c3 !== undefined ? def.livery.c3 : 0xffffff };
+  const sx = build(k, def) || newSx();
+  bp = finishSpecial(k, sx);
+  kitCache.set(key, bp);
+  return bp;
+}
+
 /**
  * buildSpecialVehicle(def, opts) → model for classes boat | heli | plane | tank | special.
- * Extra model fields: `waterline` (boats: hull draft in m), `muzzle` (armour: barrel tip in
- * model space when the turret faces forward).
  * @param {object} def vehicle definition
  * @param {{color?: number, seed?: number, lod?: number}} [opts]
  */
 export function buildSpecialVehicle(def, opts) {
+  const o = opts || {};
+  const kbp = specialBlueprint(def, o.lod);
+  if (kbp) return instantiateSpecial(kbp, o);
   let bp = cache.get(def.id);
   if (!bp) {
     const body = def.flags.body;
-    if (def.class === 'boat') bp = buildBoat(def);
-    else if (def.class === 'heli') bp = buildHeli(def);
+    if (def.class === 'heli') bp = buildHeli(def);
     else if (def.class === 'plane') bp = buildPlane(def);
     else if (def.class === 'tank') bp = buildArmour(def);
     else if (body === 'ufo') bp = buildUfo(def);

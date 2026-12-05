@@ -665,6 +665,17 @@ function atlasItems() {
   dec('t_bus', 256, 48, 'ムゲン市バス', '#ffffff', { outline: '#123a2a' });
   dec('t_garbage', 256, 64, '無限市 清掃局', '#123a73');
   dec('t_tow', 256, 64, '24H ロードサービス', '#141416');
+  // special vehicles (models_special*.js)
+  dec('t_news', 256, 64, 'ムゲンテレビ', '#ffffff');
+  dec('t_news_sub', 256, 48, '報道 NEWS', '#ffffff', { weight: '800' });
+  dec('t_reg', 256, 48, 'MG-4017', '#1a1c20', { weight: '800' });
+  dec('t_reg_w', 256, 48, 'MG-7203', '#f4f4f0', { weight: '800' });
+  dec('t_fish', 256, 64, '第八 大漁丸', '#141c2c', { weight: '900' });
+  dec('t_yacht', 256, 64, 'SHIRANAMI', '#1b2a44', { weight: '700' });
+  dec('t_army', 256, 64, '陸上防衛隊', '#e8e4d0', { weight: '800' });
+  dec('t_tanknum', 128, 64, '2-1', '#e8e4d0', { weight: '800' });
+  dec('t_mirai', 256, 48, 'MIRAI', '#e8f6ff', { weight: '700' });
+  dec('t_jet', 256, 48, 'RYUSEI', '#1b2a44', { weight: '800' });
   items.push(['t_delivery', 256, 96, (c, o, x, y, w, h) => {
     o.fillStyle = ormStyle(0.4, 0);
     o.fillRect(x, y, w, h);
@@ -1886,7 +1897,8 @@ export class Kit {
    * wheel(o) → index. o: {x, z, r (outer radius), w (tyre width), y (centre, default r), rim
    * (atlas rim style), rimR (rim radius / r), front, steer (bool | -1 rear steer), tread
    * ('road'|'knobby'|'truck'|'bike'), dual (twin tyres), disc (brake disc, default true),
-   * caliper ('caliper'|'caliperY'|null), bike (thin round tyre, spokes both sides), seg}
+   * caliper ('caliper'|'caliperY'|null), bike (thin round tyre, spokes both sides), seg, parent (bone the
+ * pivot hangs from, e.g. a retracting landing-gear leg; default the model root)}
    */
   wheel(o) {
     const i = this.wheels.length;
@@ -1900,7 +1912,7 @@ export class Kit {
     const pivot = 'wheel' + i;
     const spin = 'spin' + i;
     const tyre = 'tyre' + i;
-    this.bone(pivot, null, [x, y, z], null, { rigid: true });
+    this.bone(pivot, o.parent || null, [x, y, z], null, { rigid: true });
     this.bone(spin, pivot, [x, y, z], null, { rigid: true });
     this.bone(tyre, spin, [x, y, z], null, { rigid: true });
     const totalW = o.dual ? w * 2.08 : w;
@@ -2576,6 +2588,8 @@ export function instantiateKit(bp, opts) {
   }
 
   const lights = { head: false, tail: false, brake: false, reverse: false, indL: false, indR: false, siren: false, interior: false, high: false };
+  // builders may declare extra lamp keys (bp.extraLights) and recompute channels (bp.lightHook)
+  if (bp.extraLights) for (const k in bp.extraLights) lights[k] = bp.extraLights[k];
   const damage = { front: 0, rear: 0, left: 0, right: 0, roof: 0 };
   const applied = { front: 0, rear: 0, left: 0, right: 0, roof: 0 };
   const paneState = new Uint8Array(bp.panes.length);
@@ -2795,6 +2809,8 @@ export function instantiateKit(bp, opts) {
     colliders: bp.colliders,
     /** current lamp state (read-only; change it with setLights) */
     lights,
+    /** per-instance lamp channel intensities (index = LID); for builders' light hooks / animators */
+    lampUniforms: uL,
     /** accumulated damage per zone 0..1 (read-only; change it with setDamage) */
     damage,
     /** glass pane state: 0 intact, 1 cracked, 2 gone (read-only) */
@@ -2833,8 +2849,9 @@ export function instantiateKit(bp, opts) {
       uL[LID.DASH] = anyLamp ? 0.35 : 0;
       uL[LID.PLATE] = lights.tail ? 0.12 : 0;
       uL[LID.AUX] = 0;
+      const extraGlow = bp.lightHook ? bp.lightHook(lights, uL, model) : false;
       if (glowMesh) {
-        let on = false;
+        let on = !!extraGlow;
         for (let i = 1; i < 15; i++) {
           if (uL[i] > 0.05 && i !== LID.SIGN && i !== LID.DASH) {
             on = true;
