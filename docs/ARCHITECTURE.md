@@ -888,3 +888,27 @@ until it looks good — not just "no errors".
   exceeds ~1500 lines (add them to your docs/api notes; only system modules go in manifest.js).
 * Before finishing: `npm run build && npm run smoke` must pass, and you must have looked at
   screenshots of your work.
+
+---
+
+## 22. Addenda — extension APIs added by modules
+
+These extend the sections above. Each is implemented by the owning module when it lands; until then callers
+MUST code defensively (`G.x?.fn?.(...)`, feature-test before use) because modules are developed in parallel.
+
+| Owner | API | Notes |
+|---|---|---|
+| world | `G.world.waterBodies` | `[{type:'lake'|'river'|'pond', level, x, z, radius | points, width}]` — inland water; the water renderer creates surfaces from it, terrain carves beds below `level`. |
+| world | `G.world.baseHeightAt(x,z)` | natural terrain height before road/lot flattening. `heightAt` = flattened result. |
+| world | `G.world.setFlattener(fn)` / `G.world.redrawMap()` | internal hook used by roads/lots to flatten terrain; `redrawMap()` re-renders `mapImage` after late changes. |
+| render/tex | `G.materials.uniforms` | shared uniform objects `{uTime,uNight,uWetness,uRain,uWindDir,uWindSpeed,uSnow}` updated once per frame from `G.time` / `G.sky` / `G.weather`. |
+| render/tex | `G.materials.applyWetness(mat)`, `applyWind(mat,{strength,speed})`, `applyNightWindows(mat)` | `onBeforeCompile` helpers: wet ground, foliage/flag sway, emissive windows fading in at dusk. Must keep shadows, fog and instancing working. |
+| ui | `G.ui.wheel({title, items:[{id,label,icon,disabled}], onSelect, slowmo})` | radial selector (weapons, radio, emotes). |
+| ui | `G.ui.confirm({title, text, ok, cancel}) → Promise<boolean>` | in-game confirmation panel (never `window.confirm`). |
+| ui | `G.ui.hint(id, text)` | one-time tutorial hint, remembered in the save. |
+| ui | `G.ui.preview3D(object3d|null)` | small turntable preview inside the open panel (shops, garage, wardrobe). |
+| player | `G.player.registerState(name,{enter,exit,fixedUpdate,update,canInterrupt})`, `G.player.setState(name, params)` | custom movement states (jetpack, grapple, glider, carry…). |
+| player | `G.player.arrest()`, `G.player.setScale(s)` | arrest flow → respawn at nearest `police_station`; giant/tiny mode. |
+| vphys | `registerVehicleClass(className, Controller)` (also `G.vehicles.registerClass`) | Controller: `init(vehicle)`, `setControls`, `fixedUpdate(dt)`, `postPhysics(dt)`, `update(dt)`, `dispose`, `onEnter/onExit`. |
+| character | state `'ragdoll'`; `char.setIK('handL'|'handR'|'footL'|'footR', worldTargetOrNull, weight)` | physical ragdoll state; simple two-bone IK for wheels, handlebars, weapons. |
+| buildings/landmarks | `LANDMARK_POI_TYPES` in `src/world/bld_shared.js` | POI types whose lots are built by `landmarks.js`; `buildings.js` must skip those lots. |
