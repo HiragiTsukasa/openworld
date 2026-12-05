@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import { G, registerSystem } from '../core/game.js';
 import { hash2 } from '../core/rng.js';
 import { SPECIES, SP } from './veg_species.js';
-import { STRIDE, genTrees, genPlants, coarseGrid, densityAt as natDensity } from './veg_place.js';
+import { STRIDE, genTrees, genPlants, coarseGrid, cover, densityAt as natDensity } from './veg_place.js';
 import { build as buildAtlas, atlasReady, disposeAtlas } from './veg_tex.js';
 import { geometry, disposeModels } from './veg_models.js';
 import { U_CAM, vegMaterial, fadeMaterial, setFade, Pool, bakeImpostors, FarCards, canopyGeometry, canopyColor } from './veg_render.js';
@@ -1464,7 +1464,7 @@ export const vegetation = registerSystem({
           const c = W.coastDistance ? W.coastDistance(x, z) : -1;
           if (c < 18 || c > 70) continue;
           const d = W.districtAt ? W.districtAt(x, z) : null;
-          const v = (d && d.style === 'beach' ? 2 : 0) + (W.groundCover ? W.groundCover(x, z)[6] : 0);
+          const v = (d && d.style === 'beach' ? 2 : 0) + (cover(x, z, this._fc || (this._fc = new Float32Array(16))), this._fc[6]);
           if (v > bv) (bv = v), (best = { x, z });
         }
       }
@@ -1479,8 +1479,8 @@ export const vegetation = registerSystem({
         if (kind === 'farm') {
           const d = W.districtAt ? W.districtAt(x, z) : null;
           if (d && (d.type === 'farmland' || d.type === 'farm' || d.type === 'rural')) {
-            const c = W.groundCover ? W.groundCover(x, z) : null;
-            const v = c ? c[3] : 0.5;
+            cover(x, z, this._fc || (this._fc = new Float32Array(16)));
+            const v = this._fc[3];
             if (v > bv) (bv = v), (best = { x, z });
           }
           continue;

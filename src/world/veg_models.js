@@ -424,14 +424,15 @@ const TREES = {
         pts.push([p[0], p[1], p[2], 0.07 - 0.045 * t]);
       }
       tube(g, pts, lod ? 3 : 4, 'bamboo', [0.95, 1, 0.9], { ao: false });
-      const nl = lod ? 2 : 5;
+      const nl = lod ? 3 : 8;
       for (let k = 0; k < nl; k++) {
-        const t = 0.5 + (0.5 * (k + rng.next() * 0.5)) / nl;
+        const t = 0.45 + (0.55 * (k + rng.next() * 0.5)) / nl;
         const p = bez(base, mid, top, t);
         const az = rng.next() * Math.PI * 2;
-        const L = norm([Math.cos(az), 0.25 + rng.next() * 0.3, Math.sin(az)]);
-        const ln = lod ? 2.6 : 1.8;
-        card(g, p, L, norm(cross(L, UP)), ln, ln, 'bamboo', 'b', add(base, [0, H * 0.75, 0]), [1, 1, 1], { R: 3, droop: 0.2 });
+        const L = norm([Math.cos(az), 0.1 + rng.next() * 0.3, Math.sin(az)]);
+        const ln = lod ? 2.3 : 1.5;
+        const Wd = norm(add(mul(norm(cross(L, UP)), 0.6), [0, 0.8, 0]));
+        card(g, p, L, Wd, ln, ln * 0.9, 'bamboo', 'b', add(base, [0, H * 0.75, 0]), [0.95, 1.02, 0.9], { R: 3, droop: 0.45 });
       }
     }
   },
@@ -833,8 +834,8 @@ export function grassGeometry(blades = 9, seed = 5) {
     const n = norm([fx * 0.3, 1, fz * 0.3]);
     const shade = 0.85 + rng.next() * 0.3;
     const cb = [0.16 * shade, 0.24 * shade, 0.07 * shade];
-    const cm = [0.38 * shade, 0.52 * shade, 0.16 * shade];
-    const ct = [0.62 * shade, 0.72 * shade, 0.3 * shade];
+    const cm = [0.4 * shade, 0.52 * shade, 0.14 * shade];
+    const ct = [0.7 * shade, 0.74 * shade, 0.26 * shade];
     const p0 = [bx - sx * w, 0, bz - sz * w], p1 = [bx + sx * w, 0, bz + sz * w];
     const m = [bx + fx * lean * 0.3, h * 0.55, bz + fz * lean * 0.3];
     const p2 = [m[0] - sx * w * 0.7, m[1], m[2] - sz * w * 0.7], p3 = [m[0] + sx * w * 0.7, m[1], m[2] + sz * w * 0.7];

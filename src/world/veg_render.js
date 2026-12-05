@@ -505,7 +505,7 @@ export function canopyGeometry() {
   // soften: bias normals upwards so domes shade like canopy, not like rocks
   const n = g.attributes.normal;
   for (let i = 0; i < n.count; i++) {
-    const x = n.getX(i) * 0.7, y = n.getY(i) + 0.6, z = n.getZ(i) * 0.7;
+    const x = n.getX(i), y = n.getY(i) + 0.25, z = n.getZ(i);
     const l = Math.hypot(x, y, z) || 1;
     n.setXYZ(i, x / l, y / l, z / l);
   }
@@ -520,7 +520,7 @@ export function canopyColor(si, out) {
   _col.setRGB(a[0], a[1], a[2], THREE.SRGBColorSpace);
   // mostly forest green: species only tints the mass (sakura / maple read as warm patches)
   const m = id === 'sakura' || id === 'maple' ? 0.4 : 0.6;
-  const k = id === 'cedar' || id === 'pine' ? 0.5 : 0.62;
+  const k = id === 'cedar' || id === 'pine' ? 0.36 : 0.44;
   out[0] = (_col.r * (1 - m) + 0.05 * m) * k;
   out[1] = (_col.g * (1 - m) + 0.085 * m) * k;
   out[2] = (_col.b * (1 - m) + 0.03 * m) * k;
