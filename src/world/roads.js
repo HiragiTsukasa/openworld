@@ -457,6 +457,64 @@ function buildSidewalks() {
 // Parking
 // ------------------------------------------------------------------------------------------------
 
+/**
+ * snapHeights(graph) — lane / sidewalk / parking heights follow the final drawn surface: ground
+ * roads are draped on the terrain (roadmesh), so lane points take G.world.heightAt and
+ * sidewalk points heightAt + CURB_H; bridge decks keep the strip heights.
+ */
+function snapHeights(graph) {
+  const W = G.world;
+  if (!W || !W.heightAt) return;
+  for (let i = 0; i < lanes.length; i++) {
+    const lane = lanes[i];
+    if (lane.segment.bridge) continue;
+    const P = lane.points;
+    for (let q = 0; q < P.length; q++) P[q].y = W.heightAt(P[q].x, P[q].z);
+  }
+  if (graph) {
+    const onDeck = (n) => {
+      for (let k = 0; k < n.segments.length; k++) if (n.segments[k].bridge) return Math.abs(n.y - W.heightAt(n.x, n.z)) > 0.5;
+      return false;
+    };
+    for (let ni = 0; ni < net.nodes.length; ni++) {
+      const n = net.nodes[ni];
+      if (onDeck(n)) continue;
+      for (let k = 0; k < n.corners.length; k++) {
+        const v = n.corners[k].swNode;
+        if (v) v.y = W.heightAt(v.x, v.z) + CURB_H;
+      }
+    }
+    const nodes = graph.nodes;
+    for (let i = 0; i < graph.edges.length; i++) {
+      const e = graph.edges[i];
+      if (e.segment && e.segment.bridge) continue;
+      const P = e.points;
+      const last = P.length - 1;
+      for (let q = 0; q < P.length; q++) {
+        const p = P[q];
+        if (e.type === 'sidewalk') p.y = W.heightAt(p.x, p.z) + CURB_H;
+        else if (q === 0) p.y = nodes[e.a].y;
+        else if (q === last) p.y = nodes[e.b].y;
+        else p.y = W.heightAt(p.x, p.z);
+      }
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      const v = nodes[i];
+      // end nodes of sidewalks without a corner (dead ends) follow their first edge
+      if (v.edges.length) {
+        const e = graph.edges[v.edges[0]];
+        if (e.type === 'sidewalk' && !(e.segment && e.segment.bridge)) v.y = W.heightAt(v.x, v.z) + CURB_H;
+      }
+    }
+  }
+  for (const list of parkingByChunk.values()) {
+    for (let i = 0; i < list.length; i++) {
+      const sp = list[i];
+      if (sp.kind === 'roadside') sp.y = W.heightAt(sp.x, sp.z);
+    }
+  }
+}
+
 function buildParking() {
   parkingByChunk.clear();
   const segments = net.segments;
@@ -573,6 +631,9 @@ export const roads = registerSystem({
     this.intersections = net.intersections;
     this.sidewalkGraph = buildSidewalks();
     buildParking();
+    snapHeights(this.sidewalkGraph);
+    // the terrain is re-flattened (lots, late flatteners): keep the lanes on the drawn surface
+    G.events.on('world:heights', () => snapHeights(this.sidewalkGraph));
   },
 
   /**

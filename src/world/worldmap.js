@@ -731,7 +731,10 @@ export const world = registerSystem({
         if (refY !== undefined && refY === refY) return _corr.kind === 2 ? _corr.y + CURB_H : _corr.y;
         return this.heightAt(x, z);
       }
-      if (_corr.kind === 2) return _corr.y + CURB_H;
+      // raised pieces stand on the (flattened) terrain exactly as roadmesh drapes them
+      if (_corr.kind === 2) return this.heightAt(x, z) + CURB_H;
+      const sg = _corr.segment;
+      if (_corr.kind === 1 && sg && sg.type === 'arterial' && sg.median > 0.8 && Math.abs(_corr.lateral) < sg.median * 0.5) return this.heightAt(x, z) + CURB_H;
     }
     return this.heightAt(x, z);
   },
@@ -793,7 +796,8 @@ export const world = registerSystem({
       corridorAt(net, x, z, _corr);
       if (_corr.kind && !_corr.bridge) {
         if (_corr.kind === 2) return 'sidewalk';
-        return _corr.segment && _corr.segment.type === 'dirt' ? 'dirt' : 'road';
+        const t = _corr.segment && _corr.segment.type;
+        return t === 'dirt' ? 'dirt' : t === 'runway' || t === 'taxiway' ? 'concrete' : 'road';
       }
     }
     const h = this.heightAt(x, z);

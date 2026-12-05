@@ -358,7 +358,7 @@ function computeNodeArms(net, list) {
     for (let i = 0; i < m; i++) {
       const A = arms[i];
       const B = arms[(i + 1) % m];
-      const corner = { i, j: (i + 1) % m, px: 0, pz: 0, qx: 0, qz: 0, straight: false, poly: null, cx: 0, cz: 0, node: n, swNode: null };
+      const corner = { i, j: (i + 1) % m, px: 0, pz: 0, qx: 0, qz: 0, straight: false, poly: null, cx: 0, cz: 0, node: n, swNode: null, lt: 0, fr: 0, theta: 0, arc: null, ox: 0, oz: 0 };
       cornerPoint(n, A, B, A.half, B.half, tmp);
       corner.px = tmp.x;
       corner.pz = tmp.z;
@@ -368,6 +368,8 @@ function computeNodeArms(net, list) {
       corner.qz = tmp.z;
       n.corners.push(corner);
     }
+    // rounded kerb / edge corners at junctions: desired fillet per corner (tangent length lt)
+    for (let i = 0; i < m; i++) planFillet(n, arms[i], arms[(i + 1) % m], n.corners[i], m);
     for (let i = 0; i < m; i++) {
       const A = arms[i];
       const c1 = n.corners[i];
@@ -375,6 +377,13 @@ function computeNodeArms(net, list) {
       const proj = (x, z) => (x - n.x) * A.dx + (z - n.z) * A.dz;
       const pmax = Math.max(proj(c1.px, c1.pz), proj(c0.px, c0.pz), 0);
       let cut = Math.max(pmax, proj(c1.qx, c1.qz), proj(c0.qx, c0.qz), 0);
+      // the kerb returns (fillets) and, on urban arms, a crosswalk beyond them
+      const fil = Math.max(c1.lt > 0 ? proj(c1.px, c1.pz) + c1.lt : 0, c0.lt > 0 ? proj(c0.px, c0.pz) + c0.lt : 0, 0);
+      if (m >= 3) {
+        let need = fil;
+        if (A.sw > 0 && !(A.segment.gradeSep && !A.segment.ramp)) need = Math.max(fil, pmax) + crosswalkWidth(A.segment) + 0.75;
+        if (need > cut) cut = need;
+      }
       if (m === 2 && c1.straight && c0.straight) cut = 0;
       if (cut > 30) cut = 30;
       // leave at least 6 m of lane between the two junctions of a short segment
@@ -382,10 +391,93 @@ function computeNodeArms(net, list) {
       if (cut > capCut) cut = capCut;
       A.cut = cut;
       A.pmax = Math.min(pmax, cut);
+      A.fil = Math.min(Math.max(fil, A.pmax), cut);
       if (A.atA) A.segment.cutA = cut;
       else A.segment.cutB = cut;
     }
+    // fillets shrink to what the final cuts leave room for
+    for (let i = 0; i < m; i++) fitFillet(n, arms[i], arms[(i + 1) % m], n.corners[i]);
   }
+}
+
+/** preferred kerb / edge return radius per road class (m) */
+const FILLET_R = { expressway: 10, ramp: 9, arterial: 6, street: 4, narrow: 3, alley: 2.5, alley1: 2.5, rural: 8, mountain: 6, dirt: 4, runway: 20, taxiway: 15 };
+
+/** painted crosswalk width across an arm */
+export function crosswalkWidth(seg) {
+  return seg.type === 'arterial' ? 4 : seg.cls === 'narrow' ? 2.5 : 3;
+}
+
+/** desired fillet of a junction corner between arms A and B (A → B counter-clockwise) */
+function planFillet(n, A, B, c, m) {
+  c.lt = 0;
+  c.fr = 0;
+  c.arc = null;
+  if (m < 3 || c.straight) return;
+  const cross = A.dx * B.dz - A.dz * B.dx;
+  const dot = A.dx * B.dx + A.dz * B.dz;
+  if (cross < 0.2) return;
+  const theta = Math.atan2(cross, dot);
+  const half = Math.tan(theta * 0.5);
+  if (!(half > 0.05)) return;
+  let R = Math.min(FILLET_R[A.segment.cls] || 4, FILLET_R[B.segment.cls] || 4);
+  const sw = A.sw > 0 && B.sw > 0 ? Math.min(A.sw, B.sw) : Math.max(A.sw, B.sw);
+  if (sw > 0) {
+    // keep ≥ 60 % of the sidewalk width at the apex of the kerb return
+    const s = Math.sin(theta * 0.5);
+    if (s < 0.999) R = Math.min(R, (0.4 * sw) / (1 - s));
+  }
+  c.fr = R;
+  c.lt = Math.min(14, R / half);
+  c.theta = theta;
+}
+
+/** final fillet: tangent points on both edges inside the junction (≤ the arm cuts), arc points */
+function fitFillet(n, A, B, c) {
+  if (!(c.lt > 0)) return;
+  const projA = (c.px - n.x) * A.dx + (c.pz - n.z) * A.dz;
+  const projB = (c.px - n.x) * B.dx + (c.pz - n.z) * B.dz;
+  let lt = Math.min(c.lt, A.cut - projA, B.cut - projB);
+  const half = Math.tan(c.theta * 0.5);
+  const R = lt * half;
+  if (!(R >= 0.6)) {
+    c.lt = 0;
+    c.fr = 0;
+    return;
+  }
+  c.lt = lt;
+  c.fr = R;
+  // tangent points, arc centre on the bisector
+  const ax = c.px + A.dx * lt;
+  const az = c.pz + A.dz * lt;
+  const bx = c.px + B.dx * lt;
+  const bz = c.pz + B.dz * lt;
+  let mx = A.dx + B.dx;
+  let mz = A.dz + B.dz;
+  const ml = Math.hypot(mx, mz) || 1;
+  mx /= ml;
+  mz /= ml;
+  const dist = R / Math.sin(c.theta * 0.5);
+  const ox = c.px + mx * dist;
+  const oz = c.pz + mz * dist;
+  const a0 = Math.atan2(az - oz, ax - ox);
+  let a1 = Math.atan2(bz - oz, bx - ox);
+  let da = a1 - a0;
+  while (da > Math.PI) da -= Math.PI * 2;
+  while (da < -Math.PI) da += Math.PI * 2;
+  const steps = Math.max(2, Math.ceil(Math.abs(da) / (Math.PI / 14)));
+  const arc = [];
+  for (let k = 0; k <= steps; k++) {
+    const a = a0 + (da * k) / steps;
+    arc.push(ox + Math.cos(a) * R, oz + Math.sin(a) * R);
+  }
+  arc[0] = ax;
+  arc[1] = az;
+  arc[arc.length - 2] = bx;
+  arc[arc.length - 1] = bz;
+  c.arc = arc;
+  c.ox = ox;
+  c.oz = oz;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -806,7 +898,8 @@ function buildNodePolys(net, rng) {
       const c = n.corners[i];
       push(A.sx - A.rx * A.half, A.sz - A.rz * A.half);
       push(A.sx + A.rx * A.half, A.sz + A.rz * A.half);
-      push(c.px, c.pz);
+      if (c.arc) for (let k = 0; k < c.arc.length; k += 2) push(c.arc[k], c.arc[k + 1]);
+      else push(c.px, c.pz);
     }
     if (poly.length >= 4 && Math.abs(poly[0] - poly[poly.length - 2]) < 0.02 && Math.abs(poly[1] - poly[poly.length - 1]) < 0.02) poly.length -= 2;
     if (poly.length >= 6 && Math.abs(polyArea(poly)) > 0.5) n.poly = poly;
@@ -814,17 +907,20 @@ function buildNodePolys(net, rng) {
       const c = n.corners[i];
       const A = arms[c.i];
       const B = arms[c.j];
-      c.cx = (c.px + c.qx) * 0.5;
-      c.cz = (c.pz + c.qz) * 0.5;
+      // kerb line: A's edge end → (fillet arc | apex) → B's edge end
+      const kerb = [A.sx + A.rx * A.half, A.sz + A.rz * A.half];
+      if (c.arc) for (let k = 0; k < c.arc.length; k += 2) kerb.push(c.arc[k], c.arc[k + 1]);
+      else kerb.push(c.px, c.pz);
+      kerb.push(B.sx - B.rx * B.half, B.sz - B.rz * B.half);
+      for (let k = kerb.length - 2; k >= 2; k -= 2) if (Math.abs(kerb[k] - kerb[k - 2]) < 0.02 && Math.abs(kerb[k + 1] - kerb[k - 1]) < 0.02) kerb.splice(k, 2);
+      c.kerb = kerb;
+      // sidewalk anchor: halfway between the kerb apex and the outer corner
+      const ki = c.arc ? kerb.length >> 2 << 1 : 2;
+      c.cx = (kerb[ki] + c.qx) * 0.5;
+      c.cz = (kerb[ki + 1] + c.qz) * 0.5;
       if (A.sw <= 0 && B.sw <= 0) continue;
-      const cp = [
-        A.sx + A.rx * A.half, A.sz + A.rz * A.half,
-        c.px, c.pz,
-        B.sx - B.rx * B.half, B.sz - B.rz * B.half,
-        B.sx - B.rx * (B.half + B.sw), B.sz - B.rz * (B.half + B.sw),
-        c.qx, c.qz,
-        A.sx + A.rx * (A.half + A.sw), A.sz + A.rz * (A.half + A.sw),
-      ];
+      const cp = kerb.slice();
+      cp.push(B.sx - B.rx * (B.half + B.sw), B.sz - B.rz * (B.half + B.sw), c.qx, c.qz, A.sx + A.rx * (A.half + A.sw), A.sz + A.rz * (A.half + A.sw));
       if (Math.abs(polyArea(cp)) > 0.2) c.poly = cp;
     }
     if (m >= 3) {
@@ -834,9 +930,9 @@ function buildNodePolys(net, rng) {
         const c1 = n.corners[i];
         const c0 = n.corners[(i + m - 1) % m];
         if (!c1.poly || !c0.poly) continue;
-        const room = A.cut - A.pmax - 0.5;
+        const room = A.cut - Math.max(A.pmax, A.fil || 0) - 0.5;
         if (room < 1.6) continue;
-        const width = Math.min(3.5, room);
+        const width = Math.min(crosswalkWidth(A.segment), room);
         const back = 0.25 + width * 0.5;
         const cx = A.sx - A.tx * back;
         const cz = A.sz - A.tz * back;

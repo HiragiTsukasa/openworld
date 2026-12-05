@@ -666,6 +666,7 @@ export const terrain = registerSystem({
     mats = createTerrainMaterials({ tier, size });
     this.material = mats.near;
     this.materialFar = mats.far;
+    this.morphUniforms = mats.morphUniforms;
     this._maskTex = mats.mask;
     root = new THREE.Group();
     root.name = 'terrain';
@@ -753,6 +754,33 @@ export const terrain = registerSystem({
     }
     const h11 = HF.finalHeight(wx + step, wz + step);
     return h11 + (hz1 - h11) * (1 - fx) + (hx1 - h11) * (1 - fz);
+  },
+
+  /** lattice step (m) of each LOD's mesh: 4 / 16 / 64; every cell is split along its (x1, z0)–(x0, z1) diagonal */
+  latticeStep: LOD_STEP,
+
+  /**
+   * morphShader(shader) — injects the terrain geomorph into another material's vertex shader
+   * (call from onBeforeCompile). The geometry needs a `morph` vec2 attribute: (height of the next
+   * coarser LOD − height of its own LOD at the vertex, own LOD 0 | 1); (0, 0) = no morph. Draped
+   * geometry built on a LOD's lattice then follows the terrain exactly while it geomorphs.
+   */
+  /** setRoads(texture, roadColor, walkColor, dmax) — road distance field painted by the ground shader (roadmesh) */
+  setRoads(tex, road, walk, dmax) {
+    if (mats) mats.setRoads(tex, road, walk, dmax);
+  },
+
+  morphShader(shader) {
+    if (!mats || !shader || shader.vertexShader.indexOf('uMtRingPos') >= 0) return;
+    shader.uniforms.uMtRingPos = mats.morphUniforms.uMtRingPos;
+    shader.uniforms.uMtRingR = mats.morphUniforms.uMtRingR;
+    shader.vertexShader = 'attribute vec2 morph;\nuniform vec4 uMtRingPos;\nuniform vec4 uMtRingR;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n{\n  vec2 mtP = position.xz - uMtRingPos.xy;\n  vec2 mtA = uMtRingPos.zw;\n' +
+        '  float mtT = clamp(dot(mtP, mtA) / max(dot(mtA, mtA), 1e-3), 0.0, 1.0);\n' +
+        '  vec2 mtR = morph.y < 0.5 ? uMtRingR.xy : uMtRingR.zw;\n' +
+        '  transformed.y += morph.x * smoothstep(mtR.x, mtR.y, length(mtP - mtA * mtT));\n}'
+    );
   },
 
   /** stats() → {pages, lod0, lod1, farTris, builds, farBuilds, farMs, layers} */

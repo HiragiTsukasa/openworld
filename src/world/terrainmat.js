@@ -71,6 +71,10 @@ uniform vec3 uMtAvg[${NL}];
 uniform float uMtInvTile[${NL}];
 uniform float uMtRough[${NL}];
 uniform vec2 uMtFade;
+uniform sampler2D tMtRoad;
+uniform vec3 uMtRoadCol;
+uniform vec3 uMtWalkCol;
+uniform vec4 uMtRoadK;
 varying vec4 vMtA;
 varying vec4 vMtB;
 varying vec4 vMtC;
@@ -188,6 +192,19 @@ float mtUnder = smoothstep(0.1, -6.0, vMtPos.y);
 mtCol = mix(mtCol, mtCol * vec3(0.5, 0.74, 0.78), mtUnder);
 // deeper sea bed fades into the deep-water colour (matches the open ocean without a bed)
 mtCol = mix(mtCol, vec3(0.012, 0.05, 0.08), 1.0 - exp(-max(0.0, -vMtPos.y) * 0.075));
+// paved roads beyond the near ring: painted from the road distance field (roadmesh)
+float mtRoadA = 0.0;
+if (uMtRoadK.y > 0.5) {
+  vec2 mtRd = (texture2D(tMtRoad, (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)}).rg * 255.0 - 128.0) * (uMtRoadK.x / 127.0);
+  vec2 mtFw = max(fwidth(mtRd), vec2(0.04));
+  float mtAr = 1.0 - smoothstep(-mtFw.x, mtFw.x, mtRd.x);
+  float mtAw = (1.0 - smoothstep(-mtFw.y, mtFw.y, mtRd.y)) * (1.0 - mtAr);
+  float mtRn = 0.9 + 0.2 * texture2D(tMtNoise, vMtPos.xz * 0.031 + 0.21).r;
+  mtCol = mix(mtCol, uMtRoadCol * mtRn, mtAr);
+  mtCol = mix(mtCol, uMtWalkCol * mtRn, mtAw);
+  mtRoadA = mtAr + mtAw;
+  mtRough = mix(mtRough, 0.9, mtRoadA);
+}
 diffuseColor.rgb *= mtCol;
 `;
 
@@ -204,7 +221,7 @@ else {
   vec3 mtT = normalize(vec3(1.0, 0.0, 0.0) - mtN * mtN.x);
   vec3 mtB = cross(mtT, mtN);
   vec3 mtTn = mtNr.xyz * 2.0 - 1.0;
-  mtTn.xy *= (1.0 - mtFade) * 0.85;
+  mtTn.xy *= (1.0 - mtFade) * 0.85 * (1.0 - mtRoadA);
   vec3 mtNw = normalize(mtT * mtTn.x + mtB * mtTn.y + mtN * max(mtTn.z, 0.25));
   normal = normalize((viewMatrix * vec4(mtNw, 0.0)).xyz);
 }
@@ -221,6 +238,10 @@ const shared = {
   uMtInvTile: { value: LAYERS.map(() => 1 / 3) },
   uMtRough: { value: LAYERS.map((k) => (k === 'snow' ? 0.6 : k === 'sand' ? 0.85 : 0.93)) },
   uMtFade: { value: new THREE.Vector2(70, 420) },
+  tMtRoad: { value: null },
+  uMtRoadCol: { value: new THREE.Color(0.05, 0.05, 0.055) },
+  uMtWalkCol: { value: new THREE.Color(0.3, 0.29, 0.27) },
+  uMtRoadK: { value: new THREE.Vector4(10, 0, 0, 0) },
   uMtRingPos: { value: new THREE.Vector4(0, 0, 0, 0) },
   uMtRingR: { value: new THREE.Vector4(200, 320, 800, 1100) },
 };
@@ -332,6 +353,11 @@ export function createTerrainMaterials(opts) {
   shared.tMtNormal.value = tN;
   shared.tMtMask.value = mask;
   shared.tMtNoise.value = G.textures ? G.textures.get('noise') : null;
+  if (!shared.tMtRoad.value) {
+    const t = new THREE.DataTexture(new Uint8Array([255, 255]), 1, 1, THREE.RGFormat, THREE.UnsignedByteType);
+    t.needsUpdate = true;
+    shared.tMtRoad.value = t;
+  }
   const fade = tier >= 2 ? [110, 650] : tier === 1 ? [80, 460] : [50, 260];
   shared.uMtFade.value.set(fade[0], fade[1]);
 
@@ -389,6 +415,8 @@ export function createTerrainMaterials(opts) {
     near,
     far,
     mask,
+    /** the shared geomorph uniforms {uMtRingPos, uMtRingR} (other providers' draped meshes follow the same morph) */
+    morphUniforms: { uMtRingPos: shared.uMtRingPos, uMtRingR: shared.uMtRingR },
     /**
      * setMorph(ring {x, z, ax, az}, start0, end0, start1, end1): geomorph rings (metres from the
      * ring capsule) for LOD 0 → 1 and LOD 1 → far
@@ -396,6 +424,16 @@ export function createTerrainMaterials(opts) {
     setMorph(ring, s0, e0, s1, e1) {
       shared.uMtRingPos.value.set(ring.x, ring.z, ring.ax, ring.az);
       shared.uMtRingR.value.set(s0, Math.max(s0 + 1, e0), s1, Math.max(s1 + 1, e1));
+    },
+    /**
+     * setRoads(texture | null, roadColor, walkColor, dmax) — whole-world RG road distance field
+     * (see rm_sdf.js) painted as asphalt / paving; null switches it off
+     */
+    setRoads(tex, road, walk, dmax) {
+      if (tex) shared.tMtRoad.value = tex;
+      if (road) shared.uMtRoadCol.value.copy(road);
+      if (walk) shared.uMtWalkCol.value.copy(walk);
+      shared.uMtRoadK.value.set(dmax || 10, tex ? 1 : 0, 0, 0);
     },
     /** setMacro(texture) — the whole-world macro normal / cavity texture (see header) */
     setMacro(tex) {

@@ -1,66 +1,56 @@
-// MUGEN CITY — road chunk provider (G.roadmesh): road surfaces, lane markings, raised sidewalks
-// with curbs, crosswalks and the sidewalk colliders.
+// MUGEN CITY — road chunk provider (G.roadmesh): carriageways, junctions with rounded kerbs,
+// raised sidewalks with kerb stones, markings, shoulders / verges, guard rails, median
+// barriers, noise walls, bridges (decks, parapets, piers, the two great bridges) and their
+// colliders.
 //
-// Geometry comes straight from the road graph (G.roads.segments[].strip, node polygons, corner
-// polygons, crosswalks), i.e. from the same data `G.world.surfaceAt / groundAt` evaluate, so the
-// meshes and the queries agree by construction.
+// Everything that lies on the ground is clipped into the terrain lattice of the chunk's LOD
+// (rm_geo.clipConvex) and lifted with the lattice triangle's plane, so the asphalt is exactly
+// the rendered terrain surface and the terrain collider (zero gap, zero float; the road
+// materials win the depth test with a polygon offset). The vertices carry the terrain's
+// geomorph delta, so roads follow the terrain while it morphs towards the next LOD near the
+// ring edge. Bridge decks use the strip heights (their own trimesh colliders).
 //
-//   LOD 0   asphalt (textured) + sidewalks with curbs (textured) + painted markings: 3 draw calls
-//   LOD 1   one vertex-coloured mesh: asphalt + sidewalk tops
-//   LOD 2   same as LOD 1, draped higher above the coarse terrain
+//   LOD 0  textured parts: asphalt / worn asphalt / concrete / gravel / sidewalk / kerb /
+//          markings (atlas decals) / structures (concrete) / metal (rails, cables)
+//   LOD 1  vertex-coloured carriageways + sidewalks on the 16 m lattice, simplified bridges
+//   LOD 2  vertex-coloured carriageways on the 64 m far lattice (no alleys / dirt), bridges
 //
-// Physics: the roadway itself is the terrain heightfield (roads are flattened into the terrain,
-// `heightAt` on a road is the road surface). Sidewalks (0.15 m high) and bridge decks (roadway,
-// sidewalks, parapets) get one static trimesh per chunk while the chunk is inside the physics
-// radius.
+// Every part of every chunk goes into one VarBatch (BatchedMesh) per material: ≈ 10 draw calls
+// for all roads of the world, whatever the number of chunks.
 //
-// Bridges (segments with `bridge: true`): concrete deck with sides and parapets, piers down to
-// the ground / sea bed, and for the two great bridges pylons with cables (cable-stayed
-// ムゲンベイブリッジ, suspension 焔島大橋).
+// Physics: the roadway is the terrain heightfield itself (identical surface). Sidewalks, kerbs,
+// raised medians, barriers, guard rails, noise walls and bridge decks / parapets form one static
+// trimesh per chunk inside the physics radius.
 //
-// Each strip edge belongs to the chunk containing its midpoint, each intersection to the chunk
-// containing its node.
+// Ownership: each strip edge belongs to the chunk containing its midpoint, each node to the chunk
+// containing it.
 
 import * as THREE from 'three';
 import { G, registerSystem } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
+import { VarBatch } from './rm_batch.js';
+import { Builder, PART, PART_COUNT, TILE } from './rm_build.js';
+import { markEdge, markNode, markInit } from './rm_mark.js';
+import { bridgeEdge, bridgeNode, bridgeInit } from './rm_bridge.js';
+import { edgeFurniture } from './rm_edge.js';
+import { triangulate } from './rm_geo.js';
+import { buildRoadSdf, sdfSegment, sdfNode } from './rm_sdf.js';
 
 const CHUNK = CONFIG.CHUNK;
 const HALF = CONFIG.WORLD_HALF;
-/** height of the visible road surface above the terrain / physical road surface per LOD */
-const LIFT = [0.03, 0.2, 0.8];
-/** same for roads outside the flat city (they follow the coarse terrain mesh of the LOD) */
-const DRAPE = [0.03, 0.45, 1.4];
-const MARK_LIFT = 0.012;
-const DASH = 5;
-const DASH_PERIOD = 10;
-const BAY_LENGTH = 6.2;
-const BAY_START = 8;
-const WHITE = [0.78, 0.78, 0.76];
-const YELLOW = [0.85, 0.58, 0.07];
-const CONCRETE = [0.6, 0.6, 0.58];
-const CONCRETE_DARK = [0.42, 0.42, 0.41];
-const MEDIAN = [0.5, 0.5, 0.48];
-const PYLON = { suspension: [0.66, 0.16, 0.1], cable: [0.86, 0.87, 0.88] };
-const CABLE = [0.82, 0.82, 0.8];
-/** deck depth below the road surface per bridge kind */
-const DECK_DEPTH = { beam: 1.4, viaduct: 1.9, cable: 2.6, suspension: 2.8 };
-const PIER_SPACING = { beam: 34, viaduct: 36, cable: 90, suspension: 120 };
-const PARAPET = 0.95;
+/** width of the kerb stone strip on top of a sidewalk */
+const KERB_W = 0.2;
+/** time slice per resume of a chunk build (ms) */
+const SLICE_MS = 0.9;
 
 /** @type {Map<number, {edges: any[], nodes: any[]}>} */
 const pieces = new Map();
-const colAsphalt = new THREE.Color(0x2f3033);
-const colSidewalk = new THREE.Color(0xa4a29a);
-const colDirt = new THREE.Color(0x6b553f);
-let matAsphalt = null;
-let matSidewalk = null;
-let matMarking = null;
-let matFar = null;
-let matBridge = null;
-/** per road type: vertex colour multiplier of the asphalt texture, and flat far-LOD colour */
-const typeTint = {};
-const typeFar = {};
+/** far colours per part (linear rgb) */
+const FAR_COL = [];
+let batches = [];
+let root = null;
+let sdfTex = null;
+const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0 };
 
 function chunkKeyOf(x, z) {
   return Math.floor((x + HALF) / CHUNK) * 64 + Math.floor((z + HALF) / CHUNK);
@@ -75,685 +65,717 @@ function bucket(key) {
   return b;
 }
 
+/** road surface material part of a segment */
+export function surfacePart(seg) {
+  if (!seg) return PART.ASPHALT;
+  if (seg.type === 'runway' || seg.type === 'taxiway') return PART.CONCRETE;
+  if (seg.type === 'dirt') return PART.GRAVEL;
+  if (seg.type === 'alley' || seg.type === 'rural') return PART.WORN;
+  if (seg.type === 'street' && (seg.district === 'industrial' || seg.district === 'port' || seg.cls === 'narrow')) return PART.WORN;
+  return PART.ASPHALT;
+}
+
+function nodeOnDeck(n) {
+  for (let k = 0; k < n.segments.length; k++) if (n.segments[k].bridge) return true;
+  return false;
+}
+
+// ------------------------------------------------------------------------------------------------
+// LOD 0
+// ------------------------------------------------------------------------------------------------
+
+/** carriageway + sidewalks of strip edge k */
+function stripEdge0(B, seg, k) {
+  const strip = seg.strip;
+  const p0 = strip[k];
+  const p1 = strip[k + 1];
+  const half = seg.half;
+  const part = surfacePart(seg);
+  const deck = seg.bridge;
+  const len = Math.hypot(p1.x - p0.x, p1.z - p0.z) || 1;
+  const ex = (p1.x - p0.x) / len;
+  const ez = (p1.z - p0.z) / len;
+  B.deck = deck ? { ax: p0.x, az: p0.z, ex, ez, len, y0: p0.y, y1: p1.y } : null;
+  B.uvWorld(TILE[part]);
+  const tint = part === PART.GRAVEL ? 1 : part === PART.WORN ? 1.0 : 0.96;
+  B.part(part).color(tint, tint, tint);
+  if (deck) {
+    B.quadY(part, p0.x - p0.nx * half, p0.y, p0.z - p0.nz * half, p0.x + p0.nx * half, p0.y, p0.z + p0.nz * half, p1.x + p1.nx * half, p1.y, p1.z + p1.nz * half, p1.x - p1.nx * half, p1.y, p1.z - p1.nz * half, true);
+  } else {
+    B.cn = part === PART.GRAVEL ? 0.12 : 0.06;
+    B.drapeQuad(part, p0.x - p0.nx * half, p0.z - p0.nz * half, p0.x + p0.nx * half, p0.z + p0.nz * half, p1.x + p1.nx * half, p1.z + p1.nz * half, p1.x - p1.nx * half, p1.z - p1.nz * half, 0, false);
+    B.cn = 0;
+  }
+  if (seg.sidewalk) sidewalkEdge0(B, seg, p0, p1, ex, ez);
+}
+
+/** both sidewalks of a strip edge: kerb stones, paving (+ tactile strip on arterials), faces */
+function sidewalkEdge0(B, seg, p0, p1, ex, ez) {
+  const half = seg.half;
+  const sw = seg.sidewalkWidth;
+  const curb = G.roads.curbHeight;
+  const deck = !!B.deck;
+  const kw = Math.min(KERB_W, sw * 0.3);
+  const tact = seg.type === 'arterial' && sw >= 3;
+  // unit right normal of the edge
+  const rx = -ez;
+  const rz = ex;
+  for (let side = -1; side <= 1; side += 2) {
+    const band = (l0, l1, partId, ribbon) => {
+      const a0 = (half + l0) * side;
+      const a1 = (half + l1) * side;
+      if (deck) {
+        B.quadY(partId, p0.x + p0.nx * a0, p0.y + curb, p0.z + p0.nz * a0, p0.x + p0.nx * a1, p0.y + curb, p0.z + p0.nz * a1, p1.x + p1.nx * a1, p1.y + curb, p1.z + p1.nz * a1, p1.x + p1.nx * a0, p1.y + curb, p1.z + p1.nz * a0, true);
+      } else if (ribbon) {
+        B.ribbon(partId, p0.x + p0.nx * a0, p0.z + p0.nz * a0, p0.x + p0.nx * a1, p0.z + p0.nz * a1, p1.x + p1.nx * a1, p1.z + p1.nz * a1, p1.x + p1.nx * a0, p1.z + p1.nz * a0, curb + ribbon, ribbon < 0.005, 6);
+      } else {
+        B.drapeQuad(partId, p0.x + p0.nx * a0, p0.z + p0.nz * a0, p0.x + p0.nx * a1, p0.z + p0.nz * a1, p1.x + p1.nx * a1, p1.z + p1.nz * a1, p1.x + p1.nx * a0, p1.z + p1.nz * a0, curb, true);
+      }
+    };
+    // kerb stones: a sampled ribbon (it stands above the ground; the paving next to it is draped)
+    B.uvWorld(TILE[PART.CURB]);
+    B.part(PART.CURB).color(1, 1, 1);
+    band(0, kw, PART.CURB, 0.001);
+    B.uvWorld(TILE[PART.SIDEWALK]);
+    const sp = B.part(PART.SIDEWALK);
+    sp.color(1, 1, 1);
+    band(kw, sw, PART.SIDEWALK, 0);
+    if (tact) {
+      // yellow tactile guide strip laid over the paving
+      const t0 = 0.55 * sw;
+      sp.color(1.35, 1.05, 0.25);
+      band(t0, t0 + 0.3, PART.SIDEWALK, 0.012);
+      sp.color(1, 1, 1);
+    }
+    // kerb face towards the road and the back face
+    const fx = -rx * side;
+    const fz = -rz * side;
+    const ix0 = p0.x + p0.nx * half * side;
+    const iz0 = p0.z + p0.nz * half * side;
+    const ix1 = p1.x + p1.nx * half * side;
+    const iz1 = p1.z + p1.nz * half * side;
+    B.wall(PART.CURB, ix0, iz0, ix1, iz1, curb + 0.001, -0.2, fx, fz, p0.s, TILE[PART.CURB], true, 6);
+    const ox0 = p0.x + p0.nx * (half + sw) * side;
+    const oz0 = p0.z + p0.nz * (half + sw) * side;
+    const ox1 = p1.x + p1.nx * (half + sw) * side;
+    const oz1 = p1.z + p1.nz * (half + sw) * side;
+    B.wall(PART.CURB, ox0, oz0, ox1, oz1, curb, deck ? -0.25 : -0.45, -fx, -fz, p0.s, TILE[PART.CURB], true, 6);
+  }
+}
+
+/** junction asphalt + corner sidewalks of node n */
+function node0(B, n) {
+  const main = n.mainSegment;
+  const part = surfacePart(main);
+  const deck = nodeOnDeck(n);
+  B.deck = deck ? { flat: n.y } : null;
+  if (n.poly) {
+    B.uvWorld(TILE[part]);
+    const tint = part === PART.GRAVEL ? 1 : part === PART.WORN ? 1.0 : 0.96;
+    B.part(part).color(tint, tint, tint);
+    B.cn = deck ? 0 : part === PART.GRAVEL ? 0.12 : 0.06;
+    B.drape(part, n.poly, n.poly.length >> 1, 0, deck);
+    B.cn = 0;
+  }
+  const curb = G.roads.curbHeight;
+  const arms = n.arms;
+  const m = arms.length;
+  for (let i = 0; i < n.corners.length; i++) {
+    const c = n.corners[i];
+    if (!c.poly || !c.kerb) continue;
+    const A = arms[c.i];
+    const Bm = arms[c.j];
+    const K = c.kerb;
+    const nk = K.length >> 1;
+    if (nk < 2) continue;
+    // offset normals of the kerb line towards the sidewalk (A's +r side at the start)
+    const off = cornerOffsets(K, A.rx, A.rz, -Bm.rx, -Bm.rz);
+    const kw = Math.min(KERB_W, Math.max(0.05, Math.min(A.sw || Bm.sw, Bm.sw || A.sw) * 0.3));
+    B.uvWorld(TILE[PART.CURB]);
+    B.part(PART.CURB).color(1, 1, 1);
+    const inner = new Array(nk * 2);
+    for (let q = 0; q < nk; q++) {
+      inner[q * 2] = K[q * 2] + off[q * 2] * kw;
+      inner[q * 2 + 1] = K[q * 2 + 1] + off[q * 2 + 1] * kw;
+    }
+    for (let q = 0; q + 1 < nk; q++) {
+      B.drapeQuad(PART.CURB, K[q * 2], K[q * 2 + 1], K[q * 2 + 2], K[q * 2 + 3], inner[q * 2 + 2], inner[q * 2 + 3], inner[q * 2], inner[q * 2 + 1], curb, true);
+    }
+    // paving: inner kerb line → B outer → q → A outer
+    const cp = c.poly;
+    const pave = inner.slice();
+    const L = cp.length;
+    pave.push(cp[L - 6], cp[L - 5], cp[L - 4], cp[L - 3], cp[L - 2], cp[L - 1]);
+    B.uvWorld(TILE[PART.SIDEWALK]);
+    B.part(PART.SIDEWALK).color(1, 1, 1);
+    B.drape(PART.SIDEWALK, pave, pave.length >> 1, curb, true);
+    // kerb faces along the kerb line (facing the road = against the offset normal)
+    let u = 0;
+    for (let q = 0; q + 1 < nk; q++) {
+      const ax = K[q * 2];
+      const az = K[q * 2 + 1];
+      const bx = K[q * 2 + 2];
+      const bz = K[q * 2 + 3];
+      const l = Math.hypot(bx - ax, bz - az);
+      if (l < 0.01) continue;
+      let fx = (bz - az) / l;
+      let fz = -(bx - ax) / l;
+      const ox = (off[q * 2] + off[q * 2 + 2]) * 0.5;
+      const oz = (off[q * 2 + 1] + off[q * 2 + 3]) * 0.5;
+      if (fx * ox + fz * oz > 0) {
+        fx = -fx;
+        fz = -fz;
+      }
+      B.wall(PART.CURB, ax, az, bx, bz, curb, -0.03, fx, fz, u, TILE[PART.CURB], true);
+      u += l;
+    }
+    // back faces along the outer line
+    const outer = [cp[L - 6], cp[L - 5], cp[L - 4], cp[L - 3], cp[L - 2], cp[L - 1]];
+    const mx = (K[0] + K[K.length - 2]) * 0.5;
+    const mz = (K[1] + K[K.length - 1]) * 0.5;
+    for (let q = 0; q < 2; q++) {
+      const ax = outer[q * 2];
+      const az = outer[q * 2 + 1];
+      const bx = outer[q * 2 + 2];
+      const bz = outer[q * 2 + 3];
+      const l = Math.hypot(bx - ax, bz - az);
+      if (l < 0.01) continue;
+      let fx = (bz - az) / l;
+      let fz = -(bx - ax) / l;
+      if (fx * ((ax + bx) * 0.5 - mx) + fz * ((az + bz) * 0.5 - mz) < 0) {
+        fx = -fx;
+        fz = -fz;
+      }
+      B.wall(PART.CURB, ax, az, bx, bz, curb, deck ? -0.25 : -0.35, fx, fz, 0, TILE[PART.CURB], true);
+    }
+  }
+  // dead ends: sidewalk end caps
+  if (m === 1 && arms[0].sw > 0) {
+    const A = arms[0];
+    for (let side = -1; side <= 1; side += 2) {
+      const ax = A.sx + A.rx * A.half * side;
+      const az = A.sz + A.rz * A.half * side;
+      const bx = A.sx + A.rx * (A.half + A.sw) * side;
+      const bz = A.sz + A.rz * (A.half + A.sw) * side;
+      B.wall(PART.CURB, ax, az, bx, bz, curb, -0.3, -A.tx, -A.tz, 0, TILE[PART.CURB], true);
+    }
+  }
+}
+
+/** unit offset normals (miter) of a kerb polyline towards the sidewalk side */
+function cornerOffsets(K, sx, sz, ex, ez) {
+  const n = K.length >> 1;
+  const out = new Float64Array(n * 2);
+  // segment normals oriented like the start normal
+  const segN = [];
+  let sigma = 0;
+  for (let q = 0; q + 1 < n; q++) {
+    const dx = K[q * 2 + 2] - K[q * 2];
+    const dz = K[q * 2 + 3] - K[q * 2 + 1];
+    const l = Math.hypot(dx, dz) || 1;
+    let nx = -dz / l;
+    let nz = dx / l;
+    if (sigma === 0) sigma = nx * sx + nz * sz >= 0 ? 1 : -1;
+    nx *= sigma;
+    nz *= sigma;
+    segN.push(nx, nz);
+  }
+  const sl = Math.hypot(sx, sz) || 1;
+  out[0] = sx / sl;
+  out[1] = sz / sl;
+  const el = Math.hypot(ex, ez) || 1;
+  out[(n - 1) * 2] = ex / el;
+  out[(n - 1) * 2 + 1] = ez / el;
+  for (let q = 1; q + 1 < n; q++) {
+    const ax = segN[(q - 1) * 2];
+    const az = segN[(q - 1) * 2 + 1];
+    const bx = segN[q * 2];
+    const bz = segN[q * 2 + 1];
+    let mx = ax + bx;
+    let mz = az + bz;
+    const ml = Math.hypot(mx, mz);
+    if (ml < 1e-6) {
+      mx = ax;
+      mz = az;
+    } else {
+      mx /= ml;
+      mz /= ml;
+    }
+    const c = mx * ax + mz * az;
+    const s = 1 / Math.max(0.35, c);
+    out[q * 2] = mx * s;
+    out[q * 2 + 1] = mz * s;
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------
+// LOD 1 / 2 (vertex coloured, one part)
+// ------------------------------------------------------------------------------------------------
+
+function farColor(B, part, k = 1) {
+  const c = FAR_COL[part] || FAR_COL[0];
+  B.part(PART.FAR).color(c[0] * k, c[1] * k, c[2] * k);
+}
+
+function stripEdgeFar(B, seg, k) {
+  const lod = B.lod;
+  if (lod >= 2 && (seg.type === 'alley' || seg.type === 'dirt')) return;
+  const strip = seg.strip;
+  const p0 = strip[k];
+  const p1 = strip[k + 1];
+  const half = seg.half;
+  const part = surfacePart(seg);
+  B.uvWorld(1);
+  if (seg.bridge) {
+    farColor(B, PART.CONCRETE, 0.8);
+    const lift = 0;
+    B.quadY(PART.FAR, p0.x - p0.nx * half, p0.y + lift, p0.z - p0.nz * half, p0.x + p0.nx * half, p0.y + lift, p0.z + p0.nz * half, p1.x + p1.nx * half, p1.y + lift, p1.z + p1.nz * half, p1.x - p1.nx * half, p1.y + lift, p1.z - p1.nz * half);
+    if (seg.sidewalk && lod === 1) {
+      farColor(B, PART.SIDEWALK);
+      const w = half + seg.sidewalkWidth;
+      for (let side = -1; side <= 1; side += 2) {
+        const a = half * side;
+        const b = w * side;
+        B.quadY(PART.FAR, p0.x + p0.nx * a, p0.y + 0.15, p0.z + p0.nz * a, p0.x + p0.nx * b, p0.y + 0.15, p0.z + p0.nz * b, p1.x + p1.nx * b, p1.y + 0.15, p1.z + p1.nz * b, p1.x + p1.nx * a, p1.y + 0.15, p1.z + p1.nz * a);
+      }
+    }
+    return;
+  }
+  B.deck = null;
+  farColor(B, part, seg.type === 'expressway' ? 1.08 : 1);
+  B.drapeQuad(PART.FAR, p0.x - p0.nx * half, p0.z - p0.nz * half, p0.x + p0.nx * half, p0.z + p0.nz * half, p1.x + p1.nx * half, p1.z + p1.nz * half, p1.x - p1.nx * half, p1.z - p1.nz * half, 0, false);
+  if (seg.sidewalk && lod === 1) {
+    farColor(B, PART.SIDEWALK);
+    const w = half + seg.sidewalkWidth;
+    for (let side = -1; side <= 1; side += 2) {
+      const a = half * side;
+      const b = w * side;
+      B.drapeQuad(PART.FAR, p0.x + p0.nx * a, p0.z + p0.nz * a, p0.x + p0.nx * b, p0.z + p0.nz * b, p1.x + p1.nx * b, p1.z + p1.nz * b, p1.x + p1.nx * a, p1.z + p1.nz * a, 0, false);
+    }
+  }
+}
+
+function nodeFar(B, n) {
+  const main = n.mainSegment;
+  if (B.lod >= 2 && main && (main.type === 'alley' || main.type === 'dirt')) return;
+  const deck = nodeOnDeck(n);
+  B.deck = deck ? { flat: n.y } : null;
+  B.uvWorld(1);
+  if (n.poly) {
+    farColor(B, deck ? PART.CONCRETE : surfacePart(main), deck ? 0.8 : 1);
+    B.drape(PART.FAR, n.poly, n.poly.length >> 1, 0, false);
+  }
+  if (B.lod === 1) {
+    farColor(B, PART.SIDEWALK);
+    for (let i = 0; i < n.corners.length; i++) {
+      const c = n.corners[i];
+      if (c.poly) B.drape(PART.FAR, c.poly, c.poly.length >> 1, deck ? 0.15 : 0, false);
+    }
+  }
+  B.deck = null;
+}
+
+// ------------------------------------------------------------------------------------------------
+// chunk build
+// ------------------------------------------------------------------------------------------------
+
+function* buildChunk(chunk, lod, b) {
+  const B = new Builder(chunk, lod);
+  const t0 = performance.now();
+  let work = 0;
+  B.deadline = performance.now() + SLICE_MS;
+  const slice = function* () {
+    const now = performance.now();
+    if (now > B.deadline) {
+      const used = now - (B.deadline - SLICE_MS);
+      if (used > stats.sliceMax) stats.sliceMax = used;
+      work += used;
+      yield;
+      B.deadline = performance.now() + SLICE_MS;
+    }
+  };
+  const item = (t, what) => {
+    const dt = performance.now() - t;
+    if (dt > stats.itemMax) {
+      stats.itemMax = dt;
+      stats.itemWhat = what();
+    }
+  };
+  for (let e = 0; e < b.edges.length; e++) {
+    const { seg, k } = b.edges[e];
+    const ti = performance.now();
+    if (lod === 0) {
+      stripEdge0(B, seg, k);
+      if (seg.bridge) bridgeEdge(B, seg, k);
+      else edgeFurniture(B, seg, k);
+      B.deck = null;
+      markEdge(B, seg, k);
+    } else if (!sdfSegment(seg)) {
+      // ground roads beyond the near ring are painted by the terrain (rm_sdf.js)
+      if (lod === 1 || seg.type !== 'dirt') stripEdgeFar(B, seg, k);
+      if (seg.bridge) bridgeEdge(B, seg, k);
+    }
+    B.deck = null;
+    item(ti, () => 'edge ' + seg.type + (seg.bridge ? ':' + seg.bridgeKind : '') + ' lod' + lod + ' len ' + Math.round(Math.hypot(seg.strip[k + 1].x - seg.strip[k].x, seg.strip[k + 1].z - seg.strip[k].z)));
+    yield* slice();
+  }
+  for (let i = 0; i < b.nodes.length; i++) {
+    const n = b.nodes[i];
+    const ti = performance.now();
+    if (lod === 0) {
+      node0(B, n);
+      B.deck = null;
+      markNode(B, n);
+    } else if (!sdfNode(n, G.world.heightAt.bind(G.world))) nodeFar(B, n);
+    bridgeNode(B, n);
+    B.deck = null;
+    item(ti, () => 'node ' + n.segments.length + ' lod' + lod + ' poly ' + (n.poly ? n.poly.length / 2 : 0));
+    yield* slice();
+  }
+  const geos = [];
+  for (let i = 0; i < B.parts.length; i++) {
+    const p = B.parts[i];
+    if (!p || p.empty) continue;
+    const tg = performance.now();
+    geos.push({ part: i, geo: p.build() });
+    if (performance.now() - tg > stats.geoMs) stats.geoMs = performance.now() - tg;
+    yield* slice();
+  }
+  const collision = B.col ? B.col.take() : null;
+  const ms = performance.now() - t0;
+  stats.builds[lod]++;
+  stats.lastMs = work + (performance.now() - (B.deadline - SLICE_MS));
+  if (stats.lastMs > stats.maxMs) stats.maxMs = stats.lastMs;
+  void ms;
+  return { geos, collision };
+}
+
+function release(d) {
+  for (let i = 0; i < d.handles.length; i++) {
+    const h = d.handles[i];
+    batches[h.part].remove(h.h);
+  }
+  d.handles.length = 0;
+  d.tris = 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+// materials
+// ------------------------------------------------------------------------------------------------
+
 function averageColor(tex, out) {
   try {
+    const img = tex && tex.image;
+    if (!img) return out;
     const c = document.createElement('canvas');
     c.width = c.height = 4;
     const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(tex.image, 0, 0, 4, 4);
+    if (img.data && img.width) {
+      // DataTexture: average a sparse sample of the pixels
+      const d = img.data;
+      let r = 0;
+      let g = 0;
+      let bl = 0;
+      let n = 0;
+      const stride = Math.max(4, Math.floor(d.length / 4 / 512) * 4);
+      for (let i = 0; i + 2 < d.length; i += stride) {
+        r += d[i];
+        g += d[i + 1];
+        bl += d[i + 2];
+        n++;
+      }
+      if (n) out.setRGB(r / n / 255, g / n / 255, bl / n / 255, THREE.SRGBColorSpace);
+      return out;
+    }
+    ctx.drawImage(img, 0, 0, 4, 4);
     const d = ctx.getImageData(0, 0, 4, 4).data;
     let r = 0;
     let g = 0;
-    let b = 0;
+    let bl = 0;
     for (let i = 0; i < d.length; i += 4) {
       r += d[i];
       g += d[i + 1];
-      b += d[i + 2];
+      bl += d[i + 2];
     }
     const n = (d.length / 4) * 255;
-    out.setRGB(r / n, g / n, b / n, THREE.SRGBColorSpace);
+    out.setRGB(r / n, g / n, bl / n, THREE.SRGBColorSpace);
   } catch (_) {
     /* keep the fallback colour */
   }
   return out;
 }
 
-/** growable indexed triangle list (positions relative to the chunk origin) */
-class Geo {
-  constructor(uv, color) {
-    this.p = [];
-    this.n = [];
-    this.uv = uv ? [] : null;
-    this.c = color ? [] : null;
-    this.i = [];
-    this.count = 0;
+/** clone of a library material with the terrain geomorph and a depth bias */
+function roadMaterial(key, opts, offset) {
+  const base = G.materials.get(key, Object.assign({ vertexColors: true }, opts || {}));
+  const m = G.materials.clone ? G.materials.clone(base) : base.clone();
+  patchMorph(m);
+  if (offset) {
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = offset[0];
+    m.polygonOffsetUnits = offset[1];
   }
-
-  /** add a vertex → index */
-  v(x, y, z, nx, ny, nz, u, w, col) {
-    this.p.push(x, y, z);
-    this.n.push(nx, ny, nz);
-    if (this.uv) this.uv.push(u, w);
-    if (this.c) this.c.push(col[0], col[1], col[2]);
-    return this.count++;
-  }
-
-  /** triangle a, b, c, wound so that its face normal points along (nx, ny, nz) */
-  tri(a, b, c, nx, ny, nz) {
-    const p = this.p;
-    const ux = p[b * 3] - p[a * 3];
-    const uy = p[b * 3 + 1] - p[a * 3 + 1];
-    const uz = p[b * 3 + 2] - p[a * 3 + 2];
-    const vx = p[c * 3] - p[a * 3];
-    const vy = p[c * 3 + 1] - p[a * 3 + 1];
-    const vz = p[c * 3 + 2] - p[a * 3 + 2];
-    const cx = uy * vz - uz * vy;
-    const cy = uz * vx - ux * vz;
-    const cz = ux * vy - uy * vx;
-    // degenerate triangles are dropped (they would also upset the trimesh collider)
-    if (cx * cx + cy * cy + cz * cz < 1e-8) return;
-    const d = cx * nx + cy * ny + cz * nz;
-    if (d >= 0) this.i.push(a, b, c);
-    else this.i.push(a, c, b);
-  }
-
-  /** quad a-b-c-d (perimeter order) facing (nx, ny, nz) */
-  quad(a, b, c, d, nx, ny, nz) {
-    this.tri(a, b, c, nx, ny, nz);
-    this.tri(a, c, d, nx, ny, nz);
-  }
-
-  build() {
-    if (this.i.length === 0) return null;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.p), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.n), 3));
-    if (this.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.uv), 2));
-    if (this.c) geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.c), 3));
-    geo.setIndex(new THREE.BufferAttribute(this.count > 65535 ? new Uint32Array(this.i) : new Uint16Array(this.i), 1));
-    geo.computeBoundingSphere();
-    geo.computeBoundingBox();
-    return geo;
-  }
+  return m;
 }
 
-/** flat horizontal quad around a centre: `hl` along (tx, tz), `hw` across */
-function flatQuad(g, cx, y, cz, tx, tz, hl, hw, col) {
-  const rx = -tz;
-  const rz = tx;
-  const a = g.v(cx - tx * hl - rx * hw, y, cz - tz * hl - rz * hw, 0, 1, 0, 0, 0, col);
-  const b = g.v(cx - tx * hl + rx * hw, y, cz - tz * hl + rz * hw, 0, 1, 0, 0, 0, col);
-  const c = g.v(cx + tx * hl + rx * hw, y, cz + tz * hl + rz * hw, 0, 1, 0, 0, 0, col);
-  const d = g.v(cx + tx * hl - rx * hw, y, cz + tz * hl - rz * hw, 0, 1, 0, 0, 0, col);
-  g.quad(a, b, c, d, 0, 1, 0);
-}
-
-/** square-section beam (half size r) from (x0, y0, z0) to (x1, y1, z1), chunk-relative */
-function beam(g, x0, y0, z0, x1, y1, z1, r, col) {
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const dz = z1 - z0;
-  const l = Math.hypot(dx, dy, dz);
-  if (l < 0.01) return;
-  const ax = dx / l;
-  const ay = dy / l;
-  const az = dz / l;
-  // two perpendicular axes
-  let ux = -az;
-  let uy = 0;
-  let uz = ax;
-  let ul = Math.hypot(ux, uz);
-  if (ul < 1e-3) {
-    ux = 1;
-    uz = 0;
-    ul = 1;
-  }
-  ux /= ul;
-  uz /= ul;
-  const vx = ay * uz - az * uy;
-  const vy = az * ux - ax * uz;
-  const vz = ax * uy - ay * ux;
-  const corner = (k) => {
-    const su = k === 0 || k === 3 ? -r : r;
-    const sv = k < 2 ? -r : r;
-    return [ux * su + vx * sv, uy * su + vy * sv, uz * su + vz * sv];
+function patchMorph(m, extra) {
+  const prev = m.onBeforeCompile;
+  const prevKey = m.customProgramCacheKey;
+  m.onBeforeCompile = function (shader, renderer) {
+    if (prev) prev.call(this, shader, renderer);
+    if (G.terrain && G.terrain.morphShader) G.terrain.morphShader(shader);
+    if (extra) extra(shader);
   };
-  for (let k = 0; k < 4; k++) {
-    const c0 = corner(k);
-    const c1 = corner((k + 1) % 4);
-    const nx = (c0[0] + c1[0]) * 0.5;
-    const ny = (c0[1] + c1[1]) * 0.5;
-    const nz = (c0[2] + c1[2]) * 0.5;
-    const nl = Math.hypot(nx, ny, nz) || 1;
-    const a = g.v(x0 + c0[0], y0 + c0[1], z0 + c0[2], nx / nl, ny / nl, nz / nl, 0, 0, col);
-    const b = g.v(x0 + c1[0], y0 + c1[1], z0 + c1[2], nx / nl, ny / nl, nz / nl, 0, 0, col);
-    const c = g.v(x1 + c1[0], y1 + c1[1], z1 + c1[2], nx / nl, ny / nl, nz / nl, 0, 0, col);
-    const d = g.v(x1 + c0[0], y1 + c0[1], z1 + c0[2], nx / nl, ny / nl, nz / nl, 0, 0, col);
-    g.quad(a, b, c, d, nx, ny, nz);
-  }
+  m.customProgramCacheKey = function () {
+    return (prevKey ? prevKey.call(this) : '') + '|rmMorph' + (extra ? '|' + extra.key : '');
+  };
+  m.needsUpdate = true;
+  return m;
 }
 
-/** vertical box (pier / pylon leg): centre (x, z), half sizes hx along (tx, tz) and hz across, y0..y1 */
-function pillar(g, x, z, tx, tz, hx, hz, y0, y1, col) {
-  const rx = -tz;
-  const rz = tx;
-  const pts = [
-    [x - tx * hx - rx * hz, z - tz * hx - rz * hz],
-    [x + tx * hx - rx * hz, z + tz * hx - rz * hz],
-    [x + tx * hx + rx * hz, z + tz * hx + rz * hz],
-    [x - tx * hx + rx * hz, z - tz * hx + rz * hz],
-  ];
-  for (let k = 0; k < 4; k++) {
-    const p0 = pts[k];
-    const p1 = pts[(k + 1) % 4];
-    let nx = (p0[0] + p1[0]) * 0.5 - x;
-    let nz = (p0[1] + p1[1]) * 0.5 - z;
-    const nl = Math.hypot(nx, nz) || 1;
-    nx /= nl;
-    nz /= nl;
-    const a = g.v(p0[0], y0, p0[1], nx, 0, nz, 0, 0, col);
-    const b = g.v(p1[0], y0, p1[1], nx, 0, nz, 0, 0, col);
-    const c = g.v(p1[0], y1, p1[1], nx, 0, nz, 0, 0, col);
-    const d = g.v(p0[0], y1, p0[1], nx, 0, nz, 0, 0, col);
-    g.quad(a, b, c, d, nx, 0, nz);
+/** markings: fade out towards the LOD 0 ring edge */
+const fadeUniform = { value: new THREE.Vector2(170, 280) };
+function markFade(shader) {
+  shader.uniforms.uRmFade = fadeUniform;
+  shader.fragmentShader = 'uniform vec2 uRmFade;\n' + shader.fragmentShader.replace(
+    '#include <alphatest_fragment>',
+    'diffuseColor.a *= 1.0 - smoothstep(uRmFade.x, uRmFade.y, length(vViewPosition));\n#include <alphatest_fragment>'
+  );
+}
+markFade.key = 'fade';
+
+function createBatches() {
+  const T = G.textures;
+  const tileOf = (k, d) => {
+    try {
+      const m = T.meta(k);
+      return m && m.tile > 0 ? m.tile : d;
+    } catch (_) {
+      return d;
+    }
+  };
+  TILE[PART.ASPHALT] = tileOf('asphalt', 4);
+  TILE[PART.WORN] = tileOf('asphalt_worn', 4);
+  TILE[PART.CONCRETE] = tileOf('concrete', 4);
+  TILE[PART.GRAVEL] = tileOf('gravel', 3);
+  TILE[PART.SIDEWALK] = tileOf('sidewalk', 2);
+  TILE[PART.CURB] = tileOf('curb', 1);
+  TILE[PART.STRUCT] = tileOf('concrete', 4);
+  TILE[PART.METAL] = tileOf('metal_painted', 2);
+  const col = (k, fb) => averageColor(T.get(k), new THREE.Color(fb));
+  const asph = col('asphalt', 0x2f3033);
+  const worn = col('asphalt_worn', 0x3a3a3a);
+  const conc = col('concrete', 0x8a8a86);
+  const grav = col('gravel', 0x7a705f);
+  const side = col('sidewalk', 0xa4a29a);
+  FAR_COL[PART.ASPHALT] = [asph.r, asph.g, asph.b];
+  FAR_COL[PART.WORN] = [worn.r, worn.g, worn.b];
+  FAR_COL[PART.CONCRETE] = [conc.r, conc.g, conc.b];
+  FAR_COL[PART.GRAVEL] = [grav.r, grav.g, grav.b];
+  FAR_COL[PART.SIDEWALK] = [side.r, side.g, side.b];
+
+  const ground = [-1, -4];
+  const mats = [];
+  mats[PART.ASPHALT] = roadMaterial('asphalt', null, ground);
+  mats[PART.WORN] = roadMaterial('asphalt_worn', null, ground);
+  mats[PART.CONCRETE] = roadMaterial('concrete', null, ground);
+  mats[PART.GRAVEL] = roadMaterial('gravel', null, ground);
+  mats[PART.SIDEWALK] = roadMaterial('sidewalk', null, [-1, -2]);
+  mats[PART.CURB] = roadMaterial('curb', null, [-1, -2]);
+  const mk = G.materials.get('road_markings');
+  const mark = G.materials.clone ? G.materials.clone(mk) : mk.clone();
+  mark.vertexColors = true;
+  mark.transparent = true;
+  mark.depthWrite = false;
+  mark.polygonOffset = true;
+  mark.polygonOffsetFactor = -2;
+  mark.polygonOffsetUnits = -8;
+  patchMorph(mark, markFade);
+  mats[PART.MARK] = mark;
+  mats[PART.STRUCT] = roadMaterial('concrete', null, null);
+  mats[PART.METAL] = roadMaterial('metal_painted', { roughness: 0.55 }, null);
+  mats[PART.METAL].side = THREE.DoubleSide;
+  const far = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+  far.name = 'road_far';
+  if (G.materials.applyWetness) {
+    try {
+      G.materials.applyWetness(far, { snow: true });
+    } catch (_) {
+      /* optional */
+    }
   }
-  const t0 = g.v(pts[0][0], y1, pts[0][1], 0, 1, 0, 0, 0, col);
-  const t1 = g.v(pts[1][0], y1, pts[1][1], 0, 1, 0, 0, 0, col);
-  const t2 = g.v(pts[2][0], y1, pts[2][1], 0, 1, 0, 0, 0, col);
-  const t3 = g.v(pts[3][0], y1, pts[3][1], 0, 1, 0, 0, 0, col);
-  g.quad(t0, t1, t2, t3, 0, 1, 0);
+  patchMorph(far);
+  mats[PART.FAR] = far;
+
+  const opts = [];
+  // initial capacities sized for a dense downtown near ring (scaled by its area) so that the
+  // pools rarely grow while streaming
+  const r0 = (G.chunks.radii && G.chunks.radii.lod0) || CONFIG.LOD0_RADIUS;
+  const k = Math.min(1.6, Math.max(0.3, (r0 * r0) / (320 * 320)));
+  const cap = (v) => Math.ceil(v * k);
+  opts[PART.ASPHALT] = { verts: cap(260000) };
+  opts[PART.WORN] = { verts: cap(120000) };
+  opts[PART.SIDEWALK] = { verts: cap(200000) };
+  opts[PART.CURB] = { verts: cap(110000) };
+  opts[PART.MARK] = { verts: cap(110000), renderOrder: 1 };
+  opts[PART.STRUCT] = { verts: 100000, castShadow: true };
+  opts[PART.METAL] = { verts: 70000, castShadow: true };
+  opts[PART.FAR] = { verts: 60000, instances: 256 };
+  const names = ['asphalt', 'worn', 'concrete', 'gravel', 'sidewalk', 'curb', 'markings', 'structures', 'metal', 'far'];
+  batches = [];
+  for (let i = 0; i < PART_COUNT; i++) batches.push(new VarBatch(names[i], mats[i], root, opts[i] || {}));
 }
 
-/** point / direction on a segment's centre line at arc length s (absolute world coordinates) */
-function pointAtStationLocal(seg, s, out) {
-  const pts = seg.points;
-  const cum = seg.cum;
-  let lo = 0;
-  let hi = pts.length - 1;
-  if (s <= 0) s = 0;
-  else if (s >= seg.length) s = seg.length;
-  while (hi - lo > 1) {
-    const m = (lo + hi) >> 1;
-    if (cum[m] <= s) lo = m;
-    else hi = m;
+// ------------------------------------------------------------------------------------------------
+// system
+// ------------------------------------------------------------------------------------------------
+
+const COL_TRIS = 2000;
+
+/** splits {vertices, indices} into pieces of ≤ maxTris triangles with compacted vertex arrays */
+function splitCollision(c, maxTris) {
+  const nt = c.indices.length / 3;
+  if (nt <= maxTris) return [c];
+  const out = [];
+  const remap = new Int32Array(c.vertices.length / 3).fill(-1);
+  for (let t0 = 0; t0 < nt; t0 += maxTris) {
+    const t1 = Math.min(nt, t0 + maxTris);
+    const idx = new Uint32Array((t1 - t0) * 3);
+    const used = [];
+    for (let i = t0 * 3; i < t1 * 3; i++) {
+      const v = c.indices[i];
+      if (remap[v] < 0) {
+        remap[v] = used.length;
+        used.push(v);
+      }
+      idx[i - t0 * 3] = remap[v];
+    }
+    const vert = new Float32Array(used.length * 3);
+    for (let k = 0; k < used.length; k++) {
+      const v = used[k];
+      vert[k * 3] = c.vertices[v * 3];
+      vert[k * 3 + 1] = c.vertices[v * 3 + 1];
+      vert[k * 3 + 2] = c.vertices[v * 3 + 2];
+      remap[v] = -1;
+    }
+    out.push({ vertices: vert, indices: idx });
   }
-  const a = pts[lo];
-  const b = pts[hi];
-  const el = cum[hi] - cum[lo];
-  const t = el > 1e-9 ? (s - cum[lo]) / el : 0;
-  out.x = a.x + (b.x - a.x) * t;
-  out.y = a.y + (b.y - a.y) * t;
-  out.z = a.z + (b.z - a.z) * t;
-  const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-  out.dx = (b.x - a.x) / l;
-  out.dz = (b.z - a.z) / l;
   return out;
 }
 
-/** height of the main cable of a suspension span at station s (towers at 28 % / 72 %) */
-function cableY(seg, s, deckY, top) {
-  const L = seg.length;
-  const t0 = L * 0.28;
-  const t1 = L * 0.72;
-  if (s <= t0) return deckY + 3 + (top - deckY - 3) * (s / t0);
-  if (s >= t1) return deckY + 3 + (top - deckY - 3) * ((L - s) / (L - t1));
-  const u = (s - t0) / (t1 - t0) - 0.5;
-  return deckY + 4 + (top - deckY - 4) * (4 * u * u);
-}
-
-function triangulate(poly) {
-  const contour = [];
-  for (let i = 0; i < poly.length; i += 2) contour.push(new THREE.Vector2(poly[i], poly[i + 1]));
-  try {
-    return THREE.ShapeUtils.triangulateShape(contour, []);
-  } catch (_) {
-    return [];
+/** builds the whole-world road distance field (sliced while loading) and hands it to the terrain */
+async function buildSdf() {
+  if (!G.terrain || !G.terrain.setRoads) return;
+  const t0 = performance.now();
+  const lvl = G.quality ? G.quality.level : 'high';
+  const size = lvl === 'low' ? 2048 : 4096;
+  const heightAt = G.world.heightAt.bind(G.world);
+  const it = buildRoadSdf(G.roads, HALF, size, heightAt);
+  let t = performance.now();
+  let r;
+  for (;;) {
+    r = it.next();
+    if (r.done) break;
+    if (performance.now() - t > 40) {
+      await new Promise((res) => setTimeout(res, 0));
+      t = performance.now();
+    }
   }
+  const { data, dmax } = r.value;
+  if (sdfTex) sdfTex.dispose();
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGFormat, THREE.UnsignedByteType);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  // the CPU copy is only needed for the upload
+  tex.onUpdate = () => {
+    tex.image = { data: null, width: size, height: size };
+  };
+  sdfTex = tex;
+  G.terrain.setRoads(tex, new THREE.Color(FAR_COL[PART.ASPHALT][0], FAR_COL[PART.ASPHALT][1], FAR_COL[PART.ASPHALT][2]), new THREE.Color(FAR_COL[PART.SIDEWALK][0], FAR_COL[PART.SIDEWALK][1], FAR_COL[PART.SIDEWALK][2]), dmax);
+  stats.sdfMs = Math.round(performance.now() - t0);
+  stats.sdfSize = size;
 }
 
-function* buildChunk(chunk, lod, b) {
-  const world = G.world;
-  const terrain = G.terrain;
-  const curb = G.roads.curbHeight;
-  const CURB = curb;
-  const ox = chunk.x0;
-  const oz = chunk.z0;
-  const near = lod === 0;
-  const road = new Geo(near, true);
-  const walk = near ? new Geo(true, false) : road;
-  const mark = near ? new Geo(false, true) : null;
-  /** bridge structures (vertex coloured concrete / steel) and the bridge deck collision */
-  const deck = new Geo(false, true);
-  const bcol = near ? new Geo(false, false) : null;
-  const swCol = [colSidewalk.r, colSidewalk.g, colSidewalk.b];
-  const P = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
-
-  /** visible road surface height at a point of a segment / node */
-  const surfaceY = (x, z, y, flatten) => {
-    if (near) return y + LIFT[0];
-    if (flatten && terrain && terrain.lodHeight) return terrain.lodHeight(x, z, lod) + DRAPE[lod];
-    return y + LIFT[lod];
-  };
-
-  /** deck body, parapets, piers, pylons and cables of one bridge strip edge */
-  const bridgeEdge = (seg, p0, p1, ex, ez) => {
-    const kind = seg.bridgeKind || 'beam';
-    const depth = DECK_DEPTH[kind] || 1.6;
-    const W = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.35;
-    const lift = near ? 0 : LIFT[lod];
-    const col = near ? CONCRETE : CONCRETE_DARK;
-    // outer faces and underside
-    for (let side = -1; side <= 1; side += 2) {
-      const x0 = p0.x + p0.nx * W * side - ox;
-      const z0 = p0.z + p0.nz * W * side - oz;
-      const x1 = p1.x + p1.nx * W * side - ox;
-      const z1 = p1.z + p1.nz * W * side - oz;
-      const fx = p0.nx * side;
-      const fz = p0.nz * side;
-      const a = deck.v(x0, p0.y + lift + (near ? PARAPET : 0.2), z0, fx, 0, fz, 0, 0, col);
-      const b = deck.v(x1, p1.y + lift + (near ? PARAPET : 0.2), z1, fx, 0, fz, 0, 0, col);
-      const c = deck.v(x1, p1.y - depth, z1, fx, 0, fz, 0, 0, col);
-      const d = deck.v(x0, p0.y - depth, z0, fx, 0, fz, 0, 0, col);
-      deck.quad(a, b, c, d, fx, 0, fz);
-      if (near) {
-        // parapet: inner face + top (also collision)
-        const xi0 = p0.x + p0.nx * (W - 0.3) * side - ox;
-        const zi0 = p0.z + p0.nz * (W - 0.3) * side - oz;
-        const xi1 = p1.x + p1.nx * (W - 0.3) * side - ox;
-        const zi1 = p1.z + p1.nz * (W - 0.3) * side - oz;
-        const baseY0 = p0.y + (seg.sidewalk ? CURB : 0);
-        const baseY1 = p1.y + (seg.sidewalk ? CURB : 0);
-        const i0 = deck.v(xi0, p0.y + PARAPET, zi0, -fx, 0, -fz, 0, 0, CONCRETE);
-        const i1 = deck.v(xi1, p1.y + PARAPET, zi1, -fx, 0, -fz, 0, 0, CONCRETE);
-        const i2 = deck.v(xi1, baseY1, zi1, -fx, 0, -fz, 0, 0, CONCRETE);
-        const i3 = deck.v(xi0, baseY0, zi0, -fx, 0, -fz, 0, 0, CONCRETE);
-        deck.quad(i0, i1, i2, i3, -fx, 0, -fz);
-        const t0 = deck.v(xi0, p0.y + PARAPET, zi0, 0, 1, 0, 0, 0, CONCRETE);
-        const t1 = deck.v(xi1, p1.y + PARAPET, zi1, 0, 1, 0, 0, 0, CONCRETE);
-        const t2 = deck.v(x1, p1.y + PARAPET, z1, 0, 1, 0, 0, 0, CONCRETE);
-        const t3 = deck.v(x0, p0.y + PARAPET, z0, 0, 1, 0, 0, 0, CONCRETE);
-        deck.quad(t0, t1, t2, t3, 0, 1, 0);
-        const c0 = bcol.v(xi0, p0.y + PARAPET, zi0, 0, 0, 0);
-        const c1 = bcol.v(xi1, p1.y + PARAPET, zi1, 0, 0, 0);
-        const c2 = bcol.v(xi1, baseY1 - 0.2, zi1, 0, 0, 0);
-        const c3 = bcol.v(xi0, baseY0 - 0.2, zi0, 0, 0, 0);
-        bcol.quad(c0, c1, c2, c3, -fx, 0, -fz);
+const provider = {
+  name: 'roadmesh',
+  order: 48,
+  *setLOD(chunk, lod) {
+    let d = chunk.data.roadmesh;
+    if (!d) d = chunk.data.roadmesh = { handles: [], collision: null, colParts: null, colliders: [], colJob: null, lod: -1, tris: 0 };
+    const b = pieces.get(chunk.key);
+    if (lod < 0 || !b) {
+      release(d);
+      d.collision = null;
+      d.lod = -1;
+      return;
+    }
+    yield;
+    const built = yield* buildChunk(chunk, lod, b);
+    const ta = performance.now();
+    release(d);
+    for (let i = 0; i < built.geos.length; i++) {
+      const g = built.geos[i];
+      const h = batches[g.part].add(g.geo);
+      if (h) {
+        d.handles.push({ part: g.part, h });
+        d.tris += h.indices / 3;
       }
+      g.geo.dispose();
     }
-    {
-      const a = deck.v(p0.x + p0.nx * W - ox, p0.y - depth, p0.z + p0.nz * W - oz, 0, -1, 0, 0, 0, CONCRETE_DARK);
-      const b = deck.v(p1.x + p1.nx * W - ox, p1.y - depth, p1.z + p1.nz * W - oz, 0, -1, 0, 0, 0, CONCRETE_DARK);
-      const c = deck.v(p1.x - p1.nx * W - ox, p1.y - depth, p1.z - p1.nz * W - oz, 0, -1, 0, 0, 0, CONCRETE_DARK);
-      const d = deck.v(p0.x - p0.nx * W - ox, p0.y - depth, p0.z - p0.nz * W - oz, 0, -1, 0, 0, 0, CONCRETE_DARK);
-      deck.quad(a, b, c, d, 0, -1, 0);
+    d.collision = built.collision;
+    d.colParts = null;
+    d.lod = lod;
+    if (performance.now() - ta > stats.addMs) stats.addMs = performance.now() - ta;
+  },
+  setPhysics(chunk, active) {
+    const d = chunk.data.roadmesh;
+    if (!d) return;
+    if (d.colJob) {
+      d.colJob.cancel();
+      d.colJob = null;
     }
-    if (near) {
-      // the roadway as collision (the terrain is not flattened under bridges)
-      const half = seg.half;
-      const a = bcol.v(p0.x - p0.nx * half - ox, p0.y, p0.z - p0.nz * half - oz, 0, 0, 0);
-      const b = bcol.v(p0.x + p0.nx * half - ox, p0.y, p0.z + p0.nz * half - oz, 0, 0, 0);
-      const c = bcol.v(p1.x + p1.nx * half - ox, p1.y, p1.z + p1.nz * half - oz, 0, 0, 0);
-      const d = bcol.v(p1.x - p1.nx * half - ox, p1.y, p1.z - p1.nz * half - oz, 0, 0, 0);
-      bcol.quad(a, b, c, d, 0, 1, 0);
-    }
-    // piers at fixed stations along the segment
-    const spacing = PIER_SPACING[kind] || 36;
-    const sA = p0.s;
-    const sB = p1.s;
-    const L = seg.length;
-    for (let j = Math.ceil((sA - spacing * 0.5) / spacing); j * spacing + spacing * 0.5 < sB; j++) {
-      const s = j * spacing + spacing * 0.5;
-      if (s < sA || s < 6 || s > L - 6) continue;
-      const t = (s - sA) / (sB - sA || 1);
-      const x = p0.x + (p1.x - p0.x) * t;
-      const z = p0.z + (p1.z - p0.z) * t;
-      const y = p0.y + (p1.y - p0.y) * t - depth;
-      const g = world.heightAt(x, z);
-      if (y - g < 1.2) continue;
-      const legs = W > 9 ? [-(W - 3.2), W - 3.2] : [0];
-      for (const off of legs) pillar(deck, x + -ez * off - ox, z + ex * off - oz, ex, ez, 1.1, W > 9 ? 1.4 : Math.min(W * 0.6, 3), g - 2, y + 0.05, CONCRETE_DARK);
-    }
-    // pylons and cables of the great bridges
-    if (kind === 'suspension' || kind === 'cable') {
-      const pcol = PYLON[kind];
-      const H = kind === 'suspension' ? 78 : 64;
-      const towers = kind === 'suspension' ? [L * 0.28, L * 0.72] : [L * 0.33, L * 0.67];
-      for (const st of towers) {
-        if (st < sA || st >= sB) continue;
-        pointAtStationLocal(seg, st, P);
-        const top = P.y + H;
-        const g = Math.min(world.heightAt(P.x, P.z), P.y - depth) - 3;
-        for (let side = -1; side <= 1; side += 2) {
-          const lx = P.x + -P.dz * (W + 1.6) * side - ox;
-          const lz = P.z + P.dx * (W + 1.6) * side - oz;
-          pillar(deck, lx, lz, P.dx, P.dz, 2.2, 1.6, g, top, pcol);
-        }
-        for (const hy of kind === 'suspension' ? [P.y - depth - 0.5, P.y + H * 0.55, top - 3] : [P.y - depth - 0.5, top - 4]) {
-          beam(deck, P.x - -P.dz * (W + 1.6) - ox, hy, P.z - P.dx * (W + 1.6) - oz, P.x + -P.dz * (W + 1.6) - ox, hy, P.z + P.dx * (W + 1.6) - oz, 1.2, pcol);
-        }
-      }
-      if (kind === 'suspension') {
-        const deckMid = seg.points[seg.points.length >> 1].y;
-        const top = deckMid + H;
-        for (let side = -1; side <= 1; side += 2) {
-          const off = (W + 1.6) * side;
-          const c0 = cableY(seg, sA, p0.y, top);
-          const c1 = cableY(seg, sB, p1.y, top);
-          beam(deck, p0.x + p0.nx * off - ox, c0, p0.z + p0.nz * off - oz, p1.x + p1.nx * off - ox, c1, p1.z + p1.nz * off - oz, near ? 0.35 : 0.6, CABLE);
-          if (near) {
-            for (let s = Math.ceil(sA / 12) * 12; s < sB; s += 12) {
-              const t = (s - sA) / (sB - sA || 1);
-              const x = p0.x + (p1.x - p0.x) * t + p0.nx * off;
-              const z = p0.z + (p1.z - p0.z) * t + p0.nz * off;
-              const y = p0.y + (p1.y - p0.y) * t;
-              const cy = cableY(seg, s, y, top);
-              if (cy - y > 2) beam(deck, x - ox, y + 0.5, z - oz, x - ox, cy, z - oz, 0.08, CABLE);
-            }
-          }
-        }
-      } else {
-        // cable-stayed: fans from the pylon tops to deck anchors every 16 m within ±22 % of the length
-        for (let s = Math.ceil(sA / 16) * 16; s < sB; s += 16) {
-          let tower = -1;
-          for (const st of towers) if (Math.abs(s - st) < L * 0.22 && Math.abs(s - st) > 10) tower = st;
-          if (tower < 0) continue;
-          pointAtStationLocal(seg, tower, P);
-          const tx = P.x;
-          const tz = P.z;
-          const ty = P.y + H - 6;
-          const t = (s - sA) / (sB - sA || 1);
-          const x = p0.x + (p1.x - p0.x) * t;
-          const z = p0.z + (p1.z - p0.z) * t;
-          const y = p0.y + (p1.y - p0.y) * t;
-          for (let side = -1; side <= 1; side += 2) {
-            const off = (W + 0.8) * side;
-            beam(deck, x + p0.nx * off - ox, y + 0.6, z + p0.nz * off - oz, tx + -P.dz * (W + 1.6) * side - ox, ty, tz + P.dx * (W + 1.6) * side - oz, near ? 0.1 : 0.25, CABLE);
-          }
-        }
-      }
-    }
-  };
-
-  // ---- strips -----------------------------------------------------------------------------
-  for (let e = 0; e < b.edges.length; e++) {
-    if (e % 6 === 5) yield;
-    const seg = b.edges[e].seg;
-    const k = b.edges[e].k;
-    const p0 = seg.strip[k];
-    const p1 = seg.strip[k + 1];
-    const half = seg.half;
-    const tint = near ? typeTint[seg.type] || typeTint.street : typeFar[seg.type] || typeFar.street;
-    const len = Math.hypot(p1.x - p0.x, p1.z - p0.z) || 1;
-    const ex = (p1.x - p0.x) / len;
-    const ez = (p1.z - p0.z) / len;
-    const slope = (p1.y - p0.y) / len;
-    const nl = 1 / Math.sqrt(1 + slope * slope);
-    const nx = -slope * ex * nl;
-    const nz = -slope * ez * nl;
-    // roadway
-    const corner = (p, side) => {
-      const x = p.x + p.nx * half * side;
-      const z = p.z + p.nz * half * side;
-      return road.v(x - ox, surfaceY(x, z, p.y, seg.flatten), z - oz, nx, nl, nz, x / 6, z / 6, tint);
+    for (let i = 0; i < d.colliders.length; i++) G.physics.remove(d.colliders[i]);
+    d.colliders.length = 0;
+    if (!active || !d.collision) return;
+    if (!d.colParts) d.colParts = splitCollision(d.collision, COL_TRIS);
+    const parts = d.colParts;
+    const make = (p) => {
+      const t0 = performance.now();
+      const RAPIER = G.physics.RAPIER;
+      const desc = RAPIER.ColliderDesc.trimesh(p.vertices, p.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.9);
+      d.colliders.push(G.physics.addStatic(desc, { pos: { x: chunk.x0, y: 0, z: chunk.z0 }, groups: 'TERRAIN' }));
+      const ms = performance.now() - t0;
+      stats.colliders++;
+      if (ms > stats.colliderMs) stats.colliderMs = ms;
     };
-    road.quad(corner(p0, -1), corner(p0, 1), corner(p1, 1), corner(p1, -1), 0, 1, 0);
-    if (seg.bridge) bridgeEdge(seg, p0, p1, ex, ez);
-
-    // sidewalks
-    if (seg.sidewalk) {
-      const sw = seg.sidewalkWidth;
-      for (let side = -1; side <= 1; side += 2) {
-        const ix0 = p0.x + p0.nx * half * side;
-        const iz0 = p0.z + p0.nz * half * side;
-        const ix1 = p1.x + p1.nx * half * side;
-        const iz1 = p1.z + p1.nz * half * side;
-        const ax0 = p0.x + p0.nx * (half + sw) * side;
-        const az0 = p0.z + p0.nz * (half + sw) * side;
-        const ax1 = p1.x + p1.nx * (half + sw) * side;
-        const az1 = p1.z + p1.nz * (half + sw) * side;
-        const top0 = p0.y + curb + (near ? 0 : LIFT[lod]);
-        const top1 = p1.y + curb + (near ? 0 : LIFT[lod]);
-        const a = walk.v(ix0 - ox, top0, iz0 - oz, 0, 1, 0, ix0 / 3, iz0 / 3, swCol);
-        const c = walk.v(ax0 - ox, top0, az0 - oz, 0, 1, 0, ax0 / 3, az0 / 3, swCol);
-        const d = walk.v(ax1 - ox, top1, az1 - oz, 0, 1, 0, ax1 / 3, az1 / 3, swCol);
-        const f = walk.v(ix1 - ox, top1, iz1 - oz, 0, 1, 0, ix1 / 3, iz1 / 3, swCol);
-        walk.quad(a, c, d, f, 0, 1, 0);
-        if (near) {
-          // curb face (towards the road) and outer face (away from it)
-          const fx = -p0.nx * side;
-          const fz = -p0.nz * side;
-          const s0 = p0.s / 3;
-          const s1 = p1.s / 3;
-          const c0 = walk.v(ix0 - ox, top0, iz0 - oz, fx, 0, fz, s0, 0.05, swCol);
-          const c1 = walk.v(ix1 - ox, top1, iz1 - oz, fx, 0, fz, s1, 0.05, swCol);
-          const c2 = walk.v(ix1 - ox, p1.y - 0.05, iz1 - oz, fx, 0, fz, s1, 0, swCol);
-          const c3 = walk.v(ix0 - ox, p0.y - 0.05, iz0 - oz, fx, 0, fz, s0, 0, swCol);
-          walk.quad(c0, c1, c2, c3, fx, 0, fz);
-          const o0 = walk.v(ax0 - ox, top0, az0 - oz, -fx, 0, -fz, s0, 0.15, swCol);
-          const o1 = walk.v(ax1 - ox, top1, az1 - oz, -fx, 0, -fz, s1, 0.15, swCol);
-          const o2 = walk.v(ax1 - ox, p1.y - 0.3, az1 - oz, -fx, 0, -fz, s1, 0, swCol);
-          const o3 = walk.v(ax0 - ox, p0.y - 0.3, az0 - oz, -fx, 0, -fz, s0, 0, swCol);
-          walk.quad(o0, o1, o2, o3, -fx, 0, -fz);
-        }
-      }
+    // one trimesh piece per job step: a dense downtown chunk never stalls a frame
+    if (!G.jobs || parts.length <= 1) {
+      for (let i = 0; i < parts.length; i++) make(parts[i]);
+      return;
     }
-
-    // markings
-    if (mark && seg.type !== 'dirt') {
-      const sA = p0.s;
-      const sB = p1.s;
-      // unit right normal of this edge (not mitred)
-      const rx = -ez;
-      const rz = ex;
-      const at = (s, lateral, out) => {
-        const t = (s - sA) / (sB - sA || 1);
-        out.x = p0.x + (p1.x - p0.x) * t + rx * lateral - ox;
-        out.z = p0.z + (p1.z - p0.z) * t + rz * lateral - oz;
-        out.y = p0.y + (p1.y - p0.y) * t + LIFT[0] + MARK_LIFT;
-        return out;
-      };
-      const q = { x: 0, y: 0, z: 0 };
-      const line = (s0, s1, lateral, width, col) => {
-        if (s1 - s0 < 0.05) return;
-        const hw = width * 0.5;
-        at(s0, lateral - hw, q);
-        const a = mark.v(q.x, q.y, q.z, 0, 1, 0, 0, 0, col);
-        at(s0, lateral + hw, q);
-        const c = mark.v(q.x, q.y, q.z, 0, 1, 0, 0, 0, col);
-        at(s1, lateral + hw, q);
-        const d = mark.v(q.x, q.y, q.z, 0, 1, 0, 0, 0, col);
-        at(s1, lateral - hw, q);
-        const f = mark.v(q.x, q.y, q.z, 0, 1, 0, 0, 0, col);
-        mark.quad(a, c, d, f, 0, 1, 0);
-      };
-      const dashed = (lateral, width, col) => {
-        for (let j = Math.floor(sA / DASH_PERIOD); j * DASH_PERIOD < sB; j++) {
-          const s0 = Math.max(sA, j * DASH_PERIOD + 2.5);
-          const s1 = Math.min(sB, j * DASH_PERIOD + 2.5 + DASH);
-          if (s1 > s0) line(s0, s1, lateral, width, col);
+    d.colJob = G.jobs.add(
+      function* () {
+        for (let i = 0; i < parts.length; i++) {
+          make(parts[i]);
+          yield;
         }
-      };
-      const med = seg.median || 0;
-      const lw = seg.laneWidth;
-      if (seg.type === 'runway') {
-        dashed(0, 0.9, WHITE);
-        line(sA, sB, half - 1.2, 0.9, WHITE);
-        line(sA, sB, -(half - 1.2), 0.9, WHITE);
-      } else if (seg.type === 'taxiway') {
-        line(sA, sB, 0, 0.3, YELLOW);
-      } else if (seg.oneWay) {
-        for (let l = 1; l < seg.lanes; l++) dashed((l - seg.lanes / 2) * lw, 0.15, WHITE);
-      } else if (med > 0) {
-        // divided road: median strip with yellow edge lines
-        line(sA, sB, 0, Math.max(0.2, med - 0.5), MEDIAN);
-        line(sA, sB, med * 0.5 - 0.15, 0.15, YELLOW);
-        line(sA, sB, -(med * 0.5 - 0.15), 0.15, YELLOW);
-        for (let l = 1; l < seg.lanes; l++) {
-          dashed(med * 0.5 + l * lw, 0.15, WHITE);
-          dashed(-(med * 0.5 + l * lw), 0.15, WHITE);
-        }
-      } else if (seg.type === 'arterial' || seg.lanes >= 2) {
-        line(sA, sB, 0, 0.25, YELLOW);
-        for (let l = 1; l < seg.lanes; l++) {
-          dashed(l * lw, 0.15, WHITE);
-          dashed(-l * lw, 0.15, WHITE);
-        }
-      } else {
-        dashed(0, 0.15, WHITE);
-      }
-      if (!seg.sidewalk && seg.type !== 'runway') {
-        const edge = seg.shoulder > 0.6 ? (seg.oneWay ? seg.lanes * lw * 0.5 : med * 0.5 + seg.lanes * lw) + 0.1 : half - 0.3;
-        line(sA, sB, edge, 0.15, WHITE);
-        line(sA, sB, -edge, 0.15, WHITE);
-      }
-      if (seg.parking) {
-        const edge = seg.lanes * seg.laneWidth;
-        line(sA, sB, edge, 0.12, WHITE);
-        line(sA, sB, -edge, 0.12, WHITE);
-        const start = seg.strip[0].s + BAY_START;
-        const end = seg.strip[seg.strip.length - 1].s - BAY_START;
-        const mid = (edge + half) * 0.5;
-        for (let j = Math.max(0, Math.ceil((sA - start) / BAY_LENGTH)); start + j * BAY_LENGTH < sB && start + j * BAY_LENGTH <= end + 0.01; j++) {
-          const s = start + j * BAY_LENGTH;
-          if (s < sA) continue;
-          for (let side = -1; side <= 1; side += 2) {
-            at(s, mid * side, q);
-            flatQuad(mark, q.x, q.y, q.z, ex, ez, 0.06, (half - edge) * 0.5, WHITE);
-          }
-        }
-      }
-    }
-  }
-
-  // ---- intersections -------------------------------------------------------------------------
-  for (let i = 0; i < b.nodes.length; i++) {
-    if (i % 2 === 1) yield;
-    const n = b.nodes[i];
-    const flatten = !!(n.mainSegment && n.mainSegment.flatten);
-    const tint = near ? typeTint[n.mainSegment ? n.mainSegment.type : 'street'] || typeTint.street : typeFar[n.mainSegment ? n.mainSegment.type : 'street'] || typeFar.street;
-    if (n.poly) {
-      const poly = n.poly;
-      const first = road.count;
-      for (let k = 0; k < poly.length; k += 2) {
-        const x = poly[k];
-        const z = poly[k + 1];
-        const y = flatten ? (near ? world.heightAt(x, z) + LIFT[0] : surfaceY(x, z, n.y, true)) : surfaceY(x, z, n.y, false);
-        road.v(x - ox, y, z - oz, 0, 1, 0, x / 6, z / 6, tint);
-      }
-      const tris = triangulate(poly);
-      for (let k = 0; k < tris.length; k++) road.tri(first + tris[k][0], first + tris[k][1], first + tris[k][2], 0, 1, 0);
-    }
-    const top = n.y + curb + (near ? 0 : LIFT[lod]);
-    for (let k = 0; k < n.corners.length; k++) {
-      const c = n.corners[k];
-      if (!c.poly) continue;
-      const cp = c.poly;
-      const idx = [];
-      for (let q = 0; q < 12; q += 2) idx.push(walk.v(cp[q] - ox, top, cp[q + 1] - oz, 0, 1, 0, cp[q] / 3, cp[q + 1] / 3, swCol));
-      // bent strip: curb line 0-1-2, outer line 5-4-3
-      walk.quad(idx[0], idx[1], idx[4], idx[5], 0, 1, 0);
-      walk.quad(idx[1], idx[2], idx[3], idx[4], 0, 1, 0);
-      if (near) {
-        const cx = (cp[0] + cp[2] + cp[4] + cp[6] + cp[8] + cp[10]) / 6;
-        const cz = (cp[1] + cp[3] + cp[5] + cp[7] + cp[9] + cp[11]) / 6;
-        const face = (q0, q1, bottom, v0) => {
-          const x0 = cp[q0 * 2];
-          const z0 = cp[q0 * 2 + 1];
-          const x1 = cp[q1 * 2];
-          const z1 = cp[q1 * 2 + 1];
-          const l = Math.hypot(x1 - x0, z1 - z0);
-          if (l < 0.02) return;
-          // outward = away from the centre of the corner polygon
-          let fx = (z1 - z0) / l;
-          let fz = -(x1 - x0) / l;
-          if (fx * ((x0 + x1) * 0.5 - cx) + fz * ((z0 + z1) * 0.5 - cz) < 0) {
-            fx = -fx;
-            fz = -fz;
-          }
-          const a = walk.v(x0 - ox, top, z0 - oz, fx, 0, fz, 0, v0, swCol);
-          const d = walk.v(x1 - ox, top, z1 - oz, fx, 0, fz, l / 3, v0, swCol);
-          const e = walk.v(x1 - ox, bottom, z1 - oz, fx, 0, fz, l / 3, 0, swCol);
-          const f = walk.v(x0 - ox, bottom, z0 - oz, fx, 0, fz, 0, 0, swCol);
-          walk.quad(a, d, e, f, fx, 0, fz);
-        };
-        face(0, 1, n.y - 0.05, 0.05);
-        face(1, 2, n.y - 0.05, 0.05);
-        face(3, 4, n.y - 0.3, 0.15);
-        face(4, 5, n.y - 0.3, 0.15);
-      }
-    }
-    if (mark) {
-      const y = n.y + LIFT[0] + MARK_LIFT;
-      // zebra crossings
-      for (let k = 0; k < n.crosswalks.length; k++) {
-        const cw = n.crosswalks[k];
-        const ax = (cw.x1 - cw.x0) / cw.length;
-        const az = (cw.z1 - cw.z0) / cw.length;
-        const count = Math.max(1, Math.floor((cw.length - 0.3) / 0.9));
-        const start = (cw.length - (count - 1) * 0.9) * 0.5;
-        for (let s = 0; s < count; s++) {
-          const d = start + s * 0.9;
-          flatQuad(mark, cw.x0 + ax * d - ox, y, cw.z0 + az * d - oz, cw.dx, cw.dz, cw.width * 0.5, 0.225, WHITE);
-        }
-      }
-      // stop lines across the incoming lanes of every arm (left-hand traffic: the +r side)
-      if (n.arms.length >= 3) {
-        for (let k = 0; k < n.arms.length; k++) {
-          const A = n.arms[k];
-          const seg = A.segment;
-          if (seg.type === 'dirt') continue;
-          const w = seg.lanes * seg.laneWidth;
-          const rl = Math.hypot(A.rx, A.rz) || 1;
-          const rx = A.rx / rl;
-          const rz = A.rz / rl;
-          const cx = A.sx + A.tx * 0.6 + rx * (w * 0.5 + 0.1);
-          const cz = A.sz + A.tz * 0.6 + rz * (w * 0.5 + 0.1);
-          flatQuad(mark, cx - ox, A.sy + LIFT[0] + MARK_LIFT, cz - oz, A.tx, A.tz, 0.225, w * 0.5 - 0.15, WHITE);
-        }
-      }
-    }
-  }
-
-  yield;
-  const meshes = [];
-  const add = (geo, material, name, shadow) => {
-    if (!geo) return null;
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.name = name;
-    mesh.position.set(ox, 0, oz);
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    mesh.receiveShadow = shadow;
-    meshes.push(mesh);
-    return mesh;
-  };
-  let collision = null;
-  if (near) {
-    add(road.build(), matAsphalt, 'road', true);
-    const walkGeo = walk.build();
-    add(walkGeo, matSidewalk, 'sidewalk', true);
-    add(mark.build(), matMarking, 'road_markings', true);
-    // collision: sidewalks + bridge decks / parapets
-    const nw = walkGeo ? walk.p.length : 0;
-    const nb = bcol.p.length;
-    if (nw + nb > 0) {
-      const vertices = new Float32Array(nw + nb);
-      if (nw) vertices.set(walk.p, 0);
-      if (nb) vertices.set(bcol.p, nw);
-      const indices = new Uint32Array((walkGeo ? walk.i.length : 0) + bcol.i.length);
-      let o = 0;
-      if (walkGeo) for (let k = 0; k < walk.i.length; k++) indices[o++] = walk.i[k];
-      const base = nw / 3;
-      for (let k = 0; k < bcol.i.length; k++) indices[o++] = bcol.i[k] + base;
-      if (indices.length) collision = { vertices, indices };
-    }
-  } else {
-    add(road.build(), matFar, 'road_far', lod === 1);
-  }
-  const deckGeo = deck.build();
-  if (deckGeo) {
-    const m = add(deckGeo, matBridge, 'bridge', near);
-    if (m) m.castShadow = lod <= 1;
-  }
-  return { meshes, collision };
-}
-
-function dropMeshes(chunk, d) {
-  for (let i = 0; i < d.meshes.length; i++) {
-    chunk.group.remove(d.meshes[i]);
-    d.meshes[i].geometry.dispose();
-  }
-  d.meshes.length = 0;
-  d.collision = null;
-}
+      },
+      { priority: 3 },
+    );
+  },
+};
 
 export const roadmesh = registerSystem({
   name: 'roadmesh',
   order: 48,
 
-  init() {
+  async init() {
     const roads = G.roads;
-    // which chunk draws what
     pieces.clear();
     for (let i = 0; i < roads.segments.length; i++) {
       const seg = roads.segments[i];
@@ -765,81 +787,70 @@ export const roadmesh = registerSystem({
     }
     for (let i = 0; i < roads.nodes.length; i++) {
       const n = roads.nodes[i];
-      let any = !!n.poly;
-      for (let k = 0; k < n.corners.length && !any; k++) if (n.corners[k].poly) any = true;
-      if (any) bucket(chunkKeyOf(n.x, n.z)).nodes.push(n);
+      bucket(chunkKeyOf(n.x, n.z)).nodes.push(n);
     }
-
-    // materials (shared by every chunk, never disposed)
-    const T = G.textures;
-    const asphalt = T.get('asphalt');
-    const sidewalk = T.get('sidewalk');
-    if (asphalt && asphalt.image) averageColor(asphalt, colAsphalt);
-    if (sidewalk && sidewalk.image) averageColor(sidewalk, colSidewalk);
-    const dirt = T.get('dirt');
-    if (dirt && dirt.image) averageColor(dirt, colDirt);
-    matAsphalt = G.materials.get('asphalt', { vertexColors: true, polygonOffset: -4 });
-    matSidewalk = G.materials.get('sidewalk');
-    matMarking = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.7, metalness: 0,
-      polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8,
+    root = new THREE.Group();
+    root.name = 'roads';
+    root.matrixAutoUpdate = false;
+    G.scene.add(root);
+    this.root = root;
+    createBatches();
+    markInit();
+    bridgeInit();
+    const rad = G.chunks.radii || {};
+    const r0 = rad.lod0 || CONFIG.LOD0_RADIUS;
+    fadeUniform.value.set(r0 * 0.5, r0 * 0.85);
+    G.events.on('quality:change', () => {
+      const r = (G.chunks.radii && G.chunks.radii.lod0) || r0;
+      fadeUniform.value.set(r * 0.5, r * 0.85);
     });
-    matMarking.name = 'road_paint';
-    matFar = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.92, metalness: 0,
-      polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -10,
-    });
-    matFar.name = 'road_far';
-    matBridge = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.05 });
-    matBridge.name = 'bridge_concrete';
-    const far = [colAsphalt.r, colAsphalt.g, colAsphalt.b];
-    for (const type in roads.types) {
-      typeTint[type] = [1, 1, 1];
-      typeFar[type] = far;
-    }
-    typeTint.rural = [1.12, 1.12, 1.1];
-    typeFar.rural = [far[0] * 1.12, far[1] * 1.12, far[2] * 1.1];
-    // dirt tracks reuse the asphalt texture, tinted to the colour of the dirt texture
-    typeTint.dirt = [colDirt.r / Math.max(0.01, colAsphalt.r), colDirt.g / Math.max(0.01, colAsphalt.g), colDirt.b / Math.max(0.01, colAsphalt.b)];
-    typeFar.dirt = [colDirt.r, colDirt.g, colDirt.b];
-
-    G.chunks.registerProvider({
-      name: 'roadmesh',
-      order: 48,
-      *setLOD(chunk, lod) {
-        let d = chunk.data.roadmesh;
-        if (!d) d = chunk.data.roadmesh = { meshes: [], collision: null, collider: null };
-        const b = pieces.get(chunk.key);
-        if (lod < 0 || !b) {
-          dropMeshes(chunk, d);
-          return;
-        }
-        yield;
-        const built = yield* buildChunk(chunk, lod, b);
-        dropMeshes(chunk, d);
-        d.meshes = built.meshes;
-        d.collision = built.collision;
-        for (let i = 0; i < d.meshes.length; i++) chunk.group.add(d.meshes[i]);
-      },
-      setPhysics(chunk, active) {
-        const d = chunk.data.roadmesh;
-        if (!d) return;
-        if (d.collider) {
-          G.physics.remove(d.collider);
-          d.collider = null;
-        }
-        if (!active || !d.collision) return;
-        const RAPIER = G.physics.RAPIER;
-        const desc = RAPIER.ColliderDesc.trimesh(d.collision.vertices, d.collision.indices, RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.9);
-        d.collider = G.physics.addStatic(desc, { pos: { x: chunk.x0, y: 0, z: chunk.z0 }, groups: 'TERRAIN' });
-      },
-    });
+    await buildSdf();
+    G.chunks.registerProvider(provider);
+    G.events.on('world:heights', () => G.chunks.registerProvider(provider));
   },
 
   /** piecesInChunk(cx, cz) → {edges: [{seg, k}], nodes: [node]} | null — what this chunk draws. */
   piecesInChunk(cx, cz) {
     return pieces.get(cx * 64 + cz) || null;
   },
+
+  /** resetStats() — clears the timing maxima (after loading, before a measurement) */
+  resetStats() {
+    stats.maxMs = stats.sliceMax = stats.itemMax = stats.addMs = stats.geoMs = stats.colliderMs = 0;
+    stats.itemWhat = '';
+  },
+
+  /** stats() → {batches: {name: {live, verts, ...}}, builds [lod0, lod1, lod2], maxMs, sliceMax, colliders, colliderMs, drawCalls} */
+  stats() {
+    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, drawCalls: 0 };
+    for (const b of batches) {
+      out.batches[b.name] = b.stats();
+      if (b.live > 0) out.drawCalls++;
+    }
+    return out;
+  },
+
+  /** the BatchedMeshes (one per material part) */
+  get meshes() {
+    return batches.map((b) => b.mesh).filter(Boolean);
+  },
+
+  dispose() {
+    try {
+      if (G.chunks && G.chunks.unregisterProvider) G.chunks.unregisterProvider('roadmesh');
+    } catch (_) {
+      /* ignore */
+    }
+    for (const b of batches) b.dispose();
+    batches = [];
+    if (sdfTex) {
+      if (G.terrain && G.terrain.setRoads) G.terrain.setRoads(null);
+      sdfTex.dispose();
+      sdfTex = null;
+    }
+    if (root && root.parent) root.parent.remove(root);
+  },
 });
 
 export default roadmesh;
+void triangulate;
