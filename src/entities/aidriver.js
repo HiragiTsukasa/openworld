@@ -193,10 +193,18 @@ class Driver {
     this._thinkDt = 0.1;
     this.blockedT = 0;
     this.blockKind = 0;
+    this.blockT = 0;
+    this.blockEnt = null;
+    this.blockPos = null;
     this.honkT = 0;
     this.approach = null; // lane id of the junction approach the decisions below belong to
     this.yellowGo = false;
     this.redGo = false;
+    this._telConn = false;
+    this._telLane = -1;
+    this.blockT = 0;
+    this.blockEnt = null;
+    this.blockPos = null;
     this.stopDone = false;
     this.arrivalT = 0;
     this.committed = false;
@@ -479,6 +487,7 @@ class Driver {
         if (this.slow && c.type === 'expressway') x *= 0.02;
         if (c.type === 'dirt' && !this.offroadOk) x *= 0.15;
         if (c.type === 'alley') x *= this.heavy ? 0.05 : 0.5;
+        if (connector(lane, c).bad) x *= 0.001;
       }
       w[i] = x;
       total += x;
@@ -503,6 +512,7 @@ class Driver {
       const e = c.points[c.points.length - 1];
       let d = (e.x - this.threat.x) * (e.x - this.threat.x) + (e.z - this.threat.z) * (e.z - this.threat.z);
       if (lane.turns && lane.turns[i] === 'uturn') d *= 0.2;
+      if (connector(lane, c).bad) d *= 0.01;
       d *= 0.85 + Math.random() * 0.3;
       if (d > bestD) {
         bestD = d;
@@ -635,6 +645,16 @@ class Driver {
         stopKind = 'lc';
       }
     }
+    // never enter a junction half-way between lanes: finish the lateral move at the line first
+    if (!this.cur.onConn && this.cur.lane && Math.abs(this.latOff) > 0.8 && !this.blockKind && this.pullT <= 0 && !this.stopPoint && this.cur.remaining < 30) {
+      this.latGoal = 0;
+      if (this.latRate < 1.8) this.latRate = 1.8;
+      const g = this.cur.remaining - this.frontOff - 1;
+      if (g < stopGap) {
+        stopGap = g;
+        stopKind = 'lat';
+      }
+    }
     this.stopGap = stopGap;
     this.stopKind = stopKind;
     // leaders: vehicles, characters, obstacles
@@ -646,6 +666,7 @@ class Driver {
     if (this.offPath > 3) vDes = Math.min(vDes, 7);
     if (this.react) vDes = Math.min(vDes, this._reactSpeedCap());
     if (this.rubberT > 0) vDes = Math.min(vDes, 6);
+    if (this.blockKind) vDes = Math.min(vDes, 3.5);
     this.vDes = vDes > 0 ? vDes : 0;
     // lane changes / overtaking / blocked handling
     this._laneChange(dt, speed);
@@ -727,7 +748,8 @@ class Driver {
             if (!stop && first && gap < 25) this.vDes = Math.min(this.vDes, emerg ? 8 : 12);
           } else {
             if (first && !this.redGo && !this.sawRed && this.P.red > 0 && speed > 8 && gap < 30) this.redGo = Math.random() < this.P.red;
-            stop = !(first && this.redGo);
+            // amber gamble already taken (could not stop): clear the line during the all-red
+            stop = !(first && (this.redGo || this.yellowGo));
           }
           if (first) this.sawRed = true;
         } else if (st === 'yellow') {
@@ -768,7 +790,7 @@ class Driver {
       if (first) {
         if (stop) {
           this.waitT += speed < 0.5 && gap < 6 ? 0.1 : 0;
-        } else if (gap < 1.2 || this.cur.onConn) {
+        } else if (gap < -0.8 || this.cur.onConn) {
           this.committed = true;
           this.redAtDecision = this.sawRed && roads.laneSignal(e.lane) === 'red';
         }
@@ -890,6 +912,12 @@ class Driver {
     const fz = Math.cos(v.yaw);
     const list = G.vehicles ? G.vehicles.list : null;
     const lat0 = this.latOff;
+    // the band we sweep while moving towards the lateral goal (pulling out, passing, changing lanes)
+    const latLo = Math.min(lat0, this.latGoal);
+    const latHi = Math.max(lat0, this.latGoal);
+    // where we really are (a physics car lags behind its lateral goal; it cannot slide sideways)
+    const latA = this.lod === 'physics' && !this.direct ? this.latErr + this.latOff : lat0;
+    const nearD = this.frontOff + 5 + speed * 0.9;
     for (let i = 0; list && i < list.length; i++) {
       const o = list[i];
       if (o === v || !o.body) continue;
@@ -898,15 +926,25 @@ class Driver {
       if (dx * fx + dz * fz < -2) continue;
       const d2 = dx * dx + dz * dz;
       if (d2 > look * look) continue;
-      const ohw = o.halfWidth || 0.9;
-      const ohl = o.halfLength || 2.2;
-      const hit = S.locate(o.pos.x, o.pos.z, this.halfW + ohw + 1.2, _loc);
+      const hw0 = o.halfWidth || 0.9;
+      const hl0 = o.halfLength || 2.2;
+      const hit = S.locate(o.pos.x, o.pos.z, this.halfW + (hl0 > hw0 ? hl0 : hw0) + 1.2, _loc);
       if (!hit) continue;
       if (Math.abs(o.pos.y - S.y[hit.i]) > 4) continue;
+      // footprint relative to our path direction (a car standing across the path is wide)
+      const k0 = hit.i;
+      const ofx = Math.sin(o.yaw);
+      const ofz = Math.cos(o.yaw);
+      const cA = Math.abs(ofx * S.dx[k0] + ofz * S.dz[k0]);
+      const sA = Math.abs(ofx * S.dz[k0] - ofz * S.dx[k0]);
+      const ohw = sA * hl0 + cA * hw0;
+      const ohl = cA * hl0 + sA * hw0;
       // lateral overlap with where we will be (lane offset included)
       const parked = o.parked || (!o.driver && !o.ai && Math.abs(o.speed) < 0.3);
       const margin = parked ? 0.15 : 0.45;
-      if (Math.abs(hit.lat - lat0) > this.halfW + ohw * (parked ? 0.85 : 1) + margin) continue;
+      const wReq = this.halfW + ohw * (parked ? 0.85 : 1) + margin;
+      const dLat = hit.lat < latLo ? latLo - hit.lat : hit.lat > latHi ? hit.lat - latHi : 0;
+      if (dLat > wReq && (this.blockKind || !(hit.d < nearD + ohl && Math.abs(hit.lat - latA) < wReq))) continue;
       const gap = hit.d - this.frontOff - ohl;
       if (gap < -ohl - 1.5) continue;
       if (gap < gapBest) {
@@ -940,7 +978,7 @@ class Driver {
         const hit = S.locate(x, z, this.halfW + 2.5, _loc) || S.locate(c.pos.x, c.pos.z, this.halfW + 2.5, _loc);
         if (!hit) continue;
         if (Math.abs(c.pos.y - S.y[hit.i]) > 2.5) continue;
-        if (Math.abs(hit.lat - lat0) > this.halfW + 0.75) continue;
+        if (Math.abs(hit.lat - lat0) > this.halfW + 0.75 && !(hit.d < nearD && Math.abs(hit.lat - latA) < this.halfW + 0.75)) continue;
         const gap = hit.d - this.frontOff - 0.6;
         if (gap < -1) continue;
         if (gap < gapBest) {
@@ -1068,7 +1106,7 @@ class Driver {
     if (cur.remaining < 45 + speed) return;
     // overtake a slow leader (not at queues: the leader itself must be free)
     const P = this.P;
-    if (this.leadKind === 1 && this.leadGap < 28 + speed && this.leadV < this.vDes * 0.75 && this.vDes > 6 && P.overtake > 0) {
+    if (this.leadKind === 1 && this.leadGap < 28 + speed && this.leadGap > 7 + speed * 1.2 && this.leadV < this.vDes * 0.75 && this.vDes > 6 && P.overtake > 0) {
       const ld = this.lead && this.lead.ai;
       const queue = ld && ld.leadGap < 12 && ld.leadKind === 1;
       if (!queue && Math.random() < P.overtake * 0.6) {
@@ -1145,41 +1183,115 @@ class Driver {
 
   /** blocked by a character / stopped obstacle: honk, then drive around or get out */
   _blocked(dt, speed) {
-    const blocked = this.leadGap < 6 && speed < 0.6 && (this.leadKind === 2 || this.leadKind === 3 || (this.leadKind === 1 && this.lead && Math.abs(this.lead.speed) < 0.3 && !this.lead.ai && this.lead.driver !== null && this.lead.driver !== undefined) || (this.leadKind === 1 && this.lead && !this.lead.ai && !this.lead.driver && Math.abs(this.lead.speed) < 0.3));
+    const v = this.vehicle;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    if (this.blockKind) {
+      // passing an obstacle: back to the lane once it is behind us
+      const be = this.blockEnt;
+      const bp = be && be.pos && be.alive !== false ? be.pos : this.blockPos;
+      const dx = bp.x - v.pos.x;
+      const dz = bp.z - v.pos.z;
+      this.blockT += dt;
+      if (dx * fx + dz * fz < -(this.halfLen + 4) || this.blockT > 25 || dx * dx + dz * dz > 45 * 45) {
+        this.blockKind = 0;
+        this.blockEnt = null;
+        this.latGoal = 0;
+        this.latRate = 1.2;
+        this.blockedT = 0;
+      }
+      return;
+    }
+    const L = this.lead;
+    let blocked = this.leadGap < 7 && speed < 0.6;
+    if (blocked) {
+      if (this.leadKind === 1) {
+        const la = L && L.ai && L.ai.active !== false ? L.ai : null;
+        // queued behind a driver that will move on: not blocked
+        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || (la.stopPoint && la.stopHeld > 0));
+      } else blocked = this.leadKind === 2 || this.leadKind === 3;
+    }
     if (!blocked || this.react) {
       this.blockedT = Math.max(0, this.blockedT - dt * 2);
-      if (this.blockedT === 0 && this.latGoal !== 0 && this.blockKind) {
-        this.latGoal = 0;
-        this.blockKind = 0;
-      }
       return;
     }
     this.blockedT += dt;
     const P = this.P;
-    const v = this.vehicle;
     const t = this.blockedT;
     if (t > 1.6 && this.honkT <= 0 && Math.random() < 0.3 + P.honk * 0.6) {
       v.honk(t > 6 ? 1.1 : 0.35 + Math.random() * 0.3);
       this.honkT = t > 6 ? 4 : 2.5;
-      if (t > 5 && this.leadKind === 2 && this.lead && this.lead.type === 'player' && G.ui && G.ui.speechBubble && Math.random() < 0.5) {
+      if (t > 5 && this.leadKind === 2 && L && L.type === 'player' && G.ui && G.ui.speechBubble && Math.random() < 0.5) {
         G.ui.speechBubble(this.occDriver() || v, ANNOYED[(Math.random() * ANNOYED.length) | 0], 2.5);
       }
     }
     // reckless / angry drivers get out to confront a player blocking the road
-    if (t > 7 && this.leadKind === 2 && this.lead && this.lead.type === 'player' && Math.random() < P.rage * 0.05 && this.occDriver()) {
-      startRage(this, this.lead);
+    if (t > 7 && this.leadKind === 2 && L && L.type === 'player' && Math.random() < P.rage * 0.05 && this.occDriver()) {
+      startRage(this, L);
       this.blockedT = 0;
       return;
     }
-    // steer around after a while
-    if (t > 4 + P.patience * 0.35 && !this.blockKind) {
+    // steer around after a while (backing up a little first when too close)
+    // (never at a stop line / red light, and pedestrians get longer to clear the road)
+    const wait = 4 + P.patience * 0.35 + (this.leadKind === 2 ? 5 : 0);
+    if (t > wait && this.lod === 'physics' && !this.direct && this.stopGap > this.leadGap + 10) {
       const side = this._freeSide();
-      if (side !== 0) {
-        this.blockKind = side;
-        this.latGoal = side * (this.halfW * 2 + 1.1);
-        this.latRate = 0.9;
+      if (side === 0) return;
+      this.blockKind = side;
+      this.blockT = 0;
+      this.blockEnt = L || null;
+      if (!this.blockPos) this.blockPos = { x: 0, z: 0 };
+      this.blockPos.x = v.pos.x + fx * (this.leadGap + this.frontOff);
+      this.blockPos.z = v.pos.z + fz * (this.leadGap + this.frontOff);
+      this.latGoal = side * (this.halfW * 2 + 1.0);
+      this.latRate = 2.5;
+      if (this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {
+        this.recT = 1.1;
+        this.recSteer = 0;
       }
     }
+  }
+
+  /** pulling back into the lane from the curb: nobody alongside or closing in from behind */
+  _mergeClear() {
+    const v = this.vehicle;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    const list = G.vehicles ? G.vehicles.list : null;
+    const lo = -Math.max(0, this.latOff) - 2.4;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === v || !o.body) continue;
+      const dx = o.pos.x - v.pos.x;
+      const dz = o.pos.z - v.pos.z;
+      const along = dx * fx + dz * fz;
+      if (along > this.halfLen + 3 || along < -40) continue;
+      const lat = dx * fz - dz * fx;
+      if (lat < lo || lat > 0.8) continue;
+      if (o.velocity && o.velocity.x * fx + o.velocity.z * fz < -0.5) continue; // oncoming
+      if (along > -this.halfLen - (o.halfLength || 2.2) - 2) return false;
+      const sp = Math.abs(o.speed || 0);
+      if (sp > 1 && -along < 6 + sp * 2.2) return false;
+    }
+    return true;
+  }
+
+  /** nothing within a few metres behind us */
+  _rearClear() {
+    const v = this.vehicle;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    const list = G.vehicles ? G.vehicles.list : null;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === v) continue;
+      const dx = o.pos.x - v.pos.x;
+      const dz = o.pos.z - v.pos.z;
+      const along = dx * fx + dz * fz;
+      if (along > 0 || along < -(this.halfLen + (o.halfLength || 2.2) + 6)) continue;
+      if (Math.abs(dx * fz - dz * fx) < this.halfW + (o.halfWidth || 0.9) + 0.6) return false;
+    }
+    return true;
   }
 
   /** which side (+1 left / −1 right) has room to pass the leader, 0 none */
@@ -1198,14 +1310,15 @@ class Driver {
       const dx = o.pos.x - v.pos.x;
       const dz = o.pos.z - v.pos.z;
       const along = dx * fx + dz * fz;
-      if (along < -8 || along > 25) continue;
+      if (along < -8 || along > 45) continue;
       const lat = dx * fz - dz * fx;
       if (lat > 0.5 && lat < 6) leftBad = true;
       if (lat < -0.5 && lat > -6) rightBad = true;
     }
     // prefer the right side (centre / overtaking side) when it is our own carriageway
-    if (!rightBad && (lane.right !== null || this.speed < 0.5)) return -1;
-    if (!leftBad) return 1;
+    if (!rightBad) return -1;
+    // the curb side only when there is a lane there (never across the pavement)
+    if (!leftBad && lane.left !== null) return 1;
     return 0;
   }
 
@@ -1324,7 +1437,7 @@ class Driver {
       if (d < this.halfLen + 5 && Math.abs(v.speed) < 0.6) {
         this.stopHeld += dt;
         this.latGoal = this.cur.lane ? Math.max(0, (this.cur.lane.width - this.halfW * 2) * 0.5 + 0.5) : 0;
-        if (this.stopHeld >= this.stopWait) {
+        if (this.stopHeld >= this.stopWait && this._mergeClear()) {
           const cb = this.stopCb;
           this.stopPoint = null;
           this.stopCb = null;
@@ -1344,10 +1457,14 @@ class Driver {
       this.pullT -= dt;
       const lane = this.cur.lane;
       if (lane && lane.left === null) this.latGoal = Math.max(0, (lane.width - this.halfW * 2) * 0.5 + 0.55);
-      if (this.pullT <= 0 && !this.stopPoint && !this.blockKind) this.latGoal = 0;
+      if (this.pullT <= 0 && !this.stopPoint && !this.blockKind) {
+        if (this._mergeClear()) this.latGoal = 0;
+        else this.pullT = 0.4;
+      }
     } else if (this.bicycle && !this.blockKind && !this.stopPoint) {
+      // two-wheelers keep to the curb side of the lane, but take the centre through junctions
       const lane = this.cur.lane;
-      this.latGoal = lane ? Math.max(0, lane.width * 0.5 - 0.75) : 0;
+      this.latGoal = lane && !this.cur.onConn && this.cur.remaining > 30 && this.cur.el.cum && this.cur.s > 12 ? Math.max(0, lane.width * 0.5 - 0.75) : 0;
     }
   }
 
@@ -1585,6 +1702,10 @@ class Driver {
     if (this.honkT > 0) this.honkT -= dt;
     if (this.lcT > 0) this.lcT -= dt;
     if (this.rayT > 0) this.rayT -= dt;
+    if (this.recWindow > 0) {
+      this.recWindow -= dt;
+      if (this.recWindow <= 0) this.recTries = 0;
+    }
     reactTick(this, dt);
     if (!this.active) return;
     this.thinkT -= dt;
@@ -1621,11 +1742,25 @@ class Driver {
     // telemetry
     const T = aiDrivers.telemetry;
     T.vehicleSeconds += dt;
+    // red-light compliance: the signal state when crossing the stop line (lane → junction connector)
+    const onC = this.cur.onConn;
+    if (onC && !this._telConn && this.cur.el && this.cur.el.a && this.cur.el.a.id !== this._telLane && G.roads.laneRule(this.cur.el.a) === 'signal') {
+      this._telLane = this.cur.el.a.id;
+      T.signalCrossings++;
+      if (G.roads.laneSignal(this.cur.el.a) === 'red' && !this.siren && this.react !== 'panic' && this.mode !== 'flee') {
+        if (this.yellowGo && !this.redGo) T.lateAmber++;
+        else T.redRuns++;
+        if (this.redGo) T.redRunsIntended++;
+        if (aiDrivers.debugLog && aiDrivers.debugLog.length < 40) aiDrivers.debugLog.push('red ' + v.def.id + ' ' + this.describe() + ' lane=' + this.cur.el.a.id + ' persona=' + this.persona);
+      }
+    }
+    this._telConn = onC;
     if (this.lod === 'physics' && !this.direct && this.cur.valid && this.lcT <= 0 && this.latGoal === 0 && !this.cur.onConn && speed > 3) {
       const e = Math.abs(this.latErr);
       T.latErrSum += e;
       T.latErrN++;
       if (e > T.latErrMax) T.latErrMax = e;
+      if (e > 1.2 && aiDrivers.debugLog && aiDrivers.debugLog.length < 15) aiDrivers.debugLog.push('lat ' + e.toFixed(2) + ' ' + v.def.id + ' ' + this.describe() + ' s=' + this.cur.s.toFixed(1) + '/' + this.cur.el.length.toFixed(1) + ' lane=' + this.cur.lane.id + ' off=' + this.latOff.toFixed(2) + ' goal=' + this.latGoal + ' react=' + this.react + ' age=' + this.age.toFixed(1));
     }
   }
 
@@ -1782,10 +1917,24 @@ class Driver {
       this.holdT = 0;
       if (acc > -0.35) {
         const err = vTarget - speed;
-        this.thrI = clamp(this.thrI + err * dt * 0.12, 0, 0.55);
-        const ff = 0.08 + 0.55 * (speed / Math.max(10, def.maxSpeed)) * (speed / Math.max(10, def.maxSpeed)) * 2.2;
+        // grade ahead (hill starts): feed forward, never roll back into the car behind
+        const S = this.S;
+        let grade = 0;
+        if (S.n > 2 && !this.direct) {
+          const k = S.n > 3 ? 3 : S.n - 1;
+          const dd = S.d[k] - S.d[0];
+          if (dd > 1) grade = clamp((S.y[k] - S.y[0]) / dd, -0.3, 0.3);
+        }
+        const rolling = v.speed < -0.2;
+        this.thrI = clamp(this.thrI + err * dt * 0.12 + (rolling ? dt * 0.8 : 0), 0, grade > 0.03 || rolling ? 0.9 : 0.55);
+        const ff = 0.08 + 0.55 * (speed / Math.max(10, def.maxSpeed)) * (speed / Math.max(10, def.maxSpeed)) * 2.2 + Math.max(0, grade) * 2.4;
         thr = clamp(err * 0.35 + ff + this.thrI, 0, 1);
         if (acc > this.aMax * 0.8 && speed < 6) thr = Math.max(thr, 0.55);
+        if (rolling && this.mode !== 'race') {
+          // throttle + brake would be a burnout: stop the roll first, pull away with more throttle
+          thr = 0;
+          brk = 1;
+        }
       } else {
         this.thrI *= 0.9;
         brk = clamp(-acc / Math.max(3, def.braking * 0.8), 0.05, 1);
@@ -1817,6 +1966,16 @@ class Driver {
     this.stuckT = 0;
     if (this.recTries > 3) {
       this._giveUp('stuck');
+      return;
+    }
+    // never reverse into someone
+    if (!this._rearClear()) {
+      this.recTries--;
+      this.stuckT = -2;
+      if (this.honkT <= 0) {
+        v.honk(0.4);
+        this.honkT = 3;
+      }
       return;
     }
     // reverse with the wheel turned away from the target direction
@@ -1986,7 +2145,7 @@ export const aiDrivers = registerSystem({
   reactScale: 1,
 
   telemetry: {
-    vehicleSeconds: 0, collisions: 0, latErrSum: 0, latErrN: 0, latErrMax: 0, redRuns: 0, signalCrossings: 0,
+    vehicleSeconds: 0, collisions: 0, latErrSum: 0, latErrN: 0, latErrMax: 0, redRuns: 0, redRunsIntended: 0, lateAmber: 0, signalCrossings: 0,
     paths: 0, pathMs: 0, tickMs: 0, peakMs: 0,
   },
 

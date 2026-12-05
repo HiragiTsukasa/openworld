@@ -66,6 +66,7 @@ export function connector(a, b) {
     b,
     points,
     cum,
+    bad: connBad(a, b, points),
     length: cum[cum.length - 1],
     turn: turnOf(a, b) || 'straight',
     speedLimit: Math.min(a.speedLimit || 13, b.speedLimit || 13),
@@ -73,6 +74,43 @@ export function connector(a, b) {
   };
   connCache.set(key, c);
   return c;
+}
+
+/**
+ * a connector that loops or hooks back (overlapping junction clusters can join lanes whose ends
+ * face away from each other): drivers avoid it when they have a choice
+ */
+function connBad(a, b, pts) {
+  const pa = a.points;
+  const pb = b.points;
+  if (!pa || pa.length < 2 || !pb || pb.length < 2) return false;
+  let hx = pa[pa.length - 1].x - pa[pa.length - 2].x;
+  let hz = pa[pa.length - 1].z - pa[pa.length - 2].z;
+  const h0 = Math.atan2(hx, hz);
+  let sum = 0;
+  let maxD = 0;
+  let prev = h0;
+  for (let i = 1; i <= pts.length; i++) {
+    if (i < pts.length) {
+      hx = pts[i].x - pts[i - 1].x;
+      hz = pts[i].z - pts[i - 1].z;
+      if (hx * hx + hz * hz < 1e-6) continue;
+    } else {
+      hx = pb[1].x - pb[0].x;
+      hz = pb[1].z - pb[0].z;
+    }
+    const h = Math.atan2(hx, hz);
+    let d = h - prev;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    sum += Math.abs(d);
+    if (Math.abs(d) > maxD) maxD = Math.abs(d);
+    prev = h;
+  }
+  let net = prev - h0;
+  while (net > Math.PI) net -= Math.PI * 2;
+  while (net < -Math.PI) net += Math.PI * 2;
+  return maxD > 1.25 || sum > Math.abs(net) + 0.9;
 }
 
 export function clearConnectorCache() {
