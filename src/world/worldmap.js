@@ -18,7 +18,7 @@ import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import * as S from './surface.js';
-import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, CURB_H } from './roadnet.js';
+import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, CURB_H, KERB_RAMP } from './roadnet.js';
 import { buildLots, LotPads, LOT_SETBACK } from './lots.js';
 import { buildPois } from './pois.js';
 import { GridHash } from './geo2d.js';
@@ -746,7 +746,16 @@ export const world = registerSystem({
       // raised pieces stand on the (flattened) terrain exactly as roadmesh drapes them
       if (_corr.kind === 2) return this.heightAt(x, z) + CURB_H;
       const sg = _corr.segment;
-      if (_corr.kind === 1 && !_corr.node && sg && sg.type === 'arterial' && sg.median > 0.8 && Math.abs(_corr.lateral) < sg.median * 0.5) return this.heightAt(x, z) + CURB_H;
+      if (_corr.kind === 1 && !_corr.node && sg) {
+        const al = Math.abs(_corr.lateral);
+        const hm = sg.type === 'arterial' && sg.median > 0.8 ? sg.median * 0.5 : -1;
+        if (hm > 0 && al < hm) return this.heightAt(x, z) + CURB_H;
+        // kerb bevels (collision ramps in front of kerb faces, see roadmesh)
+        let e = Infinity;
+        if (sg.sidewalk && sg.sidewalkWidth > 0) e = sg.half - al;
+        if (hm > 0 && al - hm < e) e = al - hm;
+        if (e >= 0 && e < KERB_RAMP) return this.heightAt(x, z) + CURB_H * (1 - e / KERB_RAMP);
+      }
     }
     return this.heightAt(x, z);
   },

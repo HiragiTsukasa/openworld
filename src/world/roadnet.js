@@ -26,6 +26,8 @@ import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
 export const CURB_H = 0.15;
+/** width (m) of the collision bevel in front of kerb faces towards a carriageway (vehicles mount kerbs) */
+export const KERB_RAMP = 0.3;
 /** the terrain is exactly the road profile this far beyond the sidewalk / road edge */
 export const FLAT_MARGIN = 0.6;
 /** ... and blends back to the natural terrain over 6..FLAT_BLEND metres (more for bigger cuts) */

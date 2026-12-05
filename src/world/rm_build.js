@@ -350,9 +350,12 @@ export class Builder {
    * wall(partId, ax, az, bx, bz, top, bot, fx, fz, u0, tile, collide) — vertical face along the
    * surface line a → b from surface + bot up to surface + top, facing (fx, fz); split at lattice
    * lines on the terrain so that it follows the ground exactly. UV: u = (u0 + distance) / tile,
-   * v = offset / tile.
+   * v = offset / tile. `ramp` > 0 (kerb faces towards a carriageway): the collision face is a
+   * bevel from the road surface `ramp` m in front of the face up to its top edge, so wheels and
+   * car bodies mount the kerb instead of bouncing off a vertical step (the drawn face stays
+   * vertical; `groundAt` follows the bevel on straight roads).
    */
-  wall(partId, ax, az, bx, bz, top, bot, fx, fz, u0, tile, collide = false, maxLen = 0) {
+  wall(partId, ax, az, bx, bz, top, bot, fx, fz, u0, tile, collide = false, maxLen = 0, ramp = 0) {
     const p = this.part(partId);
     const col = collide && this.col ? this.col : null;
     const len = Math.hypot(bx - ax, bz - az);
@@ -389,7 +392,12 @@ export class Builder {
       let clo = -1;
       let chi = -1;
       if (col) {
-        clo = col.v(x, h + bot, z);
+        if (ramp > 0) {
+          const rx = x + fx * ramp;
+          const rz = z + fz * ramp;
+          const hf = this.deck ? h : this.surfY(rx, rz);
+          clo = col.v(rx, Math.min(hf, h + top) - 0.01, rz);
+        } else clo = col.v(x, h + bot, z);
         chi = col.v(x, h + top, z);
       }
       if (pa >= 0) {

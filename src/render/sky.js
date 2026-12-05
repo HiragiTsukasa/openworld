@@ -19,6 +19,7 @@
 // height falloff + aerial perspective coloured like the horizon in the view direction.
 
 import * as THREE from 'three';
+import { CONFIG } from '../core/config.js';
 import { G, registerSystem } from '../core/game.js';
 import { SKY_UNIFORMS, SKY_GLSL, FOG_UNIFORMS, skyColorAt, noiseTexture } from './atmosphere.js';
 
@@ -615,6 +616,8 @@ export const sky = registerSystem({
     const fp = FOG_UNIFORMS.mgFogP.value;
     fp.set(fogDensity, falloff, 0, 1);
     FOG_UNIFORMS.mgFogR.value.set(reach * 0.8, reach, 8, 0);
+    // base range at ground level; _follow stretches it with the camera altitude
+    this._fogReach = reach;
     FOG_UNIFORMS.mgFogS.value.set(sunDir.x, sunDir.y, sunDir.z, 1);
     FOG_UNIFORMS.mgFogA.value.set(horA.r, horA.g, horA.b, 0);
     FOG_UNIFORMS.mgFogB.value.set(horS.r, horS.g, horS.b, 0);
@@ -674,6 +677,21 @@ export const sky = registerSystem({
     dome.matrix.makeTranslation(_pos.x, _pos.y, _pos.z);
     dome.matrixWorld.copy(dome.matrix);
 
+    // far fog range grows with the camera altitude (aircraft see the whole island: the far
+    // terrain mesh and the skyline cover the world); the camera's far plane follows it
+    if (this._fogReach > 0) {
+      const alt = _pos.y > 60 ? _pos.y - 60 : 0;
+      const k = 1 + Math.min(3.2, alt / 320);
+      const reach = this._fogReach * k;
+      FOG_UNIFORMS.mgFogR.value.set(reach * (0.8 + 0.08 * (k - 1)), reach, 8, 0);
+      if (cam.isPerspectiveCamera) {
+        const far = Math.max(CONFIG.CAMERA_FAR || 9000, reach * 1.08);
+        if (Math.abs(cam.far - far) > far * 0.02) {
+          cam.far = far;
+          cam.updateProjectionMatrix();
+        }
+      }
+    }
     // underwater: dense teal fog for every material
     const water = G.water;
     let under = 0;

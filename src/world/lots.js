@@ -290,7 +290,11 @@ export function* buildLots(net, env) {
     const s1 = seg.length - seg.cutB - 1.5;
     if (s1 - s0 < 9) continue;
     for (const side of [1, -1]) {
-      const srng = new RNG(hash2(si * 2 + (side > 0 ? 1 : 0), 77, seed) >>> 0);
+      // seeded by the street's position (end nodes + side), not its index: road plan changes
+      // elsewhere (e.g. an untangled switchback splitting differently) leave these lots alone
+      const ka = seg.points[0];
+      const kb = seg.points[seg.points.length - 1];
+      const srng = new RNG(hash2(Math.round(ka.x * 2) * 31 + Math.round(kb.x * 2) + (side > 0 ? 7919 : 0), Math.round(ka.z * 2) * 31 + Math.round(kb.z * 2), (seed ^ 77) | 0) >>> 0);
       let s = s0 + srng.range(0, 2);
       let guard = 0;
       while (s < s1 - 8 && guard++ < 400) {

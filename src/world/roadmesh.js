@@ -36,6 +36,7 @@ import { edgeFurniture } from './rm_edge.js';
 import { triangulate } from './rm_geo.js';
 import { buildRoadSdf, sdfSegment, sdfNode } from './rm_sdf.js';
 import { tileJob } from './heightfield.js';
+import { KERB_RAMP } from './roadnet.js';
 
 const CHUNK = CONFIG.CHUNK;
 const HALF = CONFIG.WORLD_HALF;
@@ -212,7 +213,7 @@ function sidewalkEdge0(B, seg, p0, p1, ex, ez, sides) {
     const iz0 = p0.z + p0.nz * half * side;
     const ix1 = p1.x + p1.nx * half * side;
     const iz1 = p1.z + p1.nz * half * side;
-    B.wall(PART.CURB, ix0, iz0, ix1, iz1, curb + 0.001, -0.2, fx, fz, p0.s, TILE[PART.CURB], true, 6);
+    B.wall(PART.CURB, ix0, iz0, ix1, iz1, curb + 0.001, -0.2, fx, fz, p0.s, TILE[PART.CURB], true, 6, KERB_RAMP);
     const ox0 = p0.x + p0.nx * (half + sw) * side;
     const oz0 = p0.z + p0.nz * (half + sw) * side;
     const ox1 = p1.x + p1.nx * (half + sw) * side;
@@ -285,7 +286,7 @@ function node0(B, n) {
         fx = -fx;
         fz = -fz;
       }
-      B.wall(PART.CURB, ax, az, bx, bz, curb, -0.03, fx, fz, u, TILE[PART.CURB], true);
+      B.wall(PART.CURB, ax, az, bx, bz, curb, -0.03, fx, fz, u, TILE[PART.CURB], true, 0, KERB_RAMP);
       u += l;
     }
     // back faces along the outer line

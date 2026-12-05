@@ -5,6 +5,7 @@
 
 import { G } from '../core/game.js';
 import { PART, TILE } from './rm_build.js';
+import { KERB_RAMP } from './roadnet.js';
 
 const RAIL_COL = [0.93, 0.93, 0.9];
 const RAIL_EXP = [0.74, 0.76, 0.78];
@@ -99,10 +100,10 @@ function raisedMedian(B, seg, p0, p1, ex, ez, first, last) {
   const rx = -ez;
   const rz = ex;
   for (let side = -1; side <= 1; side += 2) {
-    B.wall(PART.CURB, p0.x + p0.nx * hm * side, p0.z + p0.nz * hm * side, p1.x + p1.nx * hm * side, p1.z + p1.nz * hm * side, curb, -0.03, rx * side, rz * side, p0.s, TILE[PART.CURB], true);
+    B.wall(PART.CURB, p0.x + p0.nx * hm * side, p0.z + p0.nz * hm * side, p1.x + p1.nx * hm * side, p1.z + p1.nz * hm * side, curb, -0.03, rx * side, rz * side, p0.s, TILE[PART.CURB], true, 0, KERB_RAMP);
   }
-  if (first) B.wall(PART.CURB, p0.x - p0.nx * hm, p0.z - p0.nz * hm, p0.x + p0.nx * hm, p0.z + p0.nz * hm, curb, -0.03, -ex, -ez, 0, TILE[PART.CURB], true);
-  if (last) B.wall(PART.CURB, p1.x - p1.nx * hm, p1.z - p1.nz * hm, p1.x + p1.nx * hm, p1.z + p1.nz * hm, curb, -0.03, ex, ez, 0, TILE[PART.CURB], true);
+  if (first) B.wall(PART.CURB, p0.x - p0.nx * hm, p0.z - p0.nz * hm, p0.x + p0.nx * hm, p0.z + p0.nz * hm, curb, -0.03, -ex, -ez, 0, TILE[PART.CURB], true, 0, KERB_RAMP);
+  if (last) B.wall(PART.CURB, p1.x - p1.nx * hm, p1.z - p1.nz * hm, p1.x + p1.nx * hm, p1.z + p1.nz * hm, curb, -0.03, ex, ez, 0, TILE[PART.CURB], true, 0, KERB_RAMP);
 }
 
 /** concrete safety barrier on the median (≈ 0.85 m) */

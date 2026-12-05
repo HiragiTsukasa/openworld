@@ -336,7 +336,61 @@ function hairpins(pts, R) {
 function smoothPath(pts, tol, iters, step) {
   let p = hairpins(despike(simplify(despike(pts), tol)), 11);
   p = chaikin(p, iters);
-  return resample(p, step);
+  return untangle(resample(p, step));
+}
+
+const segCross = (a, b, c, d) => {
+  const d1 = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+  const d2 = (b.x - a.x) * (d.z - a.z) - (b.z - a.z) * (d.x - a.x);
+  const d3 = (d.x - c.x) * (a.z - c.z) - (d.z - c.z) * (a.x - c.x);
+  const d4 = (d.x - c.x) * (b.z - c.z) - (d.z - c.z) * (b.x - c.x);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+};
+
+/**
+ * remove self-crossings of a centreline (a simplified switchback can fold over itself): the
+ * part between two crossing pieces is traversed the other way round (2-opt), which turns the
+ * figure-of-eight into a plain hairpin loop without changing any point
+ */
+function untangle(p) {
+  const C = 24;
+  for (let pass = 0; pass < 12; pass++) {
+    const grid = new Map();
+    for (let i = 0; i + 1 < p.length; i++) {
+      const x0 = Math.min(p[i].x, p[i + 1].x);
+      const x1 = Math.max(p[i].x, p[i + 1].x);
+      const z0 = Math.min(p[i].z, p[i + 1].z);
+      const z1 = Math.max(p[i].z, p[i + 1].z);
+      for (let gx = Math.floor(x0 / C); gx <= Math.floor(x1 / C); gx++) {
+        for (let gz = Math.floor(z0 / C); gz <= Math.floor(z1 / C); gz++) {
+          const k = gx * 100003 + gz;
+          let l = grid.get(k);
+          if (!l) grid.set(k, (l = []));
+          l.push(i);
+        }
+      }
+    }
+    let hit = null;
+    for (const l of grid.values()) {
+      for (let u = 0; u < l.length && !hit; u++) {
+        for (let v = 0; v < l.length; v++) {
+          const i = l[u];
+          const j = l[v];
+          if (j <= i + 1) continue;
+          if (segCross(p[i], p[i + 1], p[j], p[j + 1])) {
+            hit = [i, j];
+            break;
+          }
+        }
+      }
+      if (hit) break;
+    }
+    if (!hit) return p;
+    const [i, j] = hit;
+    const mid = p.slice(i + 1, j + 1).reverse();
+    p = p.slice(0, i + 1).concat(mid, p.slice(j + 1));
+  }
+  return p;
 }
 
 /** route through waypoints (legs may be {direct: true}) → smoothed polyline */
@@ -893,7 +947,21 @@ function makeDiamond(G, X, meta) {
   D1.keep = D2.keep = true;
   const R = attrs('ramp', { name: meta.name || '' });
   const sl = (J) => (J.x - c.x) * tx + (J.z - c.z) * tz;
-  const off = (sx, side, lat) => ({ x: c.x + tx * sx + lx * lat * side, z: c.z + tz * sx + lz * lat * side });
+  // offsets follow the (possibly curved) main line at each station: ramps laid off the tangent
+  // at the crossing would cut across a curving carriageway
+  const off = (sx, side, lat) => {
+    let q = alongExpress(G, c.x, c.z, sx);
+    // the edge may run against the crossing's tangent after the splits at D1 / D2
+    if (q && ((q.x - c.x) * tx + (q.z - c.z) * tz) * sx < 0) q = alongExpress(G, c.x, c.z, -sx);
+    if (!q) return { x: c.x + tx * sx + lx * lat * side, z: c.z + tz * sx + lz * lat * side };
+    let nx = q.tz;
+    let nz = -q.tx;
+    if (nx * lx + nz * lz < 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    return { x: q.x + nx * lat * side, z: q.z + nz * lat * side };
+  };
   const ramp = (pts) => {
     const p = resample(chaikin(pts, 3), 8);
     G.insert(p, R, { force: true, snap: 4, endJoin: (e) => !e.attrs.exclusive });
