@@ -114,7 +114,6 @@ export default async (page, h) => {
     const quality = S.get('quality') !== 'potato';
     return { rejected, converted, clamped, quality };
   });
-  h.expectProblem(/settings\.set: invalid value/);
   h.assert(settings.rejected && settings.converted && settings.clamped && settings.quality, 'settings are validated (' + JSON.stringify(settings) + ')');
 
   // ---- jobs: NEXT_FRAME parks a waiting job, lower priorities still run --------------------------
@@ -200,6 +199,28 @@ export default async (page, h) => {
     p.exitVehicle({ instant: true });
     G.vehicles.clear();
     if (G.npcs.despawn) G.npcs.despawn(npc);
+    // a finger holding the joystick keeps steering across a context switch (foot → car)
+    const canvas = G.renderer.canvas;
+    const r = canvas.getBoundingClientRect();
+    const ev = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, { pointerId: 77, pointerType: 'touch', isPrimary: true, bubbles: true, cancelable: true, clientX: r.left + x, clientY: r.top + y }));
+    const jx = r.width * 0.2;
+    const jy = r.height * 0.85;
+    const v2 = G.vehicles.spawn('sedan', { pos: { x: ln.x, y: ln.y + 0.3, z: ln.z }, yaw: 0 });
+    G.debug.advance(0.3, { render: false });
+    if (G.input.isTouch) {
+      ev('pointerdown', jx, jy);
+      ev('pointermove', jx + 60, jy);
+      G.debug.advance(1 / 60, { render: false });
+      const footX = G.input.move.x;
+      p.enterVehicle(v2, 0, { instant: true });
+      ev('pointermove', jx + 70, jy);
+      G.debug.advance(2 / 60, { render: false });
+      out.stick = { footX, ctx: G.input.context, steer: G.input.steer };
+      ev('pointerup', jx + 70, jy);
+      G.debug.advance(1 / 60, { render: false });
+      p.exitVehicle({ instant: true });
+    }
+    G.vehicles.clear();
     // listPanel: tabs without their own items show the shared items, onTab fires
     let tabs = 0;
     const handle = G.ui.listPanel({ title: 'テスト', items: [{ label: '商品A', price: 100 }], tabs: [{ id: 'a', label: 'タブ1' }, { id: 'b', label: 'タブ2' }], onTab: () => tabs++ });
@@ -213,4 +234,5 @@ export default async (page, h) => {
   h.assert(c.forward, 'cameraRig.getForward() works without an out vector');
   h.assert(c.jack.seat === 0 && c.jack.driver && c.jack.npcOut && c.jack.stolen && c.jack.stolen.vehicle && c.jack.stolen.from, 'carjack emits vehicle:stolen {vehicle, from} (' + JSON.stringify(c.jack) + ')');
   h.assert(c.list, 'listPanel tabs without items show the shared items');
+  h.assert(!c.stick || (c.stick.footX > 0.5 && c.stick.ctx === 'car' && c.stick.steer > 0.5), 'the held joystick keeps working after entering a car (' + JSON.stringify(c.stick) + ')');
 };
