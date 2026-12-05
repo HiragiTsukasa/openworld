@@ -583,10 +583,12 @@ export const world = registerSystem({
     this.lots = lots;
     this.pois = pois;
 
-    // spawn on the sidewalk in front of the first safehouse (a quiet residential street), facing the street
+    // spawn on the sidewalk in front of the first safehouse (a quiet residential street), looking
+    // down the street in the driving direction of the near lane (left-hand traffic: the lot on
+    // its left = the lot's +x axis), turned a little towards the far side of the street
     const home = poisByType.get('safehouse')[0];
     const p = lotFront(home.lot, -(LOT_SETBACK + 1.25), 0, { x: 0, z: 0 });
-    this.spawnPoint = { x: p.x, y: 0, z: p.z, yaw: home.lot.frontYaw };
+    this.spawnPoint = { x: p.x, y: 0, z: p.z, yaw: home.lot.frontYaw + Math.PI / 2 - 0.35 };
     this.spawnPoint.y = this.groundAt(p.x, p.z);
 
     // ---- 3. the map image (base layer rendered during loading, overlays recomposed on demand)

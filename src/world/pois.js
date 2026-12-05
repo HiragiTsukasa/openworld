@@ -229,7 +229,7 @@ function streetFaults(net, lot, lotWorld, tmpC, limit) {
 }
 
 /** the home lot: a house / apartment lot of the hint district with a good street, nearest the hint */
-function pickHome(net, lots, lotWorld, lotAt, tmpC) {
+function pickHome(net, lots, lotWorld, lotAt, tmpC, groundAt) {
   const H = HOME_HINT;
   const cands = lots.filter((l) => l.district === H.district && !l.poi && !l.site && (l.zone === 'house' || l.zone === 'residential') && l.w * l.d >= 200);
   cands.sort((a, b) => Math.hypot(a.cx - H.x, a.cz - H.z) - Math.hypot(b.cx - H.x, b.cz - H.z));
@@ -259,19 +259,70 @@ function pickHome(net, lots, lotWorld, lotAt, tmpC) {
     }
     return n;
   };
-  let best = null;
-  let bestBad = Infinity;
-  for (const l of cands) {
-    const bad = streetFaults(net, l, lotWorld, tmpC, Math.min(bestBad - 1, 1500) / 25) * 25;
-    if (bad >= bestBad || nearParking(l)) continue;
-    const score = bad + (lotAt ? blockedAhead(l) : 0);
-    if (score < bestBad) {
-      bestBad = score;
-      best = l;
-      if (score === 0) break;
+  // a quiet residential street first (two-way, one lane each way, sidewalks); any street after
+  const quiet = (l) => {
+    const S = l.street >= 0 ? net.segments[l.street] : null;
+    return !!S && S.type === 'street' && S.lanes === 1 && !S.oneWay && !!S.sidewalk && !S.ramp;
+  };
+  // the opening shot: built-up lots (houses, apartments, shops) across the street and level
+  // ground (no embankment / hillside filling the view) → lower is better
+  const BUILT = { house: 1, residential: 1, commercial: 1, office: 1 };
+  const scene = (l) => {
+    if (!lotAt || !groundAt) return 0;
+    const S = lotWorld(l, 0, l.d * 0.5 + LOT_SETBACK + 1.25, _hp);
+    const sx = S.x;
+    const sz = S.z;
+    const fx = Math.sin(l.yaw);
+    const fz = Math.cos(l.yaw);
+    const h0 = groundAt(sx, sz);
+    let empty = 0;
+    let relief = 0;
+    for (let a = 12; a <= 36; a += 6) {
+      for (let b = -12; b <= 12; b += 6) {
+        q.x = sx + fx * a + fz * b;
+        q.z = sz + fz * a - fx * b;
+        const o = lotAt(q.x, q.z);
+        if (!o || !BUILT[o.zone] || o.poi) empty++;
+        const dh = Math.abs(groundAt(q.x, q.z) - h0);
+        if (dh > relief) relief = dh;
+      }
     }
+    return empty * 1.5 + Math.max(0, relief - 1) * 4;
+  };
+  // pass 0: the best opening scene among the nearest quiet streets without faults
+  {
+    let best = null;
+    let bestScore = Infinity;
+    let seen = 0;
+    for (const l of cands) {
+      if (!quiet(l) || nearParking(l)) continue;
+      if (++seen > 400) break;
+      if (streetFaults(net, l, lotWorld, tmpC, 0) > 0) continue;
+      const score = scene(l) + Math.hypot(l.cx - H.x, l.cz - H.z) / 120;
+      if (score < bestScore) {
+        bestScore = score;
+        best = l;
+      }
+    }
+    if (best) return best;
   }
-  return best;
+  for (const pass of [0, 1]) {
+    let best = null;
+    let bestBad = Infinity;
+    for (const l of cands) {
+      if (pass === 0 && !quiet(l)) continue;
+      const bad = streetFaults(net, l, lotWorld, tmpC, Math.min(bestBad - 1, 1500) / 25) * 25;
+      if (bad >= bestBad || nearParking(l)) continue;
+      const score = bad + (lotAt ? blockedAhead(l) : 0);
+      if (score < bestBad) {
+        bestBad = score;
+        best = l;
+        if (score === 0) break;
+      }
+    }
+    if (best && (pass === 1 || bestBad < 25)) return best;
+  }
+  return null;
 }
 
 /**
@@ -350,7 +401,7 @@ export function buildPois(ctx) {
 
   // ---- the new-game home: a house on a straight street (see HOME_HINT) ------------------------
   // (its district's programme goes first, so its safehouse is the first one = the spawn)
-  const home = pickHome(net, lots, ctx.lotWorld, ctx.lotAt, tmpC);
+  const home = pickHome(net, lots, ctx.lotWorld, ctx.lotAt, tmpC, ctx.groundAt);
   const order = home ? [home.district, ...ORDER.filter((d) => d !== home.district)] : ORDER;
 
   // ---- district programmes + basic services ----------------------------------------------------
