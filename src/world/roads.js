@@ -20,6 +20,7 @@
 //   * Query results are plain objects; pass `out` to avoid allocations in hot loops.
 
 import { G, registerSystem } from '../core/game.js';
+import { registerTestSpots } from './testspots.js';
 import { CONFIG } from '../core/config.js';
 import { getRoadNet, corridorAt, CURB_H, ROAD_TYPES } from './roadnet.js';
 import { closestOnSeg, GridHash, MinHeap } from './geo2d.js';
@@ -634,6 +635,11 @@ export const roads = registerSystem({
     snapHeights(this.sidewalkGraph);
     // the terrain is re-flattened (lots, late flatteners): keep the lanes on the drawn surface
     G.events.on('world:heights', () => snapHeights(this.sidewalkGraph));
+  },
+
+  start() {
+    // G.debug.findDriveSpot / findOpenGround / findSeaSpot / findShore (tests, tools)
+    registerTestSpots();
   },
 
   /**

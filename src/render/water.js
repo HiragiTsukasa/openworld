@@ -522,7 +522,8 @@ export const water = registerSystem({
   _sampleHeight(x, z) {
     const w = G.world;
     if (!w || !w.heightAt) return -60;
-    const h = w.heightAt(x, z);
+    // bulk sampling: the world's fast path (no 4 m tile fills / cache thrash) when it exists
+    const h = w.approxHeightAt ? w.approxHeightAt(x, z) : w.heightAt(x, z);
     return Number.isFinite(h) ? Math.max(-200, Math.min(2000, h)) : -60;
   },
 

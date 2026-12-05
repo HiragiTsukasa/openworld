@@ -1232,6 +1232,50 @@ export function heightAt(x, z) {
   return h11 + (hz1 - h11) * (1 - fx) + (hx1 - h11) * (1 - fz);
 }
 
+/**
+ * approxHeight(x, z) → final height for bulk sampling: exactly heightAt where the 4 m tile of the
+ * chunk is cached, else the 8 m grid (no fine detail, |error| ≲ 1–2 m) through the flattener.
+ * Never fills or evicts tiles (no cache thrash); ≈ 1–3 µs.
+ */
+export function approxHeight(x, z) {
+  if (!state.ready) return 0;
+  let gx = (x + HALF) / STEP;
+  let gz = (z + HALF) / STEP;
+  if (!(gx === gx)) gx = 0;
+  if (!(gz === gz)) gz = 0;
+  if (gx < 0) gx = 0;
+  else if (gx > LATTICE_MAX + 1) gx = LATTICE_MAX + 1;
+  if (gz < 0) gz = 0;
+  else if (gz > LATTICE_MAX + 1) gz = LATTICE_MAX + 1;
+  let ix = Math.floor(gx);
+  let iz = Math.floor(gz);
+  if (ix > LATTICE_MAX) ix = LATTICE_MAX;
+  if (iz > LATTICE_MAX) iz = LATTICE_MAX;
+  const key = (ix >> 6) * 64 + (iz >> 6);
+  const tile = key === lastKey ? lastTile : tiles.get(key);
+  if (tile) {
+    const fx = gx - ix;
+    const fz = gz - iz;
+    const o = (iz & 63) * TILE_VERTS + (ix & 63);
+    const h00 = tile[o];
+    const hx1 = tile[o + 1];
+    const hz1 = tile[o + TILE_VERTS];
+    const h11 = tile[o + TILE_VERTS + 1];
+    if (fx + fz <= 1) return h00 + (hx1 - h00) * fx + (hz1 - h00) * fz;
+    return h11 + (hz1 - h11) * (1 - fx) + (hx1 - h11) * (1 - fz);
+  }
+  const wx = gx * STEP - HALF;
+  const wz = gz * STEP - HALF;
+  const g = gridHeight(wx, wz);
+  if (!flattener || g < -40) return g;
+  try {
+    const v = flattener(wx, wz, g);
+    return Number.isFinite(v) ? v : g;
+  } catch (err) {
+    return g;
+  }
+}
+
 /** coastRaw(x, z) → macro coast distance without noise (cheap) */
 export function coastRaw(x, z) {
   return state.coast ? bilin(state.coast, MN, MS, x, z) : -1e4;

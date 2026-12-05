@@ -23,6 +23,7 @@ if (typeof window !== 'undefined') {
 }
 
 const CORE_NAMES = new Set();
+let nativeRandom = null;
 const camOverride = { active: false, pos: new THREE.Vector3(), target: new THREE.Vector3() };
 const _v = new THREE.Vector3();
 const _box = new THREE.Box3();
@@ -109,6 +110,29 @@ export const debug = registerSystem({
     for (let i = 0; i < n; i++) G.frame(1 / 60, false);
     if (!opts || opts.render !== false) this.render();
     return n;
+  },
+
+  /**
+   * seedRandom(seed | null) — tests: replaces Math.random with a seeded generator (mulberry32)
+   * so gameplay randomness (ragdoll spin, AI choices, particles) is reproducible from here on;
+   * null restores the native Math.random. Returns the active seed or null.
+   * @param {number|null} seed
+   */
+  seedRandom(seed) {
+    if (!nativeRandom) nativeRandom = Math.random;
+    if (seed === null || seed === undefined || !Number.isFinite(Number(seed))) {
+      Math.random = nativeRandom;
+      return null;
+    }
+    let a = Number(seed) >>> 0;
+    Math.random = function seededRandom() {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    return Number(seed) >>> 0;
   },
 
   /**

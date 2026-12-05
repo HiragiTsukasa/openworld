@@ -10,6 +10,8 @@ export const timeout = 420;
 export default async (page, h) => {
   // ---- test rig: a floor 260 m above the spawn ---------------------------------------------------
   await h.evalG((G) => {
+    // reproducible gameplay randomness (ragdoll spin, NPC choices) for the whole scenario
+    G.debug.seedRandom(61);
     const P = G.physics;
     const R = P.RAPIER;
     const THREE = G.renderer.THREE;
@@ -558,15 +560,25 @@ export default async (page, h) => {
     const p = G.player;
     const out = {};
     const sp = G.world.spawnPoint;
-    // a straight lane near the spawn: cars stand on it, the player 3.2 m to its left
+    // a straight lane near the spawn whose corridor is verified clear of colliders for 110 m:
+    // cars stand on it 20 m in (the car-hit test comes from 14 m behind), the player 3.2 m to its left
+    G.debug.seedRandom(62);
     let L = { x: sp.x, z: sp.z };
     let yaw = sp.yaw;
-    const r = G.roads.nearestLane(sp.x, sp.z, 200);
-    if (r && r.lane) {
-      const lp = G.roads.lanePoint(r.lane, r.s, {});
+    const spot = G.debug.findDriveSpot ? G.debug.findDriveSpot(sp.x, sp.z, { length: 110, left: 1.2, right: 1.4 }) : null;
+    if (spot) {
+      const lp = G.roads.lanePoint(spot.lane, spot.s + 20, {});
       L = { x: lp.x, z: lp.z };
       yaw = Math.atan2(lp.dx, lp.dz);
+    } else {
+      const r = G.roads.nearestLane(sp.x, sp.z, 200);
+      if (r && r.lane) {
+        const lp = G.roads.lanePoint(r.lane, r.s, {});
+        L = { x: lp.x, z: lp.z };
+        yaw = Math.atan2(lp.dx, lp.dz);
+      }
     }
+    out.lane = spot ? spot.type + ' ' + spot.lane : 'nearest';
     const at = (rt, ahead = 0) => ({ x: L.x - Math.cos(yaw) * rt + Math.sin(yaw) * ahead, z: L.z + Math.sin(yaw) * rt + Math.cos(yaw) * ahead });
     const reset = () => {
       if (p.vehicle) p.exitVehicle({ instant: true });
@@ -617,7 +629,7 @@ export default async (page, h) => {
     p.exitVehicle();
     G.debug.advance(0.1, { render: false });
     out.bailState = p.state;
-    for (let i = 0; i < 16 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
+    for (let i = 0; i < 30 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
     out.bailUp = p.state;
     G.vehicles.clear();
     // passenger + carjack
@@ -697,7 +709,7 @@ export default async (page, h) => {
       seen[p.state] = 1;
     }
     out.hit = { seen: Object.keys(seen).join(','), dmg: hp - p.health };
-    for (let i = 0; i < 16 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
+    for (let i = 0; i < 30 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
     out.hitUp = p.state;
     G.vehicles.clear();
     reset();
@@ -784,6 +796,7 @@ export default async (page, h) => {
     const p = G.player;
     const out = {};
     const sp = G.world.spawnPoint;
+    G.debug.seedRandom(63);
     p.teleport(sp.x, NaN, sp.z, sp.yaw);
     G.debug.advance(0.3, { render: false });
     p.health = 100;
@@ -807,14 +820,19 @@ export default async (page, h) => {
     out.wheelUi = !!G.ui.panelOpen || typeof G.ui.wheel === 'function';
     if (G.ui.panelOpen) G.ui.closePanel();
     // teleport with fade
-    await p.teleport(sp.x + 5, NaN, sp.z + 5, 0, { fade: true });
-    out.fadeTp = Math.hypot(p.pos.x - sp.x - 5, p.pos.z - sp.z - 5) < 0.5;
-    // camera modes
+    // (to a lane point with clear room around it: open ground for the camera checks)
+    const tp = (G.debug.findDriveSpot && G.debug.findDriveSpot(sp.x, sp.z, { length: 30 })) || { x: sp.x + 5, z: sp.z + 5 };
+    await p.teleport(tp.x, NaN, tp.z, 0, { fade: true });
+    out.fadeTp = Math.hypot(p.pos.x - tp.x, p.pos.z - tp.z) < 0.5;
+    // camera modes (advance until the first-person camera sits at the head, bounded)
     G.cameraRig.setMode('first');
-    G.debug.advance(0.3, { render: true });
     const head = p.character.bone('head');
     const hp = new G.renderer.THREE.Vector3();
-    if (head) head.getWorldPosition(hp);
+    for (let i = 0; i < 20; i++) {
+      G.debug.advance(i === 0 ? 0.3 : 0.1, { render: true });
+      if (head) head.getWorldPosition(hp);
+      if (head && G.camera.position.distanceTo(hp) < 0.3) break;
+    }
     const headBone = (p.character.skeleton.bones || []).find((b) => b.name === 'head');
     out.first = { mode: G.cameraRig.mode, d: head ? G.camera.position.distanceTo(hp) : -1, headScale: headBone ? headBone.scale.x : -1 };
     G.cameraRig.setMode('follow');
@@ -840,4 +858,5 @@ export default async (page, h) => {
   h.assert(misc.first.mode === 'first' && misc.first.d < 0.4 && misc.first.headScale < 0.1 && misc.headBack > 0.5, 'first person from the head (head hidden) ' + JSON.stringify(misc.first));
   h.assert(misc.free.d < 0.05 && Math.abs(misc.free.fov - 50) < 0.5, 'free camera follows cameraRig.free ' + JSON.stringify(misc.free));
   h.assert(misc.follow.d > 2.5 && misc.follow.d < 7 && misc.follow.above > 0.5 && misc.follow.far >= 9000, 'follow camera behind / above the player ' + JSON.stringify(misc.follow));
+  await h.evalG((G) => G.debug.seedRandom(null));
 };

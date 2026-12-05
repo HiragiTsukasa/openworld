@@ -696,6 +696,16 @@ export const world = registerSystem({
     return HF.finalHeight(x, z);
   },
 
+  /**
+   * approxHeightAt(x, z) → final height for bulk sampling (water depth grids, far planning):
+   * exactly heightAt where the chunk's 4 m tile is cached, else the 8 m grid through the
+   * flattener (no fine detail, |error| ≲ 1–2 m). ≈ 1–3 µs, never fills / evicts the tile cache
+   * (heightAt on a cold chunk fills a 65² tile: 10–20 ms).
+   */
+  approxHeightAt(x, z) {
+    return HF.approxHeight(x, z);
+  },
+
   /** coastDistance(x, z) → metres inland from the shoreline (negative at sea) */
   coastDistance(x, z) {
     return HF.coastAt(x, z);
