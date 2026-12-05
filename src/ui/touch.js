@@ -490,10 +490,19 @@ function applyLabel(rec) {
   if ((!show || !enabled) && rec.pointer !== -1) releaseButton(rec);
 }
 
+/** top of the visible controls (css px above the safe-area bottom): the action pill when shown */
+function ctlTop() {
+  if (!cur) return 0;
+  const pill = cur.recs.get('interact');
+  if (pill && pill.shown) return cur.pillTop || cur.clusterH || 0;
+  return cur.utilTop || cur.clusterH || 0;
+}
+
 function syncActOn() {
   const r = cur && cur.recs.get('interact');
   const on = !!(r && r.shown && touchUI && visible && ctxName !== 'menu');
   if (ui.root) ui.root.classList.toggle('mg-act-on', on);
+  syncCtlHeight();
 }
 
 function makeButton(d) {
@@ -729,11 +738,17 @@ function layoutSet(set) {
   const uSz = sizeOf('sm');
   const utilB = clusterH + 2;
   let nUtil = 0;
+  // aircraft: the utility buttons sit beside the top of the throttle / lift slider (inside the
+  // cluster) instead of in a row above it - keeps the tall air cluster from eating the screen
+  const sideUtil = !!set.slider;
   set.recs.forEach((rec) => {
     const d = rec.def;
     if (d.util === undefined) return;
-    nUtil++;
-    anchor(rec.node, 14 + d.util * (uSz + 10), utilB, uSz, uSz);
+    if (sideUtil) anchor(rec.node, 14 * S + sliderW + 12 + d.util * (uSz + 10), 30 * S + set.slider.h - uSz, uSz, uSz);
+    else {
+      nUtil++;
+      anchor(rec.node, 14 + d.util * (uSz + 10), utilB, uSz, uSz);
+    }
   });
   const pillB = nUtil ? utilB + uSz + 12 : clusterH + 6;
   const pill = set.recs.get('interact');
@@ -755,6 +770,7 @@ function layoutSet(set) {
     st.height = px(w);
   }
   set.clusterH = clusterH;
+  set.utilTop = nUtil ? utilB + uSz : clusterH;
   set.pillTop = pillB + 52;
 }
 
@@ -779,7 +795,7 @@ function relayout() {
 function syncCtlHeight() {
   if (!ui.root) return;
   let h = 56;
-  if (touchUI && visible && !hudHidden && cur && ctxName !== 'menu') h = Math.round(cur.pillTop || cur.clusterH || 200);
+  if (touchUI && visible && !hudHidden && cur && ctxName !== 'menu') h = Math.round(ctlTop());
   if (h !== syncCtlHeight.last) {
     syncCtlHeight.last = h;
     ui.root.style.setProperty('--mg-ctl-h', h + 'px');
@@ -981,7 +997,7 @@ export const touch = registerSystem({
   /** height (css px from the frame bottom) covered by the right-hand cluster incl. the action pill */
   get clusterHeight() {
     if (!touchUI || !visible || !cur || ctxName === 'menu') return 0;
-    return (cur.pillTop || cur.clusterH || 0) + geo.sab;
+    return ctlTop() + geo.sab;
   },
 
   /** the current controls context */

@@ -111,6 +111,13 @@ const CSS = `
 .mg-objective .ol{font:800 10px var(--mg-font);letter-spacing:.2em;color:#ff8fae}
 .mg-objective .ot{font-weight:700;font-size:14px;line-height:1.35;text-shadow:0 1px 2px rgba(0,0,0,.6)}
 .mg-objective .os{font-size:12px;color:var(--mg-dim)}
+.mg-objective .ob{flex:1;min-width:0}
+.mg-objective.mini{align-items:center;padding:5px 12px 5px 6px;pointer-events:auto;cursor:pointer}
+.mg-objective.mini .oi{width:22px;height:22px;margin-top:0}
+.mg-objective.mini .ol{display:none}
+.mg-objective.mini .ob{display:flex;align-items:baseline;gap:8px}
+.mg-objective.mini .ot{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-objective.mini .os{flex:none;font:700 11.5px var(--mg-num);font-variant-numeric:tabular-nums;color:var(--mg-yellow)}
 .mg-objective.flash{animation:mg-obj-flash .9s}
 @keyframes mg-obj-flash{0%{box-shadow:0 0 0 0 rgba(255,61,113,.8)}100%{box-shadow:0 0 0 14px rgba(255,61,113,0)}}
 .mg-feed{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:min(100%,400px)}
@@ -188,6 +195,8 @@ const CSS = `
 @keyframes mg-pulse{0%,100%{filter:brightness(1)}40%{filter:brightness(1.6)}}
 /* ---- bottom: prompt, subtitles, keys ---- */
 #ui.mg-touch.mg-act-on .mg-prompt{display:none}
+.mg-prompt:not(.mg-hidden) ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 62px)}
+#ui.mg-touch.mg-act-on .mg-prompt ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 14px)}
 .mg-prompt{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 10px);transform:translateX(-50%);
   display:flex;align-items:center;gap:9px;max-width:calc(100% - 32px);padding:6px 16px 6px 6px;border-radius:22px;font-weight:700;font-size:14.5px;
   background:linear-gradient(180deg,rgba(22,26,44,.88),rgba(10,12,22,.86));border:1px solid rgba(45,226,230,.5);box-shadow:var(--mg-glow);
@@ -196,17 +205,20 @@ const CSS = `
 .mg-prompt .pk{flex:none;min-width:28px;height:28px;padding:0 6px;border-radius:8px;display:flex;align-items:center;justify-content:center;
   background:#fff;color:#0b0d16;font:800 13px var(--mg-num);box-shadow:0 2px 0 #9aa3b8}
 .mg-prompt span{overflow:hidden;text-overflow:ellipsis}
-.mg-sub-line{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 62px);transform:translateX(-50%);
+.mg-sub-line{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 14px);transform:translateX(-50%);
   width:max-content;max-width:calc(100% - 40px);text-align:center;padding:6px 14px;border-radius:10px;background:rgba(0,0,0,.55);
   font-size:15px;line-height:1.5;font-weight:600;animation:mg-fade-in .2s}
 .mg-sub-line b{color:var(--mg-yellow);margin-right:6px}
-.mg-keys{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 10px);transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;
+.mg-keys{position:absolute;left:12px;right:12px;margin:0 auto;width:fit-content;bottom:calc(var(--sab,0px) + 10px);display:flex;flex-wrap:wrap;justify-content:center;
   gap:4px 10px;max-width:calc(100% - 24px);padding:6px 12px;border-radius:12px;background:rgba(6,8,16,.5);font-size:11.5px;color:#dfe3ee;
   transition:opacity .6s;white-space:nowrap}
 .mg-keys.dim{opacity:.0}
 .mg-keys kbd{display:inline-block;min-width:18px;padding:0 4px;margin-right:4px;border-radius:4px;background:rgba(255,255,255,.88);color:#0b0d16;
   font:800 10.5px/16px var(--mg-num);text-align:center}
 #ui.mg-touch .mg-keys{display:none}
+#ui:not(.mg-touch) .mg-prompt{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 10px);transition:bottom .4s}
+#ui:not(.mg-touch) .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 14px);transition:bottom .4s}
+#ui:not(.mg-touch) .mg-prompt:not(.mg-hidden) ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 62px)}
 /* ---- overlays ---- */
 .mg-fade{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .5s linear}
 .mg-fade.on{pointer-events:auto}
@@ -245,7 +257,11 @@ const toasts = [];
 const toastQueue = [];
 let bannerExpire = 0;
 let bannerOutAt = 0;
+const OBJECTIVE_FULL_S = 9;
+const OBJECTIVE_PEEK_S = 5;
 let objectiveText = null;
+let objectiveMain = null;
+let objectiveMiniAt = 0;
 let subtitleExpire = 0;
 let radioExpire = 0;
 let pauseNode = null;
@@ -429,6 +445,11 @@ function buildHud() {
   const flow = el('div', { class: 'mg-flow mg-hide-cine mg-hide-panel' });
   const objective = el('div', { class: 'mg-objective mg-hidden' });
   const feed = el('div', { class: 'mg-feed' });
+  onTap(objective, () => {
+    if (!objective.classList.contains('mini')) return;
+    objective.classList.remove('mini');
+    objectiveMiniAt = G.time.now + OBJECTIVE_PEEK_S;
+  });
   flow.appendChild(objective);
   flow.appendChild(feed);
   root.appendChild(flow);
@@ -494,13 +515,16 @@ function layoutFlow() {
     const r = root.getBoundingClientRect();
     const a = N.tl.getBoundingClientRect();
     const b = N.tr.getBoundingClientRect();
+    if (r.height < 1 || (a.height < 1 && b.height < 1)) return; // HUD hidden: keep the last layout
     const bottom = Math.max(a.bottom, b.bottom) - r.top;
     if (bottom > 0 && Number.isFinite(bottom)) setVar(root, '--mg-flow-top', Math.round(bottom + 10) + 'px');
     // as many stacked toasts as fit between the objective and the on-screen controls
     const obj = N.objective.classList.contains('mg-hidden') ? 0 : N.objective.getBoundingClientRect().height + 6;
+    const radio = N.radio.classList.contains('on') ? N.radio.getBoundingClientRect().height + 6 : 0;
     const ctl = G.touch && G.touch.clusterHeight > 0 ? G.touch.clusterHeight : 90;
-    const avail = r.height - (bottom + 10) - obj - ctl - 12;
-    S.maxToasts = Math.max(1, Math.min(4, Math.floor(avail / 50)));
+    const avail = r.height - (bottom + 10) - obj - radio - ctl - 12;
+    // at least one toast always fits, except while the (short-lived) radio popup takes the room
+    S.maxToasts = Math.max(radio ? 0 : 1, Math.min(4, Math.floor(avail / 50)));
   } catch (_) {
     /* ignore */
   }
@@ -644,6 +668,10 @@ function refreshHud() {
     radioExpire = 0;
     N.radio.classList.remove('on');
   }
+  if (objectiveMiniAt > 0 && now >= objectiveMiniAt && !ui.panelOpen) {
+    objectiveMiniAt = 0;
+    N.objective.classList.add('mini');
+  }
   if (subtitleExpire > 0 && now >= subtitleExpire) {
     subtitleExpire = 0;
     ui.subtitle(null);
@@ -651,6 +679,7 @@ function refreshHud() {
   if (keysTimer > 0 && now >= keysTimer) {
     keysTimer = 0;
     N.keys.classList.add('dim');
+    root.style.setProperty('--mg-keys-h', '6px');
   }
 }
 
@@ -812,13 +841,14 @@ function showToast(t) {
   const node = el('div', { class: 'mg-toast ' + t.type });
   node.innerHTML = '<div class="ti">' + icon(t.icon, 18) + '</div><div class="tt">' + esc(t.text) + (t.sub ? '<div class="ts">' + esc(t.sub) + '</div>' : '') + '</div>';
   N.feed.appendChild(node);
-  toasts.push({ node, expire: G.time.now + t.duration, out: 0, text: t.text });
+  toasts.push({ node, expire: G.time.now + t.duration, out: 0, text: t.text, spec: t });
 }
 
 function pumpToasts() {
   const now = G.time.now;
-  // while a banner holds the stage the feed is hidden: visible toasts keep their time
-  const held = bannerExpire > 0 || bannerOutAt > 0;
+  // while a banner holds the stage (or a panel covers the HUD) the feed is hidden: visible toasts
+  // keep their time and queued ones wait
+  const held = bannerExpire > 0 || bannerOutAt > 0 || !!ui.panelOpen;
   for (let i = toasts.length - 1; i >= 0; i--) {
     const t = toasts[i];
     if (held && !t.out) {
@@ -837,7 +867,17 @@ function pumpToasts() {
   }
   let live = 0;
   for (let i = 0; i < toasts.length; i++) if (!toasts[i].out) live++;
-  const max = S.maxToasts || 3;
+  const max = S.maxToasts === undefined ? 3 : S.maxToasts;
+  // the room shrank (vehicle HUD / controls grew): hand the newest extras back to the queue
+  for (let i = toasts.length - 1; i >= 0 && live > max; i--) {
+    const t = toasts[i];
+    if (t.out) continue;
+    t.node.remove();
+    toasts.splice(i, 1);
+    t.spec.duration = Math.max(1.5, t.expire - now);
+    toastQueue.unshift(t.spec);
+    live--;
+  }
   while (!held && toastQueue.length && live < max) {
     showToast(toastQueue.shift());
     live++;
@@ -923,16 +963,23 @@ const KEYS = {
 };
 
 function keyHints(ctx) {
-  if (!N || G.input.isTouch) return;
+  if (!N) return;
+  if (G.input.isTouch) {
+    root.style.removeProperty('--mg-keys-h');
+    return;
+  }
   const set = ctx === 'heli' || ctx === 'plane' ? KEYS.air : ctx === 'car' || ctx === 'bike' || ctx === 'boat' || ctx === 'tank' ? KEYS.ground : ctx === 'foot' ? KEYS.foot : null;
   if (!set) {
     N.keys.classList.add('mg-hidden');
+    root.style.setProperty('--mg-keys-h', '6px');
     return;
   }
   N.keys.classList.remove('mg-hidden');
   N.keys.innerHTML = set.map((k) => '<span><kbd>' + esc(k[0]) + '</kbd>' + esc(k[1]) + '</span>').join('');
   N.keys.classList.remove('dim');
   keysTimer = G.time.now + 14;
+  // one measurement per context change (never per frame): lift prompt / subtitles above the strip
+  root.style.setProperty('--mg-keys-h', N.keys.offsetHeight + 14 + 'px');
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1013,17 +1060,32 @@ const api = {
     if (!N) return;
     if (!text) {
       objectiveText = null;
+      objectiveMain = null;
+      objectiveMiniAt = 0;
       N.objective.classList.add('mg-hidden');
       return;
     }
-    const sub = opts && opts.sub ? opts.sub : '';
+    const sub = opts && opts.sub ? String(opts.sub) : '';
     const key = text + '|' + sub;
     if (key === objectiveText) return;
     const fresh = objectiveText === null;
+    const sameMain = objectiveMain === text;
     objectiveText = key;
-    N.objective.innerHTML = '<div class="oi">' + icon('flag', 15) + '</div><div><div class="ol">目標</div><div class="ot">' + esc(text) + '</div>' + (sub ? '<div class="os">' + esc(sub) + '</div>' : '') + '</div>';
+    const os = sameMain ? N.objective.querySelector('.os') : null;
+    if (sameMain && os && sub) {
+      // only the sub line changed (e.g. a countdown): no rebuild, no flash
+      os.textContent = sub;
+      return;
+    }
+    objectiveMain = text;
+    N.objective.innerHTML = '<div class="oi">' + icon('flag', 15) + '</div><div class="ob"><div class="ol">目標</div><div class="ot">' + esc(text) + '</div>' + (sub ? '<div class="os">' + esc(sub) + '</div>' : '') + '</div>';
     N.objective.classList.remove('mg-hidden');
-    if (!fresh) restartAnim(N.objective, 'flash');
+    if (!sameMain) {
+      // a new objective shows in full, then folds into a one-line strip (tap to unfold)
+      N.objective.classList.remove('mini');
+      objectiveMiniAt = G.time.now + OBJECTIVE_FULL_S;
+      if (!fresh) restartAnim(N.objective, 'flash');
+    }
     layoutFlow();
   },
 
@@ -1328,6 +1390,7 @@ export const hud = registerSystem({
         ro.observe(N.tl);
         ro.observe(N.tr);
         ro.observe(N.objective);
+        ro.observe(N.radio);
       } catch (_) {
         /* layoutFlow on mode changes / resize still runs */
       }
