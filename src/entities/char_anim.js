@@ -353,20 +353,23 @@ function crouchBody(p, a, depth, t) {
  * of a seated character is the floor / footrest point under the seat.
  */
 export const SEATS = {
-  car: { hip: 0.3, lean: -0.2, thigh: -1.38, knee: 1.05, foot: -0.25, wheel: [0, 0.68, 0.4], wr: 0.17, hands: 1 },
-  truck: { hip: 0.44, lean: -0.08, thigh: -1.45, knee: 1.45, foot: -0.1, wheel: [0, 0.8, 0.36], wr: 0.21, hands: 1 },
-  bus: { hip: 0.44, lean: -0.05, thigh: -1.45, knee: 1.45, foot: -0.1, wheel: [0, 0.76, 0.36], wr: 0.23, hands: 1, flat: 1 },
-  kart: { hip: 0.12, lean: -0.3, thigh: -1.2, knee: 0.35, foot: -0.3, wheel: [0, 0.48, 0.42], wr: 0.13, hands: 1 },
-  sit: { hip: 0.46, lean: 0.02, thigh: -1.5, knee: 1.5, foot: 0.0, hands: 0 },
-  passenger: { hip: 0.3, lean: -0.18, thigh: -1.38, knee: 1.1, foot: -0.2, hands: 0 },
-  heli: { hip: 0.36, lean: -0.08, thigh: -1.42, knee: 1.25, foot: -0.15, hands: 2 },
-  plane: { hip: 0.32, lean: -0.15, thigh: -1.35, knee: 1.0, foot: -0.2, hands: 3, wheel: [0, 0.66, 0.38], wr: 0.12 },
+  // reach: hip→ankle distance as a fraction of the leg length; the feet are planted on the floor
+  // (origin height) that far ahead by leg IK, fp = foot pitch (negative = toes up on a pedal)
+  car: { hip: 0.3, lean: -0.2, thigh: -1.6, knee: 0.7, foot: -0.25, reach: 0.92, fp: -0.25, wheel: [0, 0.68, 0.4], wr: 0.17, hands: 1 },
+  truck: { hip: 0.44, lean: -0.08, thigh: -1.5, knee: 0.8, foot: -0.1, reach: 0.86, fp: -0.15, wheel: [0, 0.8, 0.36], wr: 0.21, hands: 1 },
+  bus: { hip: 0.44, lean: -0.05, thigh: -1.5, knee: 0.8, foot: -0.1, reach: 0.86, fp: -0.15, wheel: [0, 0.76, 0.36], wr: 0.23, hands: 1, flat: 1 },
+  kart: { hip: 0.12, lean: -0.3, thigh: -1.4, knee: 0.3, foot: -0.3, reach: 0.96, fp: -0.4, wheel: [0, 0.48, 0.42], wr: 0.13, hands: 1 },
+  sit: { hip: 0.46, lean: 0.02, thigh: -1.5, knee: 1.3, foot: 0.0, reach: 0.72, hands: 0 },
+  passenger: { hip: 0.3, lean: -0.18, thigh: -1.6, knee: 0.8, foot: -0.2, reach: 0.86, fp: -0.1, hands: 0 },
+  heli: { hip: 0.36, lean: -0.08, thigh: -1.55, knee: 0.9, foot: -0.15, reach: 0.86, fp: -0.2, hands: 2 },
+  plane: { hip: 0.32, lean: -0.15, thigh: -1.55, knee: 0.8, foot: -0.2, reach: 0.9, fp: -0.2, hands: 3, wheel: [0, 0.66, 0.38], wr: 0.12 },
   boat: { hip: 0.94, stand: 1, hands: 1, wheel: [0, 1.0, 0.42], wr: 0.2 },
-  tank: { hip: 0.46, lean: 0.0, thigh: -1.45, knee: 1.4, foot: 0, hands: 0 },
-  motorcycle: { hip: 0.58, lean: 0.4, ride: 1, bars: [0.3, 0.92, 0.5], pegs: [0.13, 0.12, -0.02] },
-  bike: { hip: 0.58, lean: 0.4, ride: 1, bars: [0.3, 0.92, 0.5], pegs: [0.13, 0.12, -0.02] },
-  scooter: { hip: 0.52, lean: 0.05, ride: 1, bars: [0.27, 0.95, 0.5], pegs: [0.12, 0.1, 0.22] },
-  bicycle: { hip: 0.74, lean: 0.32, ride: 1, pedal: 1, bars: [0.24, 1.05, 0.52], crank: [0.0, 0.3, 0.04], crankR: 0.17 },
+  tank: { hip: 0.46, lean: 0.0, thigh: -1.5, knee: 1.3, foot: 0, reach: 0.72, hands: 0 },
+  // two-wheelers: the vehicle's seat point is 0.3 m under the saddle (vehicles/models_road.js)
+  motorcycle: { hip: 0.52, lean: 0.4, ride: 1, bars: [0.28, 0.87, 0.56], pegs: [0.13, 0.12, -0.02] },
+  bike: { hip: 0.52, lean: 0.4, ride: 1, bars: [0.28, 0.87, 0.56], pegs: [0.13, 0.12, -0.02] },
+  scooter: { hip: 0.5, lean: 0.05, ride: 1, bars: [0.27, 0.86, 0.54], pegs: [0.12, 0.1, 0.22] },
+  bicycle: { hip: 0.45, lean: 0.32, ride: 1, pedal: 1, bars: [0.22, 0.62, 0.45], crank: [0.0, -0.02, 0.27], crankR: 0.17 },
   jetski: { hip: 0.5, lean: 0.3, ride: 1, bars: [0.26, 0.8, 0.45], pegs: [0.2, 0.12, -0.05], kneel: 1 },
   horse: { hip: 0.62, lean: 0.12, ride: 1, bars: [0.12, 0.85, 0.35], pegs: [0.22, 0.1, 0.02] },
 };
@@ -421,6 +424,15 @@ function seatPose(p, t, a, seatName) {
     head(p, -S.lean * 0.5 + 0.04, -st * 0.35, 0);
     for (const s of SIDES) leg(p, s, S.thigh, 0.1, 0.06, S.knee, S.foot, 0);
     p[C_LIK] = 0;
+    if (S.reach) {
+      // feet flat on the floor in front of the seat, whatever the character's size
+      const L = P.hipY - P.ankleY;
+      const dy = Math.max(0, S.hip * a.invScale - 0.04 - P.ankleY);
+      const d = Math.max(dy + 0.05, S.reach * L);
+      const dz = Math.sqrt(d * d - dy * dy);
+      for (const s of SIDES) foot(p, s, s * (P.hipX + 0.035), P.ankleY, dz - 0.02, S.fp || 0);
+      p[C_LIK] = 1;
+    }
     if (S.hands === 1 && S.wheel) {
       for (const s of SIDES) arm(p, s, -1.05, 0.2, 0.3, 0.75, 1.2, 0.1, 0, 0.5);
       const W = S.wheel;

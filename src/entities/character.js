@@ -1550,10 +1550,37 @@ function studio(spec) {
     chars.push(ch);
     info.push({ preset: c.preset, tris: ch.tris, lod: ch.lod, ms: Math.round(ch.lastUpdateMs * 1000) / 1000 });
   }
+  // real vehicle models with seated riders: {id, x, y, z, yaw, seed, riders:[{preset, seed, seat, state}]}
+  const models = [];
+  for (const vs of s.vehicles || []) {
+    if (!G.vehicleModels || !G.vehicleModels.create) break;
+    const def = (G.vehicles && G.vehicles.defs && G.vehicles.defs[vs.id]) || {};
+    const model = G.vehicleModels.create(vs.id, { seed: vs.seed || 1 });
+    model.group.position.set(vs.x || 0, vs.y || 0, vs.z || 0);
+    model.group.rotation.y = vs.yaw || 0;
+    scene.add(model.group);
+    models.push(model);
+    for (const r of vs.riders || []) {
+      const idx = r.seat | 0;
+      const seat = model.seats[idx];
+      if (!seat) continue;
+      const ch = createCharacter({ seed: r.seed !== undefined ? r.seed : 1, preset: r.preset, lod: 0 });
+      ch.alwaysUpdate = true;
+      model.group.add(ch.group);
+      ch.group.position.copy(seat.pos);
+      const ride = def.class === 'bike' || def.class === 'bicycle' || (def.flags && def.flags.ride);
+      const st = r.state || (ride ? 'ride' : idx === 0 ? 'drive' : 'sit');
+      ch.setParams({ seat: seatFor({ def }, st, idx), speed: r.speed || 0, turn: r.turn || 0 });
+      ch.setState(st, { fade: 0 });
+      for (let i = 0; i < 40; i++) ch.update(1 / 60);
+      chars.push(ch);
+      info.push({ preset: r.preset, vehicle: vs.id, seat: seatFor({ def }, st, idx), tris: ch.tris });
+    }
+  }
   if (G.renderer && G.renderer.setOverride) G.renderer.setOverride(scene, cam);
   const uiRoot = typeof document !== 'undefined' ? document.getElementById('ui') : null;
   if (uiRoot && s.ui !== true) uiRoot.style.visibility = 'hidden';
-  STUDIO = { scene, cam, chars, uiRoot };
+  STUDIO = { scene, cam, chars, uiRoot, models };
   return { chars: info, stats: characters.stats() };
 }
 
@@ -1562,6 +1589,10 @@ function studioClear() {
   for (const ch of STUDIO.chars) ch.dispose();
   if (G.renderer && G.renderer.setOverride) G.renderer.setOverride(null, null);
   if (STUDIO.uiRoot) STUDIO.uiRoot.style.visibility = '';
+  for (const m of STUDIO.models) {
+    STUDIO.scene.remove(m.group);
+    if (m.dispose) m.dispose();
+  }
   STUDIO.scene.traverse((o) => {
     if (o.isMesh && !o.isSkinnedMesh) {
       o.geometry.dispose();
