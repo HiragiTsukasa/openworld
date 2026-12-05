@@ -241,6 +241,8 @@ function bubblePool() {
 
 function speechBubble(entity, text, duration = 3, opts) {
   if (!entity || !entity.pos || text === undefined || text === null) return;
+  // user setting 吹き出し (settings → ゲーム); opts.force bypasses it (story lines)
+  if (G.settings && G.settings.get('speechBubbles', true) === false && !(opts && opts.force)) return;
   bubblePool();
   let b = null;
   for (let i = 0; i < bubbles.length; i++) if (bubbles[i].entity === entity) b = bubbles[i];

@@ -24,7 +24,8 @@ const CSS = `
 .mg-hud[data-mode=cinematic] .mg-hide-cine,.mg-hud[data-mode=photo] .mg-hide-cine,.mg-hud[data-mode=hidden] .mg-hide-cine{display:none!important}
 #ui.mg-panel-open .mg-hud .mg-hide-panel{opacity:0;visibility:hidden}
 /* ---- top-left ---- */
-.mg-tl{position:absolute;left:calc(var(--sal,0px) + 12px);top:calc(var(--sat,0px) + 10px);width:var(--mg-radar);display:flex;flex-direction:column;gap:7px}
+.mg-tl{position:absolute;left:calc(var(--sal,0px) + 12px);top:calc(var(--sat,0px) + 10px);width:var(--mg-radar);display:flex;flex-direction:column;gap:7px;
+  transform:scale(var(--mg-hud-scale,1));transform-origin:0 0}
 .mg-radar-slot{position:relative;width:var(--mg-radar);height:var(--mg-radar);pointer-events:auto;cursor:pointer;touch-action:manipulation}
 .mg-radar-slot>canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:50%}
 .mg-ring{position:absolute;inset:-7px;width:calc(100% + 14px);height:calc(100% + 14px);overflow:visible;pointer-events:none}
@@ -68,7 +69,8 @@ const CSS = `
 .mg-stall{display:none;margin-left:auto;padding:3px 7px;border-radius:6px;background:var(--mg-coral);color:#fff;font:800 11px var(--mg-font);animation:mg-blink .5s infinite}
 .mg-stall.on{display:inline-block}
 /* ---- top-right ---- */
-.mg-tr{position:absolute;right:calc(var(--sar,0px) + 12px);top:calc(var(--sat,0px) + 10px);display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.mg-tr{position:absolute;right:calc(var(--sar,0px) + 12px);top:calc(var(--sat,0px) + 10px);display:flex;flex-direction:column;align-items:flex-end;gap:5px;
+  transform:scale(var(--mg-hud-scale,1));transform-origin:100% 0}
 .mg-topbar{display:flex;align-items:center;gap:8px}
 .mg-topbar .mg-icon-btn{width:40px;height:40px;border-radius:13px}
 #ui.mg-touch .mg-topbar .mg-icon-btn{width:44px;height:44px}
@@ -246,6 +248,7 @@ let N = null;
 let refreshTimer = 0;
 let fastTimer = 0;
 const S = {
+  clock24: true,
   hp: -1, hpLow: null, ar: -1, arEmpty: null, st: -1, ox: -1, stOn: null, oxOn: null,
   moneyTarget: NaN, moneyShown: NaN, moneyText: '', moneyTick: false,
   wanted: -1, wantedState: '', clock: '', weather: '', mode: 'foot', prompt: '', subtitle: '',
@@ -273,6 +276,8 @@ const deltas = { nodes: [], i: 0, sum: 0, at: -10, node: null };
 const dmgPool = [];
 let dmgIndex = 0;
 const hintsSeen = new Set();
+/** reused payload of `ui:notify {text, sub, type, icon}` (phone notification history) */
+const notifyEvent = { text: '', sub: '', type: 'info', icon: 'info' };
 const _fwd = { x: 0, y: 0, z: 0 };
 
 /** Loading-screen tips (modules may push their own). */
@@ -622,7 +627,7 @@ function refreshHud() {
   const h = G.time.hour;
   const hh = Math.floor(h) % 24;
   const mm = Math.floor((h - Math.floor(h)) * 60);
-  const clock = (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+  const clock = S.clock24 ? (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm : (hh < 12 ? '午前' : '午後') + (hh % 12 === 0 ? 12 : hh % 12) + ':' + (mm < 10 ? '0' : '') + mm;
   if (clock !== S.clock) {
     S.clock = clock;
     N.clockText.textContent = clock;
@@ -1015,6 +1020,11 @@ const api = {
       toasts[i].expire = G.time.now + t.duration;
       return;
     }
+    notifyEvent.text = t.text;
+    notifyEvent.sub = t.sub;
+    notifyEvent.type = type;
+    notifyEvent.icon = t.icon;
+    G.events.emit('ui:notify', notifyEvent);
     toastQueue.push(t);
     while (toastQueue.length > 8) toastQueue.shift();
     pumpToasts();
@@ -1138,7 +1148,8 @@ const api = {
   hint(id, text, opts) {
     if (!id || hintsSeen.has(id)) return false;
     hintsSeen.add(id);
-    ui.notify(text, Object.assign({ type: 'hint', icon: 'help', duration: 6 }, opts || {}));
+    if (typeof ui.hintCard === 'function') ui.hintCard(text, opts);
+    else ui.notify(text, Object.assign({ type: 'hint', icon: 'help', duration: 6 }, opts || {}));
     return true;
   },
 
@@ -1367,6 +1378,18 @@ export const hud = registerSystem({
     G.events.on('game:pause', (e) => {
       // basic pause screen until the menus module provides its own
       if (!G.menus) showBasicPause(e.paused);
+    });
+    const readDisplay = () => {
+      S.clock24 = !(G.settings && G.settings.get('clock24', true) === false);
+      S.clock = '';
+      const k = G.settings ? Number(G.settings.get('hudScale', 1)) : 1;
+      root.style.setProperty('--mg-hud-scale', String(Number.isFinite(k) ? Math.max(0.8, Math.min(1.2, k)) : 1));
+      layoutFlow();
+    };
+    readDisplay();
+    G.events.on('settings:change', (e) => {
+      const k = e && e.key;
+      if (k === '*' || k === 'clock24' || k === 'hudScale') readDisplay();
     });
     G.events.on('game:new', () => {
       hintsSeen.clear();

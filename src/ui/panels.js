@@ -7,15 +7,24 @@
 // e.g. the wheel). Every open panel pushes the 'menu' input context and emits ui:open / ui:close.
 
 import { G, reportError } from '../core/game.js';
-import { ui, el, icon, esc, onTap, injectCSS, sheetHeader, fillList, grid as gridOf, tabs as tabsOf, button } from './theme.js';
+import { ui, el, icon, esc, onTap, injectCSS, button } from './theme.js';
+import { registerListPanel } from './listpanel.js';
 
 const CSS = `
 .mg-dialog{padding-top:6px}
 .mg-dialog .mg-dlg-top{display:flex;align-items:center;gap:12px;margin-bottom:10px}
-.mg-dialog .mg-dlg-face{width:48px;height:48px;border-radius:16px;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;
-  background:linear-gradient(150deg,var(--mg-coral),#7a2bff);box-shadow:0 4px 14px rgba(255,61,113,.35)}
+.mg-dialog{--dlg-c:#FF3D71;border-top:2px solid color-mix(in srgb,var(--dlg-c) 70%,transparent)}
+.mg-dialog .mg-dlg-face{width:52px;height:52px;border-radius:17px;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--dlg-c) 85%,#fff),color-mix(in srgb,var(--dlg-c) 55%,#1a0b3a));
+  box-shadow:0 6px 18px color-mix(in srgb,var(--dlg-c) 40%,transparent),inset 0 1px 0 rgba(255,255,255,.35)}
+.mg-dialog .mg-dlg-init{font:900 22px/1 var(--mg-font);text-shadow:0 1px 2px rgba(0,0,0,.4)}
+.mg-dialog .mg-dlg-ch .mg-btn{transition:opacity .2s,transform .09s}
+.mg-dialog .mg-dlg-ch.typing .mg-btn{opacity:.45}
+.mg-dialog .mg-dlg-ch:not(.typing) .mg-btn{animation:mg-slide-up .25s both;animation-delay:calc(var(--i) * 50ms)}
+.mg-dialog .mg-dlg-csub{margin-left:auto;font-size:12px;font-weight:700;opacity:.75;padding-left:8px;white-space:nowrap}
 .mg-dialog .mg-dlg-who{min-width:0;flex:1}
-.mg-dialog .mg-dlg-sp{display:inline-block;padding:3px 10px;border-radius:8px;background:rgba(255,61,113,.16);color:#ff8aa9;
+.mg-dialog .mg-dlg-sp{display:inline-block;padding:3px 10px;border-radius:8px;background:color-mix(in srgb,var(--dlg-c) 18%,transparent);
+  color:color-mix(in srgb,var(--dlg-c) 55%,#fff);
   font-weight:800;font-size:13px;letter-spacing:.05em}
 .mg-dialog .mg-dlg-title{font-weight:800;font-size:17px;margin-top:2px}
 .mg-dialog .mg-dlg-tx{font-size:16px;line-height:1.7;margin:2px 2px 14px;white-space:pre-wrap;min-height:2.6em;letter-spacing:.02em}
@@ -308,12 +317,14 @@ const api = {
   },
 
   /**
-   * listPanel({title, sub, icon, items, tabs, onTab, onClose, closeOnSelect, empty, grid}) →
-   * {close(), setItems(items)}. Generic shop / menu list. items: [{label, sub, price, value, icon,
-   * iconColor, badge, disabled, selected, locked, chevron, action(item)}]; tabs: [{id, label, icon,
-   * items?}] — a tab with its own `items` shows them, otherwise the shared `items`;
-   * `onTab(tab, index)` is called on every tab switch (and for the first tab). `grid: true` renders
-   * cards instead of rows.
+   * listPanel({title, sub, icon, items, tabs, onTab, onClose, onSelect, closeOnSelect, empty, grid,
+   * gridMin, money, detail, actionLabel, equipLabel, checkMoney, onPreview, previewOpts}) →
+   * {close(), setItems(items), refresh(), select(id), showDetail(id), back(), detailItem, node}.
+   * Generic shop / menu list (see docs/api/ui.md): items [{id, label, sub, desc, icon, iconColor,
+   * color, price, value, badge, disabled, locked, owned, equipped, selected, stats:[{label, value
+   * 0..1, text}], qty:{min,max,step,value} | maxQty, actionLabel, action(item, {qty, total,
+   * handle})}]. Prices are ¥; unaffordable items (G.economy.canAfford) show red and their action
+   * is blocked. `onPreview(item)` → Object3D shows a turntable preview above the sheet.
    * @returns {{close: () => void, setItems: (items: object[]) => void}}
    */
   listPanel(opts) {
@@ -323,7 +334,8 @@ const api = {
   },
 
   /**
-   * dialog({title, text, speaker, icon, choices:[{label, sub, icon, action, style}]}) →
+   * dialog({title, text, speaker, icon, portrait (1–2 chars shown instead of the icon), color
+   * (portrait / accent colour), speed (chars/s, 48), choices:[{label, sub, icon, action, style, disabled}]}) →
    * Promise<number>. Resolves with the chosen index after running its `action` (-1 when closed
    * programmatically). Without choices a single 「OK」 button is shown. The text types out (tap
    * to complete). `G.ui.activeDialog.choose(i)` selects programmatically (tests).
@@ -388,7 +400,7 @@ const api = {
   phoneApps,
 };
 
-function openChoice(kind, opts) {
+export function openChoice(kind, opts) {
   const o = opts || {};
   const choices = o.choices && o.choices.length ? o.choices : [{ label: 'OK' }];
   if (ui.activeDialog) ui.activeDialog.choose(-1);
@@ -423,86 +435,34 @@ Object.defineProperty(ui, 'panelContainer', { get: () => container, configurable
 // Built-in panels
 // ------------------------------------------------------------------------------------------------
 
-ui.registerPanel('list', {
-  open(body, data) {
-    const o = data.opts;
-    this._onClose = o.onClose;
-    body.appendChild(sheetHeader(o.title || '', { sub: o.sub, icon: o.icon }));
-    const listNode = el('div', { class: 'mg-scroll mg-sheet-body' });
-    const inner = el('div', { class: 'mg-list' });
-    listNode.appendChild(inner);
-    const fill = (items) => {
-      const rowOpts = { empty: o.empty, onSelect: o.closeOnSelect ? () => ui.panelOpen === 'list' && ui.closePanel() : null };
-      if (o.grid) {
-        inner.className = '';
-        inner.textContent = '';
-        const arr = (items || []).map((it) => Object.assign({}, it, { title: it.label, action: () => { if (typeof it.action === 'function') it.action(it); if (rowOpts.onSelect) rowOpts.onSelect(it); } }));
-        if (arr.length) inner.appendChild(gridOf(arr, { min: o.gridMin || 96 }));
-        else inner.appendChild(el('div', { class: 'mg-empty', text: o.empty || '項目がありません' }));
-      } else fillList(inner, items, rowOpts);
-    };
-    let tabIndex = 0;
-    if (o.tabs && o.tabs.length) {
-      const t = tabsOf(o.tabs, {
-        onChange: (tab, i) => {
-          tabIndex = i;
-          fill(Array.isArray(tab.items) ? tab.items : o.items || []);
-          if (listNode.scrollTop) listNode.scrollTop = 0;
-          if (typeof o.onTab === 'function') {
-            try {
-              o.onTab(tab, i);
-            } catch (err) {
-              reportError(err, 'ui', 'listPanel.onTab');
-            }
-          }
-        },
-      });
-      body.appendChild(t.node);
-      body.appendChild(listNode);
-      t.select(0);
-    } else {
-      body.appendChild(listNode);
-      fill(o.items);
-    }
-    data.handle.close = () => {
-      if (ui.panelOpen === 'list') ui.closePanel();
-    };
-    data.handle.setItems = (items) => {
-      if (o.tabs && o.tabs.length && Array.isArray(o.tabs[tabIndex].items)) o.tabs[tabIndex].items = items;
-      else o.items = items;
-      fill(items);
-    };
-  },
-  close() {
-    const cb = this._onClose;
-    this._onClose = null;
-    if (typeof cb === 'function') {
-      try {
-        cb();
-      } catch (err) {
-        reportError(err, 'ui', 'listPanel.onClose');
-      }
-    }
-  },
-});
-
 ui.registerPanel('dialog', {
   modal: true,
   className: 'mg-dialog',
   open(body, data) {
     const o = data.o;
     const top = el('div', { class: 'mg-dlg-top' });
-    if (o.speaker || o.icon) top.appendChild(el('div', { class: 'mg-dlg-face', html: icon(o.icon || 'person', 26) }));
+    const col = typeof o.color === 'number' ? '#' + o.color.toString(16).padStart(6, '0') : o.color || '';
+    if (col) body.style.setProperty('--dlg-c', col);
+    else body.style.removeProperty('--dlg-c');
+    if (o.speaker || o.icon || o.portrait) {
+      const face = el('div', { class: 'mg-dlg-face' });
+      if (o.portrait && !o.icon) face.appendChild(el('span', { class: 'mg-dlg-init', text: String(o.portrait).slice(0, 2) }));
+      else face.innerHTML = icon(o.icon || 'person', 26);
+      top.appendChild(face);
+    }
     const who = el('div', { class: 'mg-dlg-who' });
     if (o.speaker) who.appendChild(el('div', { class: 'mg-dlg-sp', text: o.speaker }));
     if (o.title) who.appendChild(el('div', { class: 'mg-dlg-title', text: o.title }));
     top.appendChild(who);
-    if (o.speaker || o.title || o.icon) body.appendChild(top);
+    if (o.speaker || o.title || o.icon || o.portrait) body.appendChild(top);
     const tx = el('div', { class: 'mg-dlg-tx' });
     body.appendChild(tx);
-    const ch = el('div', { class: 'mg-dlg-ch' });
+    const ch = el('div', { class: 'mg-dlg-ch typing' });
     data.choices.forEach((c, i) => {
       const b = button(c.label, { icon: c.icon || (data.choices.length > 1 ? 'chevron_right' : null), variant: c.style || (i === 0 ? 'primary' : 'glass'), block: true });
+      b.style.setProperty('--i', String(i));
+      if (c.sub) b.insertAdjacentHTML('beforeend', '<span class="mg-dlg-csub">' + esc(c.sub) + '</span>');
+      if (c.disabled) b.classList.add('disabled');
       onTap(b, () => {
         if (!typer.done) finishTyping();
         data.choose(i);
@@ -511,7 +471,9 @@ ui.registerPanel('dialog', {
     });
     body.appendChild(ch);
     tx.addEventListener('pointerdown', () => finishTyping());
-    startTyping(tx, o.text || '');
+    if (Number.isFinite(o.speed) && o.speed > 0) typer.rate = o.speed;
+    else typer.rate = 48;
+    startTyping(tx, o.text || '', () => ch.classList.remove('typing'));
     this._choose = data.choose;
   },
   close() {
@@ -698,6 +660,7 @@ function cancelWheel() {
 
 export function initPanels() {
   injectCSS('panels', CSS);
+  registerListPanel();
 }
 
 export { esc };

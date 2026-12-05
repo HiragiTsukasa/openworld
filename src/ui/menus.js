@@ -1,157 +1,215 @@
-// MUGEN CITY — title / pause / settings screens (G.menus, ARCHITECTURE §18).
+// MUGEN CITY — title / loading / pause / settings / credits (G.menus, ARCHITECTURE §18).
 //
-// FOUNDATION STUB — to be replaced by the `ui` module (keep the API). Registering `G.menus`
-// makes hud.js hand the `pause` button and the pause screen over to this system.
-//
-//   G.menus.showTitle() / hideTitle() / titleShown      title: はじめる / つづきから / 設定
-//   G.menus.startNewGame({confirm}) / continueGame()     → Promise; both run the loading step
+//   G.menus.showTitle() / hideTitle() / titleShown      title over the live world (cinematic camera)
+//   G.menus.startNewGame({confirm}) / continueGame()     → Promise<boolean>; both run the loading step
 //   G.menus.loading                                       true during title → loading → game
-//   G.menus.openPause() / closePause() / pauseShown      pause: 再開 / 設定 / タイトルへ
-//   G.menus.openSettings()                                panel 'settings'
+//   G.menus.openPause() / closePause() / pauseShown      pause: 再開 / マップ / 設定 / セーブ / タイトルへ
+//   G.menus.openSettings(tab?)                            panel 'settings' (tabs graphics audio controls game data)
+//   G.menus.openCredits()                                 panel 'credits'
+//   G.menus.saveNow() → bool                              G.save.now() + feedback
+//   G.menus.pressStart()                                  title: first touch (audio unlock) → menu buttons
+//
+// Also installs G.ui.preview3D, G.ui.result, the 'wardrobe' / 'result' / 'credits' panels and
+// ticks them (see preview3d.js, screens.js, settingsui.js).
 //
 // Events: `game:new {}` (emitted before a fresh game starts — systems reset their state to the
-// new-game defaults; the save is already erased), `title:closed {newGame}`.
+// new-game defaults; the save is already erased), `title:closed {newGame}`, `title:shown {}`.
 // The title is skipped in test mode (`?test=1`); tests call `G.menus.showTitle()` themselves.
 //
-// Title → loading → game: `startNewGame` / `continueGame` put a loading card over the title,
+// Title → loading → game: `startNewGame` / `continueGame` put a loading screen over the title,
 // stream the world around the start position (`G.chunks.preload` + time-sliced `G.jobs.flush`),
 // emit `game:new` for a fresh game, wait until the chunks under the player are generated with
 // their colliders (`G.chunks.readyAround`) and only then close the title and hand control over.
 
 import { G, registerSystem, reportError } from '../core/game.js';
-import { ui, el, icon, onTap, injectCSS } from './theme.js';
+import { ui, el, icon, esc, onTap, injectCSS, button } from './theme.js';
+import { emblemSVG, skylineSVG } from './art.js';
+import { initPreview, tickPreview } from './preview3d.js';
+import { initScreens, tickScreens } from './screens.js';
+import { initSettings, startSettings, tickSettings, registerSettingsPanel } from './settingsui.js';
 
 const CSS = `
-.mg-title-screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;pointer-events:auto;
-  padding:calc(var(--sat,0px) + 9vh) 24px calc(var(--sab,0px) + 22px);
-  background:linear-gradient(180deg,rgba(5,7,16,.78) 0%,rgba(5,7,16,.18) 34%,rgba(5,7,16,.3) 56%,rgba(5,7,16,.9) 100%)}
-.mg-title-screen .logo{font:900 46px/1 var(--mg-font);letter-spacing:.08em;text-align:center;
-  background:linear-gradient(100deg,#36e0ff 10%,#ffffff 48%,#ff4fa3 92%);-webkit-background-clip:text;background-clip:text;
-  color:transparent;filter:drop-shadow(0 0 18px rgba(54,224,255,.45)) drop-shadow(0 3px 0 rgba(0,0,0,.35))}
-.mg-title-screen .logo small{display:block;font-size:58px;letter-spacing:.14em;margin-top:6px}
-.mg-title-screen .jp{margin-top:14px;font:800 17px/1 var(--mg-font);letter-spacing:.62em;text-indent:.62em;color:#fff;
-  text-shadow:0 0 12px rgba(255,79,163,.8),0 1px 2px #000}
-.mg-title-screen .tag{margin-top:12px;font-size:12.5px;color:var(--mg-dim);letter-spacing:.12em;text-shadow:0 1px 2px #000}
-.mg-title-screen .sp{flex:1}
-.mg-title-screen .btns{display:flex;flex-direction:column;gap:12px;width:min(300px,84%)}
-.mg-title-screen .btns .mg-btn{min-height:54px;font-size:17px;letter-spacing:.2em;text-indent:.2em;border-radius:16px}
-.mg-title-screen .foot{margin-top:18px;font-size:10.5px;color:rgba(255,255,255,.5);letter-spacing:.08em}
-.mg-load-screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
-  pointer-events:auto;background:radial-gradient(120% 70% at 50% 0%,#12283a 0%,#070913 55%,#05060d 100%);animation:mg-fade-in .25s both;
-  transition:opacity .35s}
-.mg-load-screen.out{opacity:0;pointer-events:none}
-.mg-load-screen .lg{font:900 30px/1 var(--mg-font);letter-spacing:.1em;background:linear-gradient(100deg,#36e0ff 10%,#ffffff 48%,#ff4fa3 92%);
-  -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 14px rgba(54,224,255,.4))}
-.mg-load-screen .tx{font-size:13px;color:var(--mg-dim);letter-spacing:.2em;text-indent:.2em}
-.mg-load-screen .bar{width:min(220px,60%);height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden}
-.mg-load-screen .bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#36e0ff,#ff4fa3);
-  transform-origin:0 50%;transform:scaleX(0);transition:transform .15s}
-.mg-load-screen .tip{position:absolute;left:24px;right:24px;bottom:calc(var(--sab,0px) + 30px);text-align:center;font-size:12px;
-  color:rgba(255,255,255,.55);line-height:1.6}
-.mg-pause-screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
-  pointer-events:auto;background:rgba(5,7,16,.66);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
-.mg-pause-screen .t{font:900 30px/1 var(--mg-font);letter-spacing:.3em;text-indent:.3em;margin-bottom:14px;
-  text-shadow:0 0 16px rgba(54,224,255,.6)}
-.mg-pause-screen .mg-btn{width:min(260px,74%);min-height:50px;font-size:15px;letter-spacing:.14em}
-.mg-set-row{display:flex;align-items:center;gap:10px;min-height:50px;padding:6px 2px;border-bottom:1px solid var(--mg-line)}
-.mg-set-row .lb{flex:1;min-width:0;font-weight:700}
-.mg-set-row .ct{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;pointer-events:auto}
-.mg-set-row .val{min-width:44px;text-align:center;font-weight:800;font-variant-numeric:tabular-nums}
-.mg-seg{min-width:40px;min-height:36px;padding:0 9px;border-radius:10px;border:1px solid var(--mg-line);background:rgba(255,255,255,.06);
-  color:var(--mg-text);font:700 12px/1 var(--mg-font);pointer-events:auto}
-.mg-seg.on{background:linear-gradient(180deg,#3fe6ff,#1bb3e6);color:#04121a;border-color:transparent}
+/* ---------------- title ---------------- */
+.mg-ts{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;pointer-events:auto;overflow:hidden;
+  padding:calc(var(--sat,0px) + 11vh) 22px calc(var(--sab,0px) + 18px);touch-action:none}
+.mg-ts::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg,rgba(4,5,14,.86) 0%,rgba(4,5,14,.35) 30%,rgba(4,5,14,0) 46%,rgba(4,5,14,.18) 60%,rgba(4,5,14,.88) 88%,rgba(4,5,14,.96) 100%),
+  radial-gradient(90% 40% at 50% 26%,rgba(255,61,113,.14),transparent 70%)}
+.mg-ts::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:.18;
+  background:repeating-linear-gradient(0deg,rgba(255,255,255,.05) 0 1px,transparent 1px 3px)}
+.mg-ts>*{position:relative}
+.mg-ts-logo{display:flex;flex-direction:column;align-items:center;text-align:center}
+.mg-emblem{display:block;overflow:visible;filter:drop-shadow(0 0 10px rgba(45,226,230,.55)) drop-shadow(0 0 18px rgba(255,61,113,.35))}
+.mg-emblem .main{stroke-dasharray:100 0}
+.mg-emblem.draw .main{stroke-dasharray:100 100;animation:mg-em-draw 1.5s .15s cubic-bezier(.6,0,.3,1) both}
+.mg-emblem.draw .glow{animation:mg-fade-in .8s 1.2s both}
+.mg-emblem.loader .run{stroke-dasharray:9 91;animation:mg-em-run 1.6s linear infinite;filter:drop-shadow(0 0 6px #fff)}
+@keyframes mg-em-draw{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+@keyframes mg-em-run{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+.mg-ts-w1{margin-top:6px;font:italic 900 clamp(54px,17.5vw,92px)/.92 var(--mg-num);letter-spacing:.02em;padding:0 .08em;
+  background:linear-gradient(180deg,#ffffff 0%,#e8fbff 38%,#7ef3f5 62%,#2DE2E6 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 0 1px rgba(255,255,255,.4)) drop-shadow(0 3px 0 #c0204f) drop-shadow(0 6px 0 rgba(90,10,40,.9)) drop-shadow(0 0 26px rgba(255,61,113,.45));
+  animation:mg-ts-in .7s .9s cubic-bezier(.2,1.2,.4,1) both}
+.mg-ts-w2{display:flex;align-items:center;gap:14px;margin-top:12px;font:800 clamp(17px,5.2vw,24px)/1 var(--mg-num);letter-spacing:.78em;text-indent:.78em;
+  color:#fff;text-shadow:0 0 14px rgba(45,226,230,.8);animation:mg-ts-spread .9s 1.25s cubic-bezier(.2,.9,.3,1) both}
+.mg-ts-w2 i{display:block;width:34px;height:2px;background:linear-gradient(90deg,transparent,#2DE2E6)}
+.mg-ts-w2 i:last-child{background:linear-gradient(90deg,#FF3D71,transparent)}
+.mg-ts-jp{margin-top:16px;padding:7px 16px 7px 20px;border-radius:999px;font:900 15px/1 var(--mg-font);letter-spacing:.5em;color:#fff;
+  background:linear-gradient(90deg,rgba(255,61,113,.9),rgba(255,61,113,.6));box-shadow:0 6px 22px rgba(255,61,113,.45),inset 0 1px 0 rgba(255,255,255,.4);
+  animation:mg-ts-up .6s 1.55s both}
+.mg-ts-tag{margin-top:14px;font-size:13px;color:rgba(255,255,255,.78);letter-spacing:.2em;text-indent:.2em;text-shadow:0 1px 3px #000;animation:mg-ts-up .6s 1.75s both}
+.mg-ts-sp{flex:1;min-height:16px}
+.mg-ts-press{display:flex;flex-direction:column;align-items:center;gap:10px;font:800 14px/1 var(--mg-font);letter-spacing:.32em;text-indent:.32em;color:#fff;
+  text-shadow:0 0 12px rgba(45,226,230,.9),0 1px 2px #000;margin-bottom:14vh;animation:mg-ts-up .6s 2s both}
+.mg-ts-press span{animation:mg-ts-pulse 1.8s 2.4s ease-in-out infinite}
+.mg-ts-press .ring{width:46px;height:46px;border-radius:50%;border:2px solid rgba(255,255,255,.75);box-shadow:0 0 16px rgba(45,226,230,.6);
+  animation:mg-ts-ring 1.8s 2.4s ease-out infinite}
+.mg-ts-menu{width:min(330px,88%);display:flex;flex-direction:column;gap:11px}
+.mg-ts-menu>*{animation:mg-ts-up .45s both;animation-delay:calc(var(--i,0) * 70ms)}
+.mg-ts-menu .mg-btn{min-height:56px;font-size:17px;letter-spacing:.22em;text-indent:.22em;border-radius:16px;justify-content:flex-start;padding:0 18px}
+.mg-ts-menu .mg-btn .lb{flex:1;text-align:center;margin-right:20px}
+.mg-ts-menu .mg-btn.glass{background:rgba(12,15,28,.62)}
+.mg-ts-save{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:14px;background:rgba(10,12,24,.66);border:1px solid rgba(45,226,230,.28);
+  font-size:12.5px;color:#cfe9ee;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.mg-ts-save .k{color:var(--mg-cyan);font-weight:800;letter-spacing:.1em}
+.mg-ts-save .m{margin-left:auto;color:var(--mg-money);font:800 13px var(--mg-num)}
+.mg-ts-foot{margin-top:16px;display:flex;justify-content:space-between;width:min(330px,88%);font-size:10.5px;color:rgba(255,255,255,.45);letter-spacing:.08em}
+@keyframes mg-ts-in{from{transform:translateY(18px) scale(1.12);opacity:0;filter:blur(6px)}to{transform:none;opacity:1}}
+@keyframes mg-ts-spread{from{letter-spacing:0;opacity:0}to{opacity:1}}
+@keyframes mg-ts-up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
+@keyframes mg-ts-pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes mg-ts-ring{0%{transform:scale(.6);opacity:1}100%{transform:scale(1.5);opacity:0}}
+.mg-ts.out{animation:mg-ts-out .5s both;pointer-events:none}
+@keyframes mg-ts-out{to{opacity:0;transform:scale(1.04)}}
+/* ---------------- loading ---------------- */
+.mg-ld{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;overflow:hidden;
+  background:radial-gradient(120% 60% at 50% 38%,#1b1f45 0%,#0c0e22 45%,#05060e 100%);animation:mg-fade-in .3s both;transition:opacity .45s}
+.mg-ld.out{opacity:0;pointer-events:none}
+.mg-ld::before{content:"";position:absolute;inset:-50%;background:conic-gradient(from 0deg,transparent,rgba(45,226,230,.07),transparent 30%,rgba(255,61,113,.07),transparent 60%);
+  animation:mg-ld-spin 14s linear infinite}
+@keyframes mg-ld-spin{to{transform:rotate(360deg)}}
+.mg-ld>*{position:relative}
+.mg-ld .sky{position:absolute;left:0;right:0;bottom:0;height:34%;opacity:.95}
+.mg-ld .sky::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,6,14,0),rgba(5,6,14,.2) 60%,#05060e)}
+.mg-ld .nm{margin-top:10px;font:italic 900 34px/1 var(--mg-num);letter-spacing:.06em;background:linear-gradient(180deg,#fff,#7ef3f5);
+  -webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 2px 0 #c0204f)}
+.mg-ld .jp{margin-top:8px;font:800 12px/1 var(--mg-font);letter-spacing:.6em;text-indent:.6em;color:rgba(255,255,255,.7)}
+.mg-ld .bar{margin-top:34px;width:min(260px,66%);height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.5)}
+.mg-ld .bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#2DE2E6,#fff 60%,#FF3D71);transform-origin:0 50%;
+  transform:scaleX(0);transition:transform .2s;box-shadow:0 0 12px rgba(45,226,230,.7)}
+.mg-ld .row{margin-top:10px;width:min(260px,66%);display:flex;justify-content:space-between;font-size:12px;color:var(--mg-dim);letter-spacing:.08em}
+.mg-ld .row b{font:800 13px var(--mg-num);color:#fff;font-variant-numeric:tabular-nums}
+.mg-ld .tip{position:absolute;left:18px;right:18px;bottom:calc(var(--sab,0px) + 22px);margin:0 auto;max-width:420px;display:flex;gap:12px;align-items:flex-start;
+  padding:13px 14px;border-radius:16px;background:rgba(10,12,26,.78);border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  transition:opacity .35s,transform .35s}
+.mg-ld .tip.swap{opacity:0;transform:translateY(6px)}
+.mg-ld .tip .k{flex:none;font:900 10.5px/1 var(--mg-font);letter-spacing:.2em;padding:5px 7px;border-radius:7px;background:rgba(45,226,230,.16);color:var(--mg-cyan);margin-top:1px}
+.mg-ld .tip .t{font-size:13px;line-height:1.65;color:#dfe4f0}
+/* ---------------- pause ---------------- */
+.mg-ps{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;pointer-events:auto;overflow-y:auto;overscroll-behavior:contain;
+  padding:calc(var(--sat,0px) + 7vh) 20px calc(var(--sab,0px) + 20px);
+  background:linear-gradient(180deg,rgba(5,7,18,.78),rgba(5,7,18,.6) 40%,rgba(5,7,18,.86)),radial-gradient(80% 50% at 0% 0%,rgba(45,226,230,.12),transparent 70%);
+  backdrop-filter:blur(7px) saturate(120%);-webkit-backdrop-filter:blur(7px) saturate(120%);animation:mg-fade-in .18s both}
+.mg-ps-in{width:min(380px,100%);display:flex;flex-direction:column}
+.mg-ps .k{font:900 12px/1 var(--mg-num);letter-spacing:.5em;color:var(--mg-cyan);text-shadow:0 0 10px rgba(45,226,230,.6)}
+.mg-ps .t{margin-top:8px;font:900 34px/1.1 var(--mg-font);letter-spacing:.12em;text-shadow:0 4px 18px rgba(0,0,0,.6)}
+.mg-ps .info{display:flex;flex-wrap:wrap;gap:7px;margin:16px 0 20px}
+.mg-ps .info .mg-chip{height:32px;background:rgba(255,255,255,.07)}
+.mg-ps .info .money{color:var(--mg-money);font-family:var(--mg-num)}
+.mg-ps-menu{display:flex;flex-direction:column;gap:9px}
+.mg-ps-it{display:flex;align-items:center;gap:14px;min-height:62px;padding:8px 14px 8px 10px;border-radius:17px;pointer-events:auto;cursor:pointer;
+  background:linear-gradient(180deg,rgba(28,33,54,.78),rgba(14,17,30,.78));border:1px solid rgba(255,255,255,.1);touch-action:manipulation;
+  box-shadow:0 8px 20px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.06);transition:transform .09s,border-color .15s;animation:mg-slide-up .28s both;
+  animation-delay:calc(var(--i) * 45ms)}
+.mg-ps-it:active{transform:scale(.98);border-color:var(--mg-cyan)}
+.mg-ps-it .ic{width:44px;height:44px;border-radius:14px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--mg-cyan);
+  background:rgba(45,226,230,.12);border:1px solid rgba(45,226,230,.28)}
+.mg-ps-it.primary{background:linear-gradient(180deg,#ff5a86,#e72a5e);border-color:rgba(255,255,255,.2);box-shadow:0 10px 26px rgba(255,61,113,.35),inset 0 1px 0 rgba(255,255,255,.3)}
+.mg-ps-it.primary .ic{background:rgba(255,255,255,.2);border-color:rgba(255,255,255,.3);color:#fff}
+.mg-ps-it .tx{flex:1;min-width:0}
+.mg-ps-it .tx b{display:block;font-size:17px;letter-spacing:.08em}
+.mg-ps-it .tx span{display:block;font-size:12px;color:var(--mg-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-ps-it.primary .tx span{color:rgba(255,255,255,.8)}
+.mg-ps-it .ch{color:var(--mg-dim)}
+.mg-ps-it.done .ic{color:var(--mg-good);border-color:rgba(61,220,151,.4);background:rgba(61,220,151,.12)}
+.mg-ps-keys{margin-top:16px;text-align:center;font-size:11.5px;color:rgba(255,255,255,.42)}
+.mg-touch .mg-ps-keys{display:none}
+/* ---------------- credits ---------------- */
+.mg-credits{text-align:center}
+.mg-credits .mg-emblem{margin:4px auto 6px}
+.mg-credits .nm{font:italic 900 28px/1 var(--mg-num);letter-spacing:.04em}
+.mg-credits .jp{margin-top:6px;font-size:12px;letter-spacing:.5em;text-indent:.5em;color:var(--mg-dim)}
+.mg-credits .ls{margin:16px 0 18px;display:flex;flex-direction:column;gap:10px;text-align:left}
+.mg-credits .ls div{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.045);font-size:13px;line-height:1.6;color:#d9deea}
+.mg-credits .ls b{display:block;font-size:11px;letter-spacing:.2em;color:var(--mg-cyan);margin-bottom:2px}
 `;
 
-const QUALITY = [
-  ['auto', '自動'],
-  ['low', '低'],
-  ['medium', '中'],
-  ['high', '高'],
-  ['ultra', '最高'],
-];
-
-const TIPS = [
-  '画面をドラッグで視点を動かせます。タップすると、人や車に話しかけたり乗り込んだりできます。',
-  '車のそばで「乗る」ボタン。無限島の乗り物は、ぜんぶ運転できます。',
-  'スマホを開くと、マップやニュース、クリエイティブモードが使えます。',
-  '道に迷ったら、マップでセーフハウスを探してみましょう。',
-];
-
 let titleNode = null;
+let titleMenu = null;
+let titlePress = null;
 let loadNode = null;
 let loadBar = null;
+let loadPct = null;
+let loadText = null;
+let loadTimer = null;
 let pauseNode = null;
 let titleRestore = null;
 let pauseRestore = null;
 let prevCamMode = 'follow';
-
-function button(label, cls, fn) {
-  return onTap(el('button', { class: 'mg-btn' + (cls ? ' ' + cls : ''), text: label, attrs: { type: 'button' } }), () => {
-    if (G.audio) {
-      G.audio.unlock && G.audio.unlock();
-      G.audio.play('ui_tap');
-    }
-    fn();
-  });
-}
 
 /** yields to the browser so the loading card repaints (never rAF: hidden tabs, tests) */
 function nextTask(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms || 0));
 }
 
-function settingsRow(parent, label, build) {
-  const row = el('div', { class: 'mg-set-row' });
-  row.appendChild(el('div', { class: 'lb', text: label }));
-  const ct = el('div', { class: 'ct' });
-  build(ct);
-  row.appendChild(ct);
-  parent.appendChild(row);
-}
-
-function segmented(ct, options, get, set) {
-  const nodes = [];
-  const refresh = () => {
-    const v = get();
-    for (let i = 0; i < nodes.length; i++) nodes[i].classList.toggle('on', options[i][0] === v);
-  };
-  for (let i = 0; i < options.length; i++) {
-    const b = onTap(el('button', { class: 'mg-seg', text: options[i][1], attrs: { type: 'button' } }), () => {
-      set(options[i][0]);
-      refresh();
-    });
-    nodes.push(b);
-    ct.appendChild(b);
+function unlockAudio() {
+  const a = G.audio;
+  if (!a) return;
+  try {
+    if (a.unlock) a.unlock();
+  } catch (err) {
+    reportError(err, 'menus', 'audio.unlock');
   }
-  refresh();
 }
 
-function stepper(ct, get, set, min, max, step, fmt) {
-  const val = el('div', { class: 'val', text: fmt(get()) });
-  const change = (d) => {
-    const v = Math.round(Math.max(min, Math.min(max, get() + d)) / step) * step;
-    set(v);
-    val.textContent = fmt(get());
-  };
-  ct.appendChild(onTap(el('button', { class: 'mg-seg', html: icon('minus', 16), attrs: { type: 'button', 'aria-label': '下げる' } }), () => change(-step)));
-  ct.appendChild(val);
-  ct.appendChild(onTap(el('button', { class: 'mg-seg', html: icon('plus', 16), attrs: { type: 'button', 'aria-label': '上げる' } }), () => change(step)));
+function hasSave() {
+  try {
+    return !!(G.save && G.save.hasSave && G.save.hasSave());
+  } catch (_) {
+    return false;
+  }
 }
 
-const ON_OFF = [
-  [true, 'オン'],
-  [false, 'オフ'],
-];
-const percent = (v) => Math.round(v * 100) + '%';
+function clockText(h) {
+  const hh = Math.floor(h) % 24;
+  const mm = Math.floor((h - Math.floor(h)) * 60);
+  return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+
+function districtName() {
+  const p = G.player;
+  const w = G.world;
+  if (!p || !p.pos || !w || !w.districtAt) return '';
+  try {
+    const d = w.districtAt(p.pos.x, p.pos.z);
+    return (d && d.name) || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+const yen = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('ja-JP');
 
 export const menus = registerSystem({
   name: 'menus',
   order: 29,
-  stub: true,
   runWhenPaused: true,
 
   /** true while the title screen is up */
   titleShown: false,
+  /** true while the title's buttons are shown (after the first touch) */
+  titleMenuShown: false,
   /** true while the pause screen is up */
   pauseShown: false,
   /** true during the loading step between the title and the game */
@@ -163,64 +221,128 @@ export const menus = registerSystem({
   showTitle() {
     if (this.titleShown) return;
     this.titleShown = true;
+    if (this.pauseShown) this._showPause(false);
     if (ui.panelOpen) ui.closePanel();
     if (G.time.paused) G.setPaused(false);
-    const node = (titleNode = el('div', { class: 'mg-title-screen' }));
-    node.appendChild(el('div', { class: 'logo', html: 'MUGEN<small>CITY</small>' }));
-    node.appendChild(el('div', { class: 'jp', text: 'ムゲンシティ' }));
-    node.appendChild(el('div', { class: 'tag', text: '無限島で、なんでもできる。' }));
-    node.appendChild(el('div', { class: 'sp' }));
-    const btns = el('div', { class: 'btns' });
-    const has = !!(G.save && G.save.hasSave && G.save.hasSave());
-    btns.appendChild(button('はじめる', has ? '' : 'primary', () => this.startNewGame({ confirm: true })));
-    const cont = button('つづきから', has ? 'primary' : 'disabled', () => this.continueGame());
-    if (!has) cont.setAttribute('disabled', '');
-    btns.appendChild(cont);
-    btns.appendChild(button('設定', 'ghost', () => this.openSettings()));
-    node.appendChild(btns);
-    node.appendChild(el('div', { class: 'foot', text: 'MUGEN CITY  v' + (G.version || '0') }));
+    if (ui.dismissHint) ui.dismissHint();
+    const node = (titleNode = el('div', { class: 'mg-ts', attrs: { role: 'dialog', 'aria-label': 'タイトル' } }));
+    const logo = el('div', { class: 'mg-ts-logo' });
+    logo.innerHTML =
+      emblemSVG({ size: 112, stroke: 8, draw: true }) +
+      '<div class="mg-ts-w1">MUGEN</div><div class="mg-ts-w2"><i></i>CITY<i></i></div><div class="mg-ts-jp">ムゲンシティ</div>' +
+      '<div class="mg-ts-tag">無限島で、なんでもできる。</div>';
+    node.appendChild(logo);
+    node.appendChild(el('div', { class: 'mg-ts-sp' }));
+    titlePress = el('div', { class: 'mg-ts-press', html: '<div class="ring"></div><span>タップしてスタート</span>' });
+    node.appendChild(titlePress);
+    titleMenu = el('div', { class: 'mg-ts-menu mg-hidden' });
+    node.appendChild(titleMenu);
+    const foot = el('div', { class: 'mg-ts-foot', html: '<span>v' + esc(G.version || '1.0') + '</span><span>オリジナル作品・登場する名称はすべて架空です</span>' });
+    node.appendChild(foot);
+    node.addEventListener('pointerdown', () => {
+      if (!this.titleMenuShown) this.pressStart();
+    });
     ui.layer('title', 35).appendChild(node);
+    this.titleMenuShown = false;
+    // returning from the game (audio already running) or tests: straight to the buttons
+    if ((G.audio && G.audio.unlocked) || G.flags.test) this.pressStart(true);
     titleRestore = G.input.pushContext('menu');
     if (G.hud) G.hud.setVisible(false);
     if (G.player && G.player.setControlEnabled) G.player.setControlEnabled(false);
-    if (G.cameraRig) {
+    if (G.cameraRig && G.cameraRig.setMode) {
       prevCamMode = G.cameraRig.mode;
-      G.cameraRig.setMode('cinematic');
+      try {
+        G.cameraRig.setMode('cinematic');
+      } catch (err) {
+        reportError(err, 'menus', 'cinematic');
+      }
     }
+    G.events.emit('title:shown', {});
+  },
+
+  /** pressStart() — first touch on the title: unlocks audio and reveals the menu buttons. */
+  pressStart(silent) {
+    if (!this.titleShown || this.titleMenuShown) return;
+    this.titleMenuShown = true;
+    unlockAudio();
+    if (!silent && G.audio) G.audio.play('ui_open', { volume: 0.7 });
+    if (titlePress) titlePress.classList.add('mg-hidden');
+    this._fillTitleMenu();
+  },
+
+  _fillTitleMenu() {
+    const m = titleMenu;
+    if (!m) return;
+    m.textContent = '';
+    m.classList.remove('mg-hidden');
+    const has = hasSave();
+    let i = 0;
+    const add = (node) => {
+      node.style.setProperty('--i', String(i++));
+      m.appendChild(node);
+      return node;
+    };
+    if (has) {
+      const card = el('div', { class: 'mg-ts-save' });
+      card.innerHTML = icon('save', 16) + '<span class="k">前回のつづき</span><span>' + esc(G.time.day + '日目 ' + clockText(G.time.hour)) + '</span>' +
+        (G.economy && Number.isFinite(G.economy.money) ? '<span class="m">' + esc(yen(G.economy.money)) + '</span>' : '');
+      add(card);
+      add(button('つづきから', { icon: 'play', variant: 'primary', size: 'lg', onTap: () => this.continueGame() })).dataset.act = 'continue';
+      add(button('はじめから', { icon: 'plus', variant: 'glass', size: 'lg', onTap: () => this.startNewGame({ confirm: true }) })).dataset.act = 'new';
+    } else {
+      add(button('はじめる', { icon: 'play', variant: 'primary', size: 'lg', onTap: () => this.startNewGame({ confirm: true }) })).dataset.act = 'new';
+    }
+    add(button('設定', { icon: 'gear', variant: 'glass', size: 'lg', onTap: () => this.openSettings() })).dataset.act = 'settings';
+    add(button('クレジット', { icon: 'info', variant: 'glass', size: 'lg', onTap: () => this.openCredits() })).dataset.act = 'credits';
   },
 
   /** hideTitle() — removes the title screen and gives control back to the player. */
   hideTitle() {
     if (!this.titleShown) return;
     this.titleShown = false;
-    if (titleNode) titleNode.remove();
-    titleNode = null;
+    this.titleMenuShown = false;
+    if (titleNode) {
+      const n = titleNode;
+      if (G.flags.test) n.remove();
+      else {
+        n.classList.add('out');
+        setTimeout(() => n.remove(), 520);
+      }
+    }
+    titleNode = titleMenu = titlePress = null;
+    if (ui.panelOpen) ui.closePanel();
     if (titleRestore) titleRestore();
     titleRestore = null;
     if (G.hud) G.hud.setVisible(true);
     const p = G.player;
     if (p && p.setControlEnabled) p.setControlEnabled(true);
-    if (G.cameraRig) {
-      G.cameraRig.setMode(p && p.vehicle ? 'vehicle' : prevCamMode === 'cinematic' ? 'follow' : prevCamMode);
-      if (G.cameraRig.snap) G.cameraRig.snap();
+    if (G.cameraRig && G.cameraRig.setMode) {
+      try {
+        G.cameraRig.setMode(p && p.vehicle ? 'vehicle' : prevCamMode === 'cinematic' ? 'follow' : prevCamMode);
+        if (G.cameraRig.snap) G.cameraRig.snap();
+      } catch (err) {
+        reportError(err, 'menus', 'camera');
+      }
     }
   },
 
   /**
-   * startNewGame({confirm}) — erases the save, shows the loading card, streams the world around
+   * startNewGame({confirm}) — erases the save, shows the loading screen, streams the world around
    * the spawn point, emits `game:new`, then closes the title and gives control to the player.
    * With `confirm: true` and an existing save the player is asked first. → Promise<boolean>
    */
   async startNewGame(opts) {
     if (this.loading) return false;
-    const has = !!(G.save && G.save.hasSave && G.save.hasSave());
-    if (has && opts && opts.confirm) {
-      const choice = await ui.dialog({
+    if (hasSave() && opts && opts.confirm) {
+      const ok = await ui.confirm({
         title: 'はじめから',
-        text: 'セーブデータを消して、最初から始めますか?',
-        choices: [{ label: 'はじめる', style: 'danger' }, { label: 'やめる' }],
+        text: 'セーブデータを消して、最初から始めますか?\nこの操作は取り消せません。',
+        ok: 'はじめる',
+        cancel: 'やめる',
+        danger: true,
+        icon: 'warning',
       });
-      if (choice !== 0) return false;
+      if (!ok) return false;
     }
     if (this.loading) return false;
     return this._enterGame(true);
@@ -229,9 +351,10 @@ export const menus = registerSystem({
   /** continueGame() — closes the title and continues with the loaded save (loading step only when the world is not streamed yet). → Promise<boolean> */
   continueGame() {
     if (this.loading) return Promise.resolve(false);
+    unlockAudio();
     const p = G.player;
     const chunks = G.chunks;
-    // the usual case: the world around the player is already streamed → no loading card
+    // the usual case: the world around the player is already streamed → no loading screen
     if (!p || !p.pos || !chunks || !chunks.readyAround || chunks.readyAround(p.pos.x, p.pos.z, (chunks.radii && chunks.radii.physics) || 160)) {
       this._finishEnter(false);
       return Promise.resolve(true);
@@ -243,22 +366,26 @@ export const menus = registerSystem({
   async _enterGame(newGame) {
     this.loading = true;
     this.loadCount++;
+    unlockAudio();
     const test = !!G.flags.test;
     try {
       this._showLoading(true);
-      if (!test) await nextTask(260); // the card is opaque before the world is touched
+      if (!test) await nextTask(320); // the screen is opaque before the world is touched
       const p = G.player;
       const sp = newGame && G.world && G.world.spawnPoint && Number.isFinite(G.world.spawnPoint.x) ? G.world.spawnPoint : p && p.pos;
-      if (sp) await this._stream(sp.x, sp.z, 0, 0.8);
+      this._setLoadProgress(0.03, '街を読み込み中');
+      if (sp) await this._stream(sp.x, sp.z, 0.03, 0.8);
       if (newGame) {
         if (G.save && G.save.reset) G.save.reset();
         G.newGame = true;
+        this._setLoadProgress(0.82, 'ニューゲームを準備中');
         G.events.emit('game:new', {});
       }
       // the ground under the player (meshes + colliders) must exist before control is given
-      if (p && p.pos) await this._stream(p.pos.x, p.pos.z, 0.8, 1);
-      this._setLoadProgress(1);
-      if (!test) await nextTask(120);
+      this._setLoadProgress(0.85, '足もとを確認中');
+      if (p && p.pos) await this._stream(p.pos.x, p.pos.z, 0.85, 1);
+      this._setLoadProgress(1, '準備完了');
+      if (!test) await nextTask(260);
     } catch (err) {
       reportError(err, 'menus', 'enterGame');
     }
@@ -297,37 +424,71 @@ export const menus = registerSystem({
     }
   },
 
-  _setLoadProgress(f) {
-    if (loadBar) loadBar.style.transform = 'scaleX(' + Math.max(0, Math.min(1, f)).toFixed(3) + ')';
+  _setLoadProgress(f, text) {
+    const v = Math.max(0, Math.min(1, f));
+    if (loadBar) loadBar.style.transform = 'scaleX(' + v.toFixed(3) + ')';
+    if (loadPct) loadPct.textContent = Math.round(v * 100) + '%';
+    if (text !== undefined && loadText) loadText.textContent = text;
+    this.loadProgress = v;
   },
+
+  /** loading progress 0..1 of the current loading step */
+  loadProgress: 0,
 
   _showLoading(show) {
     if (show) {
       if (loadNode) loadNode.remove();
-      const node = (loadNode = el('div', { class: 'mg-load-screen' }));
-      node.appendChild(el('div', { class: 'lg', text: 'MUGEN CITY' }));
-      node.appendChild(el('div', { class: 'tx', text: 'ロード中' }));
+      const node = (loadNode = el('div', { class: 'mg-ld', attrs: { role: 'progressbar', 'aria-label': 'ロード中' } }));
+      node.appendChild(el('div', { class: 'sky', html: skylineSVG({ seed: 11 + this.loadCount, height: 150, back: 'rgba(90,50,150,.5)', color: '#070815' }) }));
+      node.insertAdjacentHTML('beforeend', emblemSVG({ size: 120, stroke: 8, loader: true }));
+      node.appendChild(el('div', { class: 'nm', text: 'MUGEN CITY' }));
+      node.appendChild(el('div', { class: 'jp', text: 'ムゲンシティ' }));
       const bar = el('div', { class: 'bar' });
       loadBar = el('i');
       bar.appendChild(loadBar);
       node.appendChild(bar);
-      node.appendChild(el('div', { class: 'tip', text: TIPS[this.loadCount % TIPS.length] }));
-      ui.layer('title', 35).appendChild(node);
+      const row = el('div', { class: 'row' });
+      loadText = el('span', { text: 'ロード中' });
+      loadPct = el('b', { text: '0%' });
+      row.appendChild(loadText);
+      row.appendChild(loadPct);
+      node.appendChild(row);
+      const tips = ui.tips && ui.tips.length ? ui.tips : ['無限島へようこそ。'];
+      let ti = (this.loadCount * 5 + Math.floor(Math.random() * tips.length)) % tips.length;
+      const tip = el('div', { class: 'tip', html: '<span class="k">TIPS</span><span class="t"></span>' });
+      tip.lastChild.textContent = tips[ti];
+      node.appendChild(tip);
+      if (loadTimer) clearInterval(loadTimer);
+      loadTimer = null;
+      if (!G.flags.test) {
+        loadTimer = setInterval(() => {
+          tip.classList.add('swap');
+          setTimeout(() => {
+            ti = (ti + 1) % tips.length;
+            tip.lastChild.textContent = tips[ti];
+            tip.classList.remove('swap');
+          }, 360);
+        }, 5200);
+      }
+      ui.layer('loading', 37).appendChild(node);
+      this._setLoadProgress(0, 'ロード中');
     } else if (loadNode) {
       const node = loadNode;
       loadNode = null;
-      loadBar = null;
+      loadBar = loadPct = loadText = null;
+      if (loadTimer) clearInterval(loadTimer);
+      loadTimer = null;
       if (G.flags.test) node.remove();
       else {
         node.classList.add('out');
-        setTimeout(() => node.remove(), 400);
+        setTimeout(() => node.remove(), 480);
       }
     }
   },
 
   /** openPause() — pauses the game and shows the pause screen. */
   openPause() {
-    if (this.titleShown) return;
+    if (this.titleShown || this.loading) return;
     if (ui.panelOpen) ui.closePanel();
     if (!G.time.paused) G.setPaused(true);
     else this._showPause(true);
@@ -340,26 +501,91 @@ export const menus = registerSystem({
     else this._showPause(false);
   },
 
-  /** openSettings() → true when the settings panel opened. */
-  openSettings() {
-    return ui.openPanel('settings');
+  /** openSettings(tab?) → true when the settings panel opened ('graphics'|'audio'|'controls'|'game'|'data'). */
+  openSettings(tab) {
+    return ui.openPanel('settings', { tab });
+  },
+
+  /** openCredits() → true when the credits panel opened. */
+  openCredits() {
+    return ui.openPanel('credits');
+  },
+
+  /** saveNow() → true when the game was saved. */
+  saveNow() {
+    let ok = false;
+    try {
+      ok = !!(G.save && G.save.now && G.save.now());
+    } catch (err) {
+      reportError(err, 'menus', 'save');
+    }
+    if (G.audio) G.audio.play(ok ? 'ui_buy' : 'ui_error', { volume: 0.6 });
+    return ok;
+  },
+
+  /** called by the settings data tab after the save was deleted: back to a clean title */
+  afterSaveReset() {
+    if (this.titleShown) {
+      if (this.titleMenuShown) this._fillTitleMenu();
+      return;
+    }
+    setTimeout(() => {
+      if (ui.panelOpen) ui.closePanel();
+      if (G.time.paused) this.closePause();
+      this.showTitle();
+    }, G.flags.test ? 0 : 250);
   },
 
   _showPause(show) {
     if (show) {
       if (pauseNode || this.titleShown) return;
       this.pauseShown = true;
-      pauseNode = el('div', { class: 'mg-pause-screen' });
-      pauseNode.appendChild(el('div', { class: 't', text: '一時停止' }));
-      pauseNode.appendChild(button('再開', 'primary', () => this.closePause()));
-      pauseNode.appendChild(button('設定', '', () => this.openSettings()));
-      pauseNode.appendChild(button('タイトルへ', 'ghost', () => {
-        if (G.save && G.save.now) G.save.now();
+      unlockAudio();
+      pauseNode = el('div', { class: 'mg-ps', attrs: { role: 'dialog', 'aria-label': '一時停止' } });
+      const inner = el('div', { class: 'mg-ps-in' });
+      inner.appendChild(el('div', { class: 'k', text: 'PAUSE' }));
+      inner.appendChild(el('div', { class: 't', text: '一時停止' }));
+      const info = el('div', { class: 'info' });
+      info.appendChild(el('span', { class: 'mg-chip', html: icon('calendar', 15) + '<span>' + esc(G.time.day + '日目 ' + clockText(G.time.hour)) + '</span>' }));
+      const dn = districtName();
+      if (dn) info.appendChild(el('span', { class: 'mg-chip', html: icon('pin', 15) + '<span>' + esc(dn) + '</span>' }));
+      if (G.economy && Number.isFinite(G.economy.money)) info.appendChild(el('span', { class: 'mg-chip money', html: icon('wallet', 15) + '<span>' + esc(yen(G.economy.money)) + '</span>' }));
+      inner.appendChild(info);
+      const menu = el('div', { class: 'mg-ps-menu' });
+      let i = 0;
+      const item = (ic, label, sub, cls, fn) => {
+        const n = el('div', { class: 'mg-ps-it' + (cls ? ' ' + cls : ''), attrs: { role: 'button', tabindex: '0' } });
+        n.style.setProperty('--i', String(i++));
+        n.innerHTML = '<div class="ic">' + icon(ic, 22) + '</div><div class="tx"><b>' + esc(label) + '</b><span>' + esc(sub) + '</span></div><div class="ch">' + icon('chevron_right', 18) + '</div>';
+        onTap(n, () => fn(n));
+        menu.appendChild(n);
+        return n;
+      };
+      item('play', '再開', 'ゲームに戻る', 'primary', () => this.closePause()).dataset.act = 'resume';
+      item('map', 'マップ', '目的地・ファストトラベル', '', () => {
+        if (G.minimap && G.minimap.open) G.minimap.open();
+      }).dataset.act = 'map';
+      item('gear', '設定', 'グラフィック・サウンド・操作', '', () => this.openSettings()).dataset.act = 'settings';
+      const save = item('save', 'セーブ', G.save && G.save.available === false ? 'この環境ではセーブできません' : 'いまの状態を保存', '', (n) => {
+        const ok = this.saveNow();
+        n.classList.toggle('done', ok);
+        n.querySelector('.tx span').textContent = ok ? 'セーブしました' : 'セーブできませんでした';
+        n.querySelector('.ic').innerHTML = icon(ok ? 'check' : 'warning', 22);
+      });
+      save.dataset.act = 'save';
+      item('home', 'タイトルへ', '進行状況はセーブされます', '', async () => {
+        const ok = await ui.confirm({ title: 'タイトルへ戻る', text: 'セーブしてタイトル画面に戻りますか?', ok: '戻る', cancel: 'キャンセル', icon: 'home' });
+        if (!ok || !this.pauseShown) return;
+        this.saveNow();
         this.closePause();
         this.showTitle();
-      }));
+      }).dataset.act = 'title';
+      inner.appendChild(menu);
+      inner.appendChild(el('div', { class: 'mg-ps-keys', text: 'Esc で再開  ・  M でマップ' }));
+      pauseNode.appendChild(inner);
       ui.layer('pause', 38).appendChild(pauseNode);
       pauseRestore = G.input.pushContext('menu');
+      if (G.input.exitPointerLock) G.input.exitPointerLock();
     } else {
       this.pauseShown = false;
       if (pauseNode) pauseNode.remove();
@@ -371,39 +597,26 @@ export const menus = registerSystem({
 
   init() {
     injectCSS('menus', CSS);
-    const S = G.settings;
-    ui.registerPanel('settings', {
+    initSettings();
+    registerSettingsPanel();
+    initPreview();
+    initScreens();
+    ui.registerPanel('credits', {
+      layout: 'center',
+      className: 'mg-credits',
       open(body) {
-        const head = el('div', { class: 'mg-sheet-head' });
-        head.appendChild(el('div', { class: 'mg-title', text: '設定' }));
-        head.appendChild(onTap(el('div', { class: 'mg-icon-btn', html: icon('close', 22) }), () => ui.closePanel()));
-        body.appendChild(head);
-        const list = el('div', { class: 'mg-scroll mg-sheet-body' });
-        body.appendChild(list);
-        settingsRow(list, '画質', (ct) =>
-          segmented(ct, QUALITY, () => S.get('quality', 'auto'), (v) => {
-            S.set('quality', v);
-            if (v !== 'auto' && G.quality) G.quality.set(v);
-          })
-        );
-        settingsRow(list, '解像度の自動調整', (ct) =>
-          segmented(ct, ON_OFF, () => S.get('dynamicResolution', true) !== false, (v) => {
-            S.set('dynamicResolution', v);
-            if (G.quality) G.quality.setAuto(v);
-          })
-        );
-        settingsRow(list, '視点感度', (ct) => stepper(ct, () => S.get('lookSensitivity', 1), (v) => S.set('lookSensitivity', v), 0.3, 2.5, 0.1, (v) => v.toFixed(1)));
-        settingsRow(list, '上下反転', (ct) => segmented(ct, ON_OFF, () => S.get('invertY', false) === true, (v) => S.set('invertY', v)));
-        settingsRow(list, '全体の音量', (ct) => stepper(ct, () => S.get('volumeMaster', 0.8), (v) => S.set('volumeMaster', v), 0, 1, 0.1, percent));
-        settingsRow(list, '音楽', (ct) => stepper(ct, () => S.get('volumeMusic', 0.6), (v) => S.set('volumeMusic', v), 0, 1, 0.1, percent));
-        settingsRow(list, '効果音', (ct) => stepper(ct, () => S.get('volumeSfx', 0.9), (v) => S.set('volumeSfx', v), 0, 1, 0.1, percent));
-        settingsRow(list, '振動', (ct) => segmented(ct, ON_OFF, () => S.get('haptics', true) !== false, (v) => S.set('haptics', v)));
-        settingsRow(list, 'FPS表示', (ct) =>
-          segmented(ct, ON_OFF, () => S.get('showFps', false) === true, (v) => {
-            S.set('showFps', v);
-            if (G.debug && G.debug.setOverlay) G.debug.setOverlay(v);
-          })
-        );
+        body.insertAdjacentHTML('beforeend', emblemSVG({ size: 84, stroke: 8 }));
+        body.appendChild(el('div', { class: 'nm', text: 'MUGEN CITY' }));
+        body.appendChild(el('div', { class: 'jp', text: 'ムゲンシティ' }));
+        const ls = el('div', { class: 'ls' });
+        const line = (k, t) => ls.appendChild(el('div', { html: '<b>' + esc(k) + '</b>' + esc(t) }));
+        line('ゲーム', 'オリジナルのオープンワールド・サンドボックス。無限島で、なんでもできる。');
+        line('すべてプロシージャル', '島・街・建物・人・乗り物・空・効果音・音楽まで、すべてプログラムで生成しています。');
+        line('使用技術', 'three.js(3D描画)/ Rapier(物理演算)');
+        line('おことわり', '登場する人物・団体・店舗・地名はすべて架空のものです。');
+        ls.lastChild.style.fontSize = '12px';
+        body.appendChild(ls);
+        body.appendChild(button('閉じる', { variant: 'cyan', block: true, onTap: () => ui.panelOpen === 'credits' && ui.closePanel() }));
       },
     });
     G.events.on('game:pause', (e) => {
@@ -422,9 +635,18 @@ export const menus = registerSystem({
     });
   },
 
-  update() {
-    if (!G.input.btn('pause').pressed || this.titleShown) return;
+  start() {
+    startSettings();
+  },
+
+  update(dt) {
+    const rdt = G.time.realDt || dt;
+    tickPreview(rdt);
+    tickScreens(rdt);
+    tickSettings();
+    if (!G.input.btn('pause').pressed || this.titleShown || this.loading) return;
     if (G.photo && G.photo.active) return; // photo mode handles its own exit
+    if (ui.activeDialog && ui.activeDialog.options && ui.activeDialog.options.modalLock) return;
     if (ui.panelOpen) ui.closePanel();
     else if (G.time.paused) this.closePause();
     else this.openPause();
