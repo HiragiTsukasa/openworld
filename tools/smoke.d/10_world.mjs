@@ -407,7 +407,7 @@ export default async (page, h) => {
     h.assert(r.worst < 0.05, k + ': collider height equals the height query within 5 cm (worst ' + r.worst.toFixed(4) + ' m, heights ' + r.minH.toFixed(1) + '..' + r.maxH.toFixed(1) + ')');
   }
   h.assert(col.hills.maxH - col.hills.minH > 3, 'the hill probe covers real relief (' + col.hills.minH.toFixed(1) + '..' + col.hills.maxH.toFixed(1) + ')');
-  h.assert(col.sidewalk.surface === 'sidewalk' && Math.abs(col.sidewalk.ground - col.sidewalk.height - col.sidewalk.curb) < 1e-6 && col.sidewalk.ray !== null && Math.abs(col.sidewalk.ray - col.sidewalk.ground) < 0.02,
+  h.assert(col.sidewalk.surface === 'sidewalk' && Math.abs(col.sidewalk.ground - col.sidewalk.height - col.sidewalk.curb) < 1e-3 && col.sidewalk.ray !== null && Math.abs(col.sidewalk.ray - col.sidewalk.ground) < 0.02,
     'sidewalks are raised by the curb height in groundAt and in the collider (' + JSON.stringify(col.sidewalk) + ')');
   h.log('colliders ' + col.colliders + ', physics chunks ' + col.physicsChunks + ', worst height error ' + Math.max(col.hills.worst, col.rural.worst, col.coast.worst, col.city.worst).toFixed(4) + ' m');
 

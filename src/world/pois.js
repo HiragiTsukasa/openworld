@@ -301,6 +301,12 @@ export function buildPois(ctx) {
       if (flags === 'main' && (!road || (road.type !== 'arterial' && road.type !== 'rural'))) continue;
       let sc = Math.hypot(l.cx - cx, l.cz - cz) + rng.range(0, 120);
       if (flags === 'big') sc -= area * 0.15;
+      else if (flags === 'sunny') {
+        // safehouses: a south-east facing house (東南向き, +X east / +Z south), the yard and the
+        // car on the sunny street side of the door
+        const sun = (Math.sin(l.yaw) + Math.cos(l.yaw)) * Math.SQRT1_2;
+        sc += sun > 0.5 ? (1 - sun) * 120 : 400;
+      }
       if (sc < bs) {
         bs = sc;
         best = l;
@@ -338,7 +344,7 @@ export function buildPois(ctx) {
       if (home && type === 'safehouse' && did === home.district && !homeUsed) {
         lot = home;
         homeUsed = true;
-      } else lot = pick(did, zones, minArea, flags);
+      } else lot = pick(did, zones, minArea, type === 'safehouse' && !flags ? 'sunny' : flags);
       if (!lot) continue;
       const poi = onLot(type, name, lot, null, ZONE_FOR[type] || null);
       if (type === 'bank') {

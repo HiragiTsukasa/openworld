@@ -170,11 +170,17 @@ function mkSeg(net, a, b, at, pts2d) {
     const rmin = Math.max(R_MIN[at.ramp ? 'ramp' : at.cls] || 8, (at.width || 8) * 0.65);
     src = relaxCurves(resample(pts2d, 7.5), rmin);
   }
-  const pts = (isStraight(src) ? densify([src[0], src[src.length - 1]], 16) : resample(src, 7.5)).map((p) => ({ x: p.x, y: 0, z: p.z }));
+  const pts = (isStraight(src) ? densify([src[0], src[src.length - 1]], 7.5) : resample(src, 7.5)).map((p) => ({ x: p.x, y: 0, z: p.z }));
   pts[0].x = a.x;
   pts[0].z = a.z;
   pts[pts.length - 1].x = b.x;
   pts[pts.length - 1].z = b.z;
+  // the snapped ends (and relaxed curves) may stretch a step: keep points ≤ 8 m apart
+  for (let k = 1; k < pts.length; k++) {
+    const l = Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z);
+    if (l > 7.9) pts.splice(k, 0, { x: (pts[k].x + pts[k - 1].x) * 0.5, y: 0, z: (pts[k].z + pts[k - 1].z) * 0.5 });
+    if (l > 7.9) k--;
+  }
   const width = at.width;
   const s = {
     id: net.segments.length, a, b,
@@ -591,7 +597,9 @@ function bridgeSpans(seg, flags, ctx) {
   const thr = bridgeThreshold(seg);
   for (let i = 0; i < n; i++) {
     const h = nat(pts[i].x, pts[i].z);
-    if (flags[i] & 3 || pts[i].y - h > thr) elev[i] = 1;
+    // water, forced decks and overpasses (the lower road may run in a cutting below natural
+    // ground: the upper road still spans it) are bridges, like anything high above the ground
+    if (flags[i] & 7 || pts[i].y - h > thr) elev[i] = 1;
   }
   const spans = [];
   let i = 0;
@@ -618,9 +626,11 @@ function bridgeSpans(seg, flags, ctx) {
   for (const sp of out) {
     let water = false;
     let forced = false;
+    let over = false;
     for (let k = sp[0]; k <= sp[1]; k++) {
       if (flags[k] & 1) water = true;
       if (flags[k] & 2) forced = true;
+      if (flags[k] & 4) over = true;
     }
     let i0 = Math.max(0, sp[0] - 1);
     let i1 = Math.min(n - 1, sp[1] + 1);
@@ -628,7 +638,7 @@ function bridgeSpans(seg, flags, ctx) {
     while (i1 > 0 && cum[i1] > maxS) i1--;
     if (i1 - i0 < 1) continue;
     const len = cum[i1] - cum[i0];
-    if (!water && !forced && len < (seg.type === 'expressway' ? 24 : 40)) continue;
+    if (!water && !forced && !over && len < (seg.type === 'expressway' ? 24 : 40)) continue;
     let kind = forced ? ctx.forcedKind(pts[(i0 + i1) >> 1]) : water ? 'beam' : 'viaduct';
     res.push([i0, i1, kind]);
   }
@@ -1052,6 +1062,9 @@ export function corridorAt(net, x, z, out, refY) {
     // overhead never wins; the roadway beats its own sidewalk / neighbouring pieces at equal height)
     if (useRef) score = (top <= refY + 1.5 ? 1000 : 0) - Math.abs(top - refY) + (kind === 1 ? 0.01 : 0);
     else score = (bridge ? 0 : 1000) + (kind === 1 ? 10 : 0);
+    // neighbouring pieces of one strip overlap at the joints: the nearest projection wins (a
+    // strip reaching into a junction polygon keeps the point)
+    score -= node ? 0.002 : Math.abs(lat) * 1e-4;
     if (score > bestScore) {
       bestScore = score;
       out.kind = kind;
