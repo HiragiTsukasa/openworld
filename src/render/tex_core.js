@@ -747,7 +747,10 @@ export function verticalText(ctx, text, cx, top, cell, o) {
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     const y = top + cell * (i + 0.5);
-    if (ch === 'ー' || ch === '-' || ch === '〜' || ch === '…') {
+    if (ch === '、' || ch === '。' || ch === '，' || ch === '．') {
+      // vertical punctuation sits in the upper-right quadrant of its cell
+      ctx.fillText(ch, cx + cell * 0.55, y - cell * 0.5);
+    } else if (ch === 'ー' || ch === '-' || ch === '〜' || ch === '…') {
       ctx.save();
       ctx.translate(cx, y);
       ctx.rotate(Math.PI / 2);

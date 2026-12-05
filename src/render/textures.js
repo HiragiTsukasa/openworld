@@ -437,7 +437,7 @@ export const textures = registerSystem({
     tex = canvasTex(c, true, true);
     tex.name = 'sign:' + text;
     tex.userData.aspect = w / h;
-    tex.userData.emissive = !!st.neon;
+    tex.userData.emissive = !!(st.neon || st.lit);
     signs.set(ckey, tex);
     return tex;
   },
