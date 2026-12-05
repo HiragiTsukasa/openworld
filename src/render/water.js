@@ -629,7 +629,12 @@ export const water = registerSystem({
     const storm = clamp01((num(w.windSpeed, 3) - 7) / 8);
     // sea state follows the wind slowly
     const target = Math.max(0.18, Math.min(1.7, 0.16 + wind * 0.085));
-    this._seaState += (target - this._seaState) * Math.min(1, (dt > 0 ? dt : 0) / 20);
+    // an instant weather change (load / tests / debug) snaps the sea state instead of easing
+    const ic = num(w.instantCount, 0);
+    if (ic !== this._instantSeen) {
+      this._instantSeen = ic;
+      this._seaState = target;
+    } else this._seaState += (target - this._seaState) * Math.min(1, (dt > 0 ? dt : 0) / 20);
     const s = this._seaState;
     const t = G.time.game;
     this._t = t;

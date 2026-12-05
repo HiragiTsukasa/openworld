@@ -52,8 +52,10 @@ const SCHEDULE = [
 // precipitation volume around the camera
 const BOX = 44;
 const BOX_H = 30;
-const RAIN_MAX = [2600, 4600, 7000, 9000];
-const SNOW_MAX = [1600, 2600, 4000, 5200];
+const RAIN_MAX = [3600, 6400, 10000, 13000];
+const SNOW_MAX = [2200, 3600, 5600, 7200];
+// the volume is centred this far above the camera (most of the space below a walker is ground)
+const BOX_LIFT = 4;
 const SPLASH_N = 96;
 const SPEED = [0.85, 1.0, 1.15];
 
@@ -90,15 +92,16 @@ void main() {
     p.x += sin(uTime * (0.7 + seed) + seed * 40.0) * 0.35;
     p.z += cos(uTime * (0.6 + seed * 0.8) + seed * 23.0) * 0.35;
   }
-  vec3 rel = mod(p - uCam + box * 0.5, box) - box * 0.5;
-  vec3 c = uCam + rel;
+  vec3 ctr = uCam + vec3(0.0, ${BOX_LIFT.toFixed(1)}, 0.0);
+  vec3 rel = mod(p - ctr + box * 0.5, box) - box * 0.5;
+  vec3 c = ctr + rel;
   vec4 mv = viewMatrix * vec4(c, 1.0);
   float z = max(-mv.z, 0.05);
   float minW = uP.z * z * 1.25;
   float w = max(uP.y, minW);
   vAlpha = uP.y / w;
   // fade near (huge streaks) and at the volume edge
-  float d = length(rel);
+  float d = length(c - uCam);
   vAlpha *= smoothstep(0.6, 2.2, d) * (1.0 - smoothstep(${(BOX * 0.5 - 7).toFixed(1)}, ${(BOX * 0.5).toFixed(1)}, length(rel.xz)));
   vAlpha *= 1.0 - smoothstep(${(BOX_H * 0.5 - 5).toFixed(1)}, ${(BOX_H * 0.5).toFixed(1)}, abs(rel.y));
   vUv = position.xy;
@@ -203,6 +206,8 @@ export const weather = registerSystem({
   windSpeed: 3,
   gust: 0,
   lightning: 0,
+  /** incremented by every instant set() (followers such as the sea state snap instead of easing) */
+  instantCount: 0,
   lightningDir: new THREE.Vector3(0, 0.3, 1).normalize(),
   /** lightning strikes so far (diagnostics) */
   strikes: 0,
@@ -304,6 +309,7 @@ export const weather = registerSystem({
     this._holdUntil = this._absHour() + hold;
     this._startBlend(name, o.instant ? 0 : Number(o.duration) > 0 ? Number(o.duration) : this.transitionSec);
     if (o.instant) {
+      this.instantCount++;
       if (G.sky && G.sky.refreshEnvironment) G.sky.refreshEnvironment();
       if (preset.rain > 0) this.wetness = Math.max(this.wetness, preset.rain);
       else if (name === 'clear') this.wetness = 0;
@@ -435,6 +441,7 @@ export const weather = registerSystem({
     if (o.dir && typeof o.dir.x === 'number') this.lightningDir.copy(o.dir).normalize();
     else this.lightningDir.set(Math.cos(az), 0.12 + Math.random() * 0.25, Math.sin(az)).normalize();
     this._boltT = this._t;
+    this._boltTimer = Math.max(this._boltTimer, 3); // no natural strike right after a forced one
     this._boltDist = dist;
     this._boltPending = true;
     this.strikes++;
@@ -486,7 +493,7 @@ export const weather = registerSystem({
           uOff: { value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()] },
           uVel: { value: new THREE.Vector3(0, -9, 0) },
           uCamVel: { value: new THREE.Vector3() },
-          uP: { value: new THREE.Vector4(snow ? 0 : 0.07, snow ? 0.032 : 0.014, 0.002, snow ? 1 : 0) },
+          uP: { value: new THREE.Vector4(snow ? 0 : 0.07, snow ? 0.05 : 0.014, 0.002, snow ? 1 : 0) },
           uTime: { value: 0 },
           uColor: { value: new THREE.Color(1, 1, 1) },
           uOpacity: { value: 0 },
@@ -495,6 +502,7 @@ export const weather = registerSystem({
         fragmentShader: PRECIP_FRAG,
         transparent: true,
         depthWrite: false,
+        side: THREE.DoubleSide,
         fog: false,
       });
       const mesh = new THREE.Mesh(geo, mat);
@@ -523,6 +531,7 @@ export const weather = registerSystem({
       fragmentShader: SPLASH_FRAG,
       transparent: true,
       depthWrite: false,
+      side: THREE.DoubleSide,
       fog: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,

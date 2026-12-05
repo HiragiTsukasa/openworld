@@ -1,0 +1,148 @@
+# Render — `G.sky`, `G.weather`, `G.water`, `G.renderer` post pipeline
+
+Files: `src/render/sky.js` (G.sky, order 30), `weather.js` (G.weather, order 32), `water.js`
+(G.water), `renderer.js` (G.renderer), helper `atmosphere.js` (shared sky / fog uniforms, GLSL,
+global three.js fog patch — not a system). Smoke: `tools/smoke.d/35_render.mjs` (screenshots
+`shots/render-storm-night.png`, `shots/render-underwater.png`).
+
+Everything is procedural and allocation-free per frame. All three systems run while paused
+(`runWhenPaused`) so the menu background keeps animating.
+
+## Time of day
+
+* The sun rises in the east (+X) at **05:30**, culminates in the south (+Z) and sets in the west
+  at **18:30** (≈ 63° at noon). Golden hour ≈ 17:00–18:30, blue hour ≈ 18:30–19:30, full night
+  from ≈ 19:30 to 04:30 (`nightFactor` = 1). The moon trails the sun by about half a day (a
+  gibbous / full moon most nights; phase in `G.sky.moonPhase`).
+* `G.sky.sunDir` moves in steps of 1/90 h (40 game seconds) so shadow texels stay stable.
+
+## `G.sky`
+
+| member | |
+|---|---|
+| `sunDir`, `moonDir` | `THREE.Vector3` unit vectors towards the sun / moon (also below the horizon) |
+| `lightDir` | direction of the active directional light (sun by day, moon by night) |
+| `sunLight` | `THREE.DirectionalLight`, the only shadow caster. Texel- and depth-snapped view-following frustum (size / map from `G.quality` `shadowMapSize` / `shadowDistance`), shadows fade out towards the frustum edge (global `shadowmap_pars_fragment` patch). Becomes moonlight at night. |
+| `hemiLight` | `THREE.HemisphereLight` — sky / ground colours from the dome |
+| `sunColor` | linear colour of the directional light (normalised; intensity on the light) |
+| `ambientColor` | hemisphere sky colour × intensity (unlit sprites / particles) |
+| `horizonColor`, `zenithColor` | linear HDR sky colours; `fogColor` = `horizonColor` |
+| `nightFactor` (= `night`) | 0 day … 1 night, smooth through dusk / dawn |
+| `isNight` | sun more than 1° below the horizon |
+| `ambient` | 0..1 overall ambient brightness scalar |
+| `sunElevation` | degrees |
+| `skyColorAt(dir, out)` | analytic clear-sky colour (matches dome / fog / water reflection) → `out` (`THREE.Color`) |
+| `envMap` | current PMREM environment texture (also `scene.environment`) |
+| `refreshEnvironment()` | request a refresh as soon as allowed |
+| `envUpdates`, `envUpdatedAt` | diagnostics |
+| `setHour(h)` | passthrough to `G.time.setHour` + immediate refresh |
+| `underwater` | 0..1 camera submersion used for fog |
+| `skyUniforms`, `fogUniforms` | the shared uniform objects (read-only diagnostics) |
+
+**Environment map**: a low-res cube capture of the dome (no clouds' lighting baked from flashes)
+prefiltered with PMREM, **time-sliced over two frames** (capture, then prefilter into a reused
+target). Refreshed every 20 s, or after ≥ 2.5 s on a big change (sun elevation, cloud cover,
+night, fog), immediately after a time jump (`time:hour`) or an instant weather change. Never
+captured during a lightning flash or while the camera is underwater. Size from `G.quality`.
+
+**Exposure / grade**: the sky writes `G.renderer.grade` every frame (exposure curve brighter at
+night / blue hour and under overcast, warm golden-hour gain, cool night lift, desaturated rain,
+milky fog). Gameplay keeps using `G.renderer.post.set(...)` — both are multiplied.
+
+**Fog** (global, every built-in and `fog: true` ShaderMaterial): exponential height fog
+(density from weather haze / `fogDensity`, falloff with altitude) whose colour follows the sky
+horizon in the view direction (warm towards the sun, Mie glow), plus range fade into the sky at
+the far plane. Custom ShaderMaterials can `#include <fog_pars_fragment>` / `<fog_fragment>` with
+`fog: true` and get the same result; shaders that need the fog directly can embed
+`FOG_FUNC_GLSL` (`mgFogColorDir(dir)`, `mgFogFactor(worldPos, camY)`) with `FOG_UNIFORMS`.
+
+Events listened to: `quality:change`, `renderer:contextrestored`, `time:hour`.
+Debug: `G.debug.skyInfo()`.
+
+## `G.weather`
+
+| member | |
+|---|---|
+| `kinds` | `'clear' 'cloudy' 'rain' 'storm' 'fog' 'snow'` |
+| `current`, `target` | weather in effect / blended to (equal; `from` = blended away from) |
+| `blend` | 0..1 progress of the running transition (1 = settled) |
+| `set(name, {instant, hold=2, duration})` | → `true` if known. Default transition 24 s (auto schedule 70 s); `hold` game hours before the auto schedule may change it. `instant` also refreshes the env map and snaps the sea state. Emits `weather:change {weather, prev}`. |
+| `auto` | seeded automatic schedule (3-hour slots from `WORLD_SEED`; first morning clear; off in test mode) |
+| `scheduledAt(absHour)` | the scheduled weather for an absolute hour (`day * 24 + hour`) |
+| `cloudCover`, `cloudDark`, `cirrus`, `fogDensity` | 0..1 |
+| `rainIntensity`, `snowIntensity` | 0..1 weather level |
+| `precipRain`, `precipSnow` | 0..1 at the camera: above the snow line (`snowLine` = 380 m) rain falls as snow |
+| `wetness` | 0..1 ground wetness (≈ 1 min to soaked, dries over minutes) |
+| `windDir` | `THREE.Vector2` (x, y = world x, z), unit, direction the wind blows **towards**; `.z` aliases `.y` |
+| `windSpeed`, `windBase`, `gust` | m/s with gusts / without; gust 0..1 |
+| `lightning`, `lightningDir` | 0..1 flash brightness; unit `Vector3` towards the last strike |
+| `strike({distance, dir}?)` | forced strike: flash, bolt, thunder `G.audio.play('thunder')` after distance / 343 s. Emits `weather:lightning {dir, distance}` |
+| `strikes`, `instantCount` | counters (diagnostics / followers) |
+| aliases | `overcast` (= cloudCover), `fogAmount` (= fogDensity), `flash` (= lightning), `isRaining`, `isSnowing` |
+
+* Simulation runs in **fixedUpdate**, i.e. before every `update` — `G.materials` (order 16)
+  reads this frame's wetness / snow, so there is no one-frame lag. `G.sky` calls
+  `G.materials.setNight()` from its own update each frame.
+* Visuals: GPU-instanced rain streaks / snow flakes in a camera-centred wrapped volume (one draw
+  each; counts by `cloudQuality`), streaks stretched along the fall velocity **relative to the
+  camera** (correct while driving), wind drift, ≥ 1 px width with alpha compensation; splash
+  ripples on the ground near the camera; lightning bolt ribbon in the sky.
+* Audio: looped `'rain'` / `'wind'` on the ambient bus, volume by intensity / wind (re-created
+  after the audio unlock and `app:visible`), thunder one-shots.
+* Saved with the game (`current`, `wetness`, hold).
+* Debug: `G.debug.weatherInfo()`.
+
+## `G.water`
+
+| member | |
+|---|---|
+| `level` | sea level (`CONFIG.SEA_LEVEL`) |
+| `heightAt(x, z)` | sea surface height incl. Gerstner waves at the current game time. Allocation-free, ≈ 0.2 µs, matches the vertex shader (same waves, same shallow-water attenuation; horizontal displacement inverted). For buoyancy. |
+| `levelAt(x, z)` | water surface at a point: sea (with waves) / lake level; `-Infinity` on dry land |
+| `waveNormalAt(x, z, out)` / `normalAt(x, z, t?, out?)` | unit wave normal |
+| `depthAt(x, z)` | water depth (0 on land) |
+| `isUnderwater(pos)` / `underwaterAmountAt(pos)` | boolean / smooth 0..1 for `{x, y, z}` |
+| `waveHeight` | current sum of wave amplitudes (`|heightAt − level| ≤ waveHeight`) |
+| `cameraUnderwater` | the rendering camera is submerged |
+| `terrainHeightAt(x, z)` | sampled terrain height used for depth / foam |
+| `mesh`, `bodies` | ocean mesh; inland water meshes |
+
+* Ocean: one camera-following, snapped, radially stretched grid (resolution / wave count / wave
+  fade distance by `waterQuality`), Gerstner swell + wind waves near the camera fading to flat
+  far away, sea state follows the wind (calm ≈ ±0.2 m … storm ≈ ±1.2 m), two scrolling detail
+  normal layers, Fresnel reflection of the analytic sky (+ clouds on higher tiers), sun / moon
+  glitter, depth colour turquoise → deep blue, animated shore foam bands, night and storm tones.
+* Depth / foam come from height textures sampled from `G.world.heightAt` through `G.jobs`
+  (`water_height_global` 256² over the island, `water_height_local` 128² / 1.28 km around the
+  camera, re-centred as it moves).
+* Inland water: optional `G.world.waterBodies` — `[{type, level, x, z, radius}]` (lake disc) or
+  `[{type, level, points: [{x, z}], width}]` (river ribbon). `levelAt` also asks
+  `G.world.waterLevelAt` when present.
+* Underwater: dense teal height-less fog for every material, dome dissolved into the water
+  colour, `post.underwater` blended by submersion, surface seen from below (Snell window).
+
+## `G.renderer` post pipeline
+
+HDR scene target (MSAA on high tiers) → Karis-weighted bright pass → 13-tap downsample mip chain
+→ tent upsample (no flicker) → optional god rays (from a bloom mip, high tiers, sun on screen,
+sky only) → composite: FXAA (when MSAA is off), sharpening (automatic when the render scale < 1),
+blur / radial blur, bloom, rays, exposure, underwater tint + wobble, ACES, lift / gamma / gain,
+saturation, tint, contrast S-curve, vignette, speed lines, damage flash, fade, film grain.
+
+`post.set(key, value)` / `post.get(key)` / `post.reset()` keys (defaults):
+`exposure` 1, `saturation` 1.04, `contrast` 1.03, `tint` 0xffffff, `vignette` 0.22,
+`damageFlash` 0, `underwater` 0, `blur` 0, `speedLines` 0, `grain` 0.12, `fade` 0,
+**`godRays` 1** (0..1 multiplier, high tiers only), **`sharpen` 0** (extra on top of the
+automatic render-scale sharpening), **`radialBlur` 0** (0..1 zoom blur; `speedLines` also adds a
+little), `bloomStrength` 0.5, `bloomThreshold` 1.0, `bloomKnee` 0.5, `bloomRadius` 0.7.
+
+`G.renderer.grade` (written by the sky, multiplied with post): `exposure`, `saturation`,
+`contrast`, `lift`, `gamma`, `gain`, `tint` (THREE.Color), `rays` (0..1), `sunColor`.
+
+Quality changes resize the targets immediately (no one-frame canvas / pixel-ratio race).
+
+## `atmosphere.js` exports
+
+`FOG_UNIFORMS`, `FOG_FUNC_GLSL`, `installChunkPatches()` (runs on import), `SKY_UNIFORMS`,
+`SKY_GLSL` (`mgSkyClear(dir)`, `mgApplyClouds(col, dir, quality, out alpha)`), `skyColorAt(dir,
+out)` (CPU mirror of the clear sky), `noiseTexture()` (shared tileable RGBA noise).

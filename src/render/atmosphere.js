@@ -303,7 +303,7 @@ vec3 mgApplyClouds(vec3 sky, vec3 d, float quality, out float cloudAlpha) {
 		// silver lining on thin edges facing the sun
 		cc += uCloudLit * mgHG(c, 0.85) * 0.05 * (1.0 - lo.x) * uSkyP.y;
 		// lightning lights the clouds from inside
-		cc += vec3(0.75, 0.8, 1.0) * uCloud.w * (0.35 + 0.65 * pow(max(dot(d, uFlashDir), 0.0), 6.0)) * (0.6 + 0.8 * lo.x);
+		cc += vec3(0.75, 0.8, 1.0) * uCloud.w * (0.1 + 0.9 * pow(max(dot(d, uFlashDir), 0.0), 5.0)) * (0.6 + 0.8 * lo.x);
 		// aerial perspective towards the horizon
 		vec3 haze = mix(uHorAnti, uHorSun, 0.5);
 		cc = mix(cc, haze, lo.z * 0.75);

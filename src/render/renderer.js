@@ -619,8 +619,10 @@ export const renderer = registerSystem({
     /**
      * post.set(key, value) — sets a post-processing parameter:
      * exposure, saturation, contrast, tint (hex | THREE.Color | [r,g,b]), vignette, damageFlash,
-     * underwater, blur, speedLines, grain, fade (0..1), bloomStrength, bloomThreshold,
-     * bloomKnee, bloomRadius. Unknown keys warn once.
+     * underwater, blur, speedLines, grain, fade (0..1), godRays (0..1 light-shaft multiplier,
+     * high tiers only), sharpen (extra 0..1 on top of the automatic render-scale sharpening),
+     * radialBlur (0..1 zoom blur), bloomStrength, bloomThreshold, bloomKnee, bloomRadius.
+     * Unknown keys warn once.
      * @param {string} key
      * @param {any} value
      */

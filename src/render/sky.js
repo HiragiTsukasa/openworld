@@ -123,6 +123,7 @@ ${SKY_GLSL}
 uniform vec4 uDomeP;   // x: sun disc radius (rad), y: star amount, z: cloud quality, w: exposure comp
 uniform vec4 uMoonP;   // x: angular radius, y: brightness, z: halo, w: earthshine
 uniform float uDomeFog; // dense fog: the dome dissolves into the fog colour
+uniform vec4 uDomeFogC; // rgb: explicit fog colour (underwater), w: its weight (0 = horizon colour)
 varying vec3 vDir;
 
 vec3 stars(vec3 d) {
@@ -180,7 +181,7 @@ void main() {
       vec3 n = vec3(q, sqrt(max(1.0 - rr, 0.0)));
       vec3 sl = normalize(vec3(dot(uSunDir, uMoonR), dot(uSunDir, uMoonU), -dot(uSunDir, uMoonDir)));
       float lit = smoothstep(-0.05, 0.12, dot(n, sl));
-      float maria = 0.62 + 0.38 * texture(tNoise, q * 0.23 + 0.31).r;
+      float maria = 0.45 + 0.55 * smoothstep(0.36, 0.64, texture(tNoise, q * 0.3 + 0.31).r);
       maria *= 0.85 + 0.15 * texture(tNoise, q * 0.9 + 0.7).b;
       vec3 mc = vec3(1.0, 0.97, 0.92) * maria * (lit + uMoonP.w) * uMoonP.y;
       col = mix(col, col * 0.35 + mc, edge * above);
@@ -201,8 +202,8 @@ void main() {
   float ca;
   col = mgApplyClouds(col, d, uDomeP.z, ca);
   if (uDomeFog > 0.0) {
-    vec3 hz = mix(uHorAnti, uHorSun, 0.5);
-    col = mix(col, hz, uDomeFog * (1.0 - 0.35 * smoothstep(0.2, 1.0, d.y)));
+    vec3 hz = mix(mix(uHorAnti, uHorSun, 0.5), uDomeFogC.rgb, uDomeFogC.w);
+    col = mix(col, hz, uDomeFog * (1.0 - 0.35 * smoothstep(0.2, 1.0, d.y) * (1.0 - uDomeFogC.w)));
   }
   gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
 }`;
@@ -241,6 +242,9 @@ export const sky = registerSystem({
   envUpdates: 0,
   /** G.time.now of the last environment refresh */
   envUpdatedAt: -1e9,
+  /** shared shader uniforms (read-only diagnostics; atmosphere.js owns them) */
+  skyUniforms: SKY_UNIFORMS,
+  fogUniforms: FOG_UNIFORMS,
 
   get nightFactor() {
     return this.night;
@@ -260,6 +264,7 @@ export const sky = registerSystem({
       uDomeP: { value: new THREE.Vector4(0.0095, 0, 2, 1) },
       uMoonP: { value: new THREE.Vector4(0.026, 0, 0, 0.02) },
       uDomeFog: { value: 0 },
+      uDomeFogC: { value: new THREE.Vector4(0, 0, 0, 0) },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: Object.assign({}, SKY_UNIFORMS, this._domeU),
@@ -478,14 +483,14 @@ export const sky = registerSystem({
     mie.multiplyScalar((1 - oc * 0.85) * (1 + haze * 0.8));
     // fog weather: milky horizon
     const fogMilk = clamp01(fogD - 0.3) * 0.8;
-    this._domeU.uDomeFog.value = sstep01((fogD - 0.45) / 0.5) * 0.92;
+    this._domeFogBase = sstep01((fogD - 0.45) / 0.5) * 0.92;
     _c3.setRGB(0.62, 0.66, 0.7).multiplyScalar(0.02 + 0.85 * dayK);
     horA.lerp(_c3, fogMilk);
     horS.lerp(_c3, fogMilk * 0.9);
     zen.lerp(_c3, fogMilk * 0.6);
     // lightning flash brightens the whole sky a little
     if (flash > 0) {
-      const f = flash * 0.35;
+      const f = flash * 0.14;
       zen.r += f * 0.5;
       zen.g += f * 0.55;
       zen.b += f * 0.7;
@@ -543,10 +548,17 @@ export const sky = registerSystem({
     hemi.groundColor.r += 0.01 * city;
     hemi.groundColor.g += 0.007 * city;
     hemi.groundColor.b += 0.005 * city;
-    hemi.intensity = 0.6 + flash * 5;
+    hemi.intensity = 0.6;
+    // lightning: absolute cold light added on top (barely noticeable at noon, dramatic at night)
+    if (flash > 0) {
+      const fl = flash * 0.36 * (1 - 0.75 * dayK);
+      hemi.color.r += fl * 0.62;
+      hemi.color.g += fl * 0.68;
+      hemi.color.b += fl * 0.85;
+    }
     this.ambient = clamp01(0.12 + 0.88 * dayK) * (1 - 0.35 * oc);
     this.ambientColor.copy(hemi.color).multiplyScalar(hemi.intensity);
-    G.scene.environmentIntensity = 0.85 + flash * 2.5;
+    G.scene.environmentIntensity = 0.85 + flash * 0.9 * (1 - 0.75 * dayK);
     // ground colour of the environment map (lower hemisphere)
     U.uGround.value.copy(this.sunColor).multiplyScalar(sunI * 0.03).add(_c3.copy(_c2).multiplyScalar(0.3));
 
@@ -571,7 +583,7 @@ export const sky = registerSystem({
     U.uCloud.value.x = cover;
     U.uCloud.value.y = dark;
     U.uCloud.value.z = clamp01(num(w.cirrus, 0.45 + 0.2 * Math.sin(day * 1.7))) * (1 - oc * 0.8);
-    U.uCloud.value.w = flash * 2.2;
+    U.uCloud.value.w = flash * 1.6;
     if (w.lightningDir && typeof w.lightningDir.x === 'number') U.uFlashDir.value.copy(w.lightningDir);
 
     // ---- stars, moon, sun disc ----------------------------------------------------------------------
@@ -580,7 +592,7 @@ export const sky = registerSystem({
     const dp = this._domeU.uDomeP.value;
     dp.y = smooth(0.35, 0.95, this.night) * (1 - oc * 0.95) * (1 - fogMilk);
     const mp = this._domeU.uMoonP.value;
-    mp.y = (0.25 + 2.2 * this.night) * smooth(-2, 4, moonElev) * (1 - oc * 0.9) * (1 - fogMilk * 0.8);
+    mp.y = (0.25 + 0.8 * this.night) * smooth(-2, 4, moonElev) * (1 - oc * 0.9) * (1 - fogMilk * 0.8);
     mp.z = 0.06 * this.night * (1 - oc * 0.5);
     // celestial rotation around the pole (north, 35° up)
     _a.set(0, Math.sin(35 * DEG), -Math.cos(35 * DEG));
@@ -678,6 +690,16 @@ export const sky = registerSystem({
         FOG_UNIFORMS.mgFogM.value.set(0, 0, 0, 0);
       }
     }
+    // the dome (seen past the far edge of the sea surface / seabed) dissolves into the water
+    const du = this._domeU;
+    if (under > 0.5) {
+      const dk = 0.2 + 0.8 * (1 - this.night);
+      du.uDomeFog.value = 1;
+      du.uDomeFogC.value.set(0.013 * dk, 0.07 * dk, 0.082 * dk, 1);
+    } else {
+      du.uDomeFog.value = this._domeFogBase || 0;
+      du.uDomeFogC.value.w = 0;
+    }
 
     // shadow frustum follows the view, snapped to shadow texels
     const sun = this.sunLight;
@@ -722,9 +744,9 @@ export const sky = registerSystem({
     this._env = null;
     this._envState = 0;
     if (!e) return;
-    if (G.scene.environment === e.pmremRT.texture) G.scene.environment = G.renderer.getDefaultEnvironment();
+    if (e.pmremRT && G.scene.environment === e.pmremRT.texture) G.scene.environment = G.renderer.getDefaultEnvironment();
     e.cubeRT.dispose();
-    e.pmremRT.dispose();
+    if (e.pmremRT) e.pmremRT.dispose();
     e.pmrem.dispose();
     e.geo.dispose();
     e.mat.dispose();
@@ -759,6 +781,8 @@ export const sky = registerSystem({
     const since = now - this.envUpdatedAt;
     const due = !this._env || this._envForce || since >= ENV_INTERVAL || (big && since >= ENV_MIN_INTERVAL);
     if (!due || (since < 0.2 && !this._envForce && this._env)) return;
+    // never bake a lightning flash into the environment (it would linger until the next refresh)
+    if (this._env && ((G.weather && G.weather.lightning > 0.02) || this.underwater > 0.5)) return;
     this._envForce = false;
     sig[0] = s0;
     sig[1] = s1;
