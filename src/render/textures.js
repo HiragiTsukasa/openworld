@@ -113,6 +113,18 @@ function gpuBytes(img) {
   return Math.round(img.width * img.height * 4 * 1.333);
 }
 
+function trackClones(set, tex) {
+  const base = tex.clone;
+  tex.clone = function clone() {
+    const c = base.call(this);
+    if (!set.ready) {
+      c.clone = clone;
+      set.clones.push(c);
+    }
+    return c;
+  };
+}
+
 /** create the set object with placeholder textures for a definition */
 function createSet(key, def, fallback) {
   const maps = def.maps || '';
@@ -130,6 +142,7 @@ function createSet(key, def, fallback) {
     error: null,
     bytes: 0,
     variants: [],
+    clones: [],
     _resolve: null,
     _promise: null,
     _gen: null,
@@ -143,6 +156,9 @@ function createSet(key, def, fallback) {
   if (maps.indexOf('E') >= 0) set.emissiveMap = dataTex(1, 1, new Uint8Array([0, 0, 0, 255]), true, clamp);
   else if (maps.indexOf('e') >= 0) set.emissiveMap = canvasTex(tinyCanvas(0x000000), true, clamp);
   else if (maps.indexOf('m') >= 0) set.emissiveMap = set.map;
+  // clones made elsewhere (e.g. `get(key).clone()` for an own repeat) share the placeholder's
+  // immutable GPU storage: track them until the real image lands so finish() can re-allocate
+  for (const t of [set.map, set.normalMap, set.roughnessMap, set.emissiveMap]) if (t) trackClones(set, t);
   set.map.name = key;
   set.map.userData.meta = set.meta;
   if (set.normalMap) set.normalMap.name = key + ':normal';
@@ -175,10 +191,11 @@ function finish(set, raw) {
     if (set.roughnessMap) swapImage(set.roughnessMap, raw.roughnessMap);
     if (set.emissiveMap && set.emissiveMap !== set.map) swapImage(set.emissiveMap, raw.emissiveMap);
     if (raw.meta) Object.assign(set.meta, raw.meta);
-    for (const v of set.variants) {
+    for (const v of set.variants.concat(set.clones)) {
       v.dispose();
       v.needsUpdate = true;
     }
+    set.clones.length = 0;
     let bytes = gpuBytes(raw.map);
     if (set.normalMap) bytes += gpuBytes(raw.normalMap);
     if (set.roughnessMap) bytes += gpuBytes(raw.roughnessMap);
