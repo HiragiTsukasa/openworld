@@ -1,8 +1,10 @@
-# vmodel — vehicle definitions + road vehicle models
+# vmodel — vehicle definitions + vehicle models
 
 Files: `src/entities/vehicles/defs.js` (data), `models.js` (dispatcher, `G.vehicleModels`, order 61),
-`models_road.js` (every car / truck / bus / two-wheeler + trailer), `modelkit.js` (Kit, atlas,
-materials, instancing; also the legacy blueprint API used by `models_special.js`).
+`models_road.js` (every car / truck / bus / two-wheeler + trailer), `models_special.js` (special
+dispatcher) with `models_boats.js`, `models_air.js`, `models_armor.js`, `models_future.js` and their
+shared helpers / per-instance extras `models_special_kit.js`; `modelkit.js` (Kit, atlas,
+materials, instancing; plus a legacy blueprint API no longer used by vmodel).
 Source JSDoc is the ground truth. Smoke: `tools/smoke.d/25_vmodel.mjs` (shot `shots/vmodel-lineup.png`).
 
 ## Definitions (`defs.js`)
@@ -82,5 +84,73 @@ door, seat})` (kinds `hinge slide lift scissor raise extend yaw roll`), `anchor`
 light | glow` with `{at, rot, scale, mirror, bone, tone | sw | rect, lid, col, pane, minor, only0}`,
 `loft(spec)` (cross-section body shell with rules), `wheel(o)`, `glowCone`, `glowPool`, `finish()`;
 `instantiateKit(blueprint, opts)`. Atlas: `atlas()` (1024×2048 canvas, swatches `SW`, lenses,
-rims, treads, plates, grilles, decals). Legacy API kept for `models_special.js`: `newBlueprint,
-instantiate, sideProfile, topProfile, box, cyl, ellipsoid, addWheel, boxCollider, merge, KIT_MATERIALS`.
+rims, treads, plates, grilles, decals). `wheel({…, parent})` hangs a wheel from another bone
+(retracting gear). At LOD1 primitive segment counts are capped. Blueprint hooks used by the
+special models: `bp.extraLights` (extra `setLights` keys), `bp.lightHook(lights, uL, model)`
+(recomputes lamp channels, returns "extra glow on"), `model.lampUniforms` (per-instance `uL[16]`).
+Legacy API (unused by vmodel, kept for compatibility): `newBlueprint, instantiate, sideProfile,
+topProfile, box, cyl, ellipsoid, addWheel, boxCollider, merge, KIT_MATERIALS`.
+
+## Special vehicles (boats, aircraft, armour, future craft)
+
+Built on the same Kit (one skeleton; paint / detail / glass / light meshes + glow at night) and
+picked by `def.flags.body`: `speedboat jetski fishing yacht` (boats), `heli` (helicopter,
+police_heli, news_heli), `prop` (prop_plane, seaplane via `flags.floats`), `jet`, `tank`, `apc`,
+`hover` (hover_car), `ufo`. Everything in the Model section above applies (setLights / setDamage /
+breakGlass / setJoint / dispose, colliders, seats, doors …). Extras per instance:
+
+```
+{ waterline, buoyancyPoints: Vector3[] (also parts.buoyancyPoints), thrusters: Vector3[],
+  muzzle: [x,y,z] (armed vehicles, model space at rest), gearDown, blur: {spinner: 0..1}, tracks: {left, right},
+  setGear(down 0..1), setSurfaces({aileron, elevator, rudder, flaps} −1..1),
+  setInputs({steer, throttle, pitch, roll, yaw} −1..1), setSpin(name | 'all', rad/s | null),
+  setTracks(leftMetres, rightMetres), setBeam(on) }
+```
+
+- **Animator**: an object at the front of `model.group` runs once per rendered frame (scene-graph
+  matrix update). It measures each spinner bone's rotation per frame (the controllers keep setting
+  `parts.rotor.rotation.y`, `parts.tailRotor.rotation.x`, `parts.propeller.rotation.z`); above
+  ~0.1 rad/frame the blades fade into a textured blur disc (`parts.blur`, one extra skinned draw
+  only while spinning, blades hidden above 55 %). `setSpin(name, rate)` spins a part on its own
+  (showroom / parked engines). Tread UVs scroll from `setTracks` or from the group's own world
+  motion (forward + yaw × half track). Controls: `setInputs`, else the owning vehicle's
+  `controls` (`G.vehicles.list[i].model === model`) when present; steer → helm wheels / outboards /
+  rudders / handlebars / nozzles, pitch → cyclic, roll → yokes, and roll / pitch / yaw → ailerons /
+  elevator / rudder (unless `setSurfaces` was called within 0.5 s).
+- **Lamps** (`setLights` keys on top of the road ones): `nav` (steady red left / green right /
+  white tail; on with head / tail / a running engine), `beacon` (red flashing anti-collision,
+  automatic while the engine runs), `strobe` (white double flash, automatic), `search`
+  (searchlight / landing beam), `beam` (UFO tractor beam, same channel; `setBeam`), `glow`
+  (hover pads / UFO ring: number 0..1 or automatic pulse). Head = landing / docking lights, tail =
+  stern / tail light (aircraft and boats have no brake lamps). Siren channels on police_heli.
+- **Damage**: `setDamage('all', 1)` (burnt) also applies the wreck pose (rotor blades droop, tail
+  rotor gone, propeller bent, turret knocked askew, barrel drooping, hatch / ramp open) and darkens
+  the treads; repairing restores it.
+- **Seats** follow the usual convention (`y` = character root on the floor, `h` = cushion). The
+  character is parented at `seat.pos`; heli pilots sit at z ≈ 1.55 behind the glazed nose; tank /
+  APC gunners sit on the turret axis so their torso stays in the hatch when the turret turns.
+
+### Parts reference (`model.parts`)
+
+| ids | bones / anchors |
+|---|---|
+| all | `body`, `blur` (if any spinner disc), `gear[]`, `ailerons[]`, `elevator[]`, `rudder[]`, `flaps[]` (possibly empty), `buoyancyPoints` |
+| speedboat | `outboard` (yaw with steer) → `propeller`; `steer` (helm wheel, spins about z) + anchor `helm` (hand IK target); waterline 0.33 |
+| jetski | `steer` (handlebars) + anchors `handlebarL/R`; anchors `footPegL/R`; `nozzle` (yaw); waterline 0.22 |
+| fishing_boat | `steer` + `helm` (classic wooden wheel), `radar` (spins), `propeller`, `rudder`; waterline 0.62 |
+| yacht | flybridge `steer` + `helm`, `radar`, `propeller`, `propeller2`, `rudderL/R`; waterline 0.78 |
+| helicopter, police_heli, news_heli | `rotor` (y) → `rotorBlades`; `tailRotor` (x) → `tailBlades`; doors `doorFL/doorFR` (hinge); `cyclic`, `cyclic2`; police: `searchlight` + anchor `searchlightLens`, siren lamps; news: `camera` (gimbal ball) |
+| prop_plane | `propeller` (z) → `propBlades`; `gearN` (nose, folds aft), `gearL/R` (fold inward) with the wheels; `aileronL/R`, `flapsL/R`, `elevator`, `rudder`; doors `doorL/R`; `yoke`, `yoke2` |
+| seaplane | as prop_plane with floats, wheels on `gearNL/NR`, `gearML/MR` (telescoping, slide 0.32); anchor `waterRudder`; waterline 0.3 + float buoyancy |
+| jet | `fanL/R` (engine fans, z); `gearN` (twin nose wheels, folds forward), `gearL/R`; `aileronL/R`, `flapsL/R`, `elevator`, `rudder` (hinge raked with the fin); airstair door `doorL` (roll, hinged at the sill); `yoke`, `yoke2`; `thrusters` at the engine exhausts |
+| tank | `turret` (yaw pivot at the ring; tank.js uses its position) → `barrel` (pitch at the trunnions) → anchor `muzzle`; `hatch` (commander, on the turret axis) + anchor `cupola`; `hatchD` (driver); road wheels `rwL0..5 / rwR0..5`, `sprL/R`, `idlL/R` (spin with the tracks); `tread` (LOD0 track band mesh) |
+| apc | 8 wheels (4 axles, first two steer); `turret` → `barrel` → `muzzle`; `hatchT` + `cupola`; `hatchD`, `hatchL/R` (roof, roll), `ramp` (rear, lift), `trimVane`; waterline 1.12, water-jet `thrusters` |
+| hover_car | gull-wing canopy halves `canopyL/R` (roll joints, doors); `steer` (yoke); hover pads + thrusters on the `glow` channel |
+| ufo | `ring` (rim lights, rotates); `dome` (raise joint, the boarding door); `leg0..2` (`parts.gear`, telescoping); anchor `beam` (tractor-beam origin; cone on `setBeam`) |
+
+Colliders: aircraft fuselages, hover car and UFO use convex `hull` colliders (`points` flat
+`[x,y,z,…]` in model space) plus boxes for wings / skids / gear; boats use hull points from the
+lofted hull; armour uses boxes (hull + turret).
+
+Budgets (smoke): LOD0 ≤ 6.5k tris (≤ 9k yacht, jet, fishing_boat, tank, seaplane; actual 1.5–8.4k),
+≤ 6 draw calls (4 + blur + tread / glow); LOD1 ≤ 1.3k (≤ 1.8k big ones), 1–2 draw calls.
