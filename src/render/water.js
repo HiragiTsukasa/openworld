@@ -37,6 +37,8 @@ const WAVE_SET = [
 ];
 const SWELL_ANGLE = 0.72; // prevailing swell from the south-west
 const GRID_RADIUS = 7800;
+/** s the camera has to stay in a new local-grid cell before its terrain is sampled */
+const LOCAL_DEBOUNCE = 0.5;
 const WORLD_HALF = CONFIG.WORLD_HALF || 8192;
 const GLOBAL_N = 256;
 const LOCAL_N = 128;
@@ -371,6 +373,10 @@ export const water = registerSystem({
       const s = this._snap || 4;
       this.mesh.position.set(Math.round(_pos.x / s) * s, 0, Math.round(_pos.z / s) * s);
       this.mesh.updateMatrixWorld();
+      // the shader fades the waves out with the distance from the rendering camera: heightAt too
+      this._camX = _pos.x;
+      this._camZ = _pos.z;
+      this._hasCam = true;
       const amt = this.underwaterAmountAt(_pos);
       this.underwaterAmount = amt;
       const under = amt > 0.5;
@@ -558,6 +564,7 @@ export const water = registerSystem({
     this._texG.needsUpdate = true;
     this._uni.uHeightG.value.w = 1;
     this.heightInfo.globalN = n;
+    this._lReqX = NaN; // re-evaluate the shore test with the better grid
   },
 
   _maybeLocal(x, z) {
@@ -569,6 +576,17 @@ export const water = registerSystem({
     const ncx = Math.round(x / (cell * 8)) * cell * 8;
     const ncz = Math.round(z / (cell * 8)) * cell * 8;
     if (this._lH && ncx === this._lCX && ncz === this._lCZ) return;
+    // only where the window contains a shore: skip deep sea and dry inland areas (global grid)
+    if (ncx !== this._lReqX || ncz !== this._lReqZ) {
+      this._lReqX = ncx;
+      this._lReqZ = ncz;
+      this._lReqT = G.time.now;
+      this._lReqNeed = this._windowHasShore(ncx, ncz);
+    }
+    if (!this._lReqNeed) return;
+    // debounce: start once the camera settled in this cell for a moment (fast flights / teleport
+    // sequences do not queue work that would be stale on completion)
+    if (G.time.now - this._lReqT < LOCAL_DEBOUNCE) return;
     const self = this;
     const x0 = ncx - LOCAL_SIZE / 2;
     const z0 = ncz - LOCAL_SIZE / 2;
@@ -600,6 +618,30 @@ export const water = registerSystem({
       self.heightInfo.localZ = ncz;
     };
     this._localJob = G.jobs.add(job, { priority: 6, key: 'water_height_local' });
+  },
+
+  /** true when the local window around (cx, cz) may contain a shore (unknown → true) */
+  _windowHasShore(cx, cz) {
+    const g = this._gH;
+    const n = this._gN;
+    if (!g || n < 2) return true;
+    const cell = (2 * WORLD_HALF) / n;
+    const half = LOCAL_SIZE / 2 + cell;
+    const i0 = Math.max(0, Math.floor((cx - half + WORLD_HALF) / cell));
+    const i1 = Math.min(n - 1, Math.floor((cx + half + WORLD_HALF) / cell));
+    const j0 = Math.max(0, Math.floor((cz - half + WORLD_HALF) / cell));
+    const j1 = Math.min(n - 1, Math.floor((cz + half + WORLD_HALF) / cell));
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const v = g[j * n + i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    const L = this.level;
+    return !(lo > L + 2.5 || hi < L - 40);
   },
 
   /** terrain height from the sampled grids (bilinear), NaN when nothing is sampled yet */
@@ -693,13 +735,26 @@ export const water = registerSystem({
 
   // ---- queries ------------------------------------------------------------------------------------
 
-  /** wave attenuation in shallow water (matches the shader's smoothstep(0, uFade.z, depth)) */
+  /** wave amplitude factor: camera-distance fade × shallow-water attenuation (as in the shader) */
   _shallowK(x, z) {
+    // distance fade from the rendering camera (shader: 1 - smoothstep(uFade.x, uFade.y, dist))
+    let f = 1;
+    if (this._hasCam) {
+      const fv = this._uni.uFade.value;
+      const dx = x - this._camX;
+      const dz = z - this._camZ;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+      if (dist >= fv.y) return 0;
+      if (dist > fv.x) {
+        const t = (dist - fv.x) / (fv.y - fv.x);
+        f = 1 - t * t * (3 - 2 * t);
+      }
+    }
     const th = this.terrainHeightAt(x, z);
-    if (!Number.isFinite(th)) return 1;
+    if (!Number.isFinite(th)) return f;
     const d = (this.level - th) / this._uni.uFade.value.z;
     const k = d < 0 ? 0 : d > 1 ? 1 : d;
-    return k * k * (3 - 2 * k);
+    return f * k * k * (3 - 2 * k);
   },
 
   /**

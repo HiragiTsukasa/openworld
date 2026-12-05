@@ -163,13 +163,15 @@ export default async (page, h) => {
   const wt = await h.evalG(`
     G.debug.setTime(12);
     G.weather.set('storm', { instant: true });
+    G.debug.cam(-3600, 8, 900, -3700, 0, 880);
     G.debug.advance(0.5);
     const W = G.water;
     const out = { level: W.level, amp: W.waveHeight, bad: 0, over: 0, min: 1e9, max: -1e9, normals: 0 };
     const n = new G.renderer.THREE.Vector3();
     for (let i = 0; i < 400; i++) {
-      const x = -4200 + (i % 20) * 53.3;
-      const z = 400 + Math.floor(i / 20) * 47.1;
+      // within ~110 m of the camera (inside the wave fade on every tier)
+      const x = -3600 - 76 + (i % 20) * 8.1;
+      const z = 900 - 76 + Math.floor(i / 20) * 7.7;
       const y = W.heightAt(x, z);
       if (!Number.isFinite(y)) out.bad++;
       if (Math.abs(y - W.level) > W.waveHeight + 1e-6) out.over++;
@@ -183,6 +185,7 @@ export default async (page, h) => {
     for (let i = 0; i < 20000; i++) acc += W.heightAt(-3500 + i * 0.37, 900);
     out.usPerCall = ((performance.now() - t0) * 1000) / 20000;
     out.accFinite = Number.isFinite(acc);
+    out.far = W.heightAt(-3600, 5000) - W.level; // far from the camera the rendered sea is flat
     out.sea = W.levelAt(-3600, 900);
     out.land = W.levelAt(-326, 40);
     out.deepUnder = W.isUnderwater({ x: -3600, y: -12, z: 900 });
@@ -193,6 +196,7 @@ export default async (page, h) => {
   h.assert(wt.over === 0, 'water.heightAt exceeds waveHeight at ' + wt.over + ' points');
   h.assert(wt.amp > 0.2 && wt.amp < 6, 'storm wave amplitude implausible: ' + wt.amp);
   h.assert(wt.max - wt.min > 0.05, 'storm sea is flat');
+  h.assert(wt.far === 0, 'waves must fade out far from the camera like the shader: ' + wt.far);
   h.assert(wt.normals === 400, 'waveNormalAt invalid at ' + (400 - wt.normals) + ' points');
   h.assert(wt.usPerCall < 25, 'water.heightAt too slow: ' + wt.usPerCall.toFixed(2) + ' µs');
   h.assert(Number.isFinite(wt.sea) && wt.land === -Infinity, 'levelAt: sea ' + wt.sea + ' land ' + wt.land);

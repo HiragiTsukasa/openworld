@@ -783,6 +783,9 @@ export const sky = registerSystem({
     if (!due || (since < 0.2 && !this._envForce && this._env)) return;
     // never bake a lightning flash into the environment (it would linger until the next refresh)
     if (this._env && ((G.weather && G.weather.lightning > 0.02) || this.underwater > 0.5)) return;
+    // forced refreshes (time jumps, instant weather) are rare: capture + prefilter in one frame so
+    // the first frame after the jump is not lit by the old environment
+    const sync = this._envForce || !this._env;
     this._envForce = false;
     sig[0] = s0;
     sig[1] = s1;
@@ -815,6 +818,7 @@ export const sky = registerSystem({
     e.cam.update(three, e.scene);
     three.setRenderTarget(prev);
     this._envState = 1;
+    if (sync) this._envStep();
   },
 });
 
