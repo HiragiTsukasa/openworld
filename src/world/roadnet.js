@@ -1,317 +1,245 @@
-// MUGEN CITY — placeholder road network generator (pure, deterministic from CONFIG.WORLD_SEED).
+// MUGEN CITY — road network of 無限島: geometry finalisation (pure, deterministic).
 //
-// Builds the road graph and its exact 2D ground plan:
-//   nodes     intersections / joints / dead ends, with the asphalt polygon and the sidewalk
-//             corner polygons of each intersection
-//   segments  centre polylines with heights; `strip` is the part between the two intersections
-//             (resampled, with mitred side normals) that carries lanes, sidewalks and markings
+// roadplan.js lays out the planar graph (which roads exist and where); this module turns it
+// into the exact ground plan every other system uses:
+//   nodes     intersections / joints / dead ends with radius, the flat asphalt polygon, sidewalk
+//             corner polygons, crosswalks, traffic control ('signal'|'stop'|'priority'|'none')
+//             and per-approach priority
+//   segments  centre polylines a → b with heights (points ≤ 8 m apart on curves); `strip` is the
+//             part between the two intersections (with mitred side normals) that carries lanes,
+//             sidewalks and markings
+// Heights: node heights from the smoothed terrain relaxed to the grade limits, then every
+// segment gets a profile that follows the terrain within its class' maximum grade (cut / fill),
+// is smoothed vertically, flat inside intersections, clears water and the roads it passes over.
+// Wherever the profile leaves the ground (water, valleys, overpasses, the two big bridges) the
+// segment is split and the piece becomes a bridge (`bridge: true`, terrain untouched below).
 //
-// Layout: a 9 × 9 street grid (110 m spacing, two crossing arterials, a few removed blocks),
-// a rounded-square ring road, one rural road leaving town to the coast and a dirt track.
-//
-// Pure helper module shared by worldmap.js (terrain flattening, lots, map) and roads.js (lanes,
-// sidewalks, path finding). The real `world` module replaces this file.
+// Shared by worldmap.js (terrain flattening, lots, map), roads.js (lanes, sidewalks, paths) and
+// roadmesh.js (meshes, colliders).
 
 import { CONFIG } from '../core/config.js';
 import { RNG } from '../core/rng.js';
-import { baseHeight, coastDistance, CITY_Y, PLATEAU_R } from './landform.js';
-import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, catmullRom, GridHash } from './geo2d.js';
+import * as HF from './heightfield.js';
+import { planRoads } from './roadplan.js';
+import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, GridHash } from './geo2d.js';
+import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
 export const CURB_H = 0.15;
-/** the terrain is exactly flat (= road profile) this far beyond the road edge */
-export const FLAT_MARGIN = 9;
-/** ... and blends back to the natural terrain over this distance */
-export const FLAT_BLEND = 16;
-export const GRID_N = 9;
-export const GRID_STEP = 110;
-export const RING_HALF = 580;
-const RING_CORNER = 180;
-const MAX_STRIP_EDGE = 56;
+/** the terrain is exactly the road profile this far beyond the sidewalk / road edge */
+export const FLAT_MARGIN = 0.6;
+/** ... and blends back to the natural terrain over 6..FLAT_BLEND metres (more for bigger cuts) */
+export const FLAT_BLEND = 20;
+const BLEND_MIN = 6;
+const MAX_STRIP_EDGE = 24;
 /** extra roadway width of streets with roadside parking bays (both sides) */
-export const PARKING_EXTRA = 4.5;
+export const PARKING_EXTRA = 4.6;
+/** vertical clearance of a road passing over another (deck surface above the lower surface) */
+const CLEARANCE = 7.4;
 
 /**
- * Road type table (ARCHITECTURE §8.3): lanes per direction, lane width, roadway width (curb to
- * curb), speed limit in m/s, sidewalk width (0 = none).
+ * Road type table (ARCHITECTURE §8.3): defaults per type (lanes per direction, lane width,
+ * roadway width, speed limit in m/s, sidewalk width). Individual segments may differ (see
+ * segment fields).
  */
 export const ROAD_TYPES = {
-  expressway: { lanes: 2, laneWidth: 3.6, width: 16, speedLimit: 27.8, sidewalk: 0 },
-  arterial: { lanes: 2, laneWidth: 3.5, width: 14, speedLimit: 16.7, sidewalk: 3 },
-  street: { lanes: 1, laneWidth: 3.5, width: 7, speedLimit: 11.1, sidewalk: 2.5 },
+  expressway: { lanes: 2, laneWidth: 3.6, width: 22.4, speedLimit: 27.8, sidewalk: 0 },
+  arterial: { lanes: 2, laneWidth: 3.4, width: 15.2, speedLimit: 16.7, sidewalk: 3.5 },
+  street: { lanes: 1, laneWidth: 3.25, width: 6.5, speedLimit: 11.1, sidewalk: 2.5 },
   alley: { lanes: 1, laneWidth: 2.6, width: 5.2, speedLimit: 5.6, sidewalk: 0 },
-  rural: { lanes: 1, laneWidth: 3.5, width: 7, speedLimit: 16.7, sidewalk: 0 },
-  dirt: { lanes: 1, laneWidth: 2.5, width: 5, speedLimit: 8.3, sidewalk: 0 },
+  rural: { lanes: 1, laneWidth: 3.25, width: 8, speedLimit: 16.7, sidewalk: 0 },
+  dirt: { lanes: 1, laneWidth: 2.4, width: 5.6, speedLimit: 8.3, sidewalk: 0 },
   bridge: { lanes: 2, laneWidth: 3.5, width: 14, speedLimit: 22.2, sidewalk: 0 },
   runway: { lanes: 1, laneWidth: 20, width: 45, speedLimit: 80, sidewalk: 0 },
-  taxiway: { lanes: 1, laneWidth: 9, width: 18, speedLimit: 12, sidewalk: 0 },
+  taxiway: { lanes: 1, laneWidth: 9, width: 21, speedLimit: 12, sidewalk: 0 },
 };
+
+/** importance rank per road type (traffic control, map drawing) */
+export const RANK = { expressway: 6, runway: 0, taxiway: 0, arterial: 5, rural: 4, street: 3, alley: 1, dirt: 0, bridge: 4 };
 
 const _c = { t: 0, x: 0, z: 0, d2: 0 };
 const _b = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 };
+const _wq = { level: 0, dist: 0, kind: 0, width: 0 };
 
-function arcPoints(cx, cz, r, deg0, deg1, stepDeg) {
-  const out = [];
-  const n = Math.round(Math.abs(deg1 - deg0) / stepDeg);
-  for (let i = 0; i <= n; i++) {
-    const a = ((deg0 + ((deg1 - deg0) * i) / n) * Math.PI) / 180;
-    out.push({ x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r });
-  }
-  return out;
+function nat(x, z) {
+  return HF.gridHeight(x, z);
 }
 
-function buildLayout(seed) {
-  const rng = new RNG((seed ^ 0x51ed270b) >>> 0);
-  const nodes = [];
-  const segments = [];
-
-  const mkNode = (x, z) => {
-    const n = {
-      id: nodes.length, x, y: CITY_Y, z,
-      /** segments meeting here */
-      segments: [],
-      /** arms sorted by angle: {segment, atA, dx, dz, angle, half, sw, cut, sx, sy, sz, rx, rz} */
-      arms: [],
-      /** corner between arm i and arm i+1: {i, j, px, pz, qx, qz, straight, poly, cx, cz} */
-      corners: [],
-      /** pedestrian crossings: {segment, arm, x0, z0, x1, z1, cx, cz, dx, dz, width, length} */
-      crosswalks: [],
-      /** flat asphalt polygon [x, z, ...] of the intersection (null for dead ends / plain joints) */
-      poly: null,
-      signal: false,
-      signalOffset: 0,
-      deadEnd: false,
-      kind: 'end',
-      radius: 0,
-      mainSegment: null,
-    };
-    nodes.push(n);
-    return n;
-  };
-
-  const mkSeg = (a, b, type, inner, opts) => {
-    const T = ROAD_TYPES[type];
-    const parking = !!(opts && opts.parking);
-    const width = T.width + (parking ? PARKING_EXTRA : 0);
-    const points = [{ x: a.x, y: CITY_Y, z: a.z }];
-    if (inner) for (let i = 0; i < inner.length; i++) points.push({ x: inner[i].x, y: CITY_Y, z: inner[i].z });
-    points.push({ x: b.x, y: CITY_Y, z: b.z });
-    const s = {
-      id: segments.length, a, b, type,
-      lanes: T.lanes, laneWidth: T.laneWidth, width, half: width / 2,
-      speedLimit: T.speedLimit,
-      sidewalk: T.sidewalk > 0, sidewalkWidth: T.sidewalk,
-      oneWay: false, parking,
-      name: (opts && opts.name) || '',
-      /** centre polyline a → b (node to node) with heights */
-      points,
-      /** arc length of each point */
-      cum: null,
-      length: 0,
-      /** distance from node a / node b at which the intersection ends and the strip starts */
-      cutA: 0, cutB: 0,
-      /** [{x, y, z, s, tx, tz, nx, nz}] between the intersections; (nx, nz) = mitred right normal */
-      strip: null,
-      /** terrain is flattened along this segment (it leaves the flat city plateau) */
-      flatten: false,
-      lanesFwd: [], lanesBack: [],
-    };
-    segments.push(s);
-    a.segments.push(s);
-    b.segments.push(s);
-    return s;
-  };
-
-  // ---- street grid ----------------------------------------------------------------------------
-  const mid = (GRID_N - 1) / 2;
-  const grid = [];
-  for (let i = 0; i < GRID_N; i++) {
-    grid.push([]);
-    for (let j = 0; j < GRID_N; j++) grid[i].push(mkNode((i - mid) * GRID_STEP, (j - mid) * GRID_STEP));
-  }
-  // remove a few interior street segments (bigger blocks, T-junctions)
-  const candidates = [];
-  for (let i = 1; i <= GRID_N - 3; i++) {
-    for (let j = 1; j <= GRID_N - 2; j++) {
-      if (j !== mid) candidates.push({ key: 'h:' + i + ':' + j, n0: i + ':' + j, n1: i + 1 + ':' + j });
-      if (j !== mid) candidates.push({ key: 'v:' + j + ':' + i, n0: j + ':' + i, n1: j + ':' + (i + 1) });
-    }
-  }
-  rng.shuffle(candidates);
-  const removed = new Set();
-  const touched = new Set();
-  for (let i = 0; i < candidates.length && removed.size < 7; i++) {
-    const c = candidates[i];
-    if (touched.has(c.n0) || touched.has(c.n1)) continue;
-    touched.add(c.n0);
-    touched.add(c.n1);
-    removed.add(c.key);
-  }
-  /** grid segments by key: 'h:i:j' = (i, j) → (i+1, j), 'v:i:j' = (i, j) → (i, j+1) */
-  const gridSeg = new Map();
-  for (let i = 0; i < GRID_N; i++) {
-    for (let j = 0; j < GRID_N; j++) {
-      if (i < GRID_N - 1 && !removed.has('h:' + i + ':' + j)) {
-        const art = j === mid;
-        gridSeg.set('h:' + i + ':' + j, mkSeg(grid[i][j], grid[i + 1][j], art ? 'arterial' : 'street', null, { parking: !art && rng.chance(0.45), name: art ? '中央通り' : '' }));
-      }
-      if (j < GRID_N - 1 && !removed.has('v:' + i + ':' + j)) {
-        const art = i === mid;
-        gridSeg.set('v:' + i + ':' + j, mkSeg(grid[i][j], grid[i][j + 1], art ? 'arterial' : 'street', null, { parking: !art && rng.chance(0.45), name: art ? '無限大通り' : '' }));
-      }
-    }
-  }
-
-  // ---- ring road (rounded square) + connectors ---------------------------------------------------
-  const RH = RING_HALF;
-  const K = [-2 * GRID_STEP, 0, 2 * GRID_STEP];
-  const ring = [];
-  for (let k = 0; k < 3; k++) ring.push(mkNode(K[k], -RH)); // north side, west → east
-  for (let k = 0; k < 3; k++) ring.push(mkNode(RH, K[k])); // east side, north → south
-  for (let k = 2; k >= 0; k--) ring.push(mkNode(K[k], RH)); // south side, east → west
-  for (let k = 2; k >= 0; k--) ring.push(mkNode(-RH, K[k])); // west side, south → north
-  const cc = RH - RING_CORNER;
-  const corners = [
-    { cx: cc, cz: -cc, a0: -90 },
-    { cx: cc, cz: cc, a0: 0 },
-    { cx: -cc, cz: cc, a0: 90 },
-    { cx: -cc, cz: -cc, a0: 180 },
-  ];
-  for (let i = 0; i < 12; i++) {
-    const a = ring[i];
-    const b = ring[(i + 1) % 12];
-    let inner = null;
-    if (i % 3 === 2) {
-      const c = corners[(i - 2) / 3];
-      inner = arcPoints(c.cx, c.cz, RING_CORNER, c.a0, c.a0 + 90, 5);
-    }
-    mkSeg(a, b, 'arterial', inner, { name: '環状線' });
-  }
-  for (let k = 0; k < 3; k++) {
-    const gi = Math.round(K[k] / GRID_STEP + mid);
-    const type = K[k] === 0 ? 'arterial' : 'street';
-    mkSeg(grid[gi][0], ring[k], type, null, null); // north
-    mkSeg(grid[GRID_N - 1][gi], ring[3 + k], type, null, null); // east
-    mkSeg(grid[gi][GRID_N - 1], ring[8 - k], type, null, null); // south
-    mkSeg(grid[0][gi], ring[11 - k], type, null, null); // west
-  }
-
-  // ---- rural road to the coast + dirt track -------------------------------------------------------
-  const ruralStart = ring[3]; // (RH, -220): the eastern connector continues as the rural road
-  const y0 = ruralStart.z;
-  const ctrl = [
-    { x: RH, z: y0 }, { x: RH + 40, z: y0 }, { x: RH + 120, z: y0 - 1 }, { x: RH + 260, z: y0 - 12 },
-    { x: 1040, z: -300 }, { x: 1280, z: -470 }, { x: 1500, z: -700 }, { x: 1680, z: -980 },
-    { x: 1790, z: -1300 }, { x: 1930, z: -1620 },
-  ];
-  const junctionIndex = 6;
-  {
-    // continue towards the coast until the upper beach is reached
-    let px = ctrl[ctrl.length - 1].x;
-    let pz = ctrl[ctrl.length - 1].z;
-    let hx = px - ctrl[ctrl.length - 2].x;
-    let hz = pz - ctrl[ctrl.length - 2].z;
-    const hl = Math.hypot(hx, hz);
-    hx /= hl;
-    hz /= hl;
-    let walked = 0;
-    for (let i = 0; i < 200 && coastDistance(px + hx * 20, pz + hz * 20) > 105; i++) {
-      px += hx * 20;
-      pz += hz * 20;
-      walked += 20;
-      if (walked >= 240) {
-        ctrl.push({ x: px, z: pz });
-        walked = 0;
-      }
-    }
-    if (walked > 60) ctrl.push({ x: px, z: pz });
-  }
-  const jc = ctrl[junctionIndex];
-  const samples = catmullRom(ctrl, 5);
-  let split = 1;
-  let bestD = Infinity;
-  for (let i = 1; i < samples.length - 1; i++) {
-    const d = Math.hypot(samples[i].x - jc.x, samples[i].z - jc.z);
-    if (d < bestD) {
-      bestD = d;
-      split = i;
-    }
-  }
-  const junction = mkNode(samples[split].x, samples[split].z);
-  const ruralEnd = mkNode(samples[samples.length - 1].x, samples[samples.length - 1].z);
-  mkSeg(ruralStart, junction, 'rural', samples.slice(1, split), { name: '里山街道' });
-  mkSeg(junction, ruralEnd, 'rural', samples.slice(split + 1, samples.length - 1), { name: '里山街道' });
-  let farmEnd = null;
-  {
-    // dirt track leaving the junction at a right angle (towards the farm)
-    let tx = samples[split + 1].x - samples[split - 1].x;
-    let tz = samples[split + 1].z - samples[split - 1].z;
-    const tl = Math.hypot(tx, tz);
-    tx /= tl;
-    tz /= tl;
-    const rx = -tz;
-    const rz = tx;
-    const at = (side, along) => ({ x: junction.x + rx * side + tx * along, z: junction.z + rz * side + tz * along });
-    const dctrl = [at(0, 0), at(30, 0), at(110, -14), at(200, -48), at(300, -60)];
-    const ds = catmullRom(dctrl, 5);
-    farmEnd = mkNode(ds[ds.length - 1].x, ds[ds.length - 1].z);
-    mkSeg(junction, farmEnd, 'dirt', ds.slice(1, ds.length - 1), { name: '農道' });
-  }
-
-  return { nodes, segments, grid, gridSeg, removed, ring, rng, ruralStart, junction, ruralEnd, farmEnd };
+function smooth01(u) {
+  return u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);
 }
 
-function profileHeights(net) {
-  const { nodes, segments } = net;
-  const limit2 = (PLATEAU_R - 30) * (PLATEAU_R - 30);
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    if (n.x * n.x + n.z * n.z <= limit2) {
-      n.y = CITY_Y;
-    } else {
-      let sum = baseHeight(n.x, n.z) * 2;
-      for (let k = 0; k < 4; k++) sum += baseHeight(n.x + (k < 2 ? (k === 0 ? 22 : -22) : 0), n.z + (k >= 2 ? (k === 2 ? 22 : -22) : 0));
-      n.y = Math.max(1.6, sum / 6);
-    }
+// ------------------------------------------------------------------------------------------------
+// graph → nodes / segments
+// ------------------------------------------------------------------------------------------------
+
+function mkNode(net, x, z) {
+  const n = {
+    id: net.nodes.length, x, y: 0, z,
+    /** segments meeting here */
+    segments: [],
+    /** arms sorted by angle: {segment, atA, dx, dz, angle, half, sw, cut, sx, sy, sz, rx, rz, tx, tz, group, priority, rule} */
+    arms: [],
+    /** corner between arm i and arm i+1: {i, j, px, pz, qx, qz, straight, poly, cx, cz} */
+    corners: [],
+    /** pedestrian crossings: {segment, arm, x0, z0, x1, z1, cx, cz, dx, dz, width, length, y, edge} */
+    crosswalks: [],
+    /** flat asphalt polygon [x, z, ...] of the intersection (null for dead ends / plain joints) */
+    poly: null,
+    /** 'end' | 'joint' | 'intersection' */
+    kind: 'end',
+    /** traffic control: 'signal' | 'stop' | 'priority' | 'none' */
+    control: 'none',
+    signal: false,
+    signalOffset: 0,
+    deadEnd: false,
+    radius: 0,
+    /** radius of the circle containing the asphalt + sidewalk corners (lot clearance) */
+    clearR: 0,
+    mainSegment: null,
+    /** part of an interchange / special junction */
+    ramp: false,
+    fixedY: null,
+    minY: 1.4,
+    y0: 0,
+  };
+  net.nodes.push(n);
+  return n;
+}
+
+function isStraight(pts) {
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  for (let i = 1; i < pts.length - 1; i++) {
+    closestOnSeg(pts[i].x, pts[i].z, a.x, a.z, b.x, b.z, _c);
+    if (_c.d2 > 0.64) return false;
   }
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
-    const pts = seg.points;
-    let outside = false;
-    for (let k = 0; k < pts.length; k++) {
-      if (pts[k].x * pts[k].x + pts[k].z * pts[k].z > limit2) {
-        outside = true;
-        break;
-      }
-    }
-    seg.flatten = outside;
-    if (outside) {
-      const n = pts.length;
-      const y = new Float64Array(n);
-      for (let k = 0; k < n; k++) y[k] = Math.max(1.6, baseHeight(pts[k].x, pts[k].z));
-      y[0] = seg.a.y;
-      y[n - 1] = seg.b.y;
-      const tmp = new Float64Array(n);
-      for (let pass = 0; pass < 70; pass++) {
-        tmp[0] = y[0];
-        tmp[n - 1] = y[n - 1];
-        for (let k = 1; k < n - 1; k++) tmp[k] = (y[k - 1] + 2 * y[k] + y[k + 1]) * 0.25;
-        y.set(tmp);
-      }
-      for (let k = 0; k < n; k++) pts[k].y = y[k];
-    } else {
-      for (let k = 0; k < pts.length; k++) pts[k].y = CITY_Y;
-    }
-    // stations
-    const cum = new Float32Array(pts.length);
-    let len = 0;
-    for (let k = 1; k < pts.length; k++) {
-      len += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z);
-      cum[k] = len;
-    }
-    seg.cum = cum;
-    seg.length = len;
+  return true;
+}
+
+/** smallest turning radius per class (the outer lane must not fold over on the inside of a bend) */
+const R_MIN = { expressway: 60, expressway3: 60, ramp: 16, arterial: 14, rural: 10, mountain: 9, street: 7, narrow: 6, alley: 5, alley1: 5, dirt: 6, runway: 15, taxiway: 15 };
+
+/**
+ * relaxCurves(pts, rmin) → pts with kinks tighter than rmin eased out (end points fixed): each
+ * vertex whose circumradius with its neighbours is below rmin moves halfway to their midpoint,
+ * repeated until the bend has spread over enough vertices.
+ */
+function relaxCurves(pts, rmin) {
+  const n = pts.length;
+  if (n < 3) return pts;
+  const p = pts.map((q) => ({ x: q.x, z: q.z }));
+  // spikes (the polyline turning back by > 100° at one vertex) are cut off first
+  for (let k = 1; k < p.length - 1 && p.length > 2; ) {
+    const a = p[k - 1];
+    const b = p[k];
+    const c = p[k + 1];
+    const ux = b.x - a.x;
+    const uz = b.z - a.z;
+    const vx = c.x - b.x;
+    const vz = c.z - b.z;
+    const cos = (ux * vx + uz * vz) / (Math.hypot(ux, uz) * Math.hypot(vx, vz) || 1);
+    if (cos < -0.17) {
+      p.splice(k, 1);
+      if (k > 1) k--;
+    } else k++;
   }
+  const n2 = p.length;
+  for (let it = 0; it < 400 && n2 >= 3; it++) {
+    let moved = false;
+    for (let k = 1; k < n2 - 1; k++) {
+      const a = p[k - 1];
+      const b = p[k];
+      const c = p[k + 1];
+      const area2 = Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+      if (area2 < 1e-6) continue;
+      const R = (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(c.x - b.x, c.z - b.z) * Math.hypot(a.x - c.x, a.z - c.z)) / (2 * area2);
+      if (R >= rmin) continue;
+      b.x += ((a.x + c.x) * 0.5 - b.x) * 0.5;
+      b.z += ((a.z + c.z) * 0.5 - b.z) * 0.5;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return p;
+}
+
+function mkSeg(net, a, b, at, pts2d) {
+  let src = pts2d;
+  if (!isStraight(pts2d)) {
+    const rmin = Math.max(R_MIN[at.ramp ? 'ramp' : at.cls] || 8, (at.width || 8) * 0.65);
+    src = relaxCurves(resample(pts2d, 7.5), rmin);
+  }
+  const pts = (isStraight(src) ? densify([src[0], src[src.length - 1]], 7.5) : resample(src, 7.5)).map((p) => ({ x: p.x, y: 0, z: p.z }));
+  pts[0].x = a.x;
+  pts[0].z = a.z;
+  pts[pts.length - 1].x = b.x;
+  pts[pts.length - 1].z = b.z;
+  // the snapped ends (and relaxed curves) may stretch a step: keep points ≤ 8 m apart
+  for (let k = 1; k < pts.length; k++) {
+    const l = Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z);
+    if (l > 7.9) pts.splice(k, 0, { x: (pts[k].x + pts[k - 1].x) * 0.5, y: 0, z: (pts[k].z + pts[k - 1].z) * 0.5 });
+    if (l > 7.9) k--;
+  }
+  const width = at.width;
+  const s = {
+    id: net.segments.length, a, b,
+    type: at.type,
+    /** finer class: expressway / ramp / arterial / street / narrow / alley / rural / mountain / dirt / runway / taxiway */
+    cls: at.ramp ? 'ramp' : at.cls,
+    lanes: at.lanes, laneWidth: at.laneWidth,
+    /** median width between the two carriageways (divided roads) */
+    median: at.median || 0,
+    /** paved shoulder on each side outside the outer lanes */
+    shoulder: at.shoulder || 0,
+    /** roadway width (curb to curb / edge to edge) and half of it */
+    width, half: width / 2,
+    speedLimit: at.speed,
+    sidewalk: (at.sidewalk || 0) > 0, sidewalkWidth: at.sidewalk || 0,
+    oneWay: !!at.oneWay, parking: !!at.parking,
+    divided: (at.median || 0) > 0,
+    name: at.name || '',
+    district: at.district || null,
+    ramp: !!at.ramp, cul: !!at.cul,
+    gradeSep: !!at.gradeSep, exclusive: !!at.exclusive,
+    /** ambient traffic may use it (false for runways / taxiways) */
+    traffic: !at.exclusive,
+    maxGrade: at.maxGrade || 0.1,
+    /** bridge span: deck carried by the road mesh, terrain untouched below */
+    bridge: false,
+    /** 'beam' (water) | 'viaduct' (valley / overpass) | 'cable' | 'suspension' (null when not a bridge) */
+    bridgeKind: null,
+    bridgeName: '',
+    /** centre polyline a → b (node to node) with heights */
+    points: pts,
+    cum: null,
+    length: 0,
+    /** distance from node a / node b at which the intersection ends and the strip starts */
+    cutA: 0, cutB: 0,
+    /** [{x, y, z, s, tx, tz, nx, nz}] between the intersections; (nx, nz) = mitred right normal */
+    strip: null,
+    /** terrain is flattened along this segment (false on bridges) */
+    flatten: true,
+    lanesFwd: [], lanesBack: [],
+    attrs: at,
+  };
+  net.segments.push(s);
+  a.segments.push(s);
+  b.segments.push(s);
+  stations(s);
+  return s;
+}
+
+function stations(seg) {
+  const pts = seg.points;
+  const cum = new Float32Array(pts.length);
+  let len = 0;
+  for (let k = 1; k < pts.length; k++) {
+    len += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].z - pts[k - 1].z);
+    cum[k] = len;
+  }
+  seg.cum = cum;
+  seg.length = len;
 }
 
 /** pointAtStation(seg, s, out) → out {x, y, z, dx, dz} on the centre polyline at arc length s. */
@@ -341,6 +269,10 @@ export function pointAtStation(seg, s, out) {
   return out;
 }
 
+// ------------------------------------------------------------------------------------------------
+// intersections (2D)
+// ------------------------------------------------------------------------------------------------
+
 function cornerPoint(n, A, B, ha, hb, out) {
   // A's edge facing B: n + R(dA)·ha + t·dA,  B's edge facing A: n − R(dB)·hb + u·dB,  R(d) = (−dz, dx)
   const rax = -A.dz;
@@ -360,17 +292,20 @@ function cornerPoint(n, A, B, ha, hb, out) {
   const wx = -rbx * hb - rax * ha;
   const wz = -rbz * hb - raz * ha;
   let t = (wx * B.dz - wz * B.dx) / c;
-  if (t > 40) t = 40;
-  else if (t < -40) t = -40;
+  // nearly straight continuations between roads of different widths: the offset edges meet far
+  // away; keep the junction compact (the width change happens within the junction polygon)
+  const lim = dot < -0.5 ? Math.max(ha, hb) * 1.2 : 40;
+  if (t > lim) t = lim;
+  else if (t < -lim) t = -lim;
   out.x = n.x + rax * ha + A.dx * t;
   out.z = n.z + raz * ha + A.dz * t;
   out.straight = false;
   return out;
 }
 
-function computeNodeArms(net) {
-  const { nodes } = net;
+function computeNodeArms(net, list) {
   const tmp = { x: 0, z: 0, straight: false };
+  const nodes = list || net.nodes;
   for (let ni = 0; ni < nodes.length; ni++) {
     const n = nodes[ni];
     const arms = [];
@@ -379,7 +314,13 @@ function computeNodeArms(net) {
       const atA = seg.a === n;
       const pts = seg.points;
       const p0 = atA ? pts[0] : pts[pts.length - 1];
-      const p1 = atA ? pts[1] : pts[pts.length - 2];
+      // direction from a point a few metres out (stable on short first pieces)
+      let i = atA ? 1 : pts.length - 2;
+      let p1 = pts[i];
+      while (Math.hypot(p1.x - p0.x, p1.z - p0.z) < 6 && i > 0 && i < pts.length - 1) {
+        i += atA ? 1 : -1;
+        p1 = pts[i];
+      }
       let dx = p1.x - p0.x;
       let dz = p1.z - p0.z;
       const l = Math.hypot(dx, dz) || 1;
@@ -388,7 +329,13 @@ function computeNodeArms(net) {
       arms.push({
         segment: seg, node: n, atA, dx, dz, angle: Math.atan2(dz, dx),
         half: seg.half, sw: seg.sidewalk ? seg.sidewalkWidth : 0, cut: 0,
-        sx: n.x, sy: n.y, sz: n.z, rx: -dz, rz: dx, pmax: 0,
+        sx: n.x, sy: n.y, sz: n.z, rx: -dz, rz: dx, tx: dx, tz: dz, pmax: 0,
+        /** signal phase group (0 / 1) */
+        group: 0,
+        /** approach has right of way */
+        priority: true,
+        /** 'signal' | 'priority' | 'stop' | 'yield' | 'none' */
+        rule: 'none',
       });
     }
     arms.sort((p, q) => p.angle - q.angle);
@@ -396,15 +343,22 @@ function computeNodeArms(net) {
     n.kind = arms.length >= 3 ? 'intersection' : arms.length === 2 ? 'joint' : 'end';
     n.deadEnd = arms.length <= 1;
     let main = null;
-    for (let k = 0; k < arms.length; k++) if (!main || arms[k].half > main.half) main = arms[k].segment;
+    for (let k = 0; k < arms.length; k++) if (!main || (RANK[arms[k].segment.type] || 0) * 100 + arms[k].half > (RANK[main.type] || 0) * 100 + main.half) main = arms[k].segment;
     n.mainSegment = main;
     const m = arms.length;
     n.corners = [];
-    if (m < 2) continue;
+    if (m < 2) {
+      for (const A of arms) {
+        A.cut = 0;
+        if (A.atA) A.segment.cutA = 0;
+        else A.segment.cutB = 0;
+      }
+      continue;
+    }
     for (let i = 0; i < m; i++) {
       const A = arms[i];
       const B = arms[(i + 1) % m];
-      const corner = { i, j: (i + 1) % m, px: 0, pz: 0, qx: 0, qz: 0, straight: false, poly: null, cx: 0, cz: 0, node: n };
+      const corner = { i, j: (i + 1) % m, px: 0, pz: 0, qx: 0, qz: 0, straight: false, poly: null, cx: 0, cz: 0, node: n, swNode: null, lt: 0, fr: 0, theta: 0, arc: null, ox: 0, oz: 0 };
       cornerPoint(n, A, B, A.half, B.half, tmp);
       corner.px = tmp.x;
       corner.pz = tmp.z;
@@ -414,6 +368,8 @@ function computeNodeArms(net) {
       corner.qz = tmp.z;
       n.corners.push(corner);
     }
+    // rounded kerb / edge corners at junctions: desired fillet per corner (tangent length lt)
+    for (let i = 0; i < m; i++) planFillet(n, arms[i], arms[(i + 1) % m], n.corners[i], m);
     for (let i = 0; i < m; i++) {
       const A = arms[i];
       const c1 = n.corners[i];
@@ -421,33 +377,434 @@ function computeNodeArms(net) {
       const proj = (x, z) => (x - n.x) * A.dx + (z - n.z) * A.dz;
       const pmax = Math.max(proj(c1.px, c1.pz), proj(c0.px, c0.pz), 0);
       let cut = Math.max(pmax, proj(c1.qx, c1.qz), proj(c0.qx, c0.qz), 0);
+      // the kerb returns (fillets) and, on urban arms, a crosswalk beyond them
+      const fil = Math.max(c1.lt > 0 ? proj(c1.px, c1.pz) + c1.lt : 0, c0.lt > 0 ? proj(c0.px, c0.pz) + c0.lt : 0, 0);
+      if (m >= 3) {
+        let need = fil;
+        if (A.sw > 0 && !(A.segment.gradeSep && !A.segment.ramp)) need = Math.max(fil, pmax) + crosswalkWidth(A.segment) + 0.75;
+        if (need > cut) cut = need;
+      }
+      if (m === 2 && c1.straight && c0.straight) cut = 0;
       if (cut > 30) cut = 30;
-      if (cut > A.segment.length * 0.45) cut = A.segment.length * 0.45;
+      // leave at least 6 m of lane between the two junctions of a short segment
+      const capCut = Math.min(A.segment.length * 0.45, Math.max(0, (A.segment.length - 6) * 0.5));
+      if (cut > capCut) cut = capCut;
       A.cut = cut;
       A.pmax = Math.min(pmax, cut);
+      A.fil = Math.min(Math.max(fil, A.pmax), cut);
       if (A.atA) A.segment.cutA = cut;
       else A.segment.cutB = cut;
     }
+    // fillets shrink to what the final cuts leave room for
+    for (let i = 0; i < m; i++) fitFillet(n, arms[i], arms[(i + 1) % m], n.corners[i]);
   }
 }
 
+/** preferred kerb / edge return radius per road class (m) */
+const FILLET_R = { expressway: 10, ramp: 9, arterial: 6, street: 4, narrow: 3, alley: 2.5, alley1: 2.5, rural: 8, mountain: 6, dirt: 4, runway: 20, taxiway: 15 };
+
+/** painted crosswalk width across an arm */
+export function crosswalkWidth(seg) {
+  return seg.type === 'arterial' ? 4 : seg.cls === 'narrow' ? 2.5 : 3;
+}
+
+/** desired fillet of a junction corner between arms A and B (A → B counter-clockwise) */
+function planFillet(n, A, B, c, m) {
+  c.lt = 0;
+  c.fr = 0;
+  c.arc = null;
+  if (m < 3 || c.straight) return;
+  const cross = A.dx * B.dz - A.dz * B.dx;
+  const dot = A.dx * B.dx + A.dz * B.dz;
+  if (cross < 0.2) return;
+  const theta = Math.atan2(cross, dot);
+  const half = Math.tan(theta * 0.5);
+  if (!(half > 0.05)) return;
+  let R = Math.min(FILLET_R[A.segment.cls] || 4, FILLET_R[B.segment.cls] || 4);
+  const sw = A.sw > 0 && B.sw > 0 ? Math.min(A.sw, B.sw) : Math.max(A.sw, B.sw);
+  if (sw > 0) {
+    // keep ≥ 60 % of the sidewalk width at the apex of the kerb return
+    const s = Math.sin(theta * 0.5);
+    if (s < 0.999) R = Math.min(R, (0.4 * sw) / (1 - s));
+  }
+  c.fr = R;
+  c.lt = Math.min(14, R / half);
+  c.theta = theta;
+}
+
+/** final fillet: tangent points on both edges inside the junction (≤ the arm cuts), arc points */
+function fitFillet(n, A, B, c) {
+  if (!(c.lt > 0)) return;
+  const projA = (c.px - n.x) * A.dx + (c.pz - n.z) * A.dz;
+  const projB = (c.px - n.x) * B.dx + (c.pz - n.z) * B.dz;
+  let lt = Math.min(c.lt, A.cut - projA, B.cut - projB);
+  const half = Math.tan(c.theta * 0.5);
+  const R = lt * half;
+  if (!(R >= 0.6)) {
+    c.lt = 0;
+    c.fr = 0;
+    return;
+  }
+  c.lt = lt;
+  c.fr = R;
+  // tangent points, arc centre on the bisector
+  const ax = c.px + A.dx * lt;
+  const az = c.pz + A.dz * lt;
+  const bx = c.px + B.dx * lt;
+  const bz = c.pz + B.dz * lt;
+  let mx = A.dx + B.dx;
+  let mz = A.dz + B.dz;
+  const ml = Math.hypot(mx, mz) || 1;
+  mx /= ml;
+  mz /= ml;
+  const dist = R / Math.sin(c.theta * 0.5);
+  const ox = c.px + mx * dist;
+  const oz = c.pz + mz * dist;
+  const a0 = Math.atan2(az - oz, ax - ox);
+  let a1 = Math.atan2(bz - oz, bx - ox);
+  let da = a1 - a0;
+  while (da > Math.PI) da -= Math.PI * 2;
+  while (da < -Math.PI) da += Math.PI * 2;
+  const steps = Math.max(2, Math.ceil(Math.abs(da) / (Math.PI / 14)));
+  const arc = [];
+  for (let k = 0; k <= steps; k++) {
+    const a = a0 + (da * k) / steps;
+    arc.push(ox + Math.cos(a) * R, oz + Math.sin(a) * R);
+  }
+  arc[0] = ax;
+  arc[1] = az;
+  arc[arc.length - 2] = bx;
+  arc[arc.length - 1] = bz;
+  c.arc = arc;
+  c.ox = ox;
+  c.oz = oz;
+}
+
+// ------------------------------------------------------------------------------------------------
+// heights
+// ------------------------------------------------------------------------------------------------
+
+function initNodeHeights(net, water) {
+  for (const n of net.nodes) {
+    let sum = nat(n.x, n.z) * 2;
+    for (let k = 0; k < 4; k++) sum += nat(n.x + (k === 0 ? 12 : k === 1 ? -12 : 0), n.z + (k === 2 ? 12 : k === 3 ? -12 : 0));
+    let y = sum / 6;
+    n.minY = 1.4;
+    if (water) {
+      water(n.x, n.z, _wq);
+      if (_wq.kind && _wq.dist < 12) n.minY = Math.max(n.minY, _wq.level + 2);
+    }
+    n.y = Math.max(n.minY, y);
+    n.y0 = n.y;
+  }
+}
+
+/** lower bounds a profile imposes on its end nodes (water, decks, clearances) */
+function nodeMinFromLow(seg, low) {
+  const n = low.length;
+  const g = seg.maxGrade * 0.95;
+  const fa = seg.cutA + 1.5;
+  const fb = seg.cutB + 1.5;
+  const L = seg.length;
+  for (let i = 0; i < n; i++) {
+    if (low[i] === -Infinity) continue;
+    const ra = low[i] - g * Math.max(0, seg.cum[i] - fa);
+    const rb = low[i] - g * Math.max(0, L - seg.cum[i] - fb);
+    if (ra > seg.a.minY) seg.a.minY = ra;
+    if (rb > seg.b.minY) seg.b.minY = rb;
+  }
+}
+
+/**
+ * relax node heights towards the grade limits of the given segments (fixed nodes stay; nodes
+ * with more arms move less; no node leaves its natural height by more than MAX_SHIFT unless a
+ * lower bound lifts it — what is left over is absorbed by a steeper profile in between)
+ */
+const MAX_SHIFT = 9;
+const MAX_SHIFT_RURAL = 24;
+function relaxNodes(segments, iterations) {
+  for (let it = 0; it < iterations; it++) {
+    let worst = 0;
+    for (const s of segments) {
+      const L = Math.max(s.length - s.cutA - s.cutB - 3, s.length * 0.4, 1);
+      const lim = s.maxGrade * 0.9 * L;
+      const A = s.a;
+      const B = s.b;
+      const d = B.y - A.y;
+      const ex = Math.abs(d) - lim;
+      if (ex <= 0.01) continue;
+      const fa = A.fixedY !== null;
+      const fb = B.fixedY !== null;
+      if (fa && fb) continue;
+      const sgn = d > 0 ? 1 : -1;
+      const wa = fa ? 0 : 1 / A.segments.length;
+      const wb = fb ? 0 : 1 / B.segments.length;
+      const ka = wa / (wa + wb);
+      const ya = clampShift(A, A.y + sgn * ex * ka, fa);
+      const yb = clampShift(B, B.y - sgn * ex * (1 - ka), fb);
+      worst = Math.max(worst, Math.abs(ya - A.y) + Math.abs(yb - B.y));
+      A.y = ya;
+      B.y = yb;
+    }
+    if (worst < 0.05) break;
+  }
+}
+
+function clampShift(n, y, fixed) {
+  if (fixed) return n.y;
+  const m = n.segments.some((q) => q.sidewalk) ? MAX_SHIFT : MAX_SHIFT_RURAL;
+  const lo = Math.max(n.minY, n.y0 - m);
+  const hi = Math.max(n.minY, n.y0 + m);
+  return y < lo ? lo : y > hi ? hi : y;
+}
+
+/**
+ * lowBounds(seg, ctx, extraLow?) → {low, flags}: per point lower bound of the surface and
+ * flags (1 water, 2 forced bridge deck, 4 overpass clearance) used to find bridge spans.
+ */
+function lowBounds(seg, ctx, extraLow) {
+  const pts = seg.points;
+  const n = pts.length;
+  const low = new Float64Array(n).fill(-Infinity);
+  const flags = new Uint8Array(n);
+  const clr = seg.type === 'expressway' ? 9 : seg.type === 'dirt' ? 3 : 5;
+  const forced = seg.type === 'expressway' && !seg.ramp ? ctx.forced : NONE;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const h = nat(p.x, p.z);
+    if (h < 0.6) {
+      flags[i] |= 1;
+      low[i] = Math.max(low[i], clr + 2);
+    } else if (ctx.water) {
+      ctx.water(p.x, p.z, _wq);
+      if (_wq.kind && _wq.dist < seg.half + 3) {
+        flags[i] |= 1;
+        low[i] = Math.max(low[i], _wq.level + clr);
+      }
+    }
+    for (const fb of forced) {
+      const ex = fb.bx - fb.ax;
+      const ez = fb.bz - fb.az;
+      const L2 = ex * ex + ez * ez;
+      const t = ((p.x - fb.ax) * ex + (p.z - fb.az) * ez) / L2;
+      if (t < 0 || t > 1) continue;
+      const d = Math.abs((p.x - fb.ax) * ez - (p.z - fb.az) * ex) / Math.sqrt(L2);
+      if (d > 40) continue;
+      flags[i] |= 2;
+      // deck with a gentle crest: highest in the middle of the span
+      low[i] = Math.max(low[i], fb.deck * (0.45 + 0.55 * Math.sin(Math.PI * t)));
+    }
+    if (extraLow && extraLow[i] > low[i]) {
+      low[i] = extraLow[i];
+      flags[i] |= 4;
+    }
+  }
+  return { low, flags };
+}
+const NONE = [];
+const DEBUG_PROFILES = typeof process !== "undefined" && !!(process.env && process.env.RN_DEBUG);
+
+/** profile(seg, lb) — fills seg.points[].y (grade limited, smoothed, flat at the nodes) */
+function profile(seg, lb) {
+  const pts = seg.points;
+  const n = pts.length;
+  const y = new Float64Array(n);
+  const low = lb.low;
+  const flags = lb.flags;
+  const fixed = new Float64Array(n).fill(NaN);
+  const cum0 = seg.cum;
+  const free = Math.max(seg.length - Math.min(seg.cutA + 1.5, seg.length * 0.5) - Math.min(seg.cutB + 1.5, seg.length * 0.5), 1);
+  // the grade limit, or the constant grade needed between the two node heights when steeper
+  const g = Math.max(seg.maxGrade, (Math.abs(seg.b.y - seg.a.y) / free) * 1.02);
+  void cum0;
+  for (let i = 0; i < n; i++) {
+    const h = nat(pts[i].x, pts[i].z);
+    y[i] = flags[i] & 1 ? low[i] : h;
+  }
+  const cum = seg.cum;
+  const L = seg.length;
+  const fa = Math.min(seg.cutA + 1.5, L * 0.5);
+  const fb = Math.min(seg.cutB + 1.5, L * 0.5);
+  for (let i = 0; i < n; i++) {
+    if (cum[i] <= fa) fixed[i] = seg.a.y;
+    else if (L - cum[i] <= fb) fixed[i] = seg.b.y;
+  }
+  fixed[0] = seg.a.y;
+  fixed[n - 1] = seg.b.y;
+  const fix = () => {
+    for (let i = 0; i < n; i++) if (fixed[i] === fixed[i]) y[i] = fixed[i];
+  };
+  fix();
+  // cut: lower envelope with slope g (no climbs steeper than g away from any sample)
+  for (let i = 1; i < n; i++) {
+    const lim = y[i - 1] + g * (cum[i] - cum[i - 1]);
+    if (y[i] > lim && !(fixed[i] === fixed[i])) y[i] = lim;
+  }
+  for (let i = n - 2; i >= 0; i--) {
+    const lim = y[i + 1] + g * (cum[i + 1] - cum[i]);
+    if (y[i] > lim && !(fixed[i] === fixed[i])) y[i] = lim;
+  }
+  // fill: upper envelope of the lower bounds (water / decks / clearances / fixed points)
+  for (let i = 0; i < n; i++) {
+    if (low[i] > y[i]) y[i] = low[i];
+    if (fixed[i] === fixed[i]) y[i] = fixed[i];
+  }
+  for (let i = 1; i < n; i++) {
+    const lim = y[i - 1] - g * (cum[i] - cum[i - 1]);
+    if (y[i] < lim && !(fixed[i] === fixed[i])) y[i] = lim;
+  }
+  for (let i = n - 2; i >= 0; i--) {
+    const lim = y[i + 1] - g * (cum[i + 1] - cum[i]);
+    if (y[i] < lim && !(fixed[i] === fixed[i])) y[i] = lim;
+  }
+  // vertical curves
+  const passes = seg.type === 'expressway' ? 14 : seg.type === 'arterial' ? 8 : seg.type === 'dirt' ? 3 : 5;
+  const tmp = new Float64Array(n);
+  for (let p = 0; p < passes; p++) {
+    tmp.set(y);
+    for (let i = 1; i < n - 1; i++) {
+      if (fixed[i] === fixed[i]) continue;
+      let v = (tmp[i - 1] + 2 * tmp[i] + tmp[i + 1]) * 0.25;
+      if (v < low[i]) v = low[i];
+      y[i] = v;
+    }
+  }
+  fix();
+  for (let i = 0; i < n; i++) pts[i].y = y[i];
+  return flags;
+}
+
+/** elevation (m above the natural ground) from which a road becomes a bridge instead of a fill */
+function bridgeThreshold(seg) {
+  return seg.type === 'expressway' ? 4.5 : seg.type === 'arterial' ? 6 : 7.5;
+}
+
+/** bridge spans of a profiled segment → [[i0, i1, kind]] index ranges (inclusive) */
+function bridgeSpans(seg, flags, ctx) {
+  const pts = seg.points;
+  const n = pts.length;
+  const cum = seg.cum;
+  const L = seg.length;
+  const elev = new Uint8Array(n);
+  const thr = bridgeThreshold(seg);
+  for (let i = 0; i < n; i++) {
+    const h = nat(pts[i].x, pts[i].z);
+    // water, forced decks and overpasses (the lower road may run in a cutting below natural
+    // ground: the upper road still spans it) are bridges, like anything high above the ground
+    if (flags[i] & 7 || pts[i].y - h > thr) elev[i] = 1;
+  }
+  const spans = [];
+  let i = 0;
+  while (i < n) {
+    if (!elev[i]) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < n && elev[j + 1]) j++;
+    spans.push([i, j]);
+    i = j + 1;
+  }
+  // merge spans separated by short gaps, extend to the abutments, drop short dry dips
+  const out = [];
+  for (const sp of spans) {
+    const prev = out[out.length - 1];
+    if (prev && cum[sp[0]] - cum[prev[1]] < 26) prev[1] = sp[1];
+    else out.push([sp[0], sp[1]]);
+  }
+  const res = [];
+  const minS = Math.min(seg.cutA + 3, L * 0.5);
+  const maxS = Math.max(L - seg.cutB - 3, L * 0.5);
+  for (const sp of out) {
+    let water = false;
+    let forced = false;
+    let over = false;
+    for (let k = sp[0]; k <= sp[1]; k++) {
+      if (flags[k] & 1) water = true;
+      if (flags[k] & 2) forced = true;
+      if (flags[k] & 4) over = true;
+    }
+    let i0 = Math.max(0, sp[0] - 1);
+    let i1 = Math.min(n - 1, sp[1] + 1);
+    while (i0 < n - 1 && cum[i0] < minS) i0++;
+    while (i1 > 0 && cum[i1] > maxS) i1--;
+    if (i1 - i0 < 1) continue;
+    const len = cum[i1] - cum[i0];
+    if (!water && !forced && !over && len < (seg.type === 'expressway' ? 24 : 40)) continue;
+    let kind = forced ? ctx.forcedKind(pts[(i0 + i1) >> 1]) : water ? 'beam' : 'viaduct';
+    res.push([i0, i1, kind]);
+  }
+  return res;
+}
+
+/** split seg at point indices → pieces [seg...] (new joint nodes inherit the profile height) */
+function splitSegment(net, seg, cuts) {
+  // cuts: sorted point indices (exclusive of 0 / n-1) where the segment is split
+  const pts = seg.points;
+  const pieces = [];
+  let start = 0;
+  let a = seg.a;
+  const bounds = cuts.concat([pts.length - 1]);
+  // detach the original
+  const ra = seg.a.segments.indexOf(seg);
+  if (ra >= 0) seg.a.segments.splice(ra, 1);
+  const rb = seg.b.segments.indexOf(seg);
+  if (rb >= 0) seg.b.segments.splice(rb, 1);
+  seg.dead = true;
+  for (const end of bounds) {
+    if (end <= start) continue;
+    const p = pts[end];
+    const b = end === pts.length - 1 ? seg.b : mkNode(net, p.x, p.z);
+    if (b !== seg.b) {
+      b.y = p.y;
+      b.fixedY = p.y;
+    }
+    const sub = pts.slice(start, end + 1).map((q) => ({ x: q.x, y: q.y, z: q.z }));
+    const s = mkSegRaw(net, a, b, seg, sub);
+    pieces.push(s);
+    a = b;
+    start = end;
+  }
+  return pieces;
+}
+
+function mkSegRaw(net, a, b, proto, pts) {
+  const s = Object.assign({}, proto);
+  s.id = net.segments.length;
+  s.a = a;
+  s.b = b;
+  s.points = pts;
+  s.lanesFwd = [];
+  s.lanesBack = [];
+  s.strip = null;
+  s.dead = false;
+  s.cutA = 0;
+  s.cutB = 0;
+  stations(s);
+  net.segments.push(s);
+  a.segments.push(s);
+  b.segments.push(s);
+  return s;
+}
+
+// ------------------------------------------------------------------------------------------------
+// strips, polygons, crosswalks, control
+// ------------------------------------------------------------------------------------------------
+
 function buildStrips(net) {
-  const { segments } = net;
   const p = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
-  for (let si = 0; si < segments.length; si++) {
-    const seg = segments[si];
+  for (const seg of net.segments) {
     const s0 = seg.cutA;
-    const s1 = seg.length - seg.cutB;
+    const s1 = Math.max(s0 + 0.5, seg.length - seg.cutB);
     const raw = [];
     pointAtStation(seg, s0, p);
     raw.push({ x: p.x, y: p.y, z: p.z, s: s0 });
     for (let k = 1; k < seg.points.length - 1; k++) {
       const s = seg.cum[k];
-      if (s > s0 + 0.75 && s < s1 - 0.75) raw.push({ x: seg.points[k].x, y: seg.points[k].y, z: seg.points[k].z, s });
+      if (s > s0 + 0.5 && s < s1 - 0.5) raw.push({ x: seg.points[k].x, y: seg.points[k].y, z: seg.points[k].z, s });
     }
     pointAtStation(seg, s1, p);
     raw.push({ x: p.x, y: p.y, z: p.z, s: s1 });
-    // split long edges so every piece stays close to the chunk that owns it
     const strip = [raw[0]];
     for (let k = 1; k < raw.length; k++) {
       const a = raw[k - 1];
@@ -493,7 +850,6 @@ function buildStrips(net) {
       const tl = Math.hypot(tx, tz) || 1;
       tx /= tl;
       tz /= tl;
-      // miter: 1 / cos(half the turning angle)
       let miter = 1 / Math.max(0.6, tx * ax + tz * az);
       if (miter > 1.6) miter = 1.6;
       cur.tx = tx;
@@ -505,13 +861,12 @@ function buildStrips(net) {
   }
 }
 
-function buildNodePolys(net) {
-  const { nodes, rng } = net;
-  for (let ni = 0; ni < nodes.length; ni++) {
-    const n = nodes[ni];
+function buildNodePolys(net, rng) {
+  for (const n of net.nodes) {
     const arms = n.arms;
     const m = arms.length;
     let radius = 0;
+    let clear = 0;
     for (let i = 0; i < m; i++) {
       const A = arms[i];
       const strip = A.segment.strip;
@@ -524,11 +879,14 @@ function buildNodePolys(net) {
       A.rz = sp.nz * sign;
       A.tx = sp.tx * sign;
       A.tz = sp.tz * sign;
-      radius = Math.max(radius, Math.hypot(A.sx - n.x, A.sz - n.z) + A.half + A.sw);
+      const d = Math.hypot(A.sx - n.x, A.sz - n.z);
+      radius = Math.max(radius, d + A.half + A.sw);
+      clear = Math.max(clear, Math.hypot(d, A.half + A.sw));
     }
+    for (const c of n.corners) clear = Math.max(clear, Math.hypot(c.qx - n.x, c.qz - n.z), Math.hypot(c.px - n.x, c.pz - n.z));
     n.radius = radius;
+    n.clearR = clear;
     if (m < 2) continue;
-    // asphalt polygon
     const poly = [];
     const push = (x, z) => {
       const k = poly.length;
@@ -540,42 +898,41 @@ function buildNodePolys(net) {
       const c = n.corners[i];
       push(A.sx - A.rx * A.half, A.sz - A.rz * A.half);
       push(A.sx + A.rx * A.half, A.sz + A.rz * A.half);
-      push(c.px, c.pz);
+      if (c.arc) for (let k = 0; k < c.arc.length; k += 2) push(c.arc[k], c.arc[k + 1]);
+      else push(c.px, c.pz);
     }
     if (poly.length >= 4 && Math.abs(poly[0] - poly[poly.length - 2]) < 0.02 && Math.abs(poly[1] - poly[poly.length - 1]) < 0.02) poly.length -= 2;
     if (poly.length >= 6 && Math.abs(polyArea(poly)) > 0.5) n.poly = poly;
-    // sidewalk corners
     for (let i = 0; i < m; i++) {
       const c = n.corners[i];
       const A = arms[c.i];
       const B = arms[c.j];
-      c.cx = (c.px + c.qx) * 0.5;
-      c.cz = (c.pz + c.qz) * 0.5;
+      // kerb line: A's edge end → (fillet arc | apex) → B's edge end
+      const kerb = [A.sx + A.rx * A.half, A.sz + A.rz * A.half];
+      if (c.arc) for (let k = 0; k < c.arc.length; k += 2) kerb.push(c.arc[k], c.arc[k + 1]);
+      else kerb.push(c.px, c.pz);
+      kerb.push(B.sx - B.rx * B.half, B.sz - B.rz * B.half);
+      for (let k = kerb.length - 2; k >= 2; k -= 2) if (Math.abs(kerb[k] - kerb[k - 2]) < 0.02 && Math.abs(kerb[k + 1] - kerb[k - 1]) < 0.02) kerb.splice(k, 2);
+      c.kerb = kerb;
+      // sidewalk anchor: halfway between the kerb apex and the outer corner
+      const ki = c.arc ? kerb.length >> 2 << 1 : 2;
+      c.cx = (kerb[ki] + c.qx) * 0.5;
+      c.cz = (kerb[ki + 1] + c.qz) * 0.5;
       if (A.sw <= 0 && B.sw <= 0) continue;
-      const cp = [
-        A.sx + A.rx * A.half, A.sz + A.rz * A.half,
-        c.px, c.pz,
-        B.sx - B.rx * B.half, B.sz - B.rz * B.half,
-        B.sx - B.rx * (B.half + B.sw), B.sz - B.rz * (B.half + B.sw),
-        c.qx, c.qz,
-        A.sx + A.rx * (A.half + A.sw), A.sz + A.rz * (A.half + A.sw),
-      ];
+      const cp = kerb.slice();
+      cp.push(B.sx - B.rx * (B.half + B.sw), B.sz - B.rz * (B.half + B.sw), c.qx, c.qz, A.sx + A.rx * (A.half + A.sw), A.sz + A.rz * (A.half + A.sw));
       if (Math.abs(polyArea(cp)) > 0.2) c.poly = cp;
     }
-    // crosswalks + signals (real intersections only)
     if (m >= 3) {
-      let arterial = false;
-      let urban = true;
       for (let i = 0; i < m; i++) {
         const A = arms[i];
-        if (A.segment.type === 'arterial') arterial = true;
-        if (!A.segment.sidewalk) urban = false;
+        if (A.segment.gradeSep && !A.segment.ramp) continue;
         const c1 = n.corners[i];
         const c0 = n.corners[(i + m - 1) % m];
         if (!c1.poly || !c0.poly) continue;
-        const room = A.cut - A.pmax - 0.5;
+        const room = A.cut - Math.max(A.pmax, A.fil || 0) - 0.5;
         if (room < 1.6) continue;
-        const width = Math.min(3, room);
+        const width = Math.min(crosswalkWidth(A.segment), room);
         const back = 0.25 + width * 0.5;
         const cx = A.sx - A.tx * back;
         const cz = A.sz - A.tz * back;
@@ -583,23 +940,104 @@ function buildNodePolys(net) {
           segment: A.segment, arm: i, node: n,
           x0: cx - A.rx * A.half, z0: cz - A.rz * A.half,
           x1: cx + A.rx * A.half, z1: cz + A.rz * A.half,
-          cx, cz, dx: A.tx, dz: A.tz, width, length: A.half * 2, y: n.y,
+          cx, cz, dx: A.tx, dz: A.tz, width, length: A.half * 2, y: n.y, edge: null,
         });
       }
-      const pick = rng.next();
-      n.signal = urban && (arterial || (m === 4 && pick < 0.45));
-      n.signalOffset = Math.floor(rng.range(0, 38));
     }
+    void rng;
   }
 }
 
+function assignControl(net, rng) {
+  const intersections = [];
+  for (const n of net.nodes) {
+    const arms = n.arms;
+    const m = arms.length;
+    n.signalOffset = Math.floor(rng.range(0, 38));
+    if (m < 3) {
+      n.control = 'none';
+      for (const A of arms) {
+        A.priority = true;
+        A.rule = 'none';
+      }
+      continue;
+    }
+    intersections.push(n);
+    // main axis: the highest ranked pair of nearly opposite arms
+    let best = -Infinity;
+    let pi = -1;
+    let pj = -1;
+    for (let i = 0; i < m; i++) {
+      for (let j = i + 1; j < m; j++) {
+        const A = arms[i];
+        const B = arms[j];
+        const opp = -(A.dx * B.dx + A.dz * B.dz);
+        if (opp < 0.5) continue;
+        const sc = (RANK[A.segment.type] || 0) + (RANK[B.segment.type] || 0) + opp + (A.half + B.half) * 0.02;
+        if (sc > best) {
+          best = sc;
+          pi = i;
+          pj = j;
+        }
+      }
+    }
+    if (pi < 0) {
+      // no straight pair: the widest arm leads
+      let w = 0;
+      for (let i = 1; i < m; i++) if ((RANK[arms[i].segment.type] || 0) > (RANK[arms[w].segment.type] || 0)) w = i;
+      pi = w;
+      pj = -1;
+    }
+    const ref = arms[pi];
+    for (let i = 0; i < m; i++) {
+      const A = arms[i];
+      A.group = Math.abs(A.dx * ref.dx + A.dz * ref.dz) > 0.7 ? 0 : 1;
+      A.priority = i === pi || i === pj;
+    }
+    const ranks = arms.map((A) => RANK[A.segment.type] || 0);
+    const types = arms.map((A) => A.segment.type);
+    const gs = arms.some((A) => A.segment.gradeSep);
+    const urban = arms.every((A) => A.segment.sidewalk);
+    const arterials = types.filter((t) => t === 'arterial').length;
+    const rampEnd = arms.some((A) => A.segment.ramp) && arms.some((A) => !A.segment.gradeSep);
+    let control;
+    if (gs && !rampEnd) control = arms.every((A) => A.segment.gradeSep) ? 'priority' : 'priority';
+    else if (rampEnd && arterials >= 1) control = 'signal';
+    else if (arterials >= 2) control = 'signal';
+    else if (arterials === 1 && urban && rng.chance(0.75)) control = 'signal';
+    else if (urban && m === 4 && (n.segments[0].district === 'central' || n.segments[0].district === 'neon') && rng.chance(0.4)) control = 'signal';
+    else {
+      const top = Math.max(...ranks);
+      const lead = ranks[pi];
+      control = lead >= top && (pj < 0 || ranks[pj] >= top) ? 'priority' : 'stop';
+      if (ranks.every((r) => r === ranks[0])) control = 'stop';
+    }
+    n.control = control;
+    n.signal = control === 'signal';
+    for (let i = 0; i < m; i++) {
+      const A = arms[i];
+      if (control === 'signal') A.rule = 'signal';
+      else if (A.priority) A.rule = 'priority';
+      else A.rule = (RANK[A.segment.type] || 0) <= 3 || control === 'stop' ? 'stop' : 'yield';
+    }
+    if (control === 'signal') for (const A of arms) A.priority = false;
+  }
+  net.intersections = intersections;
+}
+
+// ------------------------------------------------------------------------------------------------
+// spatial indices + queries
+// ------------------------------------------------------------------------------------------------
+
+function flatHalf(seg) {
+  return seg.half + seg.sidewalkWidth + (seg.sidewalk ? FLAT_MARGIN : 1.2);
+}
+
 function buildIndices(net) {
-  const { nodes, segments } = net;
   const corridor = new GridHash(32);
   const edges = new GridHash(64);
-  const flat = new GridHash(64);
-  for (let si = 0; si < segments.length; si++) {
-    const seg = segments[si];
+  const flat = new GridHash(32);
+  for (const seg of net.segments) {
     const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
     const strip = seg.strip;
     for (let k = 0; k < strip.length - 1; k++) {
@@ -608,7 +1046,7 @@ function buildIndices(net) {
       corridor.insert(Math.min(a.x, b.x) - reach, Math.min(a.z, b.z) - reach, Math.max(a.x, b.x) + reach, Math.max(a.z, b.z) + reach, { seg, k, node: null });
     }
     const pts = seg.points;
-    const fr = seg.half + FLAT_MARGIN + FLAT_BLEND + 1;
+    const fr = flatHalf(seg) + FLAT_BLEND + 1;
     for (let k = 0; k < pts.length - 1; k++) {
       const a = pts[k];
       const b = pts[k + 1];
@@ -617,8 +1055,7 @@ function buildIndices(net) {
       if (seg.flatten) flat.insert(Math.min(a.x, b.x) - fr, Math.min(a.z, b.z) - fr, Math.max(a.x, b.x) + fr, Math.max(a.z, b.z) + fr, item);
     }
   }
-  for (let ni = 0; ni < nodes.length; ni++) {
-    const n = nodes[ni];
+  for (const n of net.nodes) {
     let minX = Infinity;
     let minZ = Infinity;
     let maxX = -Infinity;
@@ -637,104 +1074,267 @@ function buildIndices(net) {
   net.corridorHash = corridor;
   net.edgeHash = edges;
   net.flatHash = flat;
+  trimCorners(net);
 }
 
 /**
- * corridorAt(net, x, z, out) → out {kind, segment, node, lateral, y}.
+ * liftOverlaps(net) — short grade-separated pieces (expressway approaches) whose carriageway
+ * covers another road ≥ 4 m below without a registered crossing become viaduct decks, so the
+ * ground keeps the lower road and both stay drivable.
+ */
+function liftOverlaps(net) {
+  const box = (s) => {
+    let x0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let z1 = -Infinity;
+    for (const p of s.points) {
+      if (p.x < x0) x0 = p.x;
+      if (p.x > x1) x1 = p.x;
+      if (p.z < z0) z0 = p.z;
+      if (p.z > z1) z1 = p.z;
+    }
+    return { x0, z0, x1, z1 };
+  };
+  const others = net.segments.filter((o) => !o.bridge && !o.gradeSep).map((o) => ({ o, b: box(o) }));
+  for (const s of net.segments) {
+    if (s.bridge || !s.gradeSep || s.length > 400) continue;
+    const b = box(s);
+    const r = s.half + 1;
+    let lift = false;
+    for (const { o, b: ob } of others) {
+      if (ob.x0 > b.x1 + r || ob.x1 < b.x0 - r || ob.z0 > b.z1 + r || ob.z1 < b.z0 - r) continue;
+      if (o.a === s.a || o.a === s.b || o.b === s.a || o.b === s.b) continue;
+      for (const p of o.points) {
+        for (let k = 0; k + 1 < s.points.length && !lift; k++) {
+          const a = s.points[k];
+          const c = s.points[k + 1];
+          closestOnSeg(p.x, p.z, a.x, a.z, c.x, c.z, _c);
+          if (_c.d2 > r * r) continue;
+          if (a.y + (c.y - a.y) * _c.t - p.y > 4) lift = true;
+        }
+        if (lift) break;
+      }
+      if (lift) break;
+    }
+    if (lift) {
+      s.bridge = true;
+      s.flatten = false;
+      s.bridgeKind = 'viaduct';
+    }
+  }
+}
+
+const _tc = { kind: 0, segment: null, node: null, lateral: 0, y: 0, bridge: false };
+
+/** true when some carriageway (strip or junction polygon) covers (x, z) near height y */
+function onCarriageway(net, x, z, y) {
+  corridorAt(net, x, z, _tc, y + 0.5);
+  return _tc.kind === 1 && Math.abs(_tc.y - y) < 2.5;
+}
+
+/** corner paving polygon clear of every carriageway (outer points, outer edge midpoints, centroid) */
+function cornerClear(net, n, cp, nOuter) {
+  const np = cp.length >> 1;
+  let cx = 0;
+  let cz = 0;
+  for (let k = 0; k < np; k++) {
+    cx += cp[k * 2];
+    cz += cp[k * 2 + 1];
+  }
+  cx /= np;
+  cz /= np;
+  if (onCarriageway(net, cx, cz, n.y)) return false;
+  for (let k = np - nOuter - 1; k < np; k++) {
+    const i = (k + np) % np;
+    const j = (k + 1) % np;
+    for (const t of [0, 0.5]) {
+      let x = cp[i * 2] + (cp[j * 2] - cp[i * 2]) * t;
+      let z = cp[i * 2 + 1] + (cp[j * 2 + 1] - cp[i * 2 + 1]) * t;
+      // a little inside: the outer ends touch the strips' own sidewalk bands
+      const l = Math.hypot(cx - x, cz - z) || 1;
+      x += ((cx - x) / l) * 0.3;
+      z += ((cz - z) / l) * 0.3;
+      if (onCarriageway(net, x, z, n.y)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * trimCorners(net) — in tight junction clusters (acute corners, short links) the corner paving
+ * polygon can reach over a neighbouring carriageway: it is narrowed (sidewalk width × 0.7 / 0.45
+ * / 0.25) until clear, or dropped. Runs once the corridor hash exists (the hash buckets cover
+ * the original, larger polygon).
+ */
+function trimCorners(net) {
+  for (const n of net.nodes) {
+    for (const c of n.corners) {
+      if (!c.poly || !c.kerb) continue;
+      if (cornerClear(net, n, c.poly, 3)) continue;
+      const A = n.arms[c.i];
+      const B = n.arms[c.j];
+      let best = null;
+      for (const f of [0.7, 0.45, 0.25]) {
+        const aw = A.half + A.sw * f;
+        const bw = B.half + B.sw * f;
+        const aox = A.sx + A.rx * aw;
+        const aoz = A.sz + A.rz * aw;
+        const box = B.sx - B.rx * bw;
+        const boz = B.sz - B.rz * bw;
+        const cand = c.kerb.slice();
+        cand.push(box, boz);
+        // outer apex: the two outer lines (along the arms) meet; dropped when far or parallel
+        const den = B.tx * A.tz - B.tz * A.tx;
+        let nOuter = 2;
+        if (Math.abs(den) > 0.05) {
+          const u = ((aox - box) * A.tz - (aoz - boz) * A.tx) / den;
+          const qx = box + B.tx * u;
+          const qz = boz + B.tz * u;
+          if (Math.hypot(qx - n.x, qz - n.z) < Math.max(A.cut, B.cut) + 2) {
+            cand.push(qx, qz);
+            nOuter = 3;
+          }
+        }
+        cand.push(aox, aoz);
+        if (Math.abs(polyArea(cand)) > 0.2 && cornerClear(net, n, cand, nOuter)) {
+          best = cand;
+          break;
+        }
+      }
+      c.trimmed = true;
+      c.poly = best;
+      if (best) {
+        const L = best.length;
+        c.qx = (best[L - 2] + best[L - 4]) * 0.5;
+        c.qz = (best[L - 1] + best[L - 3]) * 0.5;
+        const ki = c.arc ? (c.kerb.length >> 2) << 1 : 2;
+        c.cx = (c.kerb[ki] + c.qx) * 0.5;
+        c.cz = (c.kerb[ki + 1] + c.qz) * 0.5;
+      }
+    }
+  }
+}
+
+/**
+ * corridorAt(net, x, z, out, refY?) → out {kind, segment, node, lateral, y, bridge}.
  * kind 0 = not on a road, 1 = roadway, 2 = sidewalk. `lateral` is the signed offset from the
  * centre line (positive = right of the segment direction a → b); `y` is the road surface height
- * (sidewalk tops are CURB_H above it). Consistent with the road meshes by construction.
+ * (sidewalk tops are CURB_H above it). Where roads overlap in plan (overpasses), the ground
+ * level road wins unless `refY` is given: then the surface nearest to refY wins (surfaces more
+ * than 1.5 m above refY only when nothing else is there).
  */
-export function corridorAt(net, x, z, out) {
+export function corridorAt(net, x, z, out, refY) {
   out.kind = 0;
   out.segment = null;
   out.node = null;
   out.lateral = 0;
   out.y = 0;
+  out.bridge = false;
   const bucket = net.corridorHash.at(x, z);
   if (!bucket) return out;
-  let swSeg = null;
-  let swNode = null;
-  let swLat = 0;
-  let swY = 0;
+  const useRef = refY !== undefined && refY === refY;
+  let bestScore = -Infinity;
   for (let i = 0; i < bucket.length; i++) {
     const item = bucket[i];
+    let kind = 0;
+    let y = 0;
+    let seg = null;
+    let node = null;
+    let lat = 0;
+    let bridge = false;
+    let over = 0;
     if (item.node) {
       const n = item.node;
       if (n.poly && pointInPoly(x, z, n.poly)) {
-        out.kind = 1;
-        out.node = n;
-        out.segment = n.mainSegment;
-        out.y = n.y;
-        return out;
-      }
-      if (!swSeg && !swNode) {
+        kind = 1;
+      } else {
         for (let k = 0; k < n.corners.length; k++) {
           const c = n.corners[k];
           if (c.poly && pointInPoly(x, z, c.poly)) {
-            swNode = n;
-            swY = n.y;
+            kind = 2;
             break;
           }
         }
       }
-      continue;
+      if (!kind) continue;
+      node = n;
+      seg = n.mainSegment;
+      y = n.y;
+    } else {
+      const sg = item.seg;
+      const strip = sg.strip;
+      const k = item.k;
+      const a = strip[k];
+      const b = strip[k + 1];
+      const ex = b.x - a.x;
+      const ez = b.z - a.z;
+      const len2 = ex * ex + ez * ez;
+      if (len2 < 1e-9) continue;
+      let t = ((x - a.x) * ex + (z - a.z) * ez) / len2;
+      const tu = t;
+      // the strip ends meet the junction polygons: a 0.5 m tolerance closes seams; inside the
+      // strip the pieces overlap at the joints (outside of bends) by up to 3 m, where the height
+      // is extrapolated along the piece
+      if (t < 0) {
+        if (t * t * len2 > (k === 0 ? 0.25 : 9)) continue;
+        t = 0;
+      } else if (t > 1) {
+        if ((t - 1) * (t - 1) * len2 > (k === strip.length - 2 ? 0.25 : 9)) continue;
+        t = 1;
+      }
+      const qx = a.x + ex * t;
+      const qz = a.z + ez * t;
+      const d2 = (x - qx) * (x - qx) + (z - qz) * (z - qz);
+      const reach = sg.half + (sg.sidewalk ? sg.sidewalkWidth : 0);
+      if (d2 > reach * reach) continue;
+      const d = Math.sqrt(d2);
+      const side = ex * (z - a.z) - ez * (x - a.x) >= 0 ? 1 : -1;
+      kind = d <= sg.half ? 1 : 2;
+      seg = sg;
+      lat = d * side;
+      y = a.y + (b.y - a.y) * (len2 > 4 ? tu : t);
+      // (interior joints only; the 0.5 m end tolerance towards a junction is not penalised)
+      if ((tu < 0 && k > 0) || (tu > 1 && k < strip.length - 2)) over = (tu - t) * (tu - t) * len2;
+      bridge = sg.bridge;
     }
-    const seg = item.seg;
-    const strip = seg.strip;
-    const k = item.k;
-    const a = strip[k];
-    const b = strip[k + 1];
-    const ex = b.x - a.x;
-    const ez = b.z - a.z;
-    const len2 = ex * ex + ez * ez;
-    if (len2 < 1e-9) continue;
-    let t = ((x - a.x) * ex + (z - a.z) * ez) / len2;
-    if (t < 0) {
-      if (k === 0) continue;
-      t = 0;
-    } else if (t > 1) {
-      if (k === strip.length - 2) continue;
-      t = 1;
-    }
-    const qx = a.x + ex * t;
-    const qz = a.z + ez * t;
-    const d2 = (x - qx) * (x - qx) + (z - qz) * (z - qz);
-    const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0);
-    if (d2 > reach * reach) continue;
-    const d = Math.sqrt(d2);
-    const side = ex * (z - a.z) - ez * (x - a.x) >= 0 ? 1 : -1;
-    if (d <= seg.half) {
-      out.kind = 1;
+    const top = kind === 2 ? y + CURB_H : y;
+    let score;
+    // with refY: the surface nearest to refY among those not more than 1.5 m above it (a deck
+    // overhead never wins; the roadway beats its own sidewalk / neighbouring pieces at equal height)
+    // (a carriageway beats any sidewalk within 0.5 m of it: no paving is drawn over a roadway)
+    if (useRef) score = (top <= refY + 1.5 ? 1000 : 0) - Math.abs(top - refY) + (kind === 1 ? 0.5 : 0);
+    else score = (bridge ? 0 : 1000) + (kind === 1 ? 10 : 0);
+    // neighbouring pieces of one strip overlap at the joints: the nearest projection wins (a
+    // strip reaching into a junction polygon keeps the point)
+    score -= node ? 0.002 : Math.abs(lat) * 1e-4;
+    // a piece reached past its end (joint overlap) loses to a true projection at a similar height
+    if (over > 0) score -= Math.sqrt(over) * 0.05;
+    if (score > bestScore) {
+      bestScore = score;
+      out.kind = kind;
       out.segment = seg;
-      out.lateral = d * side;
-      out.y = a.y + (b.y - a.y) * t;
-      return out;
+      out.node = node;
+      out.lateral = lat;
+      out.y = y;
+      out.bridge = bridge;
     }
-    if (!swSeg) {
-      swSeg = seg;
-      swLat = d * side;
-      swY = a.y + (b.y - a.y) * t;
-    }
-  }
-  if (swSeg || swNode) {
-    out.kind = 2;
-    out.segment = swSeg || swNode.mainSegment;
-    out.node = swSeg ? null : swNode;
-    out.lateral = swLat;
-    out.y = swY;
   }
   return out;
 }
 
 /**
- * flattenHeight(net, x, z, h) → terrain height with the road corridors of the non-plateau roads
- * flattened into the natural height h (exactly the road profile within FLAT_MARGIN of the road
- * edge, blended over FLAT_BLEND).
+ * roadFlatten(net, x, z, h, out) → out {y, w}: terrain height with the road corridors of all
+ * non-bridge roads levelled into the natural height h (exactly the road profile across the
+ * roadway, sidewalks and a small margin; blended back over 6–20 m depending on the cut / fill);
+ * w = 1 inside the levelled corridor, 0 outside any influence; out.road = the road profile height.
  */
-export function flattenHeight(net, x, z, h) {
+export function roadFlatten(net, x, z, h, out) {
+  out.y = h;
+  out.w = 0;
+  out.road = h;
   const bucket = net.flatHash.at(x, z);
-  if (!bucket) return h;
+  if (!bucket) return out;
   let best = Infinity;
   let y = 0;
   for (let i = 0; i < bucket.length; i++) {
@@ -743,30 +1343,49 @@ export function flattenHeight(net, x, z, h) {
     const a = seg.points[k];
     const b = seg.points[k + 1];
     closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-    // compare by distance beyond the flat zone so a wide road wins over a narrow one nearby
-    const d = Math.sqrt(_c.d2) - seg.half;
+    const d = Math.sqrt(_c.d2) - flatHalf(seg);
     if (d < best) {
       best = d;
       y = a.y + (b.y - a.y) * _c.t;
     }
   }
-  if (best === Infinity) return h;
-  if (best <= FLAT_MARGIN) return y;
-  if (best >= FLAT_MARGIN + FLAT_BLEND) return h;
-  const u = (best - FLAT_MARGIN) / FLAT_BLEND;
-  const w = 1 - u * u * (3 - 2 * u);
-  return h + (y - h) * w;
+  if (best === Infinity) return out;
+  out.road = y;
+  if (best <= 0) {
+    out.y = y;
+    out.w = 1;
+    return out;
+  }
+  let bw = BLEND_MIN + Math.abs(y - h) * 1.5;
+  if (bw > FLAT_BLEND) bw = FLAT_BLEND;
+  if (best >= bw) return out;
+  const w = 1 - smooth01(best / bw);
+  out.y = h + (y - h) * w;
+  out.w = w;
+  return out;
+}
+
+const _rf = { y: 0, w: 0 };
+/** flattenHeight(net, x, z, h) → road-flattened terrain height (see roadFlatten) */
+export function flattenHeight(net, x, z, h) {
+  return roadFlatten(net, x, z, h, _rf).y;
 }
 
 /**
- * rectClearance(net, cx, cz, hw, hd) → smallest distance (meters) between an axis-aligned
- * rectangle and the outer edge of any road corridor (roadway + sidewalk); negative when the
- * rectangle overlaps a corridor. Searches roads within ~64 m.
+ * rectClearance(net, cx, cz, hw, hd, yaw?) → smallest distance (m) between a rectangle (half
+ * sizes hw / hd, rotated by yaw) and the outer edge of any road corridor (roadway + sidewalk)
+ * or intersection; negative when they overlap. Searches roads within ~64 m.
  */
-export function rectClearance(net, cx, cz, hw, hd) {
+export function rectClearance(net, cx, cz, hw, hd, yaw) {
   let best = 64;
+  const c = Math.cos(yaw || 0);
+  const s = Math.sin(yaw || 0);
+  const R = Math.hypot(hw, hd) + 40;
+  // world → rect frame (inverse of lotWorld: x = cx + lx·c + lz·s, z = cz − lx·s + lz·c)
+  const lx = (x, z) => (x - cx) * c - (z - cz) * s;
+  const lz = (x, z) => (x - cx) * s + (z - cz) * c;
   const seen = new Set();
-  net.edgeHash.forBox(cx - hw - 40, cz - hd - 40, cx + hw + 40, cz + hd + 40, (bucket) => {
+  net.edgeHash.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
     for (let i = 0; i < bucket.length; i++) {
       const item = bucket[i];
       if (seen.has(item)) continue;
@@ -774,31 +1393,322 @@ export function rectClearance(net, cx, cz, hw, hd) {
       const seg = item.seg;
       const a = seg.points[item.k];
       const b = seg.points[item.k + 1];
-      const d = rectSegDistance(cx, cz, hw, hd, a.x, a.z, b.x, b.z) - seg.half - (seg.sidewalk ? seg.sidewalkWidth : 0);
+      const d = rectSegDistance(0, 0, hw, hd, lx(a.x, a.z), lz(a.x, a.z), lx(b.x, b.z), lz(b.x, b.z)) - seg.half - (seg.sidewalk ? seg.sidewalkWidth : 0);
       if (d < best) best = d;
     }
   });
+  const nodes = net.nodeHash;
+  if (nodes) {
+    nodes.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
+      for (let i = 0; i < bucket.length; i++) {
+        const n = bucket[i];
+        if (n.arms.length < 2) continue;
+        const px = Math.abs(lx(n.x, n.z)) - hw;
+        const pz = Math.abs(lz(n.x, n.z)) - hd;
+        const d = Math.hypot(px > 0 ? px : 0, pz > 0 ? pz : 0) - n.clearR;
+        if (d < best) best = d;
+      }
+    });
+  }
   return best;
+}
+
+// ------------------------------------------------------------------------------------------------
+// build
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * buildRoadNet({seed, water}) → generator (yields progress 0..1) returning the network:
+ * {nodes, segments, intersections, bridges, interchanges, crossings, corridorHash, edgeHash,
+ * flatHash, nodeHash, seed, stats}
+ */
+export function* buildRoadNet(opts) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+  const seed = (opts && opts.seed !== undefined ? opts.seed : CONFIG.WORLD_SEED) >>> 0;
+  const water = (opts && opts.water) || null;
+  const plan = planRoads({ seed, water, onPhase: opts && opts.onPhase });
+  let res;
+  for (;;) {
+    const r = plan.next();
+    if (r.done) {
+      res = r.value;
+      break;
+    }
+    if (typeof r.value === 'number') yield r.value * 0.6;
+  }
+  const G = res.graph;
+  const meta = res.meta;
+  const net = { nodes: [], segments: [], intersections: [], bridges: [], interchanges: meta.interchanges, crossings: [], seed, meta, stats: {} };
+  const rng = new RNG((seed ^ 0x51ed270b) >>> 0);
+  // ---- compact the graph
+  const map = new Map();
+  const nodeOf = (gn) => {
+    let n = map.get(gn);
+    if (!n) {
+      n = mkNode(net, gn.x, gn.z);
+      n.ramp = !!gn.keep;
+      map.set(gn, n);
+    }
+    return n;
+  };
+  for (const e of G.edges) {
+    if (!e.alive || e.a === e.b) continue;
+    mkSeg(net, nodeOf(e.a), nodeOf(e.b), e.attrs, e.pts);
+  }
+  for (const ic of net.interchanges) ic.nodes = ic.nodes.map((id) => map.get(G.nodes[id])).filter(Boolean).map((n) => n.id);
+  yield 0.62;
+  computeNodeArms(net);
+  // ---- heights
+  initNodeHeights(net, water);
+  const forced = meta.forcedBridges || [];
+  const ctx = {
+    water,
+    forced,
+    forcedKind(p) {
+      let best = forced[0];
+      let bd = Infinity;
+      for (const f of forced) {
+        const d = Math.hypot((f.ax + f.bx) / 2 - p.x, (f.az + f.bz) / 2 - p.z);
+        if (d < bd) {
+          bd = d;
+          best = f;
+        }
+      }
+      return best ? best.kind : 'beam';
+    },
+  };
+  const lowerFirst = net.segments.filter((s) => !s.gradeSep);
+  const upper = net.segments.filter((s) => s.gradeSep);
+  const spansOf = new Map();
+  const lbOf = new Map();
+  let count = 0;
+  // ground level roads first: water lower bounds → node minimums → grade relaxation → profiles
+  for (const s of lowerFirst) {
+    const lb = lowBounds(s, ctx, null);
+    lbOf.set(s, lb);
+    nodeMinFromLow(s, lb.low);
+    if (++count % 600 === 0) yield 0.62 + (0.04 * count) / net.segments.length;
+  }
+  for (const n of net.nodes) if (n.y < n.minY) n.y = n.minY;
+  relaxNodes(lowerFirst, 80);
+  yield 0.68;
+  count = 0;
+  for (const s of lowerFirst) {
+    spansOf.set(s, profile(s, lbOf.get(s)));
+    if (DEBUG_PROFILES) s._lb = lbOf.get(s);
+    if (++count % 500 === 0) yield 0.68 + (0.06 * count) / net.segments.length;
+  }
+  for (const s of lowerFirst) {
+    s.a.fixedY = s.a.y;
+    s.b.fixedY = s.b.y;
+  }
+  // crossings: the upper road clears the lower one by CLEARANCE
+  const lowIdx = new GridHash(64);
+  for (const s of lowerFirst) {
+    const pts = s.points;
+    for (let k = 0; k < pts.length - 1; k++) lowIdx.insert(Math.min(pts[k].x, pts[k + 1].x), Math.min(pts[k].z, pts[k + 1].z), Math.max(pts[k].x, pts[k + 1].x), Math.max(pts[k].z, pts[k + 1].z), { s, k });
+  }
+  const lowerAt = (x, z) => {
+    let best = null;
+    let bd = 9;
+    lowIdx.forBox(x - 3, z - 3, x + 3, z + 3, (bk) => {
+      for (const it of bk) {
+        const a = it.s.points[it.k];
+        const b = it.s.points[it.k + 1];
+        closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
+        if (_c.d2 < bd) {
+          bd = _c.d2;
+          best = { y: a.y + (b.y - a.y) * _c.t, half: it.s.half + it.s.sidewalkWidth, seg: it.s };
+        }
+      }
+    });
+    return best;
+  };
+  const upIdx = new GridHash(64);
+  for (const s of upper) {
+    const pts = s.points;
+    for (let k = 0; k < pts.length - 1; k++) upIdx.insert(Math.min(pts[k].x, pts[k + 1].x), Math.min(pts[k].z, pts[k + 1].z), Math.max(pts[k].x, pts[k + 1].x), Math.max(pts[k].z, pts[k + 1].z), { s, k });
+  }
+  const extra = new Map();
+  const landsOn = (n, c, low) => {
+    const d = Math.hypot(n.x - c.x, n.z - c.z);
+    if (d > 90) return false;
+    for (const q of n.segments) {
+      if (q.gradeSep) continue;
+      if (d < low.half + 45 || q === low.seg || (q.name && q.name === low.seg.name)) return true;
+    }
+    return false;
+  };
+  for (const c of G.crossings) {
+    const low = lowerAt(c.x, c.z);
+    if (!low) continue;
+    upIdx.forBox(c.x - 3, c.z - 3, c.x + 3, c.z + 3, (bk) => {
+      for (const it of bk) {
+        const a = it.s.points[it.k];
+        const b = it.s.points[it.k + 1];
+        closestOnSeg(c.x, c.z, a.x, a.z, b.x, b.z, _c);
+        if (_c.d2 > 9) continue;
+        // a ramp landing on the road it "crosses" is a junction, not an overpass
+        if (landsOn(it.s.a, c, low) || landsOn(it.s.b, c, low)) continue;
+        let arr = extra.get(it.s);
+        if (!arr) {
+          arr = new Float64Array(it.s.points.length).fill(-Infinity);
+          extra.set(it.s, arr);
+        }
+        const reach = low.half + 9;
+        const pts = it.s.points;
+        for (let i = 0; i < pts.length; i++) {
+          const d = Math.hypot(pts[i].x - c.x, pts[i].z - c.z);
+          if (d < reach && low.y + CLEARANCE > arr[i]) arr[i] = low.y + CLEARANCE;
+        }
+        net.crossings.push({ x: c.x, z: c.z, upper: it.s, yLow: low.y });
+      }
+    });
+  }
+  for (const s of upper) {
+    const lb = lowBounds(s, ctx, extra.get(s) || null);
+    lbOf.set(s, lb);
+    nodeMinFromLow(s, lb.low);
+  }
+  for (const n of net.nodes) if (n.fixedY === null && n.y < n.minY) n.y = n.minY;
+  relaxNodes(upper, 120);
+  for (const s of upper) {
+    spansOf.set(s, profile(s, lbOf.get(s)));
+    if (DEBUG_PROFILES) s._lb = lbOf.get(s);
+    if (++count % 500 === 0) yield 0.74 + (0.04 * count) / net.segments.length;
+  }
+  yield 0.78;
+  // ---- bridges: split the spans off into their own segments
+  const all = net.segments.slice();
+  for (const s of all) {
+    const flags = spansOf.get(s);
+    if (!flags) continue;
+    const spans = bridgeSpans(s, flags, ctx);
+    if (!spans.length) continue;
+    const cuts = [];
+    for (const [i0, i1] of spans) {
+      if (i0 > 0) cuts.push(i0);
+      if (i1 < s.points.length - 1) cuts.push(i1);
+    }
+    const uniq = [...new Set(cuts)].sort((p, q) => p - q);
+    const pieces = uniq.length ? splitSegment(net, s, uniq) : [s];
+    // mark the bridge pieces
+    for (const piece of pieces) {
+      const mid = piece.points[piece.points.length >> 1];
+      for (const [i0, i1, kind] of spans) {
+        const m0 = s.points[i0];
+        const m1 = s.points[i1];
+        const pi0 = piece.points[0];
+        const pi1 = piece.points[piece.points.length - 1];
+        if ((Math.hypot(pi0.x - m0.x, pi0.z - m0.z) < 0.01 || i0 === 0 && piece.a === s.a) && (Math.hypot(pi1.x - m1.x, pi1.z - m1.z) < 0.01 || i1 === s.points.length - 1 && piece.b === s.b)) {
+          piece.bridge = true;
+          piece.flatten = false;
+          piece.bridgeKind = kind;
+          void mid;
+        }
+      }
+    }
+  }
+  net.segments = net.segments.filter((s) => !s.dead);
+  net.segments.forEach((s, i) => (s.id = i));
+  liftOverlaps(net);
+  // bridge names + list
+  for (const s of net.segments) {
+    if (!s.bridge) continue;
+    let name = '';
+    for (const f of forced) {
+      if (s.bridgeKind === f.kind) name = f.name;
+    }
+    if (!name) name = s.type === 'expressway' ? s.name + ' 高架橋' : s.bridgeKind === 'beam' ? (s.name || '無名') + '橋' : (s.name || '') + ' 高架';
+    s.bridgeName = name;
+    let top = -Infinity;
+    for (const p of s.points) top = Math.max(top, p.y);
+    net.bridges.push({ segment: s, kind: s.bridgeKind, name, length: s.length, deck: top });
+  }
+  yield 0.8;
+  // ---- final geometry
+  computeNodeArms(net);
+  buildStrips(net);
+  buildNodePolys(net, rng);
+  assignControl(net, rng);
+  net.nodeHash = new GridHash(64);
+  for (const n of net.nodes) net.nodeHash.insert(n.x, n.z, n.x, n.z, n);
+  buildIndices(net);
+  yield 0.95;
+  // roads not connected to the main network (isolated dirt tracks, islets) carry no ambient
+  // traffic and are not routed through (still drivable)
+  {
+    const comp = new Int32Array(net.nodes.length).fill(-1);
+    const size = [];
+    for (const n0 of net.nodes) {
+      if (comp[n0.id] >= 0 || !n0.segments.length) continue;
+      const c = size.length;
+      let len = 0;
+      const stack = [n0];
+      comp[n0.id] = c;
+      while (stack.length) {
+        const n = stack.pop();
+        for (const s of n.segments) {
+          if (s.exclusive) continue;
+          const o = s.a === n ? s.b : s.a;
+          if (comp[o.id] < 0) {
+            comp[o.id] = c;
+            len += s.length;
+            stack.push(o);
+          }
+        }
+      }
+      size.push(len);
+    }
+    let main = 0;
+    for (let c = 1; c < size.length; c++) if (size[c] > size[main]) main = c;
+    let isolated = 0;
+    for (const s of net.segments) {
+      if (s.exclusive || comp[s.a.id] === main) continue;
+      s.traffic = false;
+      isolated++;
+    }
+    net.meta.isolated = isolated;
+  }
+  let km = 0;
+  const byType = {};
+  for (const s of net.segments) {
+    km += s.length / 1000;
+    byType[s.type] = (byType[s.type] || 0) + s.length / 1000;
+  }
+  net.stats = {
+    ms: typeof performance !== 'undefined' ? Math.round(performance.now() - t0) : 0,
+    nodes: net.nodes.length, segments: net.segments.length, km: Math.round(km * 10) / 10,
+    byType: Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10])),
+    bridges: net.bridges.length, interchanges: net.interchanges.length, intersections: net.intersections.length,
+    signals: net.intersections.filter((n) => n.control === 'signal').length,
+  };
+  return net;
 }
 
 let cached = null;
 let cachedSeed = -1;
 
 /**
- * getRoadNet() → {nodes, segments, grid, removed, ring, corridorHash, edgeHash, flatHash, seed}.
- * Built once per world seed (lazily on first use).
+ * getRoadNet(opts?) → the network (built once per world seed; synchronously if no
+ * time-sliced build ran yet).
  */
-export function getRoadNet() {
+export function getRoadNet(opts) {
   const seed = CONFIG.WORLD_SEED >>> 0;
   if (cached && cachedSeed === seed) return cached;
-  const net = buildLayout(seed);
-  profileHeights(net);
-  computeNodeArms(net);
-  buildStrips(net);
-  buildNodePolys(net);
-  buildIndices(net);
-  net.seed = seed;
-  cached = net;
+  const it = buildRoadNet(Object.assign({ seed }, opts || {}));
+  let r;
+  for (;;) {
+    r = it.next();
+    if (r.done) break;
+  }
+  cached = r.value;
   cachedSeed = seed;
-  return net;
+  return cached;
+}
+
+/** setRoadNet(net) — install a network built through buildRoadNet (time-sliced loading) */
+export function setRoadNet(net) {
+  cached = net;
+  cachedSeed = CONFIG.WORLD_SEED >>> 0;
 }

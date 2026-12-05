@@ -1,0 +1,443 @@
+// MUGEN CITY — building lots along the road network (pure, deterministic).
+//
+// Lots are swept along the frontage of every street / arterial (and sparsely along rural roads):
+// rectangles set back behind the sidewalk, facing their street (`frontYaw`), sized and zoned by
+// the district style (downtown 30–70 m office / commercial parcels, houses 12–22 m, oldtown
+// machiya rows, port / industrial yards, farms ...). A lot never overlaps a road corridor
+// (roadway + sidewalk + margin), an intersection, water or another lot. Big reserved sites
+// (stadium, station, prison, ferris wheel, hospital, airport terminal, military base) get their
+// own lots first.
+//
+// Lots are also the terrain pads: the terrain is exactly `lot.y` inside the rectangle and blends
+// back to the surroundings outside (see LotPads).
+
+import { CONFIG } from '../core/config.js';
+import { RNG, hash2 } from '../core/rng.js';
+import * as HF from './heightfield.js';
+import * as I from './island.js';
+import { GridHash, rectSegDistance } from './geo2d.js';
+import { RESERVED } from './roadplan.js';
+import { CURB_H, pointAtStation } from './roadnet.js';
+
+/** distance between the sidewalk (or road edge) and the lot front */
+export const LOT_SETBACK = 0.75;
+/** minimal clearance between a lot and any road corridor */
+const ROAD_CLEAR = 0.65;
+const LOT_GAP = 1.2;
+
+/**
+ * Zoning per district style: frontage w / depth d ranges (m), gap between lots along the
+ * street, zone mix [[zone, kind, weight, wScale?]] (wScale enlarges e.g. apartment parcels).
+ */
+const SPECS = {
+  downtown: { w: [30, 62], d: [30, 56], gap: 1.5, mix: [['office', 'office', 0.42], ['commercial', 'shop', 0.4, 0.8], ['parking', 'parking', 0.07], ['plaza', 'plaza', 0.05], ['park', 'park', 0.03], ['residential', 'apartment', 0.03]] },
+  neon: { w: [13, 26], d: [18, 30], gap: 0.8, mix: [['commercial', 'shop', 0.82], ['office', 'office', 0.07, 1.6], ['parking', 'parking', 0.07, 1.6], ['plaza', 'plaza', 0.04, 1.4]] },
+  oldtown: { w: [9, 16], d: [13, 22], gap: 0.6, mix: [['house', 'machiya', 0.55], ['commercial', 'machiya', 0.33], ['park', 'park', 0.05, 2.2], ['parking', 'parking', 0.04, 2], ['special', 'temple', 0.03, 2.6]] },
+  hills: { w: [22, 34], d: [24, 34], gap: 2.5, mix: [['house', 'villa', 0.8], ['residential', 'apartment', 0.12, 1.3], ['park', 'park', 0.08, 1.5]] },
+  residential: { w: [12, 20], d: [16, 24], gap: 1.2, mix: [['house', 'house', 0.62], ['residential', 'apartment', 0.2, 1.8], ['commercial', 'shop', 0.08], ['park', 'park', 0.05, 2], ['parking', 'parking', 0.03, 1.6], ['special', 'school', 0.02, 3.5]] },
+  campus: { w: [40, 72], d: [36, 60], gap: 3, mix: [['special', 'school', 0.42], ['office', 'office', 0.2], ['residential', 'apartment', 0.15], ['park', 'park', 0.13], ['parking', 'parking', 0.1]] },
+  industrial: { w: [36, 80], d: [36, 70], gap: 3, mix: [['industrial', 'factory', 0.45], ['industrial', 'warehouse', 0.38], ['parking', 'parking', 0.08], ['office', 'office', 0.09, 0.6]] },
+  port: { w: [50, 100], d: [44, 80], gap: 4, mix: [['industrial', 'warehouse', 0.62], ['industrial', 'factory', 0.2], ['parking', 'parking', 0.12], ['office', 'office', 0.06, 0.5]] },
+  beach: { w: [18, 36], d: [20, 36], gap: 2, mix: [['commercial', 'beachshop', 0.34], ['residential', 'apartment', 0.24, 1.4], ['house', 'beachhouse', 0.24], ['parking', 'parking', 0.1, 1.3], ['park', 'park', 0.08, 1.4]] },
+  airport: { w: [50, 90], d: [40, 70], gap: 4, mix: [['industrial', 'warehouse', 0.55], ['parking', 'parking', 0.25], ['office', 'office', 0.2]] },
+  fishing: { w: [11, 19], d: [13, 21], gap: 1, mix: [['house', 'house', 0.6], ['commercial', 'shophouse', 0.2], ['industrial', 'warehouse', 0.15, 1.8], ['park', 'park', 0.05, 1.6]] },
+  onsen: { w: [15, 26], d: [16, 26], gap: 1.2, mix: [['commercial', 'ryokan', 0.42], ['house', 'house', 0.4], ['park', 'park', 0.1, 1.4], ['parking', 'parking', 0.08, 1.3]] },
+  desert: { w: [15, 26], d: [16, 26], gap: 2, mix: [['house', 'adobe', 0.55], ['commercial', 'adobe', 0.3], ['industrial', 'warehouse', 0.1, 1.6], ['parking', 'parking', 0.05, 1.4]] },
+  village: { w: [24, 40], d: [24, 40], gap: 4, mix: [['farm', 'farm', 0.45], ['house', 'house', 0.45], ['industrial', 'barn', 0.1]] },
+  military: { w: [44, 80], d: [36, 64], gap: 4, mix: [['industrial', 'warehouse', 0.55], ['office', 'office', 0.25], ['parking', 'parking', 0.2]] },
+  // sparse lots along rural roads (by the style of the natural region)
+  rural_village: { w: [40, 70], d: [36, 60], gap: 30, rural: 0.5, mix: [['farm', 'farm', 0.6], ['house', 'house', 0.32], ['industrial', 'barn', 0.08, 0.6]] },
+  rural: { w: [16, 24], d: [16, 24], gap: 60, rural: 0.09, mix: [['house', 'house', 0.85], ['industrial', 'barn', 0.15, 1.4]] },
+  rural_desert: { w: [18, 30], d: [18, 30], gap: 80, rural: 0.05, mix: [['house', 'adobe', 0.6], ['industrial', 'warehouse', 0.4]] },
+};
+
+const STYLE_OF = { military_base: 'military', airport: 'airport' };
+
+function specFor(def) {
+  if (!def) return null;
+  if (STYLE_OF[def.id]) return SPECS[STYLE_OF[def.id]];
+  if (def.kind === 'city' || def.kind === 'town') return SPECS[def.style] || SPECS.residential;
+  if (def.kind === 'nature') return def.style === 'village' ? SPECS.rural_village : def.style === 'desert' ? SPECS.rural_desert : SPECS.rural;
+  return null;
+}
+
+function pickMix(mix, rng) {
+  let tot = 0;
+  for (const m of mix) tot += m[2];
+  let r = rng.next() * tot;
+  for (const m of mix) {
+    r -= m[2];
+    if (r <= 0) return m;
+  }
+  return mix[0];
+}
+
+// ------------------------------------------------------------------------------------------------
+// geometry helpers
+// ------------------------------------------------------------------------------------------------
+
+/** oriented rectangles (lot-like {cx, cz, w, d, yaw}) overlap, with a gap */
+function rectsOverlap(a, b, gap) {
+  const ca = Math.cos(a.yaw);
+  const sa = Math.sin(a.yaw);
+  const cb = Math.cos(b.yaw);
+  const sb = Math.sin(b.yaw);
+  // local axes (lot frame: +x → (cos, −sin), +z → (sin, cos))
+  const ax = [ca, -sa, sa, ca];
+  const bx = [cb, -sb, sb, cb];
+  const dx = b.cx - a.cx;
+  const dz = b.cz - a.cz;
+  const ha = [a.w / 2 + gap / 2, a.d / 2 + gap / 2];
+  const hb = [b.w / 2 + gap / 2, b.d / 2 + gap / 2];
+  for (let k = 0; k < 4; k++) {
+    const src = k < 2 ? ax : bx;
+    const i = (k % 2) * 2;
+    const ux = src[i];
+    const uz = src[i + 1];
+    const dist = Math.abs(dx * ux + dz * uz);
+    const ra = ha[0] * Math.abs(ax[0] * ux + ax[1] * uz) + ha[1] * Math.abs(ax[2] * ux + ax[3] * uz);
+    const rb = hb[0] * Math.abs(bx[0] * ux + bx[1] * uz) + hb[1] * Math.abs(bx[2] * ux + bx[3] * uz);
+    if (dist > ra + rb) return false;
+  }
+  return true;
+}
+
+let stamp = 1;
+/** true if the rectangle keeps `need` metres from every road corridor and intersection */
+function roadClear(net, cx, cz, hw, hd, yaw, need) {
+  stamp++;
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const R = Math.hypot(hw, hd) + 34;
+  let ok = true;
+  net.edgeHash.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
+    if (!ok) return;
+    for (let i = 0; i < bucket.length; i++) {
+      const item = bucket[i];
+      if (item._st === stamp) continue;
+      item._st = stamp;
+      const seg = item.seg;
+      const a = seg.points[item.k];
+      const b = seg.points[item.k + 1];
+      const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + need;
+      // quick reject by distance to the centre
+      const ax = a.x - cx;
+      const az = a.z - cz;
+      const bx = b.x - cx;
+      const bz = b.z - cz;
+      const d = rectSegDistance(0, 0, hw, hd, ax * c - az * s, ax * s + az * c, bx * c - bz * s, bx * s + bz * c);
+      if (d < reach) {
+        ok = false;
+        return;
+      }
+    }
+  });
+  if (!ok) return false;
+  net.nodeHash.forBox(cx - R - 20, cz - R - 20, cx + R + 20, cz + R + 20, (bucket) => {
+    if (!ok) return;
+    for (let i = 0; i < bucket.length; i++) {
+      const n = bucket[i];
+      if (n.arms.length < 2) continue;
+      const dx = n.x - cx;
+      const dz = n.z - cz;
+      const lx = Math.abs(dx * c - dz * s) - hw;
+      const lz = Math.abs(dx * s + dz * c) - hd;
+      const d = Math.hypot(lx > 0 ? lx : 0, lz > 0 ? lz : 0) - n.clearR;
+      if (d < need) {
+        ok = false;
+        return;
+      }
+    }
+  });
+  return ok;
+}
+
+const _wq = { level: 0, dist: 0, kind: 0, width: 0 };
+
+// ------------------------------------------------------------------------------------------------
+// builder
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * buildLots(net, env) → generator (yields progress 0..1) returning {lots, byDistrict}.
+ * env: {water(x, z, out), seed}
+ */
+export function* buildLots(net, env) {
+  const seed = ((env && env.seed) || CONFIG.WORLD_SEED) >>> 0;
+  const water = env && env.water;
+  const rng = new RNG((seed ^ 0x10751075) >>> 0);
+  const lots = [];
+  const hash = new GridHash(48);
+  const defs = I.DISTRICT_DEFS;
+  const tmpLot = { cx: 0, cz: 0, w: 0, d: 0, yaw: 0 };
+  const P = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+
+  const overlapsLots = (cx, cz, w, d, yaw, gap) => {
+    tmpLot.cx = cx;
+    tmpLot.cz = cz;
+    tmpLot.w = w;
+    tmpLot.d = d;
+    tmpLot.yaw = yaw;
+    const r = Math.hypot(w, d) / 2 + gap + 1;
+    let hit = false;
+    hash.forBox(cx - r, cz - r, cx + r, cz + r, (bucket) => {
+      if (hit) return;
+      for (let i = 0; i < bucket.length; i++) {
+        if (rectsOverlap(tmpLot, bucket[i], gap)) {
+          hit = true;
+          return;
+        }
+      }
+    });
+    return hit;
+  };
+
+  /** water / coast / slope / district test of a candidate rectangle; → mean natural height or NaN */
+  const groundOk = (cx, cz, w, d, yaw, di, maxRelief) => {
+    const c = Math.cos(yaw);
+    const s = Math.sin(yaw);
+    let lo = Infinity;
+    let hi = -Infinity;
+    let sum = 0;
+    for (let k = 0; k < 9; k++) {
+      const lx = ((k % 3) - 1) * (w / 2);
+      const lz = (Math.floor(k / 3) - 1) * (d / 2);
+      const x = cx + lx * c + lz * s;
+      const z = cz - lx * s + lz * c;
+      if (HF.coastAt(x, z) < 4) return NaN;
+      if (water) {
+        water(x, z, _wq);
+        if (_wq.kind && _wq.dist < 3) return NaN;
+      }
+      if (k === 4 && di >= 0 && HF.districtIndex(x, z) !== di) return NaN;
+      const h = HF.gridHeight(x, z);
+      if (h < lo) lo = h;
+      if (h > hi) hi = h;
+      sum += h;
+    }
+    if (hi - lo > maxRelief) return NaN;
+    return sum / 9;
+  };
+
+  const add = (cx, cz, w, d, yaw, zone, kind, y, di, extra) => {
+    const def = defs[di];
+    const lot = {
+      id: lots.length,
+      /** centre */
+      cx, cz,
+      /** flattened lot elevation */
+      y,
+      /** frontage width / depth (local x / z); the front edge is at local z = +d / 2 */
+      w, d,
+      /** rotation of the lot rectangle (yaw convention of ARCHITECTURE §1); equals frontYaw */
+      yaw,
+      /** direction the lot faces (towards its street) */
+      frontYaw: yaw,
+      /** district id */
+      district: def ? def.id : 'satoyama',
+      zone,
+      kind,
+      /** POI occupying this lot, or null */
+      poi: null,
+      seed: hash2(Math.round(cx * 4), Math.round(cz * 4), seed | 0),
+      /** parking bays (zone 'parking' only): [{x, y, z, yaw, kind: 'lot', lot}] */
+      spots: null,
+      /** the street the lot faces (segment id) and the side of it (+1 right, −1 left of a → b) */
+      street: extra ? extra.street : -1,
+      side: extra ? extra.side : 0,
+      /** reserved big site id (stadium, station, ...) or null */
+      site: extra && extra.site ? extra.site : null,
+    };
+    lots.push(lot);
+    const r = Math.hypot(w, d) / 2;
+    hash.insert(cx - r, cz - r, cx + r, cz + r, lot);
+    return lot;
+  };
+
+  // ---- 1. reserved big sites ----------------------------------------------------------------
+  const SITE_ZONE = { stadium: ['special', 'stadium'], station: ['special', 'train_station'], prison: ['special', 'prison'], ferris: ['park', 'ferris_wheel'], hospital: ['special', 'hospital'], terminal: ['special', 'airport_terminal'], base: ['special', 'military_base'] };
+  for (const r of RESERVED) {
+    // face the nearest road: try the four sides of the reserved rectangle
+    let best = null;
+    for (let q = 0; q < 4; q++) {
+      const yaw = -r.rot + (q * Math.PI) / 2;
+      const w = q % 2 ? r.hd * 2 : r.hw * 2;
+      const d = q % 2 ? r.hw * 2 : r.hd * 2;
+      const fx = Math.sin(yaw);
+      const fz = Math.cos(yaw);
+      const hit = nearestRoadPoint(net, r.x + fx * (d / 2 + 4), r.z + fz * (d / 2 + 4), 80);
+      const score = hit ? hit.d : 1e9;
+      if (!best || score < best.score) best = { yaw, w, d, score, hit };
+    }
+    const di = HF.districtIndex(r.x, r.z);
+    const y = best.hit ? best.hit.y + CURB_H : Math.max(1.5, HF.gridHeight(r.x, r.z));
+    const [zone, kind] = SITE_ZONE[r.id] || ['special', r.id];
+    add(r.x, r.z, best.w, best.d, best.yaw, zone, kind, y, di, { site: r.id, street: best.hit ? best.hit.seg.id : -1, side: 0 });
+  }
+
+  // ---- 2. frontage sweep ------------------------------------------------------------------
+  const segs = net.segments;
+  let done = 0;
+  for (let si = 0; si < segs.length; si++) {
+    const seg = segs[si];
+    if (++done % 250 === 0) yield done / segs.length;
+    if (seg.bridge || seg.ramp || seg.gradeSep || seg.exclusive) continue;
+    const t = seg.type;
+    const rural = t === 'rural' || t === 'dirt';
+    if (t === 'alley' && seg.district !== 'oldtown' && seg.district !== 'neon') continue;
+    const sw = seg.sidewalk ? seg.sidewalkWidth : rural ? 2.5 : 0.6;
+    const s0 = seg.cutA + 1.5;
+    const s1 = seg.length - seg.cutB - 1.5;
+    if (s1 - s0 < 9) continue;
+    for (const side of [1, -1]) {
+      const srng = new RNG(hash2(si * 2 + (side > 0 ? 1 : 0), 77, seed) >>> 0);
+      let s = s0 + srng.range(0, 2);
+      let guard = 0;
+      while (s < s1 - 8 && guard++ < 400) {
+        pointAtStation(seg, Math.min(s + 6, s1), P);
+        const nx = -P.dz * side;
+        const nz = P.dx * side;
+        const di = HF.districtIndex(P.x + nx * 20, P.z + nz * 20);
+        const def = di === 255 ? null : defs[di];
+        let spec = specFor(def);
+        if (spec && rural !== !!spec.rural) {
+          // towns / city along a rural road: urban spec, sparse; rural regions along streets: skip
+          if (spec.rural) spec = null;
+        }
+        if (!spec) {
+          s += 24;
+          continue;
+        }
+        if (spec.rural && !srng.chance(spec.rural)) {
+          s += spec.gap + srng.range(20, 80);
+          continue;
+        }
+        const m = pickMix(spec.mix, srng);
+        const ws = m[3] || 1;
+        let w = Math.min(srng.range(spec.w[0], spec.w[1]) * ws, 140);
+        if (s + w > s1) w = s1 - s;
+        if (w < spec.w[0] * 0.8) break;
+        let d0 = srng.range(spec.d[0], spec.d[1]) * Math.min(1.5, Math.sqrt(ws));
+        let placed = false;
+        const sc = s + w / 2;
+        pointAtStation(seg, sc, P);
+        const tnx = -P.dz * side;
+        const tnz = P.dx * side;
+        const yaw = Math.atan2(-tnx, -tnz);
+        const setback = sw + LOT_SETBACK + (rural ? 2 : 0);
+        for (let attempt = 0; attempt < 3 && !placed; attempt++) {
+          const d = attempt === 0 ? d0 : attempt === 1 ? d0 * 0.7 : Math.max(spec.d[0] * 0.55, 9);
+          const off = seg.half + setback + d / 2;
+          const cx = P.x + tnx * off;
+          const cz = P.z + tnz * off;
+          if (overlapsLots(cx, cz, w, d, yaw, LOT_GAP)) continue;
+          const relief = rural ? 9 : spec === SPECS.hills ? 7 : 5;
+          const hm = groundOk(cx, cz, w, d, yaw, def.kind === 'nature' ? -1 : di, relief);
+          if (!(hm === hm)) continue;
+          const yRoad = P.y + (seg.sidewalk ? CURB_H : 0.1);
+          if (Math.abs(hm - yRoad) > (rural ? 8 : 6)) continue;
+          if (!roadClear(net, cx, cz, w / 2, d / 2, yaw, ROAD_CLEAR)) continue;
+          add(cx, cz, w, d, yaw, m[0], m[1], yRoad, di, { street: seg.id, side });
+          placed = true;
+        }
+        s += placed ? w + spec.gap * srng.range(0.6, 1.4) : 5;
+      }
+    }
+  }
+  const byDistrict = {};
+  for (const l of lots) byDistrict[l.district] = (byDistrict[l.district] || 0) + 1;
+  return { lots, byDistrict, hash };
+}
+
+/** nearest road centre point within r → {seg, x, y, z, d} or null */
+export function nearestRoadPoint(net, x, z, r, filter) {
+  let best = null;
+  let bd = r * r;
+  net.edgeHash.forBox(x - r, z - r, x + r, z + r, (bucket) => {
+    for (let i = 0; i < bucket.length; i++) {
+      const it = bucket[i];
+      const seg = it.seg;
+      if (filter && !filter(seg)) continue;
+      if (!filter && (seg.gradeSep || seg.exclusive || seg.bridge)) continue;
+      const a = seg.points[it.k];
+      const b = seg.points[it.k + 1];
+      const ex = b.x - a.x;
+      const ez = b.z - a.z;
+      const l2 = ex * ex + ez * ez;
+      let t = l2 > 0 ? ((x - a.x) * ex + (z - a.z) * ez) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const px = a.x + ex * t;
+      const pz = a.z + ez * t;
+      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+      if (d2 < bd) {
+        bd = d2;
+        best = { seg, k: it.k, t, x: px, y: a.y + (b.y - a.y) * t, z: pz, d: 0 };
+      }
+    }
+  });
+  if (best) best.d = Math.sqrt(bd);
+  return best;
+}
+
+// ------------------------------------------------------------------------------------------------
+// terrain pads
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * LotPads(lots): terrain flattening of lots. apply(x, z, h, out) → out {y, inside}: exactly
+ * lot.y inside a lot rectangle; outside, the nearest lot blends back to h over 3–10 m.
+ */
+/** level margin around every lot pad (m) */
+export const PAD_APRON = 4.5;
+
+export class LotPads {
+  constructor(lots) {
+    this.hash = new GridHash(32);
+    for (const l of lots) {
+      const r = Math.hypot(l.w, l.d) / 2 + PAD_APRON + 11;
+      l._c = Math.cos(l.yaw);
+      l._s = Math.sin(l.yaw);
+      this.hash.insert(l.cx - r, l.cz - r, l.cx + r, l.cz + r, l);
+    }
+  }
+
+  apply(x, z, h, out) {
+    out.y = h;
+    out.inside = null;
+    const bucket = this.hash.at(x, z);
+    if (!bucket) return out;
+    let bd = Infinity;
+    let by = h;
+    for (let i = 0; i < bucket.length; i++) {
+      const l = bucket[i];
+      const dx = x - l.cx;
+      const dz = z - l.cz;
+      const lx = Math.abs(dx * l._c - dz * l._s) - l.w * 0.5;
+      const lz = Math.abs(dx * l._s + dz * l._c) - l.d * 0.5;
+      if (lx <= 0 && lz <= 0) {
+        out.y = l.y;
+        out.inside = l;
+        return out;
+      }
+      const d = Math.hypot(lx > 0 ? lx : 0, lz > 0 ? lz : 0);
+      if (d < bd) {
+        bd = d;
+        by = l.y;
+      }
+    }
+    if (bd === Infinity) return out;
+    // a level apron around the pad (the terrain lattice is 4 m: lot edges stay level), then the
+    // blend back to the natural ground
+    if (bd <= PAD_APRON) {
+      out.y = by;
+      return out;
+    }
+    let bw = 3 + Math.abs(by - h) * 0.9;
+    if (bw > 10) bw = 10;
+    const e = bd - PAD_APRON;
+    if (e >= bw) return out;
+    const u = e / bw;
+    out.y = h + (by - h) * (1 - u * u * (3 - 2 * u));
+    return out;
+  }
+}

@@ -104,13 +104,22 @@ function hashPolyline(hash, owner) {
   }
 }
 
-/** nearest point on any polyline of `list` (brute force) or of the hash buckets within maxDist */
-function nearestOnPolylines(hash, list, x, z, maxDist, res) {
-  let best = maxDist === undefined || maxDist === null || maxDist === Infinity ? Infinity : maxDist * maxDist;
+/**
+ * nearest point on any polyline of `list` within maxDist (hash search; without maxDist the
+ * search widens 48 → 192 → 768 m and finally scans everything). `filter(owner)` may exclude.
+ */
+function nearestOnPolylines(hash, list, x, z, maxDist, res, filter) {
+  if (maxDist === undefined || maxDist === null || maxDist === Infinity) {
+    for (let r = 48; r <= 768; r *= 4) if (nearestOnPolylines(hash, list, x, z, r, res, filter)) return res;
+    return nearestScan(list, x, z, Infinity, res, filter);
+  }
+  if (maxDist > 800) return nearestScan(list, x, z, maxDist, res, filter);
+  let best = maxDist * maxDist;
   let owner = null;
   let bk = 0;
   let bt = 0;
   const test = (o, k) => {
+    if (filter && !filter(o)) return;
     const a = o.points[k];
     const b = o.points[k + 1];
     closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
@@ -121,17 +130,38 @@ function nearestOnPolylines(hash, list, x, z, maxDist, res) {
       bt = _c.t;
     }
   };
-  if (best === Infinity || maxDist > 320) {
-    for (let i = 0; i < list.length; i++) {
-      const o = list[i];
-      for (let k = 0; k < o.points.length - 1; k++) test(o, k);
+  hash.forBox(x - maxDist, z - maxDist, x + maxDist, z + maxDist, (bucket) => {
+    for (let i = 0; i < bucket.length; i++) test(bucket[i].owner, bucket[i].k);
+  });
+  if (!owner) return null;
+  return fillNear(owner, bk, bt, best, res);
+}
+
+function nearestScan(list, x, z, maxDist, res, filter) {
+  let best = maxDist === Infinity ? Infinity : maxDist * maxDist;
+  let owner = null;
+  let bk = 0;
+  let bt = 0;
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i];
+    if (filter && !filter(o)) continue;
+    for (let k = 0; k < o.points.length - 1; k++) {
+      const a = o.points[k];
+      const b = o.points[k + 1];
+      closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
+      if (_c.d2 < best) {
+        best = _c.d2;
+        owner = o;
+        bk = k;
+        bt = _c.t;
+      }
     }
-  } else {
-    hash.forBox(x - maxDist, z - maxDist, x + maxDist, z + maxDist, (bucket) => {
-      for (let i = 0; i < bucket.length; i++) test(bucket[i].owner, bucket[i].k);
-    });
   }
   if (!owner) return null;
+  return fillNear(owner, bk, bt, best, res);
+}
+
+function fillNear(owner, bk, bt, best, res) {
   const a = owner.points[bk];
   const b = owner.points[bk + 1];
   res.owner = owner;
@@ -145,6 +175,7 @@ function nearestOnPolylines(hash, list, x, z, maxDist, res) {
 }
 
 const _near = { owner: null, k: 0, s: 0, dist: 0, x: 0, y: 0, z: 0 };
+const isTrafficLane = (lane) => lane.traffic;
 
 // ------------------------------------------------------------------------------------------------
 // Lanes
@@ -162,7 +193,8 @@ function buildLanes() {
       if (dir < 0 && seg.oneWay) continue;
       const list = dir > 0 ? seg.lanesFwd : seg.lanesBack;
       for (let index = 0; index < seg.lanes; index++) {
-        const off = (index + 0.5) * seg.laneWidth;
+        // two-way: lanes left of the centre line (+ half the median); one-way: centred
+        const off = seg.oneWay ? (index + 0.5 - seg.lanes / 2) * seg.laneWidth : (seg.median || 0) * 0.5 + (index + 0.5) * seg.laneWidth;
         const points = [];
         for (let q = 0; q < m; q++) {
           const p = strip[dir > 0 ? q : m - 1 - q];
@@ -189,6 +221,8 @@ function buildLanes() {
           left: null,
           right: null,
           type: seg.type,
+          /** ambient traffic may use it (false on runways / taxiways) */
+          traffic: seg.traffic !== false,
           /** node ids at the start / end of the lane */
           from: dir > 0 ? seg.a.id : seg.b.id,
           to: dir > 0 ? seg.b.id : seg.a.id,
@@ -217,13 +251,6 @@ function connectLanes() {
     const n = nodes[ni];
     const arms = n.arms;
     if (arms.length === 0) continue;
-    // signal phase groups: arms roughly parallel to the widest road form group 0
-    let ref = arms[0];
-    for (let i = 1; i < arms.length; i++) if (arms[i].half > ref.half) ref = arms[i];
-    for (let i = 0; i < arms.length; i++) {
-      const a = arms[i];
-      a.group = Math.abs(a.dx * ref.dx + a.dz * ref.dz) > 0.7 ? 0 : 1;
-    }
     for (let i = 0; i < arms.length; i++) {
       const A = arms[i];
       const incoming = A.atA ? A.segment.lanesBack : A.segment.lanesFwd;
@@ -238,6 +265,21 @@ function connectLanes() {
       const vx = -A.dx;
       const vz = -A.dz;
       const exits = [];
+      // the straight continuation: the most aligned exit (same road class preferred); other
+      // exits are turns even at shallow angles (ramps diverging from a mainline)
+      let straight = -1;
+      let bestDot = -2;
+      for (let j = 0; j < arms.length; j++) {
+        if (j === i) continue;
+        const B = arms[j];
+        const out = B.atA ? B.segment.lanesFwd : B.segment.lanesBack;
+        if (out.length === 0) continue;
+        const dot = vx * B.dx + vz * B.dz + (B.segment.ramp === A.segment.ramp ? 0.25 : 0);
+        if (dot > bestDot) {
+          bestDot = dot;
+          straight = j;
+        }
+      }
       for (let j = 0; j < arms.length; j++) {
         if (j === i) continue;
         const B = arms[j];
@@ -246,7 +288,7 @@ function connectLanes() {
         const dot = vx * B.dx + vz * B.dz;
         const cross = vx * B.dz - vz * B.dx;
         // left of v is (vz, −vx): an exit with cross < 0 lies to the left
-        const turn = arms.length === 2 || dot > 0.7 ? 'straight' : cross < 0 ? 'left' : 'right';
+        const turn = arms.length === 2 || (j === straight && dot > 0.5) ? 'straight' : cross < 0 ? 'left' : 'right';
         exits.push({ out, turn, dot });
       }
       for (let e = 0; e < exits.length; e++) {
@@ -270,6 +312,26 @@ function connectLanes() {
         let pick = exits[0];
         for (let e = 1; e < exits.length; e++) if (exits[e].dot > pick.dot) pick = exits[e];
         link(lane, pick.out[Math.min(k, pick.out.length - 1)], pick.turn);
+      }
+    }
+    // every lane must be entered from somewhere: a lane of an exit nobody turns into shares the
+    // feeders of its nearest fed neighbour (e.g. the second lane after a merge)
+    for (let i = 0; i < arms.length; i++) {
+      const B = arms[i];
+      const out = B.atA ? B.segment.lanesFwd : B.segment.lanesBack;
+      for (let q = 0; q < out.length; q++) {
+        if (out[q].prev.length) continue;
+        let src = -1;
+        for (let d = 1; d < out.length && src < 0; d++) {
+          if (q - d >= 0 && out[q - d].prev.length) src = q - d;
+          else if (q + d < out.length && out[q + d].prev.length) src = q + d;
+        }
+        if (src < 0) continue;
+        const feeders = out[src].prev.slice();
+        for (let f = 0; f < feeders.length; f++) {
+          const from = lanes[feeders[f]];
+          link(from, out[q], from.turns[from.next.indexOf(out[src].id)] || 'straight');
+        }
       }
     }
   }
@@ -342,7 +404,11 @@ function buildSidewalks() {
       const pts = [];
       for (let q = 0; q < strip.length; q++) {
         const p = strip[q];
-        pts.push({ x: p.x + p.nx * off * side, y: p.y + CURB_H, z: p.z + p.nz * off * side });
+        // mitred normals: unit length at the strip ends, at most 1.12 inside (the walking line
+        // stays in the middle of the sidewalk)
+        const l = Math.hypot(p.nx, p.nz) || 1;
+        const k = (q === 0 || q === strip.length - 1 ? 1 / l : Math.min(1, 1.12 / l)) * off * side;
+        pts.push({ x: p.x + p.nx * k, y: p.y + CURB_H, z: p.z + p.nz * k });
       }
       if (!na) na = mkNode(pts[0].x, pts[0].y, pts[0].z);
       else pts.unshift({ x: na.x, y: na.y, z: na.z });
@@ -367,6 +433,20 @@ function buildSidewalks() {
       ];
       cw.edge = mkEdge(c0, c1, pts, 'crosswalk', cw.segment, n).id;
     }
+    // arms without a painted crosswalk (alley mouths, tight corners) are still crossed on foot
+    if (m >= 3) {
+      for (let i = 0; i < m; i++) {
+        const A = n.arms[i];
+        if (A.segment.gradeSep || A.segment.exclusive) continue;
+        let has = false;
+        for (let k = 0; k < n.crosswalks.length; k++) if (n.crosswalks[k].arm === i) has = true;
+        if (has) continue;
+        const c0 = n.corners[(i + m - 1) % m].swNode;
+        const c1 = n.corners[i].swNode;
+        if (!c0 || !c1 || c0 === c1) continue;
+        mkEdge(c0, c1, [{ x: c0.x, y: c0.y, z: c0.z }, { x: c1.x, y: c1.y, z: c1.z }], 'crossing', A.segment, n);
+      }
+    }
   }
   swHash = new GridHash(32);
   for (let i = 0; i < swEdges.length; i++) hashPolyline(swHash, swEdges[i]);
@@ -376,6 +456,64 @@ function buildSidewalks() {
 // ------------------------------------------------------------------------------------------------
 // Parking
 // ------------------------------------------------------------------------------------------------
+
+/**
+ * snapHeights(graph) — lane / sidewalk / parking heights follow the final drawn surface: ground
+ * roads are draped on the terrain (roadmesh), so lane points take G.world.heightAt and
+ * sidewalk points heightAt + CURB_H; bridge decks keep the strip heights.
+ */
+function snapHeights(graph) {
+  const W = G.world;
+  if (!W || !W.heightAt) return;
+  for (let i = 0; i < lanes.length; i++) {
+    const lane = lanes[i];
+    if (lane.segment.bridge) continue;
+    const P = lane.points;
+    for (let q = 0; q < P.length; q++) P[q].y = W.heightAt(P[q].x, P[q].z);
+  }
+  if (graph) {
+    const onDeck = (n) => {
+      for (let k = 0; k < n.segments.length; k++) if (n.segments[k].bridge) return Math.abs(n.y - W.heightAt(n.x, n.z)) > 0.5;
+      return false;
+    };
+    for (let ni = 0; ni < net.nodes.length; ni++) {
+      const n = net.nodes[ni];
+      if (onDeck(n)) continue;
+      for (let k = 0; k < n.corners.length; k++) {
+        const v = n.corners[k].swNode;
+        if (v) v.y = W.heightAt(v.x, v.z) + CURB_H;
+      }
+    }
+    const nodes = graph.nodes;
+    for (let i = 0; i < graph.edges.length; i++) {
+      const e = graph.edges[i];
+      if (e.segment && e.segment.bridge) continue;
+      const P = e.points;
+      const last = P.length - 1;
+      for (let q = 0; q < P.length; q++) {
+        const p = P[q];
+        if (e.type === 'sidewalk') p.y = W.heightAt(p.x, p.z) + CURB_H;
+        else if (q === 0) p.y = nodes[e.a].y;
+        else if (q === last) p.y = nodes[e.b].y;
+        else p.y = W.heightAt(p.x, p.z);
+      }
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      const v = nodes[i];
+      // end nodes of sidewalks without a corner (dead ends) follow their first edge
+      if (v.edges.length) {
+        const e = graph.edges[v.edges[0]];
+        if (e.type === 'sidewalk' && !(e.segment && e.segment.bridge)) v.y = W.heightAt(v.x, v.z) + CURB_H;
+      }
+    }
+  }
+  for (const list of parkingByChunk.values()) {
+    for (let i = 0; i < list.length; i++) {
+      const sp = list[i];
+      if (sp.kind === 'roadside') sp.y = W.heightAt(sp.x, sp.z);
+    }
+  }
+}
 
 function buildParking() {
   parkingByChunk.clear();
@@ -452,15 +590,15 @@ export const roads = registerSystem({
   name: 'roads',
   order: 42,
 
-  /** graph nodes: {id, x, y, z, segments, arms, kind, signal, crosswalks, poly, corners, deadEnd, radius} */
+  /** graph nodes: {id, x, y, z, segments, arms, kind, control, signal, crosswalks, poly, corners, deadEnd, radius} (arms: {segment, dx, dz, priority, rule, group}) */
   nodes: [],
-  /** segments: {id, a, b, type, lanes, laneWidth, width, half, speedLimit, sidewalk, sidewalkWidth, oneWay, parking, points, cum, length, strip, lanesFwd, lanesBack, name} */
+  /** segments: {id, a, b, type, cls, lanes, laneWidth, width, half, median, speedLimit, sidewalk, sidewalkWidth, oneWay, parking, divided, ramp, gradeSep, exclusive, traffic, bridge, bridgeKind, points, cum, length, strip, lanesFwd, lanesBack, name} (see roadnet.js mkSeg) */
   segments: [],
   /** all lanes (index = lane id) */
   lanes: [],
   /** nodes with ≥ 3 segments (each has `signal` and `crosswalks`) */
   intersections: [],
-  /** {nodes: [{id, x, y, z, edges: [edgeId]}], edges: [{id, a, b, points, cum, length, type: 'sidewalk'|'crosswalk', segment, node}]} */
+  /** {nodes: [{id, x, y, z, edges: [edgeId]}], edges: [{id, a, b, points, cum, length, type: 'sidewalk'|'crosswalk' (painted, signal-timed)|'crossing' (unmarked: alley mouths, tight corners), segment, node}]} */
   sidewalkGraph: { nodes: [], edges: [] },
   /** road type table: lanes per direction, lane width, width, speed limit (m/s), sidewalk width */
   types: ROAD_TYPES,
@@ -468,19 +606,34 @@ export const roads = registerSystem({
   curbHeight: CURB_H,
   /** signal timing in seconds */
   signalTiming: { green: SIGNAL_GREEN, yellow: SIGNAL_YELLOW, allRed: SIGNAL_ALL_RED, cycle: SIGNAL_CYCLE },
+  /** bridge spans: [{segment, kind: 'beam'|'viaduct'|'cable'|'suspension', name, length, deck}] */
+  bridges: [],
+  /** expressway interchanges: [{x, z, name, nodes: [nodeId]}] */
+  interchanges: [],
+  /** the network object shared with the world / road meshes (see roadnet.js) */
+  net: null,
+  /** generation statistics {ms, nodes, segments, km, byType, bridges, interchanges, intersections, signals} */
+  stats: null,
 
   init() {
     net = getRoadNet();
+    this.net = net;
     this.nodes = net.nodes;
     this.segments = net.segments;
+    this.bridges = net.bridges;
+    this.interchanges = net.interchanges;
+    this.stats = net.stats;
     buildLanes();
     connectLanes();
     this.lanes = lanes;
     laneHash = new GridHash(32);
     for (let i = 0; i < lanes.length; i++) hashPolyline(laneHash, lanes[i]);
-    this.intersections = net.nodes.filter((n) => n.arms.length >= 3);
+    this.intersections = net.intersections;
     this.sidewalkGraph = buildSidewalks();
     buildParking();
+    snapHeights(this.sidewalkGraph);
+    // the terrain is re-flattened (lots, late flatteners): keep the lanes on the drawn surface
+    G.events.on('world:heights', () => snapHeights(this.sidewalkGraph));
   },
 
   /**
@@ -545,8 +698,8 @@ export const roads = registerSystem({
    * nearestLane(x, z, maxDist?, out?) → {lane, s, dist, x, y, z} | null. Without maxDist the
    * whole network is searched.
    */
-  nearestLane(x, z, maxDist, out) {
-    if (!nearestOnPolylines(laneHash, lanes, x, z, maxDist, _near)) return null;
+  nearestLane(x, z, maxDist, out, all) {
+    if (!nearestOnPolylines(laneHash, lanes, x, z, maxDist, _near, all ? null : isTrafficLane)) return null;
     const o = out || {};
     o.lane = _near.owner;
     o.s = _near.s;
@@ -568,7 +721,7 @@ export const roads = registerSystem({
     for (let i = 0; i < 28; i++) {
       const a = rand(rng) * TAU;
       const r = Math.sqrt(lo * lo + (hi * hi - lo * lo) * rand(rng));
-      if (!nearestOnPolylines(laneHash, lanes, x + Math.cos(a) * r, z + Math.sin(a) * r, 48, _near)) continue;
+      if (!nearestOnPolylines(laneHash, lanes, x + Math.cos(a) * r, z + Math.sin(a) * r, 48, _near, isTrafficLane)) continue;
       const d = Math.hypot(_near.x - x, _near.z - z);
       if (d < lo || d > hi) continue;
       const lane = _near.owner;
@@ -620,25 +773,27 @@ export const roads = registerSystem({
   },
 
   /**
-   * corridorAt(x, z, out?) → {kind, segment, node, lateral, y}. kind: 0 = off road, 1 = roadway,
-   * 2 = sidewalk. `y` is the road surface height (sidewalk tops are `curbHeight` higher).
+   * corridorAt(x, z, out?, y?) → {kind, segment, node, lateral, y, bridge}. kind: 0 = off road,
+   * 1 = roadway, 2 = sidewalk. `y` is the road surface height (sidewalk tops are `curbHeight`
+   * higher). Without `y` the ground-level road wins where a bridge passes over another road;
+   * with `y` (e.g. a vehicle's height) the deck at most 1.5 m above it wins.
    */
-  corridorAt(x, z, out) {
-    return corridorAt(net, x, z, out || { kind: 0, segment: null, node: null, lateral: 0, y: 0 });
+  corridorAt(x, z, out, y) {
+    return corridorAt(net, x, z, out || { kind: 0, segment: null, node: null, lateral: 0, y: 0, bridge: false }, y);
   },
 
-  /** isOnRoad(x, z) → true on a roadway (lanes / intersections; sidewalks do not count). */
-  isOnRoad(x, z) {
-    return corridorAt(net, x, z, _corr).kind === 1;
+  /** isOnRoad(x, z, y?) → true on a roadway (lanes / intersections; sidewalks do not count). */
+  isOnRoad(x, z, y) {
+    return corridorAt(net, x, z, _corr, y).kind === 1;
   },
 
   /**
-   * roadInfoAt(x, z) → {segment, type, lateral, node} | null. `lateral` is the signed distance
-   * from the centre line (positive = right of the segment direction a → b); `node` is set
-   * inside an intersection.
+   * roadInfoAt(x, z, y?) → {segment, type, lateral, node} | null. `lateral` is the signed
+   * distance from the centre line (positive = right of the segment direction a → b); `node` is
+   * set inside an intersection. `y` picks the deck on bridges (see corridorAt).
    */
-  roadInfoAt(x, z) {
-    corridorAt(net, x, z, _corr);
+  roadInfoAt(x, z, y) {
+    corridorAt(net, x, z, _corr, y);
     if (_corr.kind !== 1) return null;
     return { segment: _corr.segment, type: _corr.segment.type, lateral: _corr.lateral, node: _corr.node };
   },
@@ -680,6 +835,26 @@ export const roads = registerSystem({
       return t < SIGNAL_GREEN ? 'green' : t < SIGNAL_GREEN + SIGNAL_YELLOW ? 'yellow' : 'red';
     }
     return 'none';
+  },
+
+  /**
+   * approachRule(node, segment) → 'signal' | 'priority' | 'stop' | 'yield' | 'none': the rule for
+   * traffic arriving at `node` along `segment` (node.control is the junction's control:
+   * 'signal' | 'stop' (all-way) | 'priority' (main road through, side roads stop / yield) | 'none').
+   */
+  approachRule(node, segment) {
+    const n = nodeOf(node);
+    const seg = segmentOf(segment);
+    if (!n || !seg) return 'none';
+    const arms = n.arms;
+    for (let i = 0; i < arms.length; i++) if (arms[i].segment === seg) return arms[i].rule || 'none';
+    return 'none';
+  },
+
+  /** laneRule(lane) → approachRule at the end of a lane (object or id). */
+  laneRule(lane) {
+    const l = laneOf(lane);
+    return l ? this.approachRule(l.to, l.segment) : 'none';
   },
 
   /** laneSignal(lane) → signal state at the end of a lane (object or id). */
@@ -870,7 +1045,7 @@ function successors(cw, out) {
   }
   for (let i = 0; i < arms.length; i++) {
     const B = arms[i];
-    if (B.segment === seg) continue;
+    if (B.segment === seg || B.segment.traffic === false) continue;
     const next = B.segment.id * 2 + (B.atA ? 0 : 1);
     if (carriagewayLanes(next).length) out.push(next);
   }
@@ -885,13 +1060,16 @@ function searchCarriageways(cwA, A, cwB, B, bx, bz) {
   const heap = new MinHeap();
   // straight-line distance from the end node of a carriageway (minus the intersection size, so
   // the estimate never exceeds the real remaining distance)
+  // costs are travel times (s) at the speed limits plus a small penalty per intersection; the
+  // heuristic is the straight distance at the top speed (admissible)
   const h = (cw) => {
     const n = endNodeOf(cw);
     const d = Math.hypot(n.x - bx, n.z - bz) - 40;
-    return d > 0 ? d : 0;
+    return d > 0 ? d / 28 : 0;
   };
-  // g[cw] = distance driven when the END of carriageway cw is reached
-  g[cwA] = A.lane.length - A.s;
+  const time = (seg) => seg.length / Math.max(4, seg.speedLimit) + (seg.ramp ? 0 : 1.5);
+  // g[cw] = time when the END of carriageway cw is reached
+  g[cwA] = (A.lane.length - A.s) / Math.max(4, A.lane.speedLimit);
   heap.push(g[cwA] + h(cwA), cwA);
   let bestGoal = Infinity;
   let goalFrom = -1;
@@ -906,13 +1084,13 @@ function searchCarriageways(cwA, A, cwB, B, bx, bz) {
     for (let i = 0; i < succ.length; i++) {
       const next = succ[i];
       if (next === cwB) {
-        const total = g[cur] + B.s;
+        const total = g[cur] + B.s / Math.max(4, B.lane.speedLimit);
         if (total < bestGoal) {
           bestGoal = total;
           goalFrom = cur;
         }
       }
-      const cost = g[cur] + net.segments[next >> 1].length;
+      const cost = g[cur] + time(net.segments[next >> 1]);
       if (cost < g[next]) {
         g[next] = cost;
         from[next] = cur;
