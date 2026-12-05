@@ -1,42 +1,1246 @@
-// MUGEN CITY — procedural buildings (G.buildings).
+// MUGEN CITY — procedural buildings (G.buildings, ARCHITECTURE §8 / buildings module).
 //
-// FOUNDATION STUB — to be replaced by the `buildings` module. Buildings (LOD, skyline, colliders) generated per chunk from `G.world.lotsInChunk`.
-// The chunk provider is registered only when the chunk system exists
-// (`G.chunks.registerProvider`); it creates nothing, so chunks stream exactly as before.
-//
-// Provider contract (ARCHITECTURE §8.4): `*setLOD(chunk, lod, prevLod)` builds / replaces /
-// disposes this module's content of a chunk (lod 0 | 1 | 2, -1 = unload; a generator —
-// `yield` every ~0.5 ms of work), `setPhysics(chunk, active)` creates / removes its static
-// colliders. Keep per-chunk state in `chunk.data.buildings`, add meshes to `chunk.group`
-// (world coordinates), be deterministic for `chunk.seed`.
+// Builds every lot of G.world.lotsInChunk except landmark POI lots (bld_shared.js
+// LANDMARK_POI_TYPES). Pipeline:
+//   plan     bld_plan.js   typology + massing per lot (deterministic from lot.seed, cached)
+//   LOD0     bld_detail.js full detail merged per chunk by material (≤ 4 facades, structure,
+//                          tile roofs, metal, one atlas mesh for shop glass + signs + neon)
+//                          = ≤ 8 draw calls per chunk, + cuboid / hull colliders
+//   LOD1     bld_lod.js    simplified shells, 1 draw call per chunk (procedural windows)
+//   far      bld_lod.js    whole-island skyline merged per 4x4-chunk region, always visible;
+//                          a 64x64 mask hides the buildings of chunks that show LOD0 / LOD1
+//   lights   aircraft warning lights (one Points draw call) on tall buildings and cranes
+// Public API: see docs/api/buildings.md.
 
-import { G, registerSystem } from '../core/game.js';
+import * as THREE from 'three';
+import { G, registerSystem, reportError } from '../core/game.js';
+import { CONFIG } from '../core/config.js';
+import { RNG } from '../core/rng.js';
+import { Bucket, Builder, glowGeometry } from './bld_geom.js';
+import { SignAtlas } from './bld_atlas.js';
+import { planLot } from './bld_plan.js';
+import { detailBuilding, detailOpen } from './bld_detail.js';
+import { shellBuilding, warningLights, createShellMaterial, createShellUniforms } from './bld_lod.js';
+import { LANDMARK_POI_TYPES, isLandmarkLot, districtStyle, FACADE_KEYS, FACADE_DEFAULTS, facadeKind } from './bld_shared.js';
+
+export { LANDMARK_POI_TYPES };
+
+const CHUNK = CONFIG.CHUNK || 256;
+const HALF = CONFIG.WORLD_HALF || 8192;
+const NCH = Math.round((HALF * 2) / CHUNK);
+const REGION = 4; // far skyline region = 4 x 4 chunks
+const MAX_FACADES = 3;
+const SMALL_BUCKET = 1800; // indices (600 triangles)
+const FAC_FAMILY = { office: 0, glass: 3, shop: 0, apartment: 1, house: 1, old: 1, industrial: 2 };
+
+// ------------------------------------------------------------------------------------------------
+// state
+// ------------------------------------------------------------------------------------------------
+
+const plans = new Map(); // lot.id → plan
+const metricCache = [];
+const colCache = new Map();
+const greyCache = new Map();
+const brokenPanes = new Set();
+const chunkBuildings = new Map(); // chunk key → [building]
+const pool = []; // free bucket sets
+const _tmpColor = new THREE.Color();
+
+let atlas = null;
+let mats = null; // {struct, tile, metal, glass, sign (+neon via aGlow), shell}
+const facMats = new Map(); // facade id → {mat (owned clone), src (shared G.materials instance)}
+let shellU = null;
+let farGroup = null;
+let farMeshes = [];
+let lights = null;
+let allBuildings = [];
+let farReady = false;
+let nightCur = -1;
+let normTimer = 0;
+let normDone = false;
+let lightTime = 0;
+
+function chunkKeyOf(x, z) {
+  const cx = Math.floor((x + HALF) / CHUNK);
+  const cz = Math.floor((z + HALF) / CHUNK);
+  if (cx < 0 || cz < 0 || cx >= NCH || cz >= NCH) return -1;
+  return cx * 64 + cz;
+}
+
+function col(hex) {
+  let c = colCache.get(hex);
+  if (!c) {
+    _tmpColor.setHex(hex);
+    c = [_tmpColor.r, _tmpColor.g, _tmpColor.b];
+    colCache.set(hex, c);
+  }
+  return c;
+}
+
+function grey(v) {
+  const k = Math.round(v * 200);
+  let c = greyCache.get(k);
+  if (!c) {
+    c = [k / 200, k / 200, k / 200];
+    greyCache.set(k, c);
+  }
+  return c;
+}
+
+/** facade metrics {bay, floor, bays, floors, tileW, tileH} from the texture meta (fallback table) */
+function metrics(fac) {
+  let m = metricCache[fac];
+  if (m) return m;
+  const kind = facadeKind(fac);
+  const d = FACADE_DEFAULTS[kind] || FACADE_DEFAULTS.office;
+  let meta = null;
+  try {
+    meta = G.textures && G.textures.meta ? G.textures.meta(FACADE_KEYS[fac]) : null;
+  } catch (_) {
+    meta = null;
+  }
+  const bays = meta && meta.bays > 0 ? meta.bays : d.bays;
+  const floors = meta && meta.floors > 0 ? meta.floors : d.floors;
+  const tileW = meta && meta.tileW > 0 ? meta.tileW : d.bay * bays;
+  const tileH = meta && meta.tileH > 0 ? meta.tileH : d.floor * floors;
+  m = { bays, floors, tileW, tileH, bay: tileW / bays, floor: tileH / floors };
+  metricCache[fac] = m;
+  return m;
+}
+
+function districtOf(lot) {
+  const W = G.world;
+  let d = null;
+  try {
+    if (W.district && typeof W.district === 'function' && lot.district) d = W.district(lot.district);
+    if (!d && W.districts && lot.district) {
+      for (let i = 0; i < W.districts.length; i++) if (W.districts[i].id === lot.district) d = W.districts[i];
+    }
+    if (!d && W.districtAt) d = W.districtAt(lot.cx, lot.cz);
+  } catch (_) {
+    d = null;
+  }
+  return d;
+}
+
+const planCtx = { style: 'residential', wealth: 0.5, density: 0.5, metrics };
+
+/** plan(lot) → cached LotPlan (buildings carry world-space x, z, roofY, yaw) */
+function getPlan(lot) {
+  let p = plans.get(lot.id);
+  if (p) return p;
+  const d = districtOf(lot);
+  planCtx.style = districtStyle(d);
+  planCtx.wealth = d && typeof d.wealth === 'number' ? d.wealth : 0.5;
+  planCtx.density = d && typeof d.density === 'number' ? d.density : 0.5;
+  planCtx.sides = streetSides(lot);
+  try {
+    p = planLot(lot, planCtx);
+  } catch (err) {
+    reportError(err, 'buildings', 'plan');
+    p = { lot, open: null, buildings: [] };
+  }
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  for (const b of p.buildings) {
+    const m = b.parts[0];
+    const lx = (m.x0 + m.x1) * 0.5;
+    const lz = (m.z0 + m.z1) * 0.5;
+    b.x = lot.cx + lx * c + lz * s;
+    b.z = lot.cz - lx * s + lz * c;
+    b.yaw = lot.yaw;
+    b.roofY = lot.y + b.roofRel;
+    b.baseY = lot.y;
+    b.chunkKey = chunkKeyOf(lot.cx, lot.cz);
+    b.radius = Math.hypot(m.x1 - m.x0, m.z1 - m.z0) * 0.5;
+  }
+  plans.set(lot.id, p);
+  return p;
+}
+
+/** streetSides(lot) → bit mask of lot sides facing a street (1 front, 2 back, 4 right, 8 left) */
+function streetSides(lot) {
+  const W = G.world;
+  const R = G.roads;
+  let mask = 0;
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  const test = (lx, lz) => {
+    const x = lot.cx + lx * c + lz * s;
+    const z = lot.cz - lx * s + lz * c;
+    try {
+      if (W.surfaceAt) {
+        const sf = W.surfaceAt(x, z);
+        if (sf === 'road' || sf === 'sidewalk') return true;
+      }
+      if (R && R.isOnRoad && R.isOnRoad(x, z)) return true;
+    } catch (_) {
+      /* ignore */
+    }
+    return false;
+  };
+  const hw = lot.w / 2, hd = lot.d / 2;
+  const sides = [[1, 0, 1], [2, 0, -1], [4, 1, 0], [8, -1, 0]];
+  for (const [bit, sx, sz] of sides) {
+    let hit = bit === 1;
+    for (const t of [1.6, 3.6, 6]) {
+      if (hit) break;
+      for (const f of [-0.3, 0, 0.3]) {
+        const lx = sx !== 0 ? sx * (hw + t) : f * lot.w;
+        const lz = sz !== 0 ? sz * (hd + t) : f * lot.d;
+        if (test(lx, lz)) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (hit) mask |= bit;
+  }
+  return mask;
+}
+
+function eachLotInChunk(cx, cz, fn) {
+  const W = G.world;
+  if (!W || typeof W.lotsInChunk !== 'function') return;
+  const lots = W.lotsInChunk(cx, cz) || [];
+  for (let i = 0; i < lots.length; i++) {
+    const lot = lots[i];
+    if (!lot || isLandmarkLot(lot) || !(lot.w > 0) || !(lot.d > 0)) continue;
+    fn(lot);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// materials
+// ------------------------------------------------------------------------------------------------
+
+function texOr(key, type, repeat) {
+  try {
+    if (!G.textures || !G.textures.has || !G.textures.has(key)) return null;
+    const o = { type };
+    if (repeat) o.repeat = repeat;
+    return G.textures.get(key, o) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function makeMaterials() {
+  const tile = (G.textures && G.textures.meta && safeMeta('roof_tile').tile) || 2;
+  const m = {};
+  m.struct = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.9, metalness: 0,
+    map: texOr('concrete', 'map', 1), normalMap: texOr('concrete', 'normal', 1),
+  });
+  m.struct.name = 'buildings:struct';
+  m.tile = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.75, metalness: 0.05,
+    map: texOr('roof_tile', 'map', 4 / tile), normalMap: texOr('roof_tile', 'normal', 4 / tile),
+  });
+  m.tile.name = 'buildings:tile';
+  m.metal = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.55, metalness: 0.35,
+    map: texOr('corrugated', 'map', 2), normalMap: texOr('corrugated', 'normal', 2),
+  });
+  m.metal.name = 'buildings:metal';
+  const tex = atlas.texture;
+  // shop glass, signs and neon share one atlas material / draw call. aGlow per vertex:
+  // 0 sign (dim emissive), 1 neon (HDR emissive), 2 glass (tinted, glossy, lit interior)
+  m.sign = new THREE.MeshStandardMaterial({
+    vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.48, metalness: 0, envMapIntensity: 1.3,
+  });
+  m.sign.name = 'buildings:sign';
+  m.signU = { uSignK: { value: 0.12 }, uNeonK: { value: 0.55 }, uGlassK: { value: 0.3 }, uGlassTint: { value: new THREE.Color(0x6a7076) } };
+  m.sign.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, m.signU);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uSignK;\nuniform float uNeonK;\nuniform float uGlassK;\nuniform vec3 uGlassTint;\nvarying float vGlow;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat bGlass = step(1.5, vGlow);\ndiffuseColor.rgb *= mix(vec3(1.0), uGlassTint, bGlass);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.1, bGlass);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.15, bGlass);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(mix(uSignK, uNeonK, clamp(vGlow, 0.0, 1.0)), uGlassK, bGlass);');
+  };
+  m.sign.customProgramCacheKey = () => 'buildings-sign-v2';
+  m.glass = m.sign;
+  shellU = createShellUniforms();
+  m.shell = createShellMaterial(shellU);
+  return m;
+}
+
+function safeMeta(key) {
+  try {
+    return (G.textures.meta(key) || {});
+  } catch (_) {
+    return {};
+  }
+}
+
+const _avg = new THREE.Color();
+/** average linear colour of a texture image → out (false when not readable yet) */
+function averageColor(tex, out) {
+  if (!tex || !tex.image) return false;
+  const img = tex.image;
+  try {
+    if (img.data && img.width && img.height) {
+      const d = img.data;
+      const n = img.width * img.height;
+      const step = Math.max(1, Math.floor(n / 256));
+      const ch = d.length / n;
+      let r = 0, g = 0, b = 0, k = 0;
+      for (let i = 0; i < n; i += step) {
+        r += d[i * ch];
+        g += d[i * ch + 1];
+        b += d[i * ch + 2];
+        k++;
+      }
+      const sc = d instanceof Float32Array ? 1 : 255;
+      out.setRGB(r / k / sc, g / k / sc, b / k / sc, THREE.SRGBColorSpace);
+      return true;
+    }
+    if (!(img.width > 0)) return false;
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, 8, 8);
+    const d = ctx.getImageData(0, 0, 8, 8).data;
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      r += d[i];
+      g += d[i + 1];
+      b += d[i + 2];
+    }
+    const n = (d.length / 4) * 255;
+    out.setRGB(r / n, g / n, b / n, THREE.SRGBColorSpace);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function texReady(key) {
+  try {
+    const s = G.textures.getSet(key);
+    return !s || s.ready !== false;
+  } catch (_) {
+    return true;
+  }
+}
+
+/** normalise the tinted materials so vertex colours define the albedo; facade colour table */
+function normaliseMaterials() {
+  let all = true;
+  for (const [mk, key] of [['struct', 'concrete'], ['tile', 'roof_tile'], ['metal', 'corrugated']]) {
+    const m = mats[mk];
+    if (!m.map) continue;
+    if (!averageColor(m.map, _avg)) {
+      all = false;
+      continue;
+    }
+    if (!texReady(key)) all = false;
+    m.color.setRGB(1 / Math.max(0.05, _avg.r), 1 / Math.max(0.05, _avg.g), 1 / Math.max(0.05, _avg.b));
+  }
+  const fc = shellU.uFacCol.value;
+  for (let i = 0; i < FACADE_KEYS.length && i < 24; i++) {
+    const key = FACADE_KEYS[i];
+    if (!facadeUsed[i]) continue;
+    const t = texOr(key, 'map');
+    if (!t || !averageColor(t, _avg)) {
+      all = false;
+      continue;
+    }
+    if (!texReady(key)) all = false;
+    // the texture average includes its windows: lift it towards the wall colour
+    fc[i].set(Math.min(1, _avg.r * 1.12), Math.min(1, _avg.g * 1.12), Math.min(1, _avg.b * 1.12));
+  }
+  return all;
+}
+const facadeUsed = new Uint8Array(24);
+
+// ------------------------------------------------------------------------------------------------
+// build context (LOD0)
+// ------------------------------------------------------------------------------------------------
+
+function acquireSet() {
+  const s = pool.pop();
+  if (s) return s;
+  return {
+    B: new Builder(),
+    struct: new Bucket('struct'),
+    tile: new Bucket('tile'),
+    metal: new Bucket('metal'),
+    glass: new Bucket('glass'),
+    sign: new Bucket('sign'),
+    neon: new Bucket('neon'),
+    shell: new Bucket('shell', true),
+    facs: [], // [{fac, bucket}]
+    spare: [],
+  };
+}
+
+function releaseSet(s) {
+  s.struct.reset();
+  s.tile.reset();
+  s.metal.reset();
+  s.glass.reset();
+  s.sign.reset();
+  s.neon.reset();
+  s.shell.reset();
+  for (const f of s.facs) {
+    f.bucket.reset();
+    s.spare.push(f.bucket);
+  }
+  s.facs.length = 0;
+  if (pool.length < 4) pool.push(s);
+}
+
+function makeCtx(set, chunk, d) {
+  const X = {
+    B: set.B,
+    struct: set.struct,
+    tile: set.tile,
+    metal: set.metal,
+    glass: set.glass,
+    sign: set.sign,
+    neon: set.neon,
+    atlas,
+    metrics,
+    col,
+    grey,
+    lot: null,
+    dense: false,
+    rng: null,
+    b: null,
+    paneIdx: 0,
+    fac(id) {
+      for (const f of set.facs) if (f.fac === id) return f.bucket;
+      if (set.facs.length >= MAX_FACADES) {
+        // draw-call cap: reuse a facade of the same kind, then of a similar family
+        const kind = facadeKind(id);
+        for (const f of set.facs) if (facadeKind(f.fac) === kind) return f.bucket;
+        const fam = FAC_FAMILY[kind];
+        for (const f of set.facs) if (FAC_FAMILY[facadeKind(f.fac)] === fam) return f.bucket;
+        // hard cap (one extra slot for a new family): share the office-family facade, else the first
+        if (set.facs.length > MAX_FACADES) {
+          for (const f of set.facs) if (FAC_FAMILY[facadeKind(f.fac)] === 0) return f.bucket;
+          return set.facs[0].bucket;
+        }
+      }
+      const bucket = set.spare.pop() || new Bucket('fac');
+      set.facs.push({ fac: id, bucket });
+      return bucket;
+    },
+    box(x0, y0, z0, x1, y1, z1) {
+      if (!(x1 - x0 > 0.01 && y1 - y0 > 0.01 && z1 - z0 > 0.01)) return;
+      const B = set.B;
+      const lx = (x0 + x1) * 0.5;
+      const lz = (z0 + z1) * 0.5;
+      d.colliders.push({
+        hull: null, b: X.b, yaw: B.yaw,
+        x: chunk.x0 + B.wx(lx, lz), y: X.lot.y + (y0 + y1) * 0.5, z: chunk.z0 + B.wz(lx, lz),
+        hx: (x1 - x0) * 0.5, hy: (y1 - y0) * 0.5, hz: (z1 - z0) * 0.5,
+      });
+    },
+    hull(pts) {
+      const B = set.B;
+      d.colliders.push({ hull: new Float32Array(pts), b: X.b, yaw: B.yaw, x: chunk.x0 + B.ox, y: X.lot.y, z: chunk.z0 + B.oz, hx: 0, hy: 0, hz: 0 });
+    },
+    pane(v0, n, lx, ly, lz, w, h) {
+      const B = set.B;
+      const key = X.b ? X.b.id * 64 + X.paneIdx++ : -1;
+      const p = {
+        key, v0, n, building: X.b, w, h, broken: false, chunkKey: d.key,
+        x: chunk.x0 + B.wx(lx, lz), y: X.lot.y + ly, z: chunk.z0 + B.wz(lx, lz),
+        nx: B.s, nz: B.c, mesh: null,
+      };
+      if (brokenPanes.has(key)) {
+        p.broken = true;
+        collapse(set.glass.pos, v0, n);
+      }
+      d.panes.push(p);
+    },
+    spot(lx, lz, yawOff) {
+      const B = set.B;
+      d.spots.push({ x: chunk.x0 + B.wx(lx, lz), y: X.lot.y, z: chunk.z0 + B.wz(lx, lz), yaw: B.yaw + (yawOff || 0), kind: 'lot', segment: null, lot: X.lot.id });
+    },
+    light() {},
+  };
+  return X;
+}
+
+function collapse(pos, v0, n) {
+  const k = v0 * 3;
+  for (let i = 1; i < n; i++) {
+    pos[k + i * 3] = pos[k];
+    pos[k + i * 3 + 1] = pos[k + 1];
+    pos[k + i * 3 + 2] = pos[k + 2];
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// chunk content
+// ------------------------------------------------------------------------------------------------
+
+function newChunkData(chunk) {
+  return { key: chunk.key !== undefined ? chunk.key : chunk.cx * 64 + chunk.cz, lod: -1, meshes: [], colliders: [], panes: [], doors: [], spots: [], bodies: [], glassMesh: null, count: 0 };
+}
+
+function disposeMeshes(chunk, meshes) {
+  for (const m of meshes) {
+    if (m.parent) m.parent.remove(m);
+    if (m.geometry) m.geometry.dispose();
+  }
+  meshes.length = 0;
+}
+
+function setMask(key, on) {
+  if (!shellU || key < 0) return;
+  const v = on ? 255 : 0;
+  if (shellU.maskData[key] !== v) {
+    shellU.maskData[key] = v;
+    shellU.uMask.value.needsUpdate = true;
+  }
+}
+
+function addMesh(chunk, list, geo, mat, shadow) {
+  if (!geo) return null;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(chunk.x0, 0, chunk.z0);
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.castShadow = !!shadow;
+  mesh.receiveShadow = shadow !== 'none';
+  mesh.name = (mat.name || '').startsWith('buildings:') ? mat.name : 'buildings:' + (mat.name || '');
+  list.push(mesh);
+  return mesh;
+}
+
+/**
+ * facadeMaterial(fac) → this module's clone of the shared facade material (G.materials owns the
+ * original and drives its night emissive; update() copies that intensity across). The clone adds
+ * occupancy: each window cell of the facade texture is switched on/off by a clustered hash so the
+ * night skyline is not a repeating checkerboard of the texture's own lit pattern.
+ */
+function facadeMaterial(fac) {
+  let e = facMats.get(fac);
+  if (e) return e.mat;
+  let src = null;
+  try {
+    src = G.materials.get(FACADE_KEYS[fac], { vertexColors: true });
+  } catch (_) {
+    src = null;
+  }
+  if (!src) return mats.struct;
+  const mat = src.clone();
+  mat.name = 'buildings:' + FACADE_KEYS[fac];
+  const M = metrics(fac);
+  const uCells = { value: new THREE.Vector2(M.bays || 4, M.floors || 4) };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uCells = uCells;
+    sh.uniforms.uWinWarm = shellU.uWinWarm;
+    sh.uniforms.uWinCool = shellU.uWinCool;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform vec2 uCells;
+uniform vec3 uWinWarm;
+uniform vec3 uWinCool;
+float bOcc(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+#ifdef USE_EMISSIVEMAP
+{
+  vec2 cell = floor(vEmissiveMapUv * uCells);
+  float sect = bOcc(vec2(floor(cell.x / 5.0), cell.y) + 17.3);
+  float h = mix(bOcc(cell + 0.37), sect, 0.55);
+  float tone = bOcc(vec2(floor(cell.x / 5.0), cell.y) + 3.1);
+  vec3 tint = mix(uWinWarm, uWinCool, step(0.6, tone)) / 1.6;
+  totalEmissiveRadiance *= step(h, 0.52) * (0.55 + 0.6 * bOcc(cell + 9.7)) * tint;
+}
+#endif`);
+  };
+  mat.customProgramCacheKey = () => 'buildings-facade-v1';
+  e = { mat, src };
+  facMats.set(fac, e);
+  return mat;
+}
+
+function* buildLOD0(chunk, d) {
+  const set = acquireSet();
+  const out = { meshes: [], colliders: [], panes: [], doors: [], spots: [], glassMesh: null, count: 0, key: d.key };
+  try {
+    const X = makeCtx(set, chunk, out);
+    X.lite = !!(G.quality && G.quality.level === 'low');
+    const B = set.B;
+    const lots = [];
+    eachLotInChunk(chunk.cx, chunk.cz, (lot) => lots.push(lot));
+    let t0 = performance.now();
+    for (const lot of lots) {
+      const plan = getPlan(lot);
+      const dist = districtOf(lot);
+      X.lot = lot;
+      X.plan = plan;
+      X.dense = !!dist && (dist.density || 0) > 0.55;
+      B.setFrame(lot.cx - chunk.x0, lot.y, lot.cz - chunk.z0, lot.yaw);
+      B.uvScale = 0.25;
+      if (plan.open) {
+        X.b = null;
+        detailOpen(X, lot, plan.open, new RNG(lot.seed >>> 0));
+      }
+      for (const b of plan.buildings) {
+        X.paneIdx = 0;
+        try {
+          detailBuilding(X, b);
+        } catch (err) {
+          reportError(err, 'buildings', 'detail:' + b.type);
+        }
+        // door just outside the entrance
+        const c = Math.cos(lot.yaw);
+        const s = Math.sin(lot.yaw);
+        const lz = b.door.z + 0.6;
+        out.doors.push({ x: lot.cx + b.door.x * c + lz * s, y: lot.y, z: lot.cz - b.door.x * s + lz * c, yaw: lot.frontYaw !== undefined ? lot.frontYaw : lot.yaw, poi: b.poi || null, building: b });
+        out.count++;
+        if (performance.now() - t0 > 0.6) {
+          yield;
+          t0 = performance.now();
+        }
+      }
+    }
+    // meshes
+    for (const f of set.facs) {
+      facadeUsed[f.fac] = 1;
+      addMesh(chunk, out.meshes, f.bucket.toGeometry(), facadeMaterial(f.fac), true);
+    }
+    // a handful of tile / metal triangles is not worth its own draw call: fold them into struct
+    // (all three use vertex colours as albedo, so only the fine texture pattern is lost)
+    if (set.tile.inum && set.tile.inum < SMALL_BUCKET) {
+      set.struct.append(set.tile);
+      set.tile.reset();
+    }
+    if (set.metal.inum && set.metal.inum < SMALL_BUCKET) {
+      set.struct.append(set.metal);
+      set.metal.reset();
+    }
+    addMesh(chunk, out.meshes, set.struct.toGeometry(), mats.struct, true);
+    addMesh(chunk, out.meshes, set.tile.toGeometry(), mats.tile, true);
+    addMesh(chunk, out.meshes, set.metal.toGeometry(), mats.metal, true);
+    // glass first: pane vertex indices (v0) stay valid inside the merged geometry
+    out.glassMesh = addMesh(chunk, out.meshes, glowGeometry([set.glass, set.sign, set.neon], [2, 0, 1]), mats.sign, false);
+    for (const p of out.panes) p.mesh = out.glassMesh;
+  } finally {
+    releaseSet(set);
+  }
+  return out;
+}
+
+function* buildLOD1(chunk, d) {
+  const set = acquireSet();
+  const out = { meshes: [], count: 0 };
+  try {
+    const B = set.B;
+    B.wChunk = -1;
+    const lots = [];
+    eachLotInChunk(chunk.cx, chunk.cz, (lot) => lots.push(lot));
+    let t0 = performance.now();
+    for (const lot of lots) {
+      const plan = getPlan(lot);
+      B.setFrame(lot.cx - chunk.x0, lot.y, lot.cz - chunk.z0, lot.yaw);
+      for (const b of plan.buildings) {
+        for (const p of b.parts) if (p.fac >= 0) facadeUsed[p.fac] = 1;
+        shellBuilding(B, set.shell, b, false, shellMetrics, col);
+        out.count++;
+      }
+      if (performance.now() - t0 > 0.6) {
+        yield;
+        t0 = performance.now();
+      }
+    }
+    const m = addMesh(chunk, out.meshes, set.shell.toGeometry(), mats.shell, false);
+    if (m) m.receiveShadow = false;
+  } finally {
+    releaseSet(set);
+  }
+  void d;
+  return out;
+}
+
+/** shell metrics: like metrics() but with a large per-facade u offset so hashes differ */
+function shellMetrics(fac) {
+  return metrics(fac);
+}
+
+function swapIn(chunk, d, out, lod) {
+  // remove previous content, then add the new one in the same frame (no holes)
+  disposeMeshes(chunk, d.meshes);
+  for (const m of out.meshes) chunk.group.add(m);
+  d.meshes = out.meshes;
+  d.colliders = out.colliders || [];
+  d.panes = out.panes || [];
+  d.doors = out.doors || [];
+  d.spots = out.spots || [];
+  d.glassMesh = out.glassMesh || null;
+  d.count = out.count || 0;
+  d.lod = lod;
+  setMask(d.key, true);
+}
+
+function clearChunk(chunk, d) {
+  disposeMeshes(chunk, d.meshes);
+  d.colliders = [];
+  d.panes = [];
+  d.doors = [];
+  d.spots = [];
+  d.glassMesh = null;
+  d.count = 0;
+  setMask(d.key, false);
+}
+
+// ------------------------------------------------------------------------------------------------
+// physics
+// ------------------------------------------------------------------------------------------------
+
+function structureEntity(b) {
+  if (b.entity) return b.entity;
+  const e = {
+    type: 'structure',
+    name: b.poi ? b.poi.name : '建物',
+    building: b,
+    pos: new THREE.Vector3(b.x, b.baseY + Math.min(b.height, 12) * 0.5, b.z),
+    radius: b.radius,
+    alive: true,
+    dynamic: false,
+    material: 'concrete',
+    takeDamage(amount, info) {
+      if (info && info.point) breakNear(info.point, b, 1.3, info);
+      return 0;
+    },
+    onBreak(info) {
+      if (info && info.point) breakNear(info.point, b, 1.6, info);
+      return false;
+    },
+  };
+  b.entity = e;
+  return e;
+}
+
+function createColliders(chunk, d) {
+  const P = G.physics;
+  if (!P || !P.RAPIER || !P.addStatic) return;
+  const R = P.RAPIER;
+  for (let i = 0; i < d.colliders.length; i++) {
+    const c = d.colliders[i];
+    let desc = null;
+    try {
+      if (c.hull) desc = R.ColliderDesc.convexHull(c.hull);
+      else desc = R.ColliderDesc.cuboid(Math.max(0.02, c.hx), Math.max(0.02, c.hy), Math.max(0.02, c.hz));
+    } catch (_) {
+      desc = null;
+    }
+    if (!desc) continue;
+    desc.setFriction(0.8);
+    const col = P.addStatic(desc, { pos: { x: c.x, y: c.y, z: c.z }, rot: c.yaw, groups: 'STATIC', entity: c.b ? structureEntity(c.b) : undefined });
+    if (col) d.bodies.push(col);
+  }
+}
+
+function removeColliders(d) {
+  const P = G.physics;
+  for (const c of d.bodies) {
+    try {
+      P.remove(c);
+    } catch (_) {
+      /* already gone */
+    }
+  }
+  d.bodies.length = 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+// glass breaking
+// ------------------------------------------------------------------------------------------------
+
+const _bp = new THREE.Vector3();
+const breakStim = { kind: 'vandalism', pos: null, radius: 18, intensity: 0.45, source: null };
+const breakEvt = { prop: null, kind: 'glass', pos: null, info: null };
+
+function breakPane(p, info) {
+  if (!p || p.broken) return false;
+  p.broken = true;
+  brokenPanes.add(p.key);
+  const mesh = p.mesh;
+  if (mesh && mesh.geometry) {
+    const attr = mesh.geometry.getAttribute('position');
+    collapse(attr.array, p.v0, p.n);
+    if (attr.clearUpdateRanges) {
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(p.v0 * 3, p.n * 3);
+    }
+    attr.needsUpdate = true;
+  }
+  _bp.set(p.x, p.y, p.z);
+  try {
+    G.particles && G.particles.emit('glass', _bp, { normal: { x: p.nx, y: 0, z: p.nz }, count: Math.min(60, Math.round(p.w * p.h * 6)), scale: 1 });
+    G.audio && G.audio.play('glass_break', { pos: _bp });
+  } catch (err) {
+    reportError(err, 'buildings', 'glass fx');
+  }
+  breakStim.pos = _bp;
+  breakStim.source = (info && (info.instigator || info.source)) || null;
+  G.events.emit('stimulus', breakStim);
+  breakEvt.prop = p;
+  breakEvt.pos = _bp;
+  breakEvt.info = info || null;
+  G.events.emit('prop:break', breakEvt);
+  buildings.brokenCount++;
+  return true;
+}
+
+function breakNear(pt, building, maxDist, info) {
+  // panes live in the chunk of their lot's centre, which may be a neighbour of the hit point's
+  let best = null;
+  let bd = maxDist;
+  const c0 = Math.floor((pt.x + HALF) / CHUNK);
+  const d0 = Math.floor((pt.z + HALF) / CHUNK);
+  for (let cx = c0 - 1; cx <= c0 + 1; cx++) {
+    for (let cz = d0 - 1; cz <= d0 + 1; cz++) {
+      const d = loadedData(cx, cz);
+      if (!d || d.lod !== 0) continue;
+      for (const p of d.panes) {
+        if (p.broken || (building && p.building !== building)) continue;
+        const dist = paneDist(p, pt);
+        if (dist < bd) {
+          bd = dist;
+          best = p;
+        }
+      }
+    }
+  }
+  return best ? breakPane(best, info) : false;
+}
+
+function paneDist(p, pt) {
+  // distance from the pane rectangle (vertical plane, normal (nx, nz))
+  const dx = pt.x - p.x, dy = pt.y - p.y, dz = pt.z - p.z;
+  const along = dx * p.nz - dz * p.nx;
+  const n = dx * p.nx + dz * p.nz;
+  const ea = Math.max(0, Math.abs(along) - p.w * 0.5);
+  const ey = Math.max(0, Math.abs(dy) - p.h * 0.5);
+  return Math.hypot(ea, ey, n);
+}
+
+function onExplosion(e) {
+  if (!e || !e.pos) return;
+  const r = Math.max(2, (e.radius || 6) * 1.6);
+  let n = 0;
+  const c0 = Math.floor((e.pos.x + HALF) / CHUNK);
+  const d0 = Math.floor((e.pos.z + HALF) / CHUNK);
+  for (let cx = c0 - 1; cx <= c0 + 1; cx++) {
+    for (let cz = d0 - 1; cz <= d0 + 1; cz++) {
+      const d = loadedData(cx, cz);
+      if (!d || d.lod !== 0) continue;
+      for (const p of d.panes) {
+        if (p.broken || n > 24) continue;
+        if (paneDist(p, e.pos) < r) {
+          breakPane(p, e);
+          n++;
+        }
+      }
+    }
+  }
+}
+
+function onCollision(e) {
+  if (!e || !e.point || !e.vehicle) return;
+  const sp = Math.abs(e.vehicle.speed || 0);
+  if (sp < 5 && !(e.impulse > 4000)) return;
+  breakNear(e.point, null, 1.4, { type: 'collision', source: e.vehicle, instigator: e.vehicle.driver || null, point: e.point });
+}
+
+// ------------------------------------------------------------------------------------------------
+// far skyline + warning lights
+// ------------------------------------------------------------------------------------------------
+
+function* buildFar() {
+  const W = G.world;
+  if (!W || typeof W.lotsInChunk !== 'function') return;
+  const regions = new Map();
+  const B = new Builder();
+  const lightPos = [];
+  let t0 = performance.now();
+  for (let cx = 0; cx < NCH; cx++) {
+    for (let cz = 0; cz < NCH; cz++) {
+      const lots = W.lotsInChunk(cx, cz);
+      if (!lots || !lots.length) continue;
+      const rk = Math.floor(cx / REGION) * 64 + Math.floor(cz / REGION);
+      let reg = regions.get(rk);
+      for (let i = 0; i < lots.length; i++) {
+        const lot = lots[i];
+        if (!lot || isLandmarkLot(lot) || !(lot.w > 0)) continue;
+        const plan = getPlan(lot);
+        if (!plan.buildings.length) continue;
+        if (!reg) {
+          reg = { bucket: new Bucket('far', true), ox: Math.floor(cx / REGION) * REGION * CHUNK - HALF, oz: Math.floor(cz / REGION) * REGION * CHUNK - HALF };
+          regions.set(rk, reg);
+        }
+        B.setFrame(lot.cx - reg.ox, lot.y, lot.cz - reg.oz, lot.yaw);
+        B.wChunk = cx * 64 + cz;
+        const c = Math.cos(lot.yaw);
+        const s = Math.sin(lot.yaw);
+        for (const b of plan.buildings) {
+          allBuildings.push(b);
+          for (const p of b.parts) if (p.fac >= 0) facadeUsed[p.fac] = 1;
+          shellBuilding(B, reg.bucket, b, true, metrics, col);
+          warningLights(b, (x, y, z) => {
+            lightPos.push(lot.cx + x * c + z * s, lot.y + y, lot.cz - x * s + z * c);
+          });
+        }
+        if (performance.now() - t0 > 1.5) {
+          yield;
+          t0 = performance.now();
+        }
+      }
+    }
+  }
+  // meshes
+  if (!farGroup) {
+    farGroup = new THREE.Group();
+    farGroup.name = 'buildings:far';
+    farGroup.matrixAutoUpdate = false;
+    G.scene.add(farGroup);
+  }
+  for (const reg of regions.values()) {
+    const geo = reg.bucket.toGeometry();
+    if (!geo) continue;
+    const mesh = new THREE.Mesh(geo, mats.shell);
+    mesh.position.set(reg.ox, 0, reg.oz);
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.name = 'buildings:far';
+    farGroup.add(mesh);
+    farMeshes.push(mesh);
+    yield;
+  }
+  buildLights(lightPos);
+  farReady = true;
+}
+
+function buildLights(arr) {
+  if (!arr.length) return;
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(arr);
+  const phase = new Float32Array(arr.length / 3);
+  for (let i = 0; i < phase.length; i++) phase[i] = (i * 0.618) % 1;
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+  geo.computeBoundingSphere();
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 }, uNight: { value: 0 }, uSize: { value: 5 } },
+    vertexShader: `attribute float aPhase; uniform float uTime; uniform float uSize; varying float vA;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float t = fract(uTime * 0.75 + aPhase);
+        vA = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.45, 0.6, t));
+        float d = -mv.z;
+        gl_PointSize = uSize * clamp(260.0 / max(d, 1.0), 0.5, 1.4);
+      }`,
+    fragmentShader: `uniform float uNight; varying float vA;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float r = length(c) * 2.0;
+        float a = exp(-r * r * 3.5) * (0.35 + 0.65 * vA) * uNight;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(vec3(3.2, 0.25, 0.08) * a, a);
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  mat.name = 'buildings:lights';
+  lights = new THREE.Points(geo, mat);
+  lights.name = 'buildings:lights';
+  lights.frustumCulled = false;
+  lights.matrixAutoUpdate = false;
+  G.scene.add(lights);
+}
+
+// ------------------------------------------------------------------------------------------------
+// queries helpers
+// ------------------------------------------------------------------------------------------------
+
+function findLot(x, z) {
+  const W = G.world;
+  if (W.lotAt) {
+    try {
+      return W.lotAt(x, z);
+    } catch (_) {
+      /* fall through */
+    }
+  }
+  const cx = Math.floor((x + HALF) / CHUNK);
+  const cz = Math.floor((z + HALF) / CHUNK);
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      const lots = W.lotsInChunk ? W.lotsInChunk(cx + ox, cz + oz) : null;
+      if (!lots) continue;
+      for (const lot of lots) {
+        const c = Math.cos(lot.yaw), s = Math.sin(lot.yaw);
+        const dx = x - lot.cx, dz = z - lot.cz;
+        const lx = dx * c - dz * s, lz = dx * s + dz * c;
+        if (Math.abs(lx) <= lot.w / 2 && Math.abs(lz) <= lot.d / 2) return lot;
+      }
+    }
+  }
+  return null;
+}
+
+function buildingsOfChunk(cx, cz) {
+  const key = cx * 64 + cz;
+  let list = chunkBuildings.get(key);
+  if (list) return list;
+  list = [];
+  eachLotInChunk(cx, cz, (lot) => {
+    for (const b of getPlan(lot).buildings) list.push(b);
+  });
+  chunkBuildings.set(key, list);
+  return list;
+}
+
+function chunkArgs(chunk, a2) {
+  if (typeof chunk === 'number') return [chunk, a2];
+  if (chunk && typeof chunk.cx === 'number') return [chunk.cx, chunk.cz];
+  return [-1, -1];
+}
+
+function loadedData(chunk, a2) {
+  const [cx, cz] = chunkArgs(chunk, a2);
+  const ch = G.chunks && G.chunks.get ? G.chunks.get(cx, cz) : chunk && chunk.data ? chunk : null;
+  return ch && ch.data ? ch.data.buildings || null : null;
+}
+
+const EMPTY = Object.freeze([]);
+
+// ------------------------------------------------------------------------------------------------
+// system
+// ------------------------------------------------------------------------------------------------
 
 export const buildings = registerSystem({
   name: 'buildings',
   order: 50,
-  stub: true,
 
-  /** the chunk provider (registered with G.chunks when it exists) */
+  /** POI types handled by landmarks.js (never built here) */
+  LANDMARK_POI_TYPES,
+  /** number of buildings with LOD0 / LOD1 content in loaded chunks */
+  count: 0,
+  /** glass panes broken this session */
+  brokenCount: 0,
+  /** far skyline + warning lights finished */
+  get farReady() {
+    return farReady;
+  },
+  /** the signage atlas (texture, slots) */
+  get atlas() {
+    return atlas;
+  },
+
   provider: {
     name: 'buildings',
     order: 50,
     *setLOD(chunk, lod) {
-      if (lod < 0 && chunk && chunk.data) delete chunk.data.buildings;
+      let d = chunk.data.buildings;
+      if (!d) d = chunk.data.buildings = newChunkData(chunk);
+      if (lod < 0 || lod >= 2) {
+        if (d.bodies.length) removeColliders(d);
+        buildings.count -= d.count;
+        clearChunk(chunk, d);
+        d.lod = lod;
+        if (lod < 0) delete chunk.data.buildings;
+        return;
+      }
+      if (!mats) return;
+      const out = lod === 0 ? yield* buildLOD0(chunk, d) : yield* buildLOD1(chunk, d);
+      buildings.count += out.count - d.count;
+      swapIn(chunk, d, out, lod);
     },
-    setPhysics() {},
+    setPhysics(chunk, active) {
+      const d = chunk.data.buildings;
+      if (!d) return;
+      if (d.bodies.length) removeColliders(d);
+      if (active && d.lod === 0) createColliders(chunk, d);
+    },
   },
 
-  /** number of buildings currently built (none in the stub) */
-  count: 0,
-
-  /** at(x, z) → the building {lot, height, kind, ...} covering a point, or null. */
-  at() {
+  /**
+   * at(x, z) → the building covering a ground point {id, lot, height, type, roofY, x, z, yaw,
+   * flatRoof, poi, parts, ...} or null. Works for any lot (loaded or not); O(lot parts).
+   */
+  at(x, z) {
+    if (!G.world || !Number.isFinite(x) || !Number.isFinite(z)) return null;
+    const lot = findLot(x, z);
+    if (!lot || isLandmarkLot(lot)) return null;
+    const plan = getPlan(lot);
+    const c = Math.cos(lot.yaw), s = Math.sin(lot.yaw);
+    const dx = x - lot.cx, dz = z - lot.cz;
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    for (const b of plan.buildings) {
+      for (const p of b.parts) {
+        if (p.kind === 'crown') continue;
+        if (lx >= p.x0 && lx <= p.x1 && lz >= p.z0 && lz <= p.z1) return b;
+      }
+    }
     return null;
   },
 
+  /** inChunk(chunk | cx, cz?) → planned buildings of the chunk's lots (shared array) */
+  inChunk(chunk, cz) {
+    const [cx, z] = chunkArgs(chunk, cz);
+    if (cx < 0) return EMPTY;
+    return buildingsOfChunk(cx, z);
+  },
+
+  /** plan(lot) → {lot, open, buildings} (cached, deterministic) */
+  plan(lot) {
+    return lot ? getPlan(lot) : null;
+  },
+
+  /**
+   * randomRoof(near?, radius = 500, rng?) → {x, y, z, building} on a flat walkable roof (top of
+   * the main part, ≥ 40 m²) or null. `near` is {x, z} (default: the player).
+   */
+  randomRoof(near, radius, rng) {
+    const n = near || (G.player && G.player.pos) || { x: 0, z: 0 };
+    const r = radius || 500;
+    const rand = rng && typeof rng.next === 'function' ? () => rng.next() : typeof rng === 'function' ? rng : Math.random;
+    let list = allBuildings;
+    if (!farReady) {
+      list = [];
+      const c0 = Math.floor((n.x - r + HALF) / CHUNK), c1 = Math.floor((n.x + r + HALF) / CHUNK);
+      const d0 = Math.floor((n.z - r + HALF) / CHUNK), d1 = Math.floor((n.z + r + HALF) / CHUNK);
+      for (let cx = Math.max(0, c0); cx <= Math.min(NCH - 1, c1); cx++) for (let cz = Math.max(0, d0); cz <= Math.min(NCH - 1, d1); cz++) for (const b of buildingsOfChunk(cx, cz)) list.push(b);
+    }
+    const cand = [];
+    for (const b of list) {
+      if (!b.flatRoof) continue;
+      if ((b.x - n.x) * (b.x - n.x) + (b.z - n.z) * (b.z - n.z) > r * r) continue;
+      cand.push(b);
+    }
+    for (let t = 0; t < 8 && cand.length; t++) {
+      const b = cand[Math.floor(rand() * cand.length) % cand.length];
+      // the highest walkable part (helipad crowns count); its centre is kept clear of roof clutter
+      let top = null;
+      for (const p of b.parts) {
+        if (p.kind === 'spire' || p.kind === 'skeleton' || (p.kind === 'crown' && !(b.p && b.p.helipad))) continue;
+        if (p.roof !== 'flat' && p.roof !== undefined) continue;
+        if (!top || p.y1 > top.y1) top = p;
+      }
+      if (!top || (top.x1 - top.x0) * (top.z1 - top.z0) < 40) continue;
+      const lot = b.lot;
+      const lx = (top.x0 + top.x1) * 0.5, lz = (top.z0 + top.z1) * 0.5;
+      const c = Math.cos(lot.yaw), s = Math.sin(lot.yaw);
+      return { x: lot.cx + lx * c + lz * s, y: lot.y + top.y1 + 0.05, z: lot.cz - lx * s + lz * c, building: b };
+    }
+    return null;
+  },
+
+  /** doors(chunk | cx, cz?) → [{x, y, z, yaw, poi, building}] of a LOD0 chunk (else []) */
+  doors(chunk, cz) {
+    const d = loadedData(chunk, cz);
+    return d && d.lod === 0 ? d.doors : EMPTY;
+  },
+
+  /** glassPanes(chunk | cx, cz?) → breakable shop-window panes [{x, y, z, w, h, nx, nz, broken, building}] */
+  glassPanes(chunk, cz) {
+    const d = loadedData(chunk, cz);
+    return d && d.lod === 0 ? d.panes : EMPTY;
+  },
+
+  /** parkingSpots(chunk | cx, cz?) → bays on open parking lots / carports [{x, y, z, yaw, kind, lot}] */
+  parkingSpots(chunk, cz) {
+    const d = loadedData(chunk, cz);
+    return d && d.lod === 0 ? d.spots : EMPTY;
+  },
+
+  /** breakGlass(paneOrPoint, info?) → true when a pane broke (a point breaks the nearest within 1.5 m) */
+  breakGlass(target, info) {
+    if (!target) return false;
+    if (target.key !== undefined && target.v0 !== undefined) return breakPane(target, info);
+    return breakNear(target, null, 1.5, info);
+  },
+
+  /** stats() → numbers for debugging / tests */
+  stats() {
+    let meshes = 0, colliders = 0, chunks0 = 0, chunks1 = 0;
+    if (G.chunks && G.chunks.forEachLoaded) {
+      G.chunks.forEachLoaded((ch) => {
+        const d = ch.data && ch.data.buildings;
+        if (!d) return;
+        meshes += d.meshes.length;
+        colliders += d.bodies.length;
+        if (d.lod === 0) chunks0++;
+        else if (d.lod === 1) chunks1++;
+      });
+    }
+    return { plans: plans.size, built: this.count, chunks0, chunks1, meshes, colliders, farMeshes: farMeshes.length, farReady, lights: lights ? lights.geometry.getAttribute('position').count : 0, atlasReady: !!(atlas && atlas.ready), broken: this.brokenCount };
+  },
+
   init() {
+    const scale = G.quality && G.quality.get ? G.quality.get('textureSize') || 1 : 1;
+    atlas = new SignAtlas((CONFIG.WORLD_SEED >>> 0) ^ 0xb1d5, scale);
+    atlas.createTexture();
+    try {
+      const pois = (G.world && G.world.pois) || [];
+      atlas.assignPois(pois.filter((p) => p && p.lot && !LANDMARK_POI_TYPES.includes(p.type) && p.type !== 'safehouse'));
+    } catch (err) {
+      reportError(err, 'buildings', 'assignPois');
+    }
+    mats = makeMaterials();
+    G.jobs.add(atlas.draw(), { priority: 90, key: 'buildings:atlas' });
+    G.events.on('explosion', onExplosion);
+    G.events.on('vehicle:collision', onCollision);
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
+    if (G.debug && G.debug.register) G.debug.register('buildings', () => this.stats());
+  },
+
+  start() {
+    if (G.world && G.scene) G.jobs.add(buildFar(), { priority: 30, key: 'buildings:far' });
+  },
+
+  update(dt) {
+    if (!mats) return;
+    // night factor (shared uniform when the material library has one)
+    const U = G.materials && G.materials.uniforms;
+    let night = U && U.uNight && typeof U.uNight.value === 'number' ? U.uNight.value : G.materials && typeof G.materials.night === 'number' ? G.materials.night : 0;
+    if (!Number.isFinite(night)) night = 0;
+    if (Math.abs(night - nightCur) > 0.002) {
+      nightCur = night;
+      shellU.uNight.value = night;
+      mats.signU.uSignK.value = 0.12 + night * 1.05;
+      mats.signU.uNeonK.value = 0.55 + night * 2.9;
+      mats.signU.uGlassK.value = 0.28 + night * 0.95;
+      if (lights) lights.material.uniforms.uNight.value = Math.min(1, night * 1.2);
+    }
+    // facade clones follow the shared originals' night emissive (driven by G.materials)
+    for (const e of facMats.values()) e.mat.emissiveIntensity = e.src.emissiveIntensity;
+    if (lights) {
+      lightTime += dt > 0 ? dt : 0.016;
+      lights.material.uniforms.uTime.value = lightTime;
+      const pr = G.renderer && G.renderer.three ? G.renderer.three.getPixelRatio() : 1;
+      lights.material.uniforms.uSize.value = 5 * pr;
+    }
+    if (!normDone) {
+      normTimer -= dt > 0 ? dt : 0.016;
+      if (normTimer <= 0) {
+        normTimer = 2;
+        try {
+          normDone = normaliseMaterials() && atlas.ready && farReady;
+        } catch (err) {
+          normDone = true;
+          reportError(err, 'buildings', 'normalise');
+        }
+      }
+    }
   },
 });
 
