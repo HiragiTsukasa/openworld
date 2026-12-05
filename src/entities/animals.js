@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import { G, registerSystem } from '../core/game.js';
+import { rigSheet } from './animal_rig.js';
 
 // kind → [name, body length, body height, leg length, colour, walk speed, run speed, health, sound]
 const KINDS = {
@@ -156,6 +157,7 @@ export const animals = registerSystem({
   },
 
   init() {
+    if (G.debug && G.debug.register) G.debug.register('animalSheet', (o) => rigSheet(o));
     const g = G.physics.GROUPS;
     groundOpts = { groups: g.TERRAIN | g.STATIC };
     G.events.on('stimulus', (s) => {
