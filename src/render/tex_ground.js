@@ -1615,7 +1615,6 @@ export const GROUND = {
   asphalt_worn: G_DEF(asphalt, 0x55555a, { rough: 0.9, meta: { tile: 3 } }),
   concrete: G_DEF(concrete, 0x99968f, { rough: 0.86, meta: { tile: 4 } }),
   concrete_wall: G_DEF(concrete, 0x938f88, { rough: 0.86, meta: { tile: 3.6 } }),
-  roof_flat: G_DEF(concrete, 0x6c6c6a, { rough: 0.86, meta: { tile: 4 } }),
   crosswalk: G_DEF(crosswalk, 0x6a6a6a, { rough: 0.85, meta: { tile: 0.9 } }),
   sidewalk: G_DEF(pavers, 0x968f85, { rough: 0.84, meta: { tile: 2 } }),
   sidewalk_tactile: G_DEF(pavers, 0x9a8f70, { rough: 0.84, meta: { tile: 2 } }),
