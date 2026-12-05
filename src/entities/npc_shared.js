@@ -124,13 +124,27 @@ export function weighted(obj) {
   return last;
 }
 
-/** ground height (walkable surface) under (x, z) near refY; falls back to a physics ray */
+/**
+ * ground height (walkable surface) under (x, z) near refY; falls back to a physics ray.
+ * `support`: when refY is clearly above the world's walkable surface (a static deck, roof,
+ * platform, test slab — anything `groundAt` does not know), a short TERRAIN | STATIC ray down from
+ * refY finds what the NPC actually stands on. Only for callers whose refY is the NPC's own height
+ * (locomotion, explicit spawn heights) — never for "top surface" lookups with a high refY.
+ */
 let groundOpts = null;
-export function groundY(x, z, refY) {
+export function groundY(x, z, refY, support) {
   const W = G.world;
   if (W && W.groundAt) {
     const y = W.groundAt(x, z, refY);
-    if (Number.isFinite(y)) return y;
+    if (Number.isFinite(y)) {
+      if (support && refY - y > 0.9 && G.physics && G.physics.raycast) {
+        if (!groundOpts && G.physics.GROUPS) groundOpts = { groups: G.physics.GROUPS.TERRAIN | G.physics.GROUPS.STATIC };
+        T.v4.set(x, refY + 0.3, z);
+        const hit = G.physics.raycast(T.v4, T.down, Math.min(refY + 0.3 - y, 60), groundOpts);
+        if (hit && hit.point && hit.point.y > y + 0.05) return hit.point.y;
+      }
+      return y;
+    }
   }
   if (!groundOpts && G.physics && G.physics.GROUPS) groundOpts = { groups: G.physics.GROUPS.TERRAIN | G.physics.GROUPS.STATIC };
   T.v4.set(x, (refY || 0) + 1.5, z);

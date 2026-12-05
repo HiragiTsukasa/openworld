@@ -53,6 +53,8 @@ presets, walk speed, group chance, traits, weapon, wealth (loot), health / armou
   buildings / terrain are rejected (no pop-in). Groups of 2–3 (friends, colleagues, gangs).
 - Archetypes by district type, hour, biome, landmark POIs nearby (`pickArchetype(x, z)`).
 - Despawn: farther than 125 m, or 66 m when hidden; corpses after 70 s out of view (max 12).
+  Script-spawned (non-ambient, non-persistent) NPCs are only garbage-collected beyond 400 m and
+  after 60 s alive; `persistent: true` ones never.
 - `G.npcs.ambient = false` stops ambient spawns. **Off by default under `?test=1`**
   (deterministic tests); `&npcs=1` turns it on, `&npcs=0` off in any mode.
 - Rain: some carry umbrellas (clear vinyl is the most common), the rest hurry.
@@ -87,8 +89,17 @@ Damage goes through `G.combat.dealDamage` as usual. A civilian hit by the player
 **Ragdoll**: one dynamic capsule (group `RAGDOLL`) + the character's `'ragdoll'` state; at rest
 the NPC gets up, stays down injured (low health), or lies dead. At most 10 ragdoll bodies at once
 (the oldest settles early). Vehicles knock pedestrians down themselves (`veh_damage`); NPCs only
-dive out of the way of fast cars. Corpses persist, emit `corpse` stimuli every 3 s and drop cash
-(`G.props.spawn('cash')`) plus their pistol / bat as pickups. `death {entity, info}` is emitted.
+dive out of the way of fast cars they can see (within ~110° of where they face) or hear (`hornOn`
+/ `sirenOn`); a quiet car from behind catches them unaware. Corpses persist, emit `corpse` stimuli every 3 s and drop a
+cash bundle plus their pistol / bat: light `type: 'pickup'` entities with `collect()` (no physics
+body, so loot never blocks cars; auto-collected by the interaction module; 90 s; removed by
+`clear()`). `death {entity, info}` is emitted.
+
+NPC capsules collide with terrain, statics, vehicles and sensors but not with props: pedestrians
+steer round street furniture (forward probe) instead of shoving it with an unstoppable kinematic
+body. Seated occupants have no capsule. Ground: `G.world.groundAt`, plus a short TERRAIN | STATIC
+ray when the NPC stands clearly above it (static decks, roofs, platforms), so an NPC spawned or
+walking on one stays on it; they stop at its edge instead of dropping off.
 
 ## Reactions (§13 stimuli)
 

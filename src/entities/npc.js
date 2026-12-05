@@ -508,7 +508,9 @@ function despawnCheck() {
     }
     if (n.vehicle) continue; // occupants belong to their vehicle's owner
     if (!n.ambient) {
-      if (dd > 400 * 400) npcs.despawn(n);
+      // script-spawned, non-persistent: garbage-collected far away once they have had a minute
+      // (a caller staging a scene far from the player keeps its NPC meanwhile)
+      if (dd > 400 * 400 && G.time.game - n.spawnTime > 60) npcs.despawn(n);
       continue;
     }
     if (dd > C.DESPAWN * C.DESPAWN || (dd > C.DESPAWN_HIDDEN * C.DESPAWN_HIDDEN && !visible(n.pos.x, n.pos.y, n.pos.z))) npcs.despawn(n);
@@ -640,6 +642,12 @@ function dangerCheck() {
       const cz = rz - ruz * tt;
       const cd = Math.hypot(cx, cz);
       if (cd > halfW + 1.1) continue;
+      // awareness: they dodge a car they can see (within ~110° of where they face) or hear
+      // (horn / siren); a quiet car from behind catches them unaware
+      if (!v.hornOn && !v.sirenOn) {
+        const dd = Math.sqrt(rx * rx + rz * rz) || 1;
+        if ((-rx * Math.sin(n.yaw) - rz * Math.cos(n.yaw)) / dd < -0.34) continue;
+      }
       if (n.traits.drunk > 0.5 && chance(0.5)) continue; // too slow to react
       const ul = Math.sqrt(uu);
       let px = -uz / ul;
@@ -791,7 +799,7 @@ export const npcs = registerSystem({
       if (!npc._seat(v, seat, true)) {
         // no free seat: stand next to it
         const p = typeof v.exitPoint === 'function' ? v.exitPoint(seat, T.v1) : v.pos;
-        npc.pos.set(p.x, groundY(p.x, p.z, v.pos.y + 1), p.z);
+        npc.pos.set(p.x, groundY(p.x, p.z, v.pos.y + 1, true), p.z);
         npc._makeBody();
         B.resume(npc);
       } else npc.occupant = true;
@@ -799,7 +807,7 @@ export const npcs = registerSystem({
       const p = o.pos || ref || T.v1.set(0, 0, 0);
       const x = Number.isFinite(p.x) ? p.x : 0;
       const z = Number.isFinite(p.z) ? p.z : 0;
-      const y = Number.isFinite(p.y) && o.pos ? groundY(x, z, p.y + 0.6) : groundY(x, z, ref ? ref.y + 30 : 30);
+      const y = Number.isFinite(p.y) && o.pos ? groundY(x, z, p.y + 0.6, true) : groundY(x, z, ref ? ref.y + 30 : 30);
       npc.pos.set(x, y, z);
       npc.prev.copy(npc.pos);
       npc._makeBody();

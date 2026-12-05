@@ -637,7 +637,7 @@ export class Npc {
     if (!W) return true;
     if (W.inBounds && !W.inBounds(x, z)) return false;
     if (W.isWater && W.isWater(x, z)) return false;
-    const gy = groundY(x, z, this.pos.y);
+    const gy = groundY(x, z, this.pos.y, true);
     if (Math.abs(gy - this.pos.y) > 3.5) return false;
     if (!allowRoad && G.roads && G.roads.isOnRoad && G.roads.isOnRoad(x, z)) return false;
     return true;
@@ -898,7 +898,7 @@ export class Npc {
     }
     const nx = this.pos.x + v.x * dt;
     const nz = this.pos.z + v.z * dt;
-    const gy = groundY(nx, nz, this.pos.y + 0.4);
+    const gy = groundY(nx, nz, this.pos.y + 0.4, true);
     if (gy - this.pos.y > 0.55 || gy < this.pos.y - 2.5) {
       // a wall / ledge / drop: stop, sidestep
       v.x *= 0.2;
@@ -974,7 +974,7 @@ export class Npc {
   }
 
   _groundStick(dt) {
-    const gy = groundY(this.pos.x, this.pos.z, this.pos.y + 0.4);
+    const gy = groundY(this.pos.x, this.pos.z, this.pos.y + 0.4, true);
     if (gy >= this.pos.y || this.pos.y - gy > 2.5) this.pos.y = gy;
     else this.pos.y = Math.max(gy, this.pos.y - 7 * dt);
   }
@@ -1191,8 +1191,8 @@ export class Npc {
       castOpts.excludeBody = b;
       const hit = G.physics.raycast(T.v2, T.down, 3.5, castOpts);
       castOpts.excludeBody = null;
-      y = hit ? hit.point.y : groundY(x, z, t.y);
-    } else y = groundY(x, z, y + 0.5);
+      y = hit ? hit.point.y : groundY(x, z, t.y + 0.4, true);
+    } else y = groundY(x, z, y + 0.5, true);
     this._removeRagdoll();
     const ch = this.character;
     ch.group.quaternion.identity();
@@ -1313,7 +1313,7 @@ export class Npc {
     if (ch.group.parent && G.scene && ch.group.parent !== G.scene) G.scene.add(ch.group);
     const x = p ? p.x : ch.group.position.x;
     const z = p ? p.z : ch.group.position.z;
-    const y = groundY(x, z, (p ? p.y : ch.group.position.y) + 0.8);
+    const y = groundY(x, z, (p ? p.y : ch.group.position.y) + 0.8, true);
     ch.group.quaternion.identity();
     this.pos.set(x, y, z);
     this.prev.copy(this.pos);

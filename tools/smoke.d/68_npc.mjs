@@ -454,6 +454,57 @@ export default async (page, h) => {
   h.assert(jack.passengerOut, 'passengers bail out of a carjacked car');
   h.assert(jack.driverAlive && jack.driverMoved && ['flee', 'fight', 'getup', 'call', 'walk', 'stand', 'look', 'injured'].includes(jack.driverAct), 'the pulled-out driver gets up and reacts (' + jack.driverAct + ')');
 
+  // ---- diving out of the way: only from a car they see (or hear honking) --------------------------
+  const dive = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    const home = P.pos.clone();
+    const hold0 = G.vehicles.holdOutsidePhysics;
+    G.vehicles.holdOutsidePhysics = false;
+    N.clear();
+    G.vehicles.clear();
+    const X = -1500;
+    const Y = 900;
+    const Z = 1800;
+    const slab = G.physics.addStatic(G.physics.RAPIER.ColliderDesc.cuboid(40, 0.5, 120).setFriction(0.9), { pos: { x: X, y: Y - 0.5, z: Z }, rot: { x: 0, y: 0, z: 0, w: 1 }, groups: 'STATIC' });
+    const out = {};
+    const run = (yaw, honk) => {
+      P.teleport(X + 14, Y + 0.2, Z, 0);
+      G.debug.advance(0.3, { render: false });
+      const n = N.spawn({ pos: { x: X, y: Y + 0.1, z: Z }, behavior: 'idle', yaw, preset: 'business_m', traits: { drunk: 0 } });
+      const v = G.vehicles.spawn('sedan', { pos: { x: X, y: Y + 1, z: Z - 60 }, yaw: 0 });
+      G.debug.advance(0.5, { render: false });
+      const d0 = N.stats().dives;
+      const y0 = n.pos.y;
+      let dove = false;
+      for (let i = 0; i < 240 && v.pos.z < Z + 8; i++) {
+        v.setControls({ throttle: v.speed < 12 ? 1 : 0.3 });
+        if (honk && v.horn) v.horn(true);
+        G.debug.advance(1 / 30, { render: false });
+        if (n.act === 'dive') dove = true;
+      }
+      if (honk && v.horn) v.horn(false);
+      const r = { dove: dove && N.stats().dives > d0, hp: Math.round(n.health), state: n.state, onSlab: Math.abs(y0 - Y) < 0.2, side: +Math.abs(n.pos.x - X).toFixed(2) };
+      G.vehicles.despawn(v);
+      N.despawn(n);
+      return r;
+    };
+    out.facing = run(Math.PI, false);
+    out.behind = run(0, false);
+    out.honk = run(0, true);
+    G.physics.remove(slab);
+    G.vehicles.holdOutsidePhysics = hold0;
+    P.teleport(home.x, home.y + 0.3, home.z, P.yaw);
+    G.debug.advance(0.5, { render: false });
+    N.clear();
+    return out;
+  });
+  h.log('dive: ' + JSON.stringify(dive));
+  h.assert(dive.facing.onSlab, 'an NPC spawned on a static platform stands on it, not on the terrain below');
+  h.assert(dive.facing.dove && dive.facing.hp === 100, 'a pedestrian dives clear of a fast car coming at them (' + JSON.stringify(dive.facing) + ')');
+  h.assert(!dive.behind.dove && dive.behind.hp < 100, 'a quiet car from behind catches them unaware (' + JSON.stringify(dive.behind) + ')');
+  h.assert(dive.honk.dove, 'a honking car from behind is heard and dodged (' + JSON.stringify(dive.honk) + ')');
+
   // ---- despawn cleanup: no bodies, entities or scene objects left -------------------------------
   const leak = await h.evalG((G) => {
     const N = G.npcs;
