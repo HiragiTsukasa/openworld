@@ -11,6 +11,7 @@
 //   variants     number of model variants (v = 0..variants-1; road_sign plates use 100+)
 //   flammable, interact (key handled in props.js), lamp (has a 'lamp' range → dark when broken),
 //   breakDv      vehicle Δv (m/s) that breaks an anchored prop from a contact (default 5)
+//   base         share of the mass put in the first collider (a heavy foot keeps tall light props upright)
 // }
 
 const box = (hx, hy, hz, x = 0, y = hy, z = 0) => ({ b: [hx, hy, hz], o: [x, y, z] });
@@ -53,7 +54,7 @@ export const DEFS = {
   swing: { jp: 'ブランコ', mode: 'static', mass: 300, hp: 300, mat: 'metal', size: 'big', brk: 'none', variants: 1, interact: 'bench', col: () => [box(0.06, 1.15, 0.8, -1.4, 1.15, 0), box(0.06, 1.15, 0.8, 1.4, 1.15, 0), box(1.5, 0.06, 0.06, 0, 2.3, 0)] },
   slide: { jp: 'すべり台', mode: 'static', mass: 300, hp: 300, mat: 'metal', size: 'big', brk: 'none', variants: 1, col: () => [box(0.35, 0.9, 0.35, 0, 0.9, -0.7), box(0.3, 0.45, 1.1, 0, 0.7, 0.8)] },
   drinking_fountain: { jp: '水飲み場', mode: 'static', mass: 300, hp: 300, mat: 'concrete', size: 'small', brk: 'none', variants: 1, interact: 'drink', col: () => [cyl(0.48, 0.3)] },
-  beach_umbrella: { jp: 'パラソル', mode: 'light', mass: 6, hp: 15, mat: 'plastic', size: 'small', brk: 'topple', variants: 4, flammable: true, col: () => [cyl(1.1, 0.05, 0, 1.1, 0), { c: [0.15, 1.2], o: [0, 2.1, 0] }] },
+  beach_umbrella: { jp: 'パラソル', mode: 'light', mass: 6, hp: 15, mat: 'plastic', size: 'small', brk: 'topple', variants: 4, flammable: true, base: 0.85, col: () => [cyl(0.06, 0.26), cyl(1.1, 0.05, 0, 1.1, 0), { c: [0.15, 1.2], o: [0, 2.1, 0] }] },
   sunbed: { jp: 'ビーチチェア', mode: 'light', mass: 9, hp: 20, mat: 'plastic', size: 'small', brk: 'topple', variants: 1, interact: 'bench', col: () => [box(0.31, 0.2, 0.75, 0, 0.32, 0)] },
   beach_ball: { jp: 'ビーチボール', mode: 'light', mass: 0.4, hp: 5, mat: 'plastic', size: 'small', brk: 'shatter', variants: 1, ball: true, col: () => [{ s: 0.2, o: [0, 0.2, 0] }] },
   buoy: { jp: 'ブイ', mode: 'static', mass: 200, hp: 300, mat: 'plastic', size: 'small', brk: 'none', variants: 2, lamp: true, col: () => [{ s: 0.45, o: [0, 0.25, 0] }] },
@@ -65,7 +66,7 @@ export const DEFS = {
   billboard: { jp: '看板', mode: 'static', mass: 3000, hp: 3000, mat: 'metal', size: 'big', brk: 'none', variants: 4, col: () => [cyl(3.1, 0.28), box(3.1, 1.6, 0.12, 0, 7.0, 0)] },
   fountain: { jp: '噴水', mode: 'static', mass: 9000, hp: 9000, mat: 'concrete', size: 'big', brk: 'none', variants: 2, interact: 'drink', col: (v) => [cyl(0.3, v === 1 ? 2.2 : 3.1), cyl(0.9, 0.35, 0, 1.2, 0)] },
   flag: { jp: '旗', mode: 'anchor', mass: 60, hp: 50, mat: 'metal', size: 'big', brk: 'topple', variants: 3, col: () => [cyl(4.0, 0.06), cyl(0.12, 0.2)] },
-  nobori: { jp: 'のぼり旗', mode: 'light', mass: 5, hp: 10, mat: 'plastic', size: 'small', brk: 'topple', variants: 6, flammable: true, col: () => [cyl(1.6, 0.04), box(0.22, 0.9, 0.02, 0.23, 2.15, 0)] },
+  nobori: { jp: 'のぼり旗', mode: 'light', mass: 5, hp: 10, mat: 'plastic', size: 'small', brk: 'topple', variants: 6, flammable: true, base: 0.85, col: () => [cyl(0.06, 0.18), cyl(1.6, 0.04), box(0.22, 0.9, 0.02, 0.23, 2.15, 0)] },
   fence: { jp: 'フェンス', mode: 'static', mass: 400, hp: 400, mat: 'concrete', size: 'small', brk: 'none', variants: 4, col: (v) => [box(1.25, v === 1 ? 0.63 : v === 2 ? 0.5 : 0.92, v === 2 ? 0.35 : 0.08)] },
   atm: { jp: 'ATM', mode: 'anchor', mass: 500, hp: 160, mat: 'metal', size: 'small', brk: 'topple', variants: 1, interact: 'atm', breakDv: 8, col: () => [box(0.48, 0.95, 0.4)] },
   curve_mirror: { jp: 'カーブミラー', mode: 'anchor', mass: 30, hp: 30, mat: 'metal', size: 'small', brk: 'topple', variants: 1, col: () => [cyl(1.5, 0.05), box(0.4, 0.4, 0.05, 0, 3.0, 0.2)] },

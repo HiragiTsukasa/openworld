@@ -529,6 +529,32 @@ export function* placeChunk(cd, env) {
         }
       }
 
+      // boulevard furniture on wide sidewalks (downtown / campus / beach): a curb-line rhythm of
+      // planter boxes with a bench or a bike rack between them
+      if (hasWalk && sw >= 3.4 && prof.planter >= 0.25 && !blocked(lotBehind(sB - 1))) {
+        stations(17, side > 0 ? 8.5 : 12.5, (s, k) => {
+          const hk = hash2(seg.id | 0, k, side + 11) % 6;
+          if (hk === 5) return;
+          stripAt(strip, s, tmp);
+          const along = Math.atan2(tmp.tx, tmp.tz);
+          const lat = half + 0.78;
+          const at = (ds, out) => {
+            stripAt(strip, s + ds, tmp);
+            out.x = tmp.x + tmp.nx * lat * side;
+            out.z = tmp.z + tmp.nz * lat * side;
+            return out;
+          };
+          at(-1.9, q);
+          P.add('planter', 0, q.x, q.z, along, { r: 0.75 });
+          at(1.9, q);
+          P.add('planter', 0, q.x, q.z, along, { r: 0.75 });
+          at(0, q);
+          if (hk < 3) P.add('bench', hk & 1, q.x, q.z, rot(1), { r: 0.85 });
+          else if (hk === 3) P.add('bicycle_rack', 0, q.x, q.z, along, { r: 0.8 });
+          else P.add('trash_bin', 0, q.x, q.z, rot(-1), { r: 0.3 });
+        });
+      }
+
       // building line: walk the piece in 2.2 m slots
       const slotLen = 2.2;
       const sideSeedN = sideSeed(side);
@@ -561,7 +587,7 @@ export function* placeChunk(cd, env) {
           bld(s + (n / 2) * 1.04 + 0.35, 0.1, q);
           P.add('trash_bin', 1, q.x, q.z, rot(-1), { r: 0.28 });
         } else if (choose(prof.bikes * 2)) {
-          const n = 2 + (pick % 4);
+          const n = 2 + (pick % 3);
           for (let i = 0; i < n; i++) {
             bld(s + (i - (n - 1) / 2) * 0.62, 0.35, q);
             P.add('bicycle', (pick + i * 5) % 6, q.x, q.z, rot(1) + Math.PI / 2 + (roll2 - 0.5) * 0.2, { r: 0.28, doorGap: 1.3 });

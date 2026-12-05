@@ -754,6 +754,13 @@ export const props = registerSystem({
       warn('body', err);
       return null;
     }
+    if (rec.def.base && body.numColliders() > 1) {
+      // heavy foot: most of the mass in the first collider, so tall light props stand upright
+      const n = body.numColliders();
+      const m = rec.def.mass;
+      for (let i = 0; i < n; i++) body.collider(i).setMass(i === 0 ? m * rec.def.base : (m * (1 - rec.def.base)) / (n - 1));
+      body.recomputeMassPropertiesFromColliders();
+    }
     rec.body = body;
     ent.body = body;
     rec.lastQ = new THREE.Quaternion(q.x, q.y, q.z, q.w);
@@ -1230,9 +1237,14 @@ export const props = registerSystem({
 
   _startJet(rec) {
     const base = new THREE.Vector3(rec.orig.x, rec.orig.y + 0.35, rec.orig.z);
-    const jet = { rec, cd: rec.cd, pos: base, t: 0, life: 150, tick: 0, wetT: 0, em: null, snd: null };
+    const jet = { rec, cd: rec.cd, pos: base, t: 0, life: 150, tick: 0, wetT: 0, em: null, em2: null, em3: null, snd: null };
     rec.jet = jet;
-    if (G.particles && G.particles.emitter) jet.em = G.particles.emitter('water_jet', { pos: base, dir: new THREE.Vector3(0, 1, 0), rate: 70, cull: 260 });
+    if (G.particles && G.particles.emitter) {
+      // a dense column (~7 m) with a mist crown and spray at the base
+      jet.em = G.particles.emitter('water_jet', { pos: base, dir: new THREE.Vector3(0, 1, 0), rate: 260, scale: 1.7, cull: 260 });
+      jet.em2 = G.particles.emitter('spray', { pos: new THREE.Vector3(base.x, base.y + 6.2, base.z), dir: new THREE.Vector3(0, 1, 0), rate: 28, scale: 2.2, cull: 200 });
+      jet.em3 = G.particles.emitter('spray', { pos: new THREE.Vector3(base.x, base.y + 0.2, base.z), dir: new THREE.Vector3(0, 1, 0), rate: 16, scale: 1.4, cull: 120 });
+    }
     if (G.audio && G.audio.play) jet.snd = G.audio.play('rain', { pos: base, loop: true, volume: 0.7 });
     emitFx('splash', base, { scale: 1.4 });
     sound('splash', base, 0.9);
@@ -1284,6 +1296,8 @@ export const props = registerSystem({
   _endJet(i) {
     const j = this.jets[i];
     if (j.em) j.em.stop();
+    if (j.em2) j.em2.stop();
+    if (j.em3) j.em3.stop();
     if (j.snd && j.snd.stop) j.snd.stop(1);
     if (j.rec) j.rec.jet = null;
     this.jets.splice(i, 1);
@@ -1514,42 +1528,48 @@ export const props = registerSystem({
           for (let gz = g0z; gz <= g1z; gz++) {
             const cell = grid.get(gx * 4099 + gz);
             if (!cell) continue;
-            for (let k = 0; k < cell.length; k++) {
-              const rec = cell[k];
-              if (rec.state !== 0 || rec.body || rec.moved || rec.baking) continue;
-              const m = rec.def.mode;
-              if (m === 'static') continue;
-              const dx = rec.pos.x - P.x, dz = rec.pos.z - P.z;
-              const dy = rec.pos.y - P.y;
-              if (dy > d.height || dy < -1.6) continue;
-              const lx = dx * c - dz * s;
-              const lz = dx * s + dz * c;
-              // the prop footprint projected on the vehicle axes (SAT along the vehicle frame)
-              const fp = this._footprint(rec);
-              const a = rec.yaw - yaw;
-              const ca = Math.abs(Math.cos(a)), sa = Math.abs(Math.sin(a));
-              const ex = fp[0] * ca + fp[1] * sa + 0.15;
-              const ez = fp[0] * sa + fp[1] * ca + 0.15;
-              if (Math.abs(lx) > d.width * 0.5 + ex) continue;
-              const front = d.length * 0.5;
-              if (fwd ? lz + ez < front - 0.6 || lz - ez > front + reach : lz - ez > -front + 0.6 || lz + ez < -front - reach) continue;
-              if (m === 'light') {
-                if (!this._makeBody(rec, true)) continue;
-                this._register(rec);
-                continue;
-              }
-              const need = rec.def.breakDv * Math.sqrt(Math.max(1, rec.def.mass / (0.2 * vm)));
-              if (sp < need) continue;
-              const ent = this._ent(rec);
-              if (ent.broken) continue;
-              const info = { type: 'collision', source: v, instigator: v.driver || null, point: new THREE.Vector3(rec.pos.x, rec.pos.y + 0.6, rec.pos.z), dir: v.velocity ? v.velocity.clone().normalize() : null, impulse: sp * 80 };
-              if (G.destruction && G.destruction.break) G.destruction.break(ent, info);
-              else if (this._break(rec, info) !== false) G.events.emit('prop:break', { prop: ent, kind: rec.def.kind, pos: ent.pos, info });
-            }
+            for (let k = 0; k < cell.length; k++) this._sweepRec(cell[k], v, sp, d, P, c, s, yaw, fwd, reach, vm);
           }
         }
       }
     }
+    // API-spawned anchored props (sandbox / missions)
+    for (let k = 0; k < this.free.length; k++) {
+      const rec = this.free[k];
+      if (Math.abs(rec.pos.x - P.x) < R && Math.abs(rec.pos.z - P.z) < R) this._sweepRec(rec, v, sp, d, P, c, s, yaw, fwd, reach, vm);
+    }
+  },
+
+  _sweepRec(rec, v, sp, d, P, c, s, yaw, fwd, reach, vm) {
+    if (rec.state === 2 || rec.body || (rec.moved && !rec.free) || rec.baking) return;
+    const m = rec.def.mode;
+    if (m === 'static') return;
+    const dx = rec.pos.x - P.x, dz = rec.pos.z - P.z;
+    const dy = rec.pos.y - P.y;
+    if (dy > d.height || dy < -1.6) return;
+    const lx = dx * c - dz * s;
+    const lz = dx * s + dz * c;
+    // the prop footprint projected on the vehicle axes (SAT along the vehicle frame)
+    const fp = this._footprint(rec);
+    const a = rec.yaw - yaw;
+    const ca = Math.abs(Math.cos(a)), sa = Math.abs(Math.sin(a));
+    const ex = fp[0] * ca + fp[1] * sa + 0.15;
+    const ez = fp[0] * sa + fp[1] * ca + 0.15;
+    if (Math.abs(lx) > d.width * 0.5 + ex) return;
+    const front = d.length * 0.5;
+    if (fwd ? lz + ez < front - 0.6 || lz - ez > front + reach : lz - ez > -front + 0.6 || lz + ez < -front - reach) return;
+    if (m === 'light') {
+      if (!this._makeBody(rec, true)) return;
+      this._register(rec);
+      return;
+    }
+    const need = rec.def.breakDv * Math.sqrt(Math.max(1, rec.def.mass / (0.2 * vm)));
+    if (sp < need) return;
+    const ent = this._ent(rec);
+    if (ent.broken) return;
+    const info = { type: 'collision', source: v, instigator: v.driver || null, point: new THREE.Vector3(rec.pos.x, rec.pos.y + 0.6, rec.pos.z), dir: v.velocity ? v.velocity.clone().normalize() : null, impulse: sp * 80 };
+    if (G.destruction && G.destruction.break) G.destruction.break(ent, info);
+    else if (this._break(rec, info) !== false) G.events.emit('prop:break', { prop: ent, kind: rec.def.kind, pos: ent.pos, info });
   },
 
   /** [hx, hz] collider half extents of a record's kind / variant in its own frame (cached) */
