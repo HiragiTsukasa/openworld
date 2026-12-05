@@ -82,7 +82,7 @@ function lineup(ids, o) {
   if (!ids) return null;
   const opts = o || {};
   const group = new THREE.Group();
-  const cols = opts.cols || 6;
+  const cols = opts.cols || 4;
   let x = 0;
   let z = 0;
   let rowDepth = 0;
@@ -108,6 +108,28 @@ function lineup(ids, o) {
     group.children[i].position.z -= c.z;
   }
   return group;
+}
+
+/**
+ * frame(object, length, width, height, opts) — G.debug.showcase framed on a footprint as seen
+ * from opts.yaw / opts.pitch (tighter than the bounding sphere; the glow geometry reports the
+ * body box, not its light cones). opts.distance overrides.
+ */
+function frame(obj, length, width, height, opts) {
+  const r = G.debug.showcase(obj, opts);
+  if (!r || opts.distance > 0) return r;
+  const cam = r.camera;
+  const yaw = opts.yaw !== undefined ? opts.yaw : 0.7;
+  const pitch = opts.pitch !== undefined ? opts.pitch : 0.28;
+  const sy = Math.abs(Math.sin(yaw));
+  const cy = Math.abs(Math.cos(yaw));
+  const ex = (sy * length + cy * width) / 2;
+  const ey = (height * Math.cos(pitch) + (cy * length + sy * width) * Math.sin(pitch)) / 2;
+  const vH = Math.tan((cam.fov * Math.PI) / 360);
+  const hH = vH * cam.aspect;
+  const depth = ((cy * length + sy * width) / 2) * Math.cos(pitch);
+  const dist = Math.max(ex / hH, ey / vH) * 1.1 + depth * 0.3;
+  return G.debug.showcase(obj, Object.assign({}, opts, { distance: dist }));
 }
 
 export const vehicleModels = registerSystem({
@@ -153,25 +175,17 @@ export const vehicleModels = registerSystem({
         if (opts.joints) for (const k in opts.joints) if (model.setJoint) model.setJoint(k, opts.joints[k]);
         if (opts.damage) model.setDamage(opts.damageZone || 'front', opts.damage);
         if (opts.dirt) model.setDirt(opts.dirt);
-        // framed on the body bounds (the glow geometry reports the body box, not its cones)
-        const r = G.debug.showcase(model.group, opts);
-        if (!r || opts.distance > 0) return r;
-        // tighter fit than the bounding sphere: the footprint as seen from this yaw
         const d = model.def.dims;
-        const cam = r.camera;
-        const yaw = opts.yaw !== undefined ? opts.yaw : 0.7;
-        const pitch = opts.pitch !== undefined ? opts.pitch : 0.28;
-        const ex = (Math.abs(Math.sin(yaw)) * d.length + Math.abs(Math.cos(yaw)) * d.width) / 2;
-        const ey = (d.height * Math.cos(pitch) + (Math.abs(Math.cos(yaw)) * d.length + Math.abs(Math.sin(yaw)) * d.width) * Math.sin(pitch)) / 2;
-        const vH = Math.tan((cam.fov * Math.PI) / 360);
-        const hH = vH * cam.aspect;
-        const depth = ((Math.abs(Math.cos(yaw)) * d.length + Math.abs(Math.sin(yaw)) * d.width) / 2) * Math.cos(pitch);
-        const dist = Math.max(ex / hH, ey / vH) * 1.1 + depth * 0.3;
-        return G.debug.showcase(model.group, Object.assign({}, opts, { distance: dist }));
+        return frame(model.group, d.length, d.width, d.height, opts);
       });
+      // G.debug.vehicleLineup(ids?, {cols, lod, lights, yaw, pitch}) → every road model in a grid
       G.debug.register('vehicleLineup', (ids, o) => {
-        const g = lineup(ids || ROAD_IDS, o);
-        return g ? G.debug.showcase(g, Object.assign({ yaw: 0.6, pitch: 0.5 }, o || {})) : null;
+        const opts = Object.assign({ yaw: 0.12, pitch: 0.75, cols: 5 }, o || {});
+        const g = lineup(ids || ROAD_IDS, opts);
+        if (!g) return null;
+        const box = new THREE.Box3().setFromObject(g);
+        const size = box.getSize(new THREE.Vector3());
+        return frame(g, size.z, size.x, size.y, opts);
       });
     }
     if (!(G.flags && G.flags.test)) prewarm();

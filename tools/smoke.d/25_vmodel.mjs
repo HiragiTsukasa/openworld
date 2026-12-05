@@ -1,0 +1,192 @@
+// Vehicle model scenario (module vmodel): every road vehicle id (+ trailer) at LOD0 and LOD1 —
+// structure (wheels inside the footprint, seats, doors with working pivots, colliders, lamp
+// positions), the instance API (setLights / setDamage / burnt / popTire / breakGlass / setDirt /
+// setColor / setJoint / dispose), triangle and draw-call budgets, cached create time, the
+// fallback for unknown ids and ambient id picking. Takes one screenshot (shots/vmodel-lineup).
+
+export const timeout = 300;
+
+export default async (page, h) => {
+  const api = await h.evalG((G) => {
+    const vm = G.vehicleModels;
+    const missing = [];
+    for (const k of ['create', 'createVehicleModel', 'defs', 'ids', 'roadIds', 'extraIds', 'pickId', 'spawnWeight', 'prewarm', 'stats', 'lineup']) {
+      if (vm[k] === undefined || vm[k] === null) missing.push(k);
+    }
+    const defIssues = [];
+    for (const id of vm.ids) {
+      const d = vm.defs[id];
+      if (!d) {
+        defIssues.push(id + ': no def');
+        continue;
+      }
+      if (d.id !== id) defIssues.push(id + ': id mismatch');
+      if (!d.name || !d.maker) defIssues.push(id + ': name/maker');
+      if (!(d.dims && d.dims.length > 0 && d.dims.width > 0 && d.dims.height > 0)) defIssues.push(id + ': dims');
+      if (!(d.mass > 0 && d.maxSpeed > 0)) defIssues.push(id + ': mass/maxSpeed');
+      if (!Array.isArray(d.seats) || d.seats.length < 1) defIssues.push(id + ': seats');
+    }
+    return { missing, defIssues, roadIds: vm.roadIds.slice(), extraIds: vm.extraIds.slice(), nIds: vm.ids.length };
+  });
+  h.assert(api.missing.length === 0, 'G.vehicleModels API complete (missing: ' + api.missing.join(', ') + ')');
+  h.assert(api.defIssues.length === 0, 'vehicle defs complete (' + api.defIssues.slice(0, 6).join('; ') + ')');
+  h.assert(api.roadIds.length >= 34, 'road ids: ' + api.roadIds.length);
+
+  // ---- every road model, both LODs ----------------------------------------------------------------
+  const BIG = ['bus', 'fire_truck', 'semi', 'garbage_truck', 'tow_truck', 'box_truck', 'swat_van', 'ambulance', 'limo', 'monster_truck'];
+  const res = await h.evalG(
+    (G, a) => {
+      const vm = G.vehicleModels;
+      const out = { issues: [], budget: [], maxTris0: 0, maxTris1: 0, maxDc0: 0, maxDc1: 0, sum1: 0, n1: 0, errors: [] };
+      const issue = (s) => {
+        if (out.issues.length < 40) out.issues.push(s);
+      };
+      const ids = a.ids;
+      const BIG_SET = new Set(a.big);
+      for (const id of ids) {
+        for (const lod of [0, 1]) {
+          let m = null;
+          try {
+            m = vm.create(id, { seed: 5, lod, color: 0x3366aa });
+            const d = m.def;
+            const tag = id + '@' + lod;
+            if (!m.group || !m.group.isObject3D) issue(tag + ': no group');
+            if (d.id !== id) issue(tag + ': def ' + d.id);
+            if (m.wheels.length !== d.wheelCount) issue(tag + ': wheels ' + m.wheels.length + ' vs ' + d.wheelCount);
+            for (const w of m.wheels) {
+              if (!w.pivot || !w.spin || !(w.radius > 0)) issue(tag + ': wheel fields');
+              else if (Math.abs(w.pos.x) > d.dims.width / 2 + 0.06 || Math.abs(w.pos.z) > d.dims.length / 2 + 0.05 || Math.abs(w.pos.y - w.radius) > 0.05) {
+                issue(tag + ': wheel outside footprint ' + JSON.stringify(w.pos));
+              }
+            }
+            if (m.seats.length !== d.seats.length) issue(tag + ': seats ' + m.seats.length);
+            for (const s of m.seats) {
+              if (Math.abs(s.pos.x) > d.dims.width / 2 || Math.abs(s.pos.z) > d.dims.length / 2 || s.pos.y < 0 || s.pos.y > d.dims.height) issue(tag + ': seat outside body');
+            }
+            if (!(m.colliders.length >= 1 && m.colliders.every((c) => c.half.every((v) => v > 0)))) issue(tag + ': colliders');
+            if (!['bicycle', 'go_kart', 'trailer'].includes(id) && m.headlightPos.length < 1) issue(tag + ': no headlightPos');
+            for (const dr of m.doors) {
+              if (!dr.pivot) issue(tag + ': door without pivot');
+              const r0 = dr.pivot.rotation.y + dr.pivot.rotation.x + dr.pivot.position.z;
+              dr.open = 1;
+              const r1 = dr.pivot.rotation.y + dr.pivot.rotation.x + dr.pivot.position.z;
+              dr.open = 0;
+              const r2 = dr.pivot.rotation.y + dr.pivot.rotation.x + dr.pivot.position.z;
+              if (Math.abs(r1 - r0) < 0.05 || Math.abs(r2 - r0) > 1e-6) issue(tag + ': door pivot does not move / return');
+            }
+            if (id === 'bicycle') {
+              for (const n of ['handlebarL', 'handlebarR', 'footPegL', 'footPegR']) if (!m.parts[n]) issue(tag + ': anchor ' + n);
+            }
+            // instance API
+            m.setLights({ head: true, tail: true, brake: true, reverse: true, indL: 0.3, siren: 0.2, interior: true, high: true });
+            m.setColor(0xff3d71, 0x2de2e6, 0xffd23f);
+            m.setDirt(0.6);
+            if (m.joints) for (const k in m.joints) m.setJoint(k, 0.7);
+            m.setDamage('front', 0.8);
+            m.setDamage('left', 0.5);
+            m.breakGlass('all', 1);
+            m.breakGlass('windscreen', 2);
+            if (m.wheels.length) m.popTire(0);
+            m.setDamage('all', 1);
+            if (!m.burnt) issue(tag + ': setDamage(all, 1) is not burnt');
+            m.setDamage('all', 0);
+            if (m.burnt) issue(tag + ': repair did not clear burnt');
+            m.setLights({ head: false, tail: false, brake: false, reverse: false, indL: false, siren: false, interior: false, high: false });
+            const tris = m.info.tris;
+            const dc = m.info.drawCalls;
+            const cap = lod === 1 ? 950 : BIG_SET.has(id) ? 7000 : 5600;
+            if (tris > cap) out.budget.push(tag + ' ' + tris + ' > ' + cap);
+            if (dc > (lod === 1 ? 2 : 6)) out.budget.push(tag + ' draw calls ' + dc);
+            if (lod === 0) {
+              out.maxTris0 = Math.max(out.maxTris0, tris);
+              out.maxDc0 = Math.max(out.maxDc0, dc);
+            } else {
+              out.maxTris1 = Math.max(out.maxTris1, tris);
+              out.sum1 += tris;
+              out.n1++;
+              out.maxDc1 = Math.max(out.maxDc1, dc);
+            }
+          } catch (e) {
+            out.errors.push(id + '@' + lod + ': ' + String(e && e.stack ? e.stack : e).slice(0, 300));
+          }
+          if (m) {
+            try {
+              m.dispose();
+              m.dispose();
+            } catch (e) {
+              out.errors.push(id + '@' + lod + ' dispose: ' + String(e).slice(0, 200));
+            }
+          }
+        }
+      }
+      return out;
+    },
+    { ids: api.roadIds.concat(api.extraIds), big: BIG }
+  ).catch((e) => ({ errors: [String(e)], issues: [], budget: [] }));
+  h.assert(res.errors.length === 0, 'every road model builds and runs its API without errors (' + res.errors.slice(0, 2).join(' | ') + ')');
+  h.assert(res.issues.length === 0, 'road model structure valid (' + res.issues.slice(0, 6).join('; ') + ')');
+  const avg1 = Math.round(res.sum1 / Math.max(1, res.n1));
+  h.assert(avg1 <= 700, 'LOD1 averages ~600 tris (' + avg1 + ')');
+  h.assert(res.budget.length === 0, 'tri / draw-call budgets (LOD0 max ' + res.maxTris0 + ' tris ' + res.maxDc0 + ' dc, LOD1 max ' + res.maxTris1 + ' tris ' + res.maxDc1 + ' dc) ' + res.budget.slice(0, 6).join('; '));
+
+  // ---- cached create cost, fallback, picking ------------------------------------------------------
+  const misc = await h.evalG((G) => {
+    const vm = G.vehicleModels;
+    const ms = [];
+    for (const id of ['sedan', 'bus', 'motorcycle']) {
+      vm.create(id, { lod: 0 }).dispose();
+      const t0 = performance.now();
+      for (let i = 0; i < 10; i++) vm.create(id, { lod: 0, seed: i }).dispose();
+      ms.push((performance.now() - t0) / 10);
+    }
+    const warn = console.warn;
+    let warns = 0;
+    console.warn = () => {
+      warns++;
+    };
+    let fb1;
+    let fb2;
+    try {
+      fb1 = vm.create('no_such_car_' + Math.floor(Math.random() * 1e6));
+      fb2 = vm.create('no_such_car_x');
+      fb2.dispose();
+      fb2 = vm.create('no_such_car_x');
+    } finally {
+      console.warn = warn;
+    }
+    const fallback = fb1.def.id === 'sedan' && fb2.def.id === 'sedan';
+    fb1.dispose();
+    fb2.dispose();
+    let r = 1;
+    const rnd = () => {
+      r = (r * 16807) % 2147483647;
+      return (r - 1) / 2147483646;
+    };
+    const picks = {};
+    for (let i = 0; i < 200; i++) {
+      const id = vm.pickId(rnd, { district: 'downtown', hour: 14 });
+      picks[id] = (picks[id] || 0) + 1;
+    }
+    const pickOk = Object.keys(picks).every((id) => !!vm.defs[id]) && Object.keys(picks).length >= 5;
+    return { ms, warns, fallback, pickOk, nPicks: Object.keys(picks).length };
+  });
+  h.log('vmodel cached create ms: ' + misc.ms.map((x) => x.toFixed(2)).join(' / '));
+  h.assert(Math.max(...misc.ms) < 6, 'cached create is cheap (' + misc.ms.map((x) => x.toFixed(2)).join(' / ') + ' ms; target < 2 ms on desktop)');
+  h.assert(misc.fallback && misc.warns === 2, 'unknown ids fall back to sedan with one warning each (' + misc.warns + ')');
+  h.assert(misc.pickOk, 'pickId returns valid ids (' + misc.nPicks + ' distinct)');
+
+  // ---- line-up screenshot -------------------------------------------------------------------------
+  const shown = await h.evalG((G) => {
+    if (!G.debug.vehicleLineup) return false;
+    G.debug.vehicleLineup(null);
+    return true;
+  });
+  if (shown) {
+    await h.advance(0.05);
+    await h.shot('vmodel-lineup');
+  }
+  await h.evalG((G) => {
+    G.vehicleModels.lineup(null);
+    G.debug.showcase(null);
+  });
+};

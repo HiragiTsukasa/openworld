@@ -9,7 +9,7 @@
 //   driveType ('fwd'|'rwd'|'awd'), engine (sound kind, see ENGINE_KINDS), gears, power (kW, info),
 //   seats: [{x, y, z, role, h}]   y = FLOOR point under the seat (character origin), h = cushion height,
 //   doors (count), axles: [{z, track, r, w, steer (1 front / -1 rear / 0), drive, dual}],
-//   wheelCount (visual tyres: 2, 3, 4, 6, 10 …), price (¥, 0 = not for sale), rarity (0..1, 1 = common),
+//   wheelCount (wheel units = model.wheels, a dual pair counts once), tyreCount (2, 3, 4, 6, 10 …), price (¥, 0 = not for sale), rarity (0..1, 1 = common),
 //   districts: [tags], spawn: {traffic, parked, night, hours?: [from, to]}, colors: [hex], livery: {c2, c3},
 //   flags: {...}
 // }
@@ -101,8 +101,13 @@ function def(id, maker, model, cls, body, size, mass, maxKmh, accel, o) {
     axle(fz, track, wheelRadius, tyreW, 1, drive !== 'rwd'),
     axle(rz, track, o.rearRadius || wheelRadius, tyreW, o.rearSteer ? -1 : 0, drive !== 'fwd'),
   ];
+  // wheelCount = wheel units (model.wheels; a dual-tyre pair is one unit), tyreCount = tyres
   let wheelCount = 0;
-  for (let i = 0; i < axles.length; i++) wheelCount += axles[i].track > 0 ? (axles[i].dual ? 4 : 2) : 1;
+  let tyreCount = 0;
+  for (let i = 0; i < axles.length; i++) {
+    wheelCount += axles[i].track > 0 ? 2 : 1;
+    tyreCount += axles[i].track > 0 ? (axles[i].dual ? 4 : 2) : 1;
+  }
   const seats = o.seats || seatRows(o.rows || [[fz - wheelbase * 0.42, 2, groundClearance + 0.33], [rz + wheelbase * 0.12, 2, groundClearance + 0.36]], { side: o.seatSide, centre: o.centre });
   const flags = Object.assign({ body }, o.flags || {});
   return {
@@ -126,6 +131,7 @@ function def(id, maker, model, cls, body, size, mass, maxKmh, accel, o) {
     doors: o.doors !== undefined ? o.doors : Math.min(4, seats.length),
     axles,
     wheelCount,
+    tyreCount,
     price: o.price !== undefined ? o.price : 1500000,
     rarity: o.rarity !== undefined ? o.rarity : 0.5,
     districts: o.districts || EVERYWHERE,
