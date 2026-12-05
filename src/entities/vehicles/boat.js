@@ -27,6 +27,7 @@ import {
 } from './vs_common.js';
 import { Hydro } from './vs_hydro.js';
 import { FxSet } from './vs_fx.js';
+import { Wake } from './vs_wake.js';
 
 /** handling per hull kind */
 const KINDS = {
@@ -133,10 +134,11 @@ export class BoatController {
     // chase camera hint (G.cameraRig may read it)
     v.cameraHints = { dist: d.length * 0.75 + 5, height: d.height + 1.3, pitch: 0.2, lag: 2.4 };
     this.fx = new FxSet();
+    this.wake = null;
+    this.sprayT = 0;
+    this._eo = { dir: null, velocity: null, scale: 1, count: 8 };
     const V3 = () => new THREE.Vector3(0, 1, 0);
     this._fo = {
-      wakeL: { style: 'water', pos: V3(), width: 1, life: 2, alpha: 0.55 },
-      wakeR: { style: 'water', pos: V3(), width: 1, life: 2, alpha: 0.55 },
       bow: { pos: V3(), dir: V3(), rate: 0, scale: 0.9 * this.K.spray, cull: 150 },
       foam: { pos: V3(), dir: V3(), normal: V3(), rate: 0, scale: this.K.trailW, cull: 120 },
       jet: { pos: V3(), dir: V3(), rate: 0, scale: 0.8, cull: 120 },
@@ -513,79 +515,78 @@ export class BoatController {
     const fx = this.fx;
     const f = this.f;
     const K = this.K;
-    const near = camDist2(v.pos) < 170 * 170;
+    const near = camDist2(v.pos) < 190 * 190 && v.mode === 'physics';
     const wet = this.hydro.wet;
     const sp = Math.abs(f.u);
-    if (!near || wet <= 0 || v.wrecked || v.mode !== 'physics') {
-      if (fx.any()) {
-        fx.idle('wakeL');
-        fx.idle('wakeR');
-        fx.idle('bow');
-        fx.idle('jet');
-        fx.idle('foam');
+    if (!near) {
+      if (fx.any()) fx.stopAll();
+      if (this.wake) {
+        this.wake.dispose();
+        this.wake = null;
       }
-      if (!near && fx.any()) fx.stopAll();
       return;
     }
     const d = v.def.dims;
     const lvl = this.hydro.level > -1e6 ? this.hydro.level : v.pos.y;
-    // wake ribbons from the stern corners
-    if (sp > 2.2) {
-      const zs = -d.length * 0.48;
-      const xs = d.width * 0.36;
-      for (let s = 0; s < 2; s++) {
-        const key = s === 0 ? 'wakeL' : 'wakeR';
-        f.point(s === 0 ? xs : -xs, 0, zs, _w);
-        _w.y = lvl + 0.06;
-        const o = this._fo[key];
-        o.pos.copy(_w);
-        o.width = K.trailW * (0.6 + 0.4 * clamp01(sp / 12));
-        o.life = 1.4 + clamp01(sp / 15) * 1.4;
-        const h = fx.trail(key, o);
-        if (h) {
-          if (h.pos) h.pos.copy(_w);
-          h.active = true;
-        }
-      }
-    } else {
-      fx.idle('wakeL');
-      fx.idle('wakeR');
+    // wake: foam track + Kelvin arms on the water
+    if (!this.wake) this.wake = new Wake({ width: d.width * (K.jet ? 1.0 : 0.9), arms: K.jet ? 0.7 : 1, life: K.planing ? 7 : 9, maxPts: 56, step: K.jet ? 1.2 : 1.8 });
+    const hl = Math.hypot(f.az.x, f.az.z) || 1;
+    if (wet > 0 && !v.wrecked && (sp > 1.2 || Math.abs(this.thr) > 0.15)) {
+      f.point(0, 0, -d.length * 0.5, _w);
+      const k = clamp01(0.25 + sp / 14) * (0.4 + 0.6 * wet);
+      this.wake.feed(_w.x, _w.z, f.az.x / hl, f.az.z / hl, sp, k);
     }
-    // bow spray (both sides alternate), foam at the stern
-    const sprayRate = sp > 4 ? clamp01((sp - 4) / 14) * 70 * K.spray : 0;
-    f.point(0, 0.2, d.length * (K.planing ? 0.1 + 0.12 * (1 - this.planeF) : 0.4), _w);
-    _w.y = lvl + 0.15;
+    this.wake.update();
+    const live = wet > 0 && !v.wrecked && v.mode === 'physics';
+    // bow spray: mist + thrown droplets at speed
+    const sprayK = live && sp > 4 ? clamp01((sp - 4) / 14) : 0;
+    f.point(0, 0.2, d.length * (K.planing ? 0.12 + 0.14 * (1 - this.planeF) : 0.42), _w);
+    _w.y = lvl + 0.35;
     this._fo.bow.pos.copy(_w);
-    const bow = fx.emitter('bow', 'spray', this._fo.bow);
+    const bow = sprayK > 0 || fx.get('bow') ? fx.emitter('bow', 'spray', this._fo.bow) : null;
     if (bow) {
       bow.pos.copy(_w);
       this.wakeAcc = -this.wakeAcc || 1;
-      if (bow.dir) bow.dir.set(f.ax.x * this.wakeAcc * 0.8, 0.9, f.ax.z * this.wakeAcc * 0.8).normalize();
-      if (bow.velocity) bow.velocity.copy(f.vel).multiplyScalar(0.5);
-      bow.rate = sprayRate;
-      bow.active = sprayRate > 0;
+      if (bow.dir) bow.dir.set(f.ax.x * this.wakeAcc, 0.7, f.ax.z * this.wakeAcc).normalize();
+      if (bow.velocity) bow.velocity.copy(f.vel).multiplyScalar(0.55);
+      bow.rate = sprayK * 60 * K.spray;
+      bow.active = sprayK > 0;
     }
-    const foamRate = sp > 1 || Math.abs(this.thr) > 0.2 ? (6 + sp * 2.5) * (0.5 + Math.abs(this.thr)) : 0;
+    this.sprayT -= dt;
+    if (sprayK > 0.15 && this.sprayT <= 0) {
+      this.sprayT = 0.1 + Math.random() * 0.08;
+      const side = Math.random() < 0.5 ? 1 : -1;
+      f.point(side * d.width * 0.42, 0.2, d.length * (K.planing ? 0.05 : 0.3), _w);
+      _w.y = lvl + 0.2;
+      _w2.set(f.ax.x * side * 0.9 - f.az.x * 0.3, 0.8, f.ax.z * side * 0.9 - f.az.z * 0.3).normalize();
+      this._eo.dir = _w2;
+      this._eo.velocity = f.vel;
+      this._eo.scale = (0.6 + sprayK * 0.8) * K.spray;
+      this._eo.count = 6 + Math.round(sprayK * 8);
+      burst('splash_sheet', _w, this._eo);
+    }
+    // churned water at the stern
+    const foamRate = live && sp < 3.5 && Math.abs(this.thr) > 0.15 ? 5 + 8 * Math.abs(this.thr) : 0;
     f.point(0, 0.1, -d.length * 0.5, _w);
     _w.y = lvl + 0.05;
     this._fo.foam.pos.copy(_w);
-    const foam = fx.emitter('foam', 'ripple', this._fo.foam);
+    const foam = foamRate > 0 || fx.get('foam') ? fx.emitter('foam', 'ripple', this._fo.foam) : null;
     if (foam) {
       foam.pos.copy(_w);
-      foam.rate = Math.min(28, foamRate);
+      foam.rate = foamRate;
       foam.active = foamRate > 0;
     }
     // jetski rooster tail
     if (K.jet) {
-      const on = this.thr > 0.3 && sp > 3 && this.vent < 0.5;
-      f.point(this.tp.x, this.tp.y + 0.1, this.tp.z - 0.1, _w);
+      const on = live && this.thr > 0.3 && sp > 3 && this.vent < 0.5;
+      f.point(this.tp.x, 0.25, this.tp.z - 0.1, _w);
       this._fo.jet.pos.copy(_w);
-      const jet = fx.emitter('jet', 'water_jet', this._fo.jet);
+      const jet = on || fx.get('jet') ? fx.emitter('jet', 'water_jet', this._fo.jet) : null;
       if (jet) {
         jet.pos.copy(_w);
-        if (jet.dir) jet.dir.set(-f.az.x, 0.75, -f.az.z).normalize();
-        if (jet.velocity) jet.velocity.copy(f.vel).multiplyScalar(0.6);
-        jet.rate = on ? 26 * this.thr : 0;
+        if (jet.dir) jet.dir.set(-f.az.x, 0.55, -f.az.z).normalize();
+        if (jet.velocity) jet.velocity.copy(f.vel).multiplyScalar(0.8);
+        jet.rate = on ? 30 * this.thr : 0;
         jet.active = on;
       }
     }
@@ -593,6 +594,14 @@ export class BoatController {
 
   onMode(mode) {
     if (mode !== 'physics') this.fx.stopAll();
+  }
+
+  _dropFx() {
+    this.fx.stopAll();
+    if (this.wake) {
+      this.wake.dispose();
+      this.wake = null;
+    }
   }
 
   onEnter(entity, seat) {
@@ -609,7 +618,7 @@ export class BoatController {
   }
 
   dispose() {
-    this.fx.stopAll();
+    this._dropFx();
     live.delete(this);
     const v = this.v;
     if (v && Object.prototype.hasOwnProperty.call(v, 'getInteractions')) delete v.getInteractions;
