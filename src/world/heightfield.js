@@ -1048,7 +1048,15 @@ export function gridHeight(x, z) {
     }
     sum += rs * _wz[j];
   }
-  return sum;
+  // no overshoot: Catmull-Rom rings at sharp steps (mesa rims, cliffs) → clamp to the cell
+  const o = iz * GN + ix;
+  const a = H[o];
+  const b = H[o + 1];
+  const c = H[o + GN];
+  const d = H[o + GN + 1];
+  const lo = Math.min(a, b, c, d);
+  const hi = Math.max(a, b, c, d);
+  return sum < lo ? lo : sum > hi ? hi : sum;
 }
 
 /** detail amplitude (m) of the analytic fine detail at a point (from region channels) */

@@ -600,7 +600,7 @@ function lotAtPoint(x, z) {
 
 // [type, name, anchor x, anchor z, zone override]
 const POI_PLAN = [
-  ['safehouse', 'セーフハウス 本町', -275, 55, 'residential'],
+  ['safehouse', 'セーフハウス 本町', -300, 150, 'residential'], // faces the park across the street
   ['hospital', 'ムゲン総合病院', 165, 165, 'special'],
   ['police_station', 'ムゲン中央警察署', -165, -165, 'special'],
   ['fire_station', 'ムゲン消防署', -275, -165, 'special'],

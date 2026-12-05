@@ -142,16 +142,18 @@ export function splatAt(x, z, h, ny, out) {
   // desert: sand dunes, gravel plains, dirt
   if (desert > 0.02) {
     const dune = reg[CH.DUNE];
-    const sand = smooth(0.0, 0.6, dune + 0.35 * n2 + 0.2) * desert;
-    const gravel = desert * (1 - sand) * smooth(-0.2, 0.4, n1) * 0.6;
-    const dirt = desert * (1 - sand) * 0.75;
+    // soft transitions: sand sheets over a reddish gravel / hardpan plain (low contrast)
+    const sand = smooth(-0.1, 0.7, dune + 0.3 * n2 + 0.25 + 0.15 * n1) * desert;
+    const gravel = desert * (1 - sand) * (0.45 + 0.25 * smooth(-0.3, 0.5, n1));
+    const dirt = desert * (1 - sand) * 0.35;
     mix(out, L.DIRT, dirt);
     mix(out, L.GRAVEL, gravel);
     mix(out, L.SAND, sand);
-    // reddish desert tint
-    out[12] *= 1 + 0.04 * desert;
-    out[13] *= 1 - 0.13 * desert;
-    out[14] *= 1 - 0.34 * desert;
+    // warm desert tint (the plain reads ochre, not dark brown)
+    const pale = desert * (1 - sand);
+    out[12] *= 1 + 0.07 * desert + 0.1 * pale;
+    out[13] *= 1 - 0.13 * desert + 0.03 * pale;
+    out[14] *= 1 - 0.4 * desert;
   }
 
   // city ground: worn grass, dirt and concrete patches between the lots
@@ -236,6 +238,13 @@ export function splatAt(x, z, h, ny, out) {
   if (rock > 0) mix(out, desert > 0.3 ? L.CLIFF : L.ROCK, rock);
   const cliffw = smooth(0.26, 0.4, slope + 0.04 * n1) * (1 - duneK * 0.85);
   if (cliffw > 0) mix(out, L.CLIFF, cliffw);
+  // 赤岩: red sandstone walls in the desert / canyon
+  if (desert > 0.3) {
+    const red = desert * Math.max(rock, cliffw) * (0.75 + 0.25 * n2);
+    out[12] *= 1 + 0.16 * red;
+    out[13] *= 1 - 0.14 * red;
+    out[14] *= 1 - 0.3 * red;
+  }
 
   // snow cap (not on cliffs)
   const sl = SNOWLINE + 45 * n2 + 20 * n1;
