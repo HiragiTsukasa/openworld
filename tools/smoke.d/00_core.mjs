@@ -210,7 +210,12 @@ export default async (page, h) => {
     G.debug.advance(1 / 60, { render: false });
     res.menu = [G.input.move.x, G.input.btn('attack').down, G.input.btn('map').down];
     G.input.simulate(null);
+    // the map press opened the map panel (an input overlay): gameplay setContext must not
+    // override it, closing the panel reveals the new base context
     G.input.setContext('foot');
+    res.overlay = [G.ui.panelOpen, G.input.context, G.input.baseContext];
+    if (G.ui.panelOpen) G.ui.closePanel();
+    res.overlay.push(G.input.context);
     // one-frame pulse
     G.input.press('interact');
     G.debug.advance(1 / 60, { render: false });
@@ -230,6 +235,38 @@ export default async (page, h) => {
     const pushed = G.input.context;
     restore();
     res.push = pushed === 'menu' && G.input.context === 'foot';
+    // overlay stack: restores remove their own overlay wherever it is; setContext under overlays
+    const ctxLog = [];
+    const offCtx = G.events.on('input:context', (e) => ctxLog.push(e.context));
+    const rA = G.input.pushContext('menu');
+    const rB = G.input.pushContext('photo');
+    G.input.setContext('car'); // e.g. the player is put into a car while a panel is open
+    const s1 = G.input.context;
+    rA(); // released out of order
+    const s2 = G.input.context;
+    rB();
+    const s3 = G.input.context;
+    rB(); // idempotent
+    G.input.setContext('foot');
+    offCtx();
+    res.stack = [s1, s2, s3, G.input.context, ctxLog.join(',')].join('|');
+    // a press made while paused is not delivered to the first fixed tick after resuming
+    let jumped = 0;
+    const offJ = G.registerSystem({ name: 'smokeProbe2', order: 98, fixedUpdate() { if (G.input.btn('jump').pressed) jumped++; } });
+    // photo mode pauses the world and uses jump for its free camera
+    const inPhoto = G.photo && G.photo.enter ? G.photo.enter() !== false : (G.setPaused(true), true);
+    G.input.simulate({ buttons: { jump: true } });
+    G.debug.advance(2 / 60, { render: false });
+    res.pausedJumpDown = G.input.btn('jump').down;
+    G.input.simulate(null);
+    G.debug.advance(1 / 60, { render: false });
+    if (G.photo && G.photo.active) G.photo.exit();
+    else if (inPhoto) G.setPaused(false);
+    G.debug.advance(3 / 60, { render: false });
+    res.pausedEdge = jumped + (G.time.paused ? 100 : 0);
+    const k = G.systems.indexOf(offJ);
+    if (k >= 0) G.systems.splice(k, 1);
+    delete G.smokeProbe2;
     // remove the probe system again
     const i = G.systems.indexOf(probe);
     if (i >= 0) G.systems.splice(i, 1);
@@ -249,6 +286,9 @@ export default async (page, h) => {
   h.assert(input.heli[0] === -1 && input.heli[1] === 1 && input.heli[2] === -1, 'heli context maps pitch / lift / yaw (' + input.heli + ')');
   h.assert(input.menu[0] === 0 && input.menu[1] === false && input.menu[2] === true, 'menu context suppresses gameplay input');
   h.assert(input.pulseDown && input.pulseUp, 'press() produces a one-frame tap');
+  h.assert(input.overlay.join(',') === 'map,menu,foot,foot', 'setContext under an open panel keeps the panel overlay (' + input.overlay.join(',') + ')');
+  h.assert(input.stack === 'photo|photo|car|foot|menu,photo,car,foot', 'pushContext overlay stack (' + input.stack + ')');
+  h.assert(input.pausedJumpDown && input.pausedEdge === 0, 'button pressed while paused does not fire after resume (' + input.pausedJumpDown + ', ' + input.pausedEdge + ')');
   h.assert(input.label, 'setActionLabel stores + emits');
   h.assert(input.touchBtnVisible === true, 'touch button follows setActionLabel visibility');
   h.assert(input.unknown, 'unknown buttons are inert');
@@ -328,7 +368,14 @@ export default async (page, h) => {
         contactNormalY = info.normal.y;
       }
     });
+    // a second, independent listener on the same body (e.g. damage + crash audio) and one that
+    // unsubscribes at once: both registrations must coexist, off() removes only its own
+    let contacts2 = 0;
+    P.onContact(body, () => contacts2++, { minImpulse: 1 });
+    const offDead = P.onContact(body, () => (contacts2 += 1000));
+    offDead();
     G.debug.advance(2, { render: false });
+    res.contacts2 = contacts2;
     res.restY = body.translation().y;
     res.boundY = obj.position.y;
     res.contacts = contacts;
@@ -385,6 +432,7 @@ export default async (page, h) => {
   h.assertNear(phys.boundY, phys.restY, 1e-3, 'bound object follows the body');
   h.assert(phys.contacts >= 1 && phys.contactImpulse > 20 && phys.contactNormalY > 0.9, 'contact callback (n=' + phys.contacts + ', J=' + phys.contactImpulse.toFixed(1) + ')');
   h.assert(phys.contacts < 12, 'resting contacts stay silent (' + phys.contacts + ' callbacks)');
+  h.assert(phys.contacts2 >= phys.contacts && phys.contacts2 < 1000, 'several onContact listeners on one body (' + phys.contacts + ' / ' + phys.contacts2 + ')');
   h.assert(phys.pushed === 1 && phys.flewY > 0.6, 'applyExplosion pushes dynamic bodies (y=' + phys.flewY + ')');
   h.assert(phys.removed === 1, 'remove(body) is idempotent');
   h.assert(phys.extraCollider && phys.weightless && phys.falls && phys.synced && phys.unbound, 'addCollider / setGravityScale / syncBinding / unbind (' + JSON.stringify([phys.extraCollider, phys.weightless, phys.falls, phys.synced, phys.unbound]) + ')');

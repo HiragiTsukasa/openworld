@@ -5,6 +5,9 @@
 //
 // Generators should `yield` roughly every 0.5 ms of work. The scheduler steps the highest
 // priority job until the frame budget is used up (FIFO among equal priorities).
+// A job that waits for something must not spin: `yield G.jobs.NEXT_FRAME` parks it until the
+// next run() (frame), `yield G.jobs.sleep(seconds)` until that much real time has passed —
+// lower-priority jobs run meanwhile.
 
 import { registerSystem, reportError } from './game.js';
 import { CONFIG } from './config.js';
@@ -22,6 +25,10 @@ class Job {
     this.cancelled = false;
     this.error = null;
     this.running = false;
+    /** run id before which the job is parked (NEXT_FRAME) */
+    this.wakeRun = 0;
+    /** performance.now() before which the job is parked (sleep) */
+    this.wakeAt = 0;
     this._promise = null;
     this._resolve = null;
   }
@@ -62,6 +69,16 @@ const queue = [];
 /** @type {Map<any, Job>} */
 const keyed = new Map();
 let seqNo = 0;
+/** id of the current run() — one per frame (a flush() counts as one) */
+let runId = 1;
+let inFlush = false;
+/** sentinel: `yield G.jobs.NEXT_FRAME` parks the job until the next frame */
+const NEXT_FRAME = Object.freeze({ jobsNextFrame: true });
+
+/** true when the job may be stepped in the current run */
+function runnable(job, t) {
+  return !job.done && !job.running && job.wakeRun <= runId && job.wakeAt <= t;
+}
 
 function finish(job, err) {
   job.done = true;
@@ -86,6 +103,18 @@ export const jobs = registerSystem({
   loading: false,
   /** statistics of the last run() call */
   stats: { steps: 0, ms: 0, completed: 0 },
+  /** `yield G.jobs.NEXT_FRAME` — parks the job until the next frame's run() */
+  NEXT_FRAME,
+
+  /**
+   * sleep(seconds) → yield value that parks the job for that much real time.
+   *   while (!ready()) yield G.jobs.sleep(0.25);
+   * @param {number} seconds
+   * @returns {{jobsWakeAt: number}}
+   */
+  sleep(seconds) {
+    return { jobsWakeAt: now() + Math.max(0, Number(seconds) || 0) * 1000 };
+  },
 
   /**
    * add(generatorFn | generator | fn, {priority=0, key}) → handle {cancel(), done, promise, key}.
@@ -169,6 +198,7 @@ export const jobs = registerSystem({
       return 0;
     }
     const t0 = now();
+    if (!inFlush) runId++;
     const deadline = t0 + (budgetMs > 0 ? budgetMs : 0);
     let i = 0;
     while (i < queue.length) {
@@ -177,8 +207,8 @@ export const jobs = registerSystem({
         queue.splice(i, 1);
         continue;
       }
-      if (job.running) {
-        // re-entrant run()/flush() from inside this job: leave it alone, work on the others
+      if (job.running || job.wakeRun > runId || job.wakeAt > t0) {
+        // running: re-entrant run()/flush() from inside this job; else parked (NEXT_FRAME / sleep)
         i++;
         continue;
       }
@@ -206,6 +236,10 @@ export const jobs = registerSystem({
       } else if (res.done) {
         finish(job, null);
         stats.completed++;
+      } else if (res.value === NEXT_FRAME) {
+        job.wakeRun = runId + 1;
+      } else if (res.value && typeof res.value === 'object' && typeof res.value.jobsWakeAt === 'number') {
+        job.wakeAt = res.value.jobsWakeAt;
       }
       // a step may have queued a higher-priority job: always restart from the front
       i = 0;
@@ -226,19 +260,28 @@ export const jobs = registerSystem({
   flush(maxMs = Infinity) {
     const t0 = now();
     let guard = 0;
-    for (;;) {
-      let runnable = false;
-      for (let i = 0; i < queue.length; i++) {
-        if (!queue[i].done && !queue[i].running) {
-          runnable = true;
-          break;
+    // a flush is one frame for NEXT_FRAME: parked jobs wait for the next run() / flush()
+    const nested = inFlush;
+    if (!nested) runId++;
+    inFlush = true;
+    try {
+      for (;;) {
+        let any = false;
+        const t = now();
+        for (let i = 0; i < queue.length; i++) {
+          if (runnable(queue[i], t)) {
+            any = true;
+            break;
+          }
         }
+        if (!any) break;
+        const left = maxMs - (now() - t0);
+        if (left <= 0) break;
+        this.run(Math.min(left, 50));
+        if (++guard > 1e7) break;
       }
-      if (!runnable) break;
-      const left = maxMs - (now() - t0);
-      if (left <= 0) break;
-      this.run(Math.min(left, 50));
-      if (++guard > 1e7) break;
+    } finally {
+      inFlush = nested;
     }
     return this.pending;
   },

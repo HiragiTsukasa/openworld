@@ -133,6 +133,10 @@ if (flags.seed !== null) CONFIG.WORLD_SEED = flags.seed >>> 0;
 
 const events = new EventBus(reportError);
 
+/** base time scale (G.time.scale = v) and active pushScale requests */
+let baseScale = 1;
+const scaleRequests = [];
+
 const time = {
   /** real seconds since boot (advances while paused; simulated time in G.debug.advance) */
   now: 0,
@@ -143,8 +147,36 @@ const time = {
   /** unscaled dt of the current frame (clamped to 0.1) */
   realDt: 0,
   fixedDt: CONFIG.FIXED_DT,
-  /** time scale (1 = realtime, < 1 slow motion) */
-  scale: 1,
+  /**
+   * effective time scale (1 = realtime, < 1 slow motion) = the lowest of the base value and
+   * every active pushScale() request. Assigning sets the base value; systems that slow time
+   * temporarily (effects, cheats, kill cams, photo) use pushScale() so they never undo each other.
+   */
+  get scale() {
+    let s = baseScale;
+    for (let i = 0; i < scaleRequests.length; i++) if (scaleRequests[i].v < s) s = scaleRequests[i].v;
+    return s;
+  },
+  set scale(v) {
+    v = Number(v);
+    if (Number.isFinite(v) && v >= 0) baseScale = v;
+  },
+  /**
+   * pushScale(value) → release(). Requests a time scale (0..∞) until released; the effective
+   * scale is the minimum over all active requests and the base. release() is idempotent.
+   * @param {number} value
+   * @returns {() => void}
+   */
+  pushScale(value) {
+    let v = Number(value);
+    if (!Number.isFinite(v) || v < 0) v = 1;
+    const token = { v };
+    scaleRequests.push(token);
+    return () => {
+      const i = scaleRequests.indexOf(token);
+      if (i >= 0) scaleRequests.splice(i, 1);
+    };
+  },
   paused: false,
   /** time of day, 0..24 float */
   hour: CONFIG.START_HOUR,
@@ -464,6 +496,30 @@ export const G = {
 let acc = 0;
 let rafId = 0;
 let lastT = -1;
+
+// page visibility (phone locked, app switched, tab hidden): the realtime loop is suspended with
+// the reason 'hidden' and `app:hidden {}` / `app:visible {}` are emitted (audio stops / resumes
+// on them, the menus open the pause screen on touch devices when the player comes back)
+function onVisibility() {
+  let hidden = false;
+  try {
+    hidden = document.visibilityState === 'hidden';
+  } catch (_) {
+    return;
+  }
+  if (hidden === G.suspended.has('hidden')) return;
+  G.suspend('hidden', hidden);
+  if (!hidden) {
+    acc = 0; // no catch-up burst of fixed steps for the time spent away
+    lastT = -1;
+  }
+  events.emit(hidden ? 'app:hidden' : 'app:visible', {});
+}
+try {
+  document.addEventListener('visibilitychange', onVisibility);
+} catch (_) {
+  /* no document (tools) */
+}
 
 function advanceClock(dt) {
   if (dt <= 0) return;

@@ -2,7 +2,7 @@
 //
 // FOUNDATION STUB — to be replaced by the `fx` module (keep the API). Minimal but visible:
 // explosions = particle bursts + sound + camera shake + a short light flash, impacts = a small
-// burst by surface kind, screen flash = a DOM overlay, slow motion = G.time.scale.
+// burst by surface kind, screen flash = a DOM overlay, slow motion = G.time.pushScale.
 //
 //   G.fx.explosion(pos, size=1), G.fx.impact(kind, pos, normal), G.fx.shake(amount, pos?),
 //   G.fx.flash(color, alpha), G.fx.slowmo(scale, duration), G.fx.trail(opts) → {stop()},
@@ -16,7 +16,7 @@ const lights = [];
 let flashNode = null;
 let flashAlpha = 0;
 let slowmoLeft = 0;
-let slowmoPrev = 1;
+let slowmoRelease = null;
 const _v = new THREE.Vector3();
 
 export const fx = registerSystem({
@@ -77,8 +77,8 @@ export const fx = registerSystem({
   /** slowmo(scale=0.3, duration=1.5 real seconds) — slows the game clock, then restores it. */
   slowmo(scale, duration) {
     const s = Math.max(0.05, Math.min(1, scale === undefined ? 0.3 : scale));
-    if (slowmoLeft <= 0) slowmoPrev = G.time.scale;
-    G.time.scale = s;
+    if (slowmoRelease) slowmoRelease();
+    slowmoRelease = G.time.pushScale(s);
     slowmoLeft = duration > 0 ? duration : 1.5;
   },
 
@@ -140,7 +140,10 @@ export const fx = registerSystem({
     }
     if (slowmoLeft > 0 && !G.time.paused) {
       slowmoLeft -= rdt;
-      if (slowmoLeft <= 0) G.time.scale = slowmoPrev;
+      if (slowmoLeft <= 0 && slowmoRelease) {
+        slowmoRelease();
+        slowmoRelease = null;
+      }
     }
     for (let i = 0; i < lights.length; i++) {
       const l = lights[i];

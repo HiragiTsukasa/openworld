@@ -59,6 +59,12 @@ let districtTimer = 0;
 let district = null;
 let saved = null;
 let deferLoad = false;
+/** last position where the player stood on something (on foot, grounded) or swam: what saves keep */
+const lastSafe = { x: 0, y: 0, z: 0, yaw: 0, valid: false };
+/** seconds without fall damage after a teleport / load (colliders may still be settling) */
+let fallGrace = 0;
+const SWIM_DEPTH = 1.38; // feet below the water surface while swimming
+const LIMIT = CONFIG.WORLD_LIMIT;
 let animState = 'idle';
 let emoteTimer = 0;
 const knock = new THREE.Vector3();
@@ -69,6 +75,14 @@ function angleTo(current, target, maxStep) {
   if (d > maxStep) d = maxStep;
   else if (d < -maxStep) d = -maxStep;
   return current + d;
+}
+
+/** standing height at (x, z): the water surface (swimming depth) over deep water, else the ground */
+function spawnHeight(x, z, fromY) {
+  const g = groundHeight(x, z, fromY);
+  const world = G.world;
+  const wl = world && world.waterLevelAt ? world.waterLevelAt(x, z) : -Infinity;
+  return Number.isFinite(wl) && wl - g > 1.3 ? wl - SWIM_DEPTH : g;
 }
 
 function groundHeight(x, z, fromY) {
@@ -129,9 +143,19 @@ export const player = registerSystem({
 
   /**
    * teleport(x, y, z, yaw?) — moves the player (leaving any vehicle) and loads the surroundings.
-   * A non-finite `y` snaps to the ground.
+   * A non-finite `y` snaps to the ground, or to swimming depth over deep water. x / z are clamped
+   * to the world limit (`CONFIG.WORLD_LIMIT`); non-finite x / z go to the spawn point.
    */
   teleport(x, y, z, yaw) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) {
+      const sp = this._spawnPoint();
+      x = sp.x;
+      z = sp.z;
+      y = sp.y;
+    }
+    x = x > LIMIT ? LIMIT : x < -LIMIT ? -LIMIT : x;
+    z = z > LIMIT ? LIMIT : z < -LIMIT ? -LIMIT : z;
+    if (Math.abs(y) > 1e4) y = NaN;
     if (this.vehicle) this.exitVehicle({ instant: true });
     try {
       const chunks = G.chunks;
@@ -141,8 +165,9 @@ export const player = registerSystem({
     } catch (err) {
       reportError(err, 'player', 'teleport.chunks');
     }
-    if (!Number.isFinite(y)) y = groundHeight(x, z, this.pos.y);
+    if (!Number.isFinite(y)) y = spawnHeight(x, z, this.pos.y);
     this.pos.set(x, y, z);
+    fallGrace = 2;
     this.renderPos.copy(this.pos);
     _prev.copy(this.pos);
     this.velocity.set(0, 0, 0);
@@ -463,6 +488,11 @@ export const player = registerSystem({
     let nx = cur.x + m.x;
     let ny = cur.y + m.y;
     let nz = cur.z + m.z;
+    // world boundary: the capsule is held at the limit (vehicles: G.physics.keepInWorld)
+    if (nx > LIMIT) nx = LIMIT;
+    else if (nx < -LIMIT) nx = -LIMIT;
+    if (nz > LIMIT) nz = LIMIT;
+    else if (nz < -LIMIT) nz = -LIMIT;
     // analytic ground as a safety net: before chunk colliders exist, or after falling through
     const world = G.world;
     if (world && world.groundAt) {
@@ -582,7 +612,7 @@ export const player = registerSystem({
     if (this.grounded) {
       if (!wasGrounded && airTime > 0.25) {
         const impact = -fallSpeed;
-        if (impact > 17 && !this.abilities.noFallDamage && !swimming) this.takeDamage((impact - 17) * 7, { type: 'fall' });
+        if (impact > 17 && !this.abilities.noFallDamage && !swimming && fallGrace <= 0) this.takeDamage((impact - 17) * 7, { type: 'fall' });
         if (this.state === 'foot' && this.character && impact > 7) this.character.playOneShot('land');
         if (G.audio) G.audio.play('land', { pos: this.pos });
       }
@@ -711,7 +741,7 @@ export const player = registerSystem({
     G.entities.add(this);
 
     G.save.register('player', {
-      save: () => ({ x: this.pos.x, y: this.pos.y, z: this.pos.z, yaw: this.yaw, health: this.health, armor: this.armor }),
+      save: () => this._savePosition({ health: this.health, armor: this.armor }),
       load: (d) => {
         if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.z)) return;
         saved = d;
@@ -720,6 +750,7 @@ export const player = registerSystem({
     });
     G.events.on('game:new', () => {
       saved = null;
+      lastSafe.valid = false;
       this.health = this.maxHealth;
       this.armor = 0;
       this.alive = true;
@@ -731,10 +762,56 @@ export const player = registerSystem({
     });
   },
 
+  /**
+   * where a save puts the player: never mid-air. On foot / swimming → the last position where the
+   * player stood or swam; in a vehicle resting on the ground / water → beside it (y snapped on
+   * load); flying, falling, ragdoll → the last safe position.
+   */
+  _savePosition(out) {
+    const v = this.vehicle;
+    let x = this.pos.x;
+    let y = this.pos.y;
+    let z = this.pos.z;
+    let yaw = this.yaw;
+    const world = G.world;
+    if (v && v.pos) {
+      const g = world && world.groundAt ? world.groundAt(v.pos.x, v.pos.z) : NaN;
+      const wl = world && world.waterLevelAt ? world.waterLevelAt(v.pos.x, v.pos.z) : -Infinity;
+      const floor = Math.max(Number.isFinite(g) ? g : -Infinity, wl);
+      if (Number.isFinite(floor) && v.pos.y - floor < 3) {
+        x = v.pos.x;
+        z = v.pos.z;
+        y = NaN; // snapped to the ground / water surface on load
+      } else if (lastSafe.valid) {
+        x = lastSafe.x;
+        y = lastSafe.y;
+        z = lastSafe.z;
+      } else y = NaN;
+    } else if (!((this.state === 'foot' && this.grounded) || this.state === 'swim')) {
+      if (lastSafe.valid) {
+        x = lastSafe.x;
+        y = lastSafe.y;
+        z = lastSafe.z;
+        yaw = lastSafe.yaw;
+      } else y = NaN;
+    }
+    out.x = x;
+    out.y = Number.isFinite(y) ? y : null;
+    out.z = z;
+    out.yaw = yaw;
+    return out;
+  },
+
   _applySave() {
     const d = saved;
     if (!d) return false;
-    this.teleport(d.x, Number.isFinite(d.y) ? d.y + 0.05 : NaN, d.z, d.yaw);
+    // out-of-world positions (old saves, corruption) fall back to the spawn point
+    const world = G.world;
+    const inside = !world || !world.inBounds || world.inBounds(d.x, d.z);
+    if (!inside || Math.abs(d.x) > LIMIT + 64 || Math.abs(d.z) > LIMIT + 64) {
+      const sp = this._spawnPoint();
+      this.teleport(sp.x, sp.y, sp.z, sp.yaw);
+    } else this.teleport(d.x, Number.isFinite(d.y) ? d.y + 0.05 : NaN, d.z, d.yaw);
     if (d.health > 0) this.health = Math.min(this.maxHealth, d.health);
     if (d.armor >= 0) this.armor = Math.min(100, d.armor);
     return true;
@@ -783,6 +860,14 @@ export const player = registerSystem({
         break;
       default:
         this._tickFoot(dt);
+    }
+    if (fallGrace > 0) fallGrace -= dt;
+    if (this.alive && ((this.state === 'foot' && this.grounded) || this.state === 'swim')) {
+      lastSafe.x = this.pos.x;
+      lastSafe.y = this.pos.y;
+      lastSafe.z = this.pos.z;
+      lastSafe.yaw = this.yaw;
+      lastSafe.valid = true;
     }
   },
 

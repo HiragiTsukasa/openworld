@@ -414,6 +414,12 @@ export const menus = registerSystem({
     G.events.on('game:ready', () => {
       if (!G.flags.test && !G.flags.notitle) this.showTitle();
     });
+    // phone locked / app switched mid-game: come back to the pause screen, not to a running car
+    G.events.on('app:hidden', () => {
+      if (G.flags.test || !G.ready || !G.input.isTouch || this.titleShown || this.loading || G.time.paused) return;
+      if (G.photo && G.photo.active) return;
+      this.openPause();
+    });
   },
 
   update() {

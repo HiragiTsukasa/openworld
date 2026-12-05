@@ -103,6 +103,30 @@ const sim = {
 const tapQueue = [];
 const labels = {};
 const contextEvent = { context: 'foot', prev: 'foot' };
+/** gameplay context set by setContext (foot / vehicles); overlays from pushContext sit on top */
+let baseContext = 'foot';
+/** pushContext tokens, last = active overlay */
+const overlays = [];
+
+/** drops fixed-tick edges that were not delivered yet (they must not cross a pause / context switch) */
+function clearPendingEdges() {
+  for (let i = 0; i < buttonList.length; i++) {
+    buttonList[i]._xp = false;
+    buttonList[i]._xr = false;
+  }
+}
+
+/** recomputes the effective context (top overlay, else the base) and announces a change */
+function applyContext() {
+  const ctx = overlays.length > 0 ? overlays[overlays.length - 1].ctx : baseContext;
+  if (ctx === input.context) return;
+  const prev = input.context;
+  input.context = ctx;
+  clearPendingEdges();
+  contextEvent.context = ctx;
+  contextEvent.prev = prev;
+  G.events.emit('input:context', contextEvent);
+}
 const _origin = new Vector3();
 const _dir = new Vector3();
 
@@ -154,14 +178,23 @@ export const input = registerSystem({
   roll: 0,
   yaw: 0,
   lift: 0,
-  /** current context: 'foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|'menu'|'photo' */
+  /**
+   * effective context: the top pushContext overlay, else the base set by setContext
+   * ('foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|'menu'|'photo'). Read-only.
+   */
   context: 'foot',
+  /** the gameplay (base) context last set by setContext — effective while no overlay is pushed */
+  get baseContext() {
+    return baseContext;
+  },
   /** true when on-screen touch controls are in use */
   isTouch: false,
   /** last device that produced input: 'touch' | 'keyboard' */
   device: 'keyboard',
   /** true while the mouse pointer is locked to the canvas */
   pointerLocked: false,
+  /** false once the browser refused pointer lock (the on-screen buttons are shown instead) */
+  pointerLockAvailable: true,
   /** button names */
   buttonNames: BUTTONS,
   /** contextual labels set through setActionLabel: name → {label, icon, visible, enabled} */
@@ -184,9 +217,12 @@ export const input = registerSystem({
   },
 
   /**
-   * setContext(ctx) — switches the control scheme ('foot'|'car'|'bike'|'boat'|'heli'|'plane'|
-   * 'tank'|'menu'|'photo'). In 'menu' every gameplay action is suppressed (only pause / phone /
-   * map buttons stay live). Emits `input:context {context, prev}`.
+   * setContext(ctx) — sets the gameplay (base) control scheme ('foot'|'car'|'bike'|'boat'|
+   * 'heli'|'plane'|'tank'|'menu'|'photo'); gameplay code (player, vehicles, missions) uses this.
+   * While a pushContext overlay (panel, dialog, photo mode) is active the new base only takes
+   * effect once every overlay is released. In 'menu' every gameplay action is suppressed (only
+   * pause / phone / map buttons stay live). Emits `input:context {context, prev}` whenever the
+   * effective context changes.
    * @param {string} ctx
    */
   setContext(ctx) {
@@ -194,28 +230,31 @@ export const input = registerSystem({
       console.warn('[MUGEN] input.setContext: unknown context "' + ctx + '"');
       ctx = 'foot';
     }
-    if (ctx === this.context) return;
-    const prev = this.context;
-    this.context = ctx;
-    contextEvent.context = ctx;
-    contextEvent.prev = prev;
-    G.events.emit('input:context', contextEvent);
+    baseContext = ctx;
+    applyContext();
   },
 
   /**
-   * pushContext(ctx) → restore(). Temporarily switches context (dialogs, panels); call the
-   * returned function to go back to the context that was active before.
+   * pushContext(ctx) → restore(). Pushes an overlay context (UI: panels, dialogs, photo mode)
+   * on top of the base context; the returned function removes exactly this overlay, wherever it
+   * is in the stack (idempotent), and the effective context falls back to the next overlay or
+   * the current base context.
    * @param {string} ctx
    * @returns {() => void}
    */
   pushContext(ctx) {
-    const prev = this.context;
-    this.setContext(ctx);
-    let restored = false;
+    if (!CTX_GROUP[ctx]) {
+      console.warn('[MUGEN] input.pushContext: unknown context "' + ctx + '"');
+      ctx = 'menu';
+    }
+    const token = { ctx };
+    overlays.push(token);
+    applyContext();
     return () => {
-      if (restored) return;
-      restored = true;
-      if (this.context === ctx) this.setContext(prev);
+      const i = overlays.indexOf(token);
+      if (i < 0) return;
+      overlays.splice(i, 1);
+      applyContext();
     };
   },
 
@@ -393,9 +432,9 @@ export const input = registerSystem({
     if (!canvas || !canvas.requestPointerLock) return;
     try {
       const p = canvas.requestPointerLock();
-      if (p && p.catch) p.catch(() => { lockBroken = true; });
+      if (p && p.catch) p.catch(() => lockUnavailable());
     } catch (_) {
-      lockBroken = true;
+      lockUnavailable();
     }
   },
 
@@ -427,6 +466,9 @@ export const input = registerSystem({
    */
   poll(dt) {
     const ctx = this.context;
+    // fixed-tick edges are only latched when a fixed step can deliver them: a press made while
+    // paused must not fire on the first tick after resuming
+    const latch = !G.time.paused && G.time.scale > 0;
     const group = CTX_GROUP[ctx];
     const menu = ctx === 'menu';
     const map = resolved[group];
@@ -458,12 +500,12 @@ export const input = registerSystem({
       b.pressed = p;
       b.released = r;
       if (p) {
-        b._xp = true;
+        if (latch) b._xp = true;
         b.heldTime = 0;
       } else if (now) {
         b.heldTime += dt;
       }
-      if (r) b._xr = true;
+      if (r && latch) b._xr = true;
     }
 
     // raw stick
@@ -585,6 +627,11 @@ export const input = registerSystem({
     }
   },
 
+  /** pausing / resuming drops undelivered fixed-tick edges (see poll) */
+  onPause() {
+    clearPendingEdges();
+  },
+
   /**
    * reset() — releases everything (focus loss, context loss, tests).
    */
@@ -604,6 +651,28 @@ export const input = registerSystem({
   },
 
   init() {
+    // audio may only start from a user gesture: every gesture (touch, click, key) unlocks it
+    // until it is unlocked, and once more after the app comes back from the background
+    // (iOS suspends / interrupts the AudioContext). G.audio.unlock() must be idempotent.
+    let audioRelock = false;
+    const gesture = () => {
+      const a = G.audio;
+      if (!a || typeof a.unlock !== 'function' || (a.unlocked && !audioRelock)) return;
+      audioRelock = false;
+      try {
+        a.unlock();
+      } catch (err) {
+        reportError(err, 'audio', 'unlock');
+      }
+    };
+    G.events.on('app:visible', () => {
+      audioRelock = true;
+    });
+    try {
+      for (const type of ['pointerdown', 'touchend', 'keydown']) window.addEventListener(type, gesture, { capture: true, passive: true });
+    } catch (_) {
+      /* ignore */
+    }
     let touchCapable = false;
     try {
       touchCapable = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -645,11 +714,9 @@ export const input = registerSystem({
         if (!expectedUnlock && G.ready && !G.time.paused && this.context !== 'menu') this.press('pause');
         expectedUnlock = false;
       }
-      G.events.emit('input:pointerlock', { locked });
+      G.events.emit('input:pointerlock', { locked, available: true });
     });
-    document.addEventListener('pointerlockerror', () => {
-      lockBroken = true;
-    });
+    document.addEventListener('pointerlockerror', () => lockUnavailable());
     document.addEventListener('mousemove', (e) => {
       if (!this.pointerLocked) return;
       const s = CONFIG.MOUSE_SENSITIVITY * (G.settings ? G.settings.get('lookSensitivity', 1) : 1);
@@ -682,6 +749,18 @@ export const input = registerSystem({
 
 let lockBroken = false;
 let expectedUnlock = false;
+
+/**
+ * pointer lock was refused (sandboxed iframe without allow-pointer-lock, browser policy): no more
+ * attempts; `input:pointerlock {locked:false, available:false}` lets the UI show the on-screen
+ * buttons on desktop (mouse drag still looks around, a click taps the world)
+ */
+function lockUnavailable() {
+  if (lockBroken) return;
+  lockBroken = true;
+  input.pointerLockAvailable = false;
+  G.events.emit('input:pointerlock', { locked: false, available: false });
+}
 
 function emitTap(x, y) {
   const payload = {

@@ -19,6 +19,15 @@ let overCount = 0;
 let underCount = 0;
 let raiseHoldoff = 6; // evaluation windows of good frames required before raising
 let sinceRaise = 1e9;
+/**
+ * frame-time cap (ms) learned when lowering the resolution did not make frames faster: the
+ * browser / display limits the rate (30 Hz power saving, throttled iframes), so the controller
+ * targets that cadence instead of 60 Hz. 0 = no cap known.
+ */
+let capMs = 0;
+/** {scale, avg} when the current series of reductions started (null when none is running) */
+let probe = null;
+const PROBE_STEPS = 3; // reductions without any gain before the frame time counts as capped
 const changeEvent = { level: 'high', prev: 'high', renderScale: 1, pixelRatio: 1, reason: '' };
 
 function deviceRatio() {
@@ -186,18 +195,38 @@ export const quality = registerSystem({
     winSum = 0;
     winCount = 0;
     const min = QUALITY_PRESETS[this.level].minRenderScale;
-    if (avg > 21) {
+    // a known cap is lifted once frames run clearly faster than it
+    if (capMs > 0 && avg < capMs * 0.7) capMs = 0;
+    const over = capMs > 0 ? capMs * 1.2 : 21;
+    const under = capMs > 0 ? capMs * 1.06 : 17.6;
+    const severe = capMs > 0 ? capMs * 1.45 : 30;
+    if (probe && avg < probe.avg * 0.92) probe = null; // the reductions helped
+    if (avg > over) {
       underCount = 0;
       overCount++;
       // the last raise was a mistake: wait longer before trying again
       if (sinceRaise < WINDOW_FRAMES * 4 && raiseHoldoff < 120) raiseHoldoff *= 2;
-      if ((overCount >= 2 || avg > 30) && this.renderScale > min) {
+      const probed = probe && (probe.scale - this.renderScale >= PROBE_STEPS * SCALE_STEP - 1e-6 || (this.renderScale <= min + 1e-6 && probe.scale > this.renderScale + 1e-6));
+      if (probed) {
+        // several steps lower and not faster: the frame rate is capped, not GPU bound —
+        // restore the resolution and hold the cadence that was measured
+        capMs = probe.avg;
+        const back = probe.scale;
+        probe = null;
         overCount = 0;
-        this.setRenderScale(this.renderScale - (avg > 30 ? SCALE_STEP * 2 : SCALE_STEP), 'auto');
+        raiseHoldoff = 6;
+        this.setRenderScale(back, 'auto');
+        return;
       }
-    } else if (avg < 17.6) {
+      if ((overCount >= 2 || avg > severe) && this.renderScale > min) {
+        overCount = 0;
+        if (!probe) probe = { scale: this.renderScale, avg };
+        this.setRenderScale(this.renderScale - (avg > severe ? SCALE_STEP * 2 : SCALE_STEP), 'auto');
+      }
+    } else if (avg < under) {
       overCount = 0;
       underCount++;
+      probe = null;
       if (underCount >= raiseHoldoff && this.renderScale < 1) {
         underCount = 0;
         sinceRaise = 0;
@@ -207,7 +236,14 @@ export const quality = registerSystem({
       overCount = 0;
       underCount = 0;
     }
+    // cpuMs is not used for decisions: it cannot see GPU time, so a GPU-bound frame and a
+    // capped frame look alike — the reduction probe above tells them apart
     void cpuMs;
+  },
+
+  /** learned frame-time cap in ms (0 = none): see sampleFrame */
+  get frameCapMs() {
+    return capMs;
   },
 
   _recompute() {

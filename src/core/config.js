@@ -21,6 +21,10 @@ export const CONFIG = {
   CHUNK: 256,
   CHUNKS_PER_SIDE: 64,
   SEA_LEVEL: 0,
+  // soft world boundary (players / vehicles): pushed back inside the last WORLD_EDGE_ZONE m,
+  // held at |x|, |z| = WORLD_LIMIT (inside the chunk grid, so streaming never runs out)
+  WORLD_LIMIT: 8160,
+  WORLD_EDGE_ZONE: 200,
   GRAVITY: -14.7,
   DRIVE_SIDE: 'left',
 

@@ -118,10 +118,43 @@ let stepMs = 0;
 
 /** @type {Map<number, any>} collider handle → entity */
 const colliderEntity = new Map();
-/** @type {Map<number, {cb: Function, minImpulse: number}>} collider handle → contact callback */
+/**
+ * collider handle → contact listeners. Arrays are copy-on-write (add / remove build a new array)
+ * so a dispatch in progress is never disturbed by a listener unsubscribing.
+ * @type {Map<number, Array<{cb: Function, minImpulse: number}>>}
+ */
 const contactCbs = new Map();
-/** @type {Map<number, Function>} collider handle → trigger callback */
+/** @type {Map<number, Function[]>} collider handle → trigger listeners (copy-on-write arrays) */
 const triggerCbs = new Map();
+
+/** adds `rec` to the listener list of `handle` (copy-on-write) */
+function addListener(map, handle, rec) {
+  const cur = map.get(handle);
+  map.set(handle, cur ? cur.concat([rec]) : [rec]);
+}
+
+/** removes `rec` from the listener list of `handle` (copy-on-write); → remaining list or null */
+function removeListener(map, handle, rec) {
+  const cur = map.get(handle);
+  if (!cur) return null;
+  const i = cur.indexOf(rec);
+  if (i < 0) return cur;
+  if (cur.length === 1) {
+    map.delete(handle);
+    return null;
+  }
+  const next = cur.slice();
+  next.splice(i, 1);
+  map.set(handle, next);
+  return next;
+}
+
+/** lowest minImpulse of the contact listeners in `list` */
+function minImpulseOf(list) {
+  let m = Infinity;
+  for (let i = 0; i < list.length; i++) if (list[i].minImpulse < m) m = list[i].minImpulse;
+  return m;
+}
 /** @type {Map<number, any>} body handle → binding record */
 const bindings = new Map();
 const bindingList = [];
@@ -682,7 +715,8 @@ export const physics = registerSystem({
    * normal (towards this collider), otherCollider, otherBody, collider}` — `info` is reused,
    * copy vectors you keep. Fires on every step in which the contact impulse on the pair is at
    * least `minImpulse` (default: 0.5 × body mass for dynamic bodies, 40 otherwise), so resting
-   * contacts stay silent. Covers the colliders the body has at call time.
+   * contacts stay silent. Covers the colliders the body has at call time. Any number of
+   * listeners may watch the same body; each unsubscribe() removes only its own listener.
    * @param {any} target RAPIER.RigidBody or Collider
    * @param {(otherEntity:any, info:object) => void} cb
    * @param {{minImpulse?: number}} [opts]
@@ -694,20 +728,28 @@ export const physics = registerSystem({
     const body = isBody(target) ? target : target.parent ? target.parent() : null;
     let minImpulse = opts && opts.minImpulse >= 0 ? opts.minImpulse : -1;
     if (minImpulse < 0) minImpulse = body && body.isDynamic() ? Math.max(1, body.mass() * 0.5) : 40;
+    // every registration is an independent listener: several modules may listen to one body
+    const rec = { cb, minImpulse };
     const add = (c) => {
       c.setActiveEvents(c.activeEvents() | RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
-      c.setContactForceEventThreshold(minImpulse / CONFIG.FIXED_DT);
-      contactCbs.set(c.handle, { cb, minImpulse });
+      addListener(contactCbs, c.handle, rec);
+      c.setContactForceEventThreshold(minImpulseOf(contactCbs.get(c.handle)) / CONFIG.FIXED_DT);
       handles.push(c.handle);
     };
     if (isBody(target)) {
       const n = target.numColliders();
       for (let i = 0; i < n; i++) add(target.collider(i));
     } else add(target);
+    let active = true;
     return () => {
+      if (!active) return;
+      active = false;
       for (let i = 0; i < handles.length; i++) {
-        const rec = contactCbs.get(handles[i]);
-        if (rec && rec.cb === cb) contactCbs.delete(handles[i]);
+        const left = removeListener(contactCbs, handles[i], rec);
+        const c = world && world.colliders.get(handles[i]);
+        if (!c) continue;
+        if (left) c.setContactForceEventThreshold(minImpulseOf(left) / CONFIG.FIXED_DT);
+        else c.setActiveEvents(c.activeEvents() & ~RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
       }
     };
   },
@@ -715,7 +757,7 @@ export const physics = registerSystem({
   /**
    * onTrigger(bodyOrCollider, cb(otherEntity, info)) → unsubscribe(). Enter / leave events for
    * sensor colliders (or any collider pair with collision events): `info = {entered,
-   * otherCollider, otherBody, collider}` (reused object).
+   * otherCollider, otherBody, collider}` (reused object). Listeners stack like onContact.
    * @param {any} target RAPIER.RigidBody or Collider
    * @param {(otherEntity:any, info:object) => void} cb
    * @returns {() => void}
@@ -723,22 +765,88 @@ export const physics = registerSystem({
   onTrigger(target, cb) {
     if (!target || typeof cb !== 'function') return () => {};
     const handles = [];
+    // wrapped so the same function registered twice is still two independent listeners
+    const rec = (other, info) => cb(other, info);
     const add = (c) => {
       c.setActiveEvents(c.activeEvents() | RAPIER.ActiveEvents.COLLISION_EVENTS);
       // triggers must also see kinematic characters and fixed bodies
       c.setActiveCollisionTypes(RAPIER.ActiveCollisionTypes.ALL & ~RAPIER.ActiveCollisionTypes.FIXED_FIXED);
-      triggerCbs.set(c.handle, cb);
+      addListener(triggerCbs, c.handle, rec);
       handles.push(c.handle);
     };
     if (isBody(target)) {
       const n = target.numColliders();
       for (let i = 0; i < n; i++) add(target.collider(i));
     } else add(target);
+    let active = true;
     return () => {
-      for (let i = 0; i < handles.length; i++) {
-        if (triggerCbs.get(handles[i]) === cb) triggerCbs.delete(handles[i]);
-      }
+      if (!active) return;
+      active = false;
+      for (let i = 0; i < handles.length; i++) removeListener(triggerCbs, handles[i], rec);
     };
+  },
+
+  /**
+   * keepInWorld(body) → true while the body is inside the edge zone. The foundation's soft
+   * world boundary for dynamic bodies (call once per fixed tick, before the step): within the
+   * last `CONFIG.WORLD_EDGE_ZONE` metres before `CONFIG.WORLD_LIMIT` the outward velocity is
+   * braked and the body pushed back (the deeper, the stronger); at the limit it is held.
+   * `G.vehicles` applies it to every physics-mode vehicle; the player clamps its own capsule.
+   * @param {any} body RAPIER.RigidBody
+   * @returns {boolean}
+   */
+  keepInWorld(body) {
+    if (!body || !body.isDynamic() || !body.isEnabled()) return false;
+    const LIM = CONFIG.WORLD_LIMIT;
+    const ZONE = CONFIG.WORLD_EDGE_ZONE;
+    const p = body.translation(_vA);
+    const ax = Math.abs(p.x);
+    const az = Math.abs(p.z);
+    if (ax < LIM - ZONE && az < LIM - ZONE) return false;
+    const v = body.linvel(_vB);
+    const dt = CONFIG.FIXED_DT;
+    let vx = v.x;
+    let vz = v.z;
+    let x = p.x;
+    let z = p.z;
+    let moved = false;
+    if (ax >= LIM - ZONE) {
+      const s = p.x > 0 ? 1 : -1;
+      const depth = Math.min(1, (ax - (LIM - ZONE)) / ZONE);
+      let out = vx * s;
+      if (out > 0) out *= Math.max(0, 1 - depth * 6 * dt * 8); // brake the outward motion
+      out -= depth * 30 * dt; // push back
+      if (ax >= LIM) {
+        x = s * LIM;
+        moved = true;
+        if (out > 0) out = 0;
+      }
+      vx = out * s;
+    }
+    if (az >= LIM - ZONE) {
+      const s = p.z > 0 ? 1 : -1;
+      const depth = Math.min(1, (az - (LIM - ZONE)) / ZONE);
+      let out = vz * s;
+      if (out > 0) out *= Math.max(0, 1 - depth * 6 * dt * 8);
+      out -= depth * 30 * dt;
+      if (az >= LIM) {
+        z = s * LIM;
+        moved = true;
+        if (out > 0) out = 0;
+      }
+      vz = out * s;
+    }
+    if (moved) {
+      _vC.x = x;
+      _vC.y = p.y;
+      _vC.z = z;
+      body.setTranslation(_vC, true);
+    }
+    _vC.x = vx;
+    _vC.y = v.y;
+    _vC.z = vz;
+    body.setLinvel(_vC, true);
+    return true;
   },
 
   /**
@@ -950,18 +1058,18 @@ function dispatchEvents() {
     const h1 = forceEvents.h1[i];
     const h2 = forceEvents.h2[i];
     const impulse = forceEvents.mag[i] * CONFIG.FIXED_DT;
-    const rec1 = contactCbs.get(h1);
-    if (rec1 && impulse >= rec1.minImpulse) fireContact(rec1, h1, h2, i, impulse);
-    const rec2 = contactCbs.get(h2);
-    if (rec2 && impulse >= rec2.minImpulse) fireContact(rec2, h2, h1, i, impulse);
+    const l1 = contactCbs.get(h1);
+    if (l1 && impulse >= minImpulseOf(l1)) fireContact(l1, h1, h2, i, impulse);
+    const l2 = contactCbs.get(h2);
+    if (l2 && impulse >= minImpulseOf(l2)) fireContact(l2, h2, h1, i, impulse);
   }
   for (let i = 0; i < collisionEvents.n; i++) {
     const h1 = collisionEvents.h1[i];
     const h2 = collisionEvents.h2[i];
-    const cb1 = triggerCbs.get(h1);
-    if (cb1) fireTrigger(cb1, h1, h2, collisionEvents.started[i]);
-    const cb2 = triggerCbs.get(h2);
-    if (cb2) fireTrigger(cb2, h2, h1, collisionEvents.started[i]);
+    const l1 = triggerCbs.get(h1);
+    if (l1) fireTrigger(l1, h1, h2, collisionEvents.started[i]);
+    const l2 = triggerCbs.get(h2);
+    if (l2) fireTrigger(l2, h2, h1, collisionEvents.started[i]);
   }
 }
 
@@ -979,7 +1087,7 @@ function readManifold(manifold) {
   }
 }
 
-function fireContact(rec, selfHandle, otherHandle, i, impulse) {
+function fireContact(list, selfHandle, otherHandle, i, impulse) {
   const self = world.colliders.get(selfHandle);
   const other = world.colliders.get(otherHandle);
   if (!self || !other) return;
@@ -1005,14 +1113,25 @@ function fireContact(rec, selfHandle, otherHandle, i, impulse) {
   // orient the normal towards this collider
   const d = (sp.x - info.point.x) * info.normal.x + (sp.y - info.point.y) * info.normal.y + (sp.z - info.point.z) * info.normal.z;
   if (d < 0) info.normal.multiplyScalar(-1);
-  try {
-    rec.cb(entityOfHandle(otherHandle), info);
-  } catch (err) {
-    reportError(err, 'physics', 'onContact');
+  const otherEntity = entityOfHandle(otherHandle);
+  const nx = info.normal.x, ny = info.normal.y, nz = info.normal.z;
+  const px = info.point.x, py = info.point.y, pz = info.point.z;
+  for (let k = 0; k < list.length; k++) {
+    const rec = list[k];
+    if (impulse < rec.minImpulse) continue;
+    // `info` is shared: restore the fields a previous listener may have mutated
+    info.impulse = impulse;
+    info.normal.set(nx, ny, nz);
+    info.point.set(px, py, pz);
+    try {
+      rec.cb(otherEntity, info);
+    } catch (err) {
+      reportError(err, 'physics', 'onContact');
+    }
   }
 }
 
-function fireTrigger(cb, selfHandle, otherHandle, started) {
+function fireTrigger(list, selfHandle, otherHandle, started) {
   const self = world.colliders.get(selfHandle);
   const other = world.colliders.get(otherHandle);
   if (!self) return;
@@ -1020,10 +1139,14 @@ function fireTrigger(cb, selfHandle, otherHandle, started) {
   triggerInfo.collider = self;
   triggerInfo.otherCollider = other || null;
   triggerInfo.otherBody = other ? other.parent() : null;
-  try {
-    cb(other ? entityOfHandle(otherHandle) : null, triggerInfo);
-  } catch (err) {
-    reportError(err, 'physics', 'onTrigger');
+  const otherEntity = other ? entityOfHandle(otherHandle) : null;
+  for (let k = 0; k < list.length; k++) {
+    triggerInfo.entered = started;
+    try {
+      list[k](otherEntity, triggerInfo);
+    } catch (err) {
+      reportError(err, 'physics', 'onTrigger');
+    }
   }
 }
 

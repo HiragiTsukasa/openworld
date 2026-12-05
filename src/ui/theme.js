@@ -288,6 +288,11 @@ export const ui = registerSystem({
     this.root.classList.toggle('mg-touch', !!touchMode);
     this.root.classList.toggle('mg-desktop', !touchMode);
     this.root.classList.toggle('mg-test', !!G.flags.test);
+    // desktop without pointer lock (sandboxed embed): the mouse cannot attack / aim, so the
+    // on-screen buttons are shown and clicked instead
+    G.events.on('input:pointerlock', (e) => {
+      if (e && e.available === false) this.root.classList.remove('mg-desktop');
+    });
   },
 });
 

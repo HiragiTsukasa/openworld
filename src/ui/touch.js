@@ -233,12 +233,14 @@ function releaseButton(rec) {
   } else G.input.feedButton(d.btn, false);
 }
 
-function releaseAll() {
+/** releases every control; `keepPointers` keeps the joystick / look drag of a finger still down */
+function releaseAll(keepPointers) {
   buttons.forEach(releaseButton);
   for (const k in axisSum) {
     axisSum[k] = 0;
     G.input.feedAxis(k, 0);
   }
+  if (keepPointers === true) return;
   if (joy.id !== -1) resetJoy();
   look.id = -1;
 }
@@ -265,7 +267,12 @@ function escapeHtml(s) {
 }
 
 function build(context) {
-  releaseAll();
+  // the joystick and the look drag exist in every gameplay layout: a finger that is still down
+  // keeps steering across a context switch (entering / leaving a vehicle, closing a panel)
+  const keep = context !== 'menu';
+  releaseAll(keep);
+  if (!keep && joy.id !== -1) resetJoy();
+  if (!keep) look.id = -1;
   buttons.forEach((rec) => rec.node.remove());
   buttons.clear();
   const layout = LAYOUTS[context] || [];
@@ -442,7 +449,9 @@ export const touch = registerSystem({
     G.events.on('input:context', (e) => {
       try {
         build(e.context);
-        resetJoy();
+        // re-feed the held stick into the new context (move ↔ steer / throttle mapping)
+        if (joy.id !== -1) G.input.feedMove(joy.x, joy.y);
+        else resetJoy();
       } catch (err) {
         reportError(err, 'touch', 'context');
       }
@@ -456,7 +465,7 @@ export const touch = registerSystem({
       refreshRect();
       if (joy.id === -1) resetJoy();
     });
-    window.addEventListener('blur', releaseAll);
+    window.addEventListener('blur', () => releaseAll());
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') releaseAll();
     });

@@ -145,7 +145,8 @@ export const debug = registerSystem({
 
   /**
    * teleport(x, z, y?) → {x, y, z}. Moves the player (or the camera when there is no player
-   * yet) and synchronously loads the surroundings. `y` defaults to the ground height.
+   * yet) and synchronously loads the surroundings. `y` defaults to the ground height (with a
+   * player: the swimming height over deep water; x / z clamped to `CONFIG.WORLD_LIMIT`).
    * @param {number} x
    * @param {number} z
    * @param {number} [y]
@@ -168,7 +169,11 @@ export const debug = registerSystem({
       if (!Number.isFinite(gy)) gy = 0;
     }
     if (G.player && typeof G.player.teleport === 'function') {
-      G.player.teleport(x, gy, z);
+      // without an explicit y the player picks the height itself (ground, or the water surface
+      // over deep water) and clamps to the world limit
+      G.player.teleport(x, Number.isFinite(y) ? y : NaN, z);
+      const p = G.player.pos;
+      if (p && Number.isFinite(p.y)) return { x: p.x, y: p.y, z: p.z };
     } else if (G.camera) {
       const cam = G.camera;
       cam.position.set(x, gy + 3.2, z - 9);

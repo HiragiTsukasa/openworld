@@ -238,6 +238,11 @@ export class Vehicle {
     if (on === this.suspended || !this.body) return;
     this.suspended = on;
     this.body.setEnabled(!on);
+    if (on) {
+      // no stale motion readouts (HUD speedometer, audio) while the body is out of the simulation
+      this.speed = 0;
+      this.velocity.set(0, 0, 0);
+    }
     if (!on) this.body.wakeUp();
   }
 
@@ -540,7 +545,7 @@ export class Vehicle {
     const fy = 2 * (r.y * r.z - r.w * r.x);
     const fz = 1 - 2 * (r.x * r.x + r.y * r.y);
     this.yaw = Math.atan2(fx, fz);
-    if (this.mode === 'physics') {
+    if (this.mode === 'physics' && !this.suspended) {
       const v = body.linvel(_bv);
       this.velocity.set(v.x, v.y, v.z);
       this.speed = v.x * fx + v.y * fy + v.z * fz;
@@ -780,11 +785,14 @@ export const vehicles = registerSystem({
       v._tick(dt);
       if (v.mode !== 'physics' || !v.body) continue;
       if (chunks) {
+        // only hold vehicles whose chunk exists but has no colliders yet; outside the chunk grid
+        // there is nothing to wait for (keepInWorld below brings them back)
         const chunk = chunks.at(v.pos.x, v.pos.z);
-        const hold = !(chunk && chunk.physics);
+        const hold = chunk ? !chunk.physics : G.world.inBounds ? G.world.inBounds(v.pos.x, v.pos.z) : false;
         if (hold !== v.suspended) v._setSuspended(hold);
         if (hold) continue;
       }
+      G.physics.keepInWorld(v.body);
       try {
         v.controller.fixedUpdate(dt);
       } catch (err) {

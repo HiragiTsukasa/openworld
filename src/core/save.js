@@ -52,6 +52,35 @@ const SETTING_DEFAULTS = {
   showFps: false,
 };
 
+/** allowed ranges of the numeric built-in settings (values outside are clamped) */
+const SETTING_RANGES = {
+  lookSensitivity: [0.1, 5],
+  volumeMaster: [0, 1],
+  volumeSfx: [0, 1],
+  volumeMusic: [0, 1],
+  volumeAmbient: [0, 1],
+};
+const QUALITY_VALUES = ['auto', 'low', 'medium', 'high', 'ultra'];
+
+/**
+ * validates a value for a built-in setting: same type as the default, finite and in range for
+ * numbers (numeric strings are converted). Returns `undefined` when the value is unusable.
+ * Keys without a built-in default (added by modules) are passed through unchanged.
+ */
+function validSetting(key, value) {
+  if (!Object.prototype.hasOwnProperty.call(SETTING_DEFAULTS, key)) return value;
+  const def = SETTING_DEFAULTS[key];
+  if (key === 'quality') return QUALITY_VALUES.indexOf(value) >= 0 ? value : undefined;
+  if (typeof def === 'number') {
+    const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+    if (typeof n !== 'number' || !Number.isFinite(n)) return undefined;
+    const r = SETTING_RANGES[key];
+    return r ? Math.min(r[1], Math.max(r[0], n)) : n;
+  }
+  if (typeof def === 'boolean') return typeof value === 'boolean' ? value : undefined;
+  return typeof value === typeof def ? value : undefined;
+}
+
 let settingsData = null;
 
 function loadSettings() {
@@ -61,7 +90,12 @@ function loadSettings() {
   if (!raw) return;
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') Object.assign(settingsData, parsed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const key in parsed) {
+        const v = validSetting(key, parsed[key]);
+        if (v !== undefined) settingsData[key] = v; // invalid stored values fall back to the default
+      }
+    }
   } catch (_) {
     /* corrupted settings: keep defaults */
   }
@@ -88,11 +122,19 @@ export const settings = {
 
   /**
    * set(key, value) — stores a setting, persists it and emits `settings:change {key, value}`.
+   * Built-in keys are validated (type of the default, finite numbers clamped to their range);
+   * an unusable value is rejected with a warning.
    * @param {string} key
    * @param {any} value
    */
   set(key, value) {
     if (!settingsData) loadSettings();
+    const v = validSetting(key, value);
+    if (v === undefined) {
+      console.warn('[MUGEN] settings.set: invalid value for "' + key + '"', value);
+      return;
+    }
+    value = v;
     if (settingsData[key] === value) return;
     settingsData[key] = value;
     if (!G.flags.test) storageSet(CONFIG.SETTINGS_KEY, JSON.stringify(settingsData));
@@ -128,6 +170,30 @@ G.settings = settings;
 const handlers = new Map();
 let autosaveTimer = 0;
 let pendingData = null;
+let unavailableNoticeShown = false;
+
+/** true when localStorage can be written (false in sandboxed iframes / blocked storage) */
+function probeStorage() {
+  try {
+    const k = CONFIG.SAVE_KEY + '.probe';
+    window.localStorage.setItem(k, '1');
+    window.localStorage.removeItem(k);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * automatic saves (autosave timer, page hide) only happen during a session the player actually
+ * entered: never behind the title screen or the loading card (a fresh visitor would otherwise
+ * get a save they never made, and an existing save would be overwritten by the title state)
+ */
+function inSession() {
+  if (!G.ready) return false;
+  const m = G.menus;
+  return !(m && (m.titleShown || m.loading));
+}
 
 function readSave() {
   const raw = storageGet(CONFIG.SAVE_KEY);
@@ -152,6 +218,11 @@ export const save = registerSystem({
   interval: CONFIG.AUTOSAVE_SEC,
   /** Date.now() of the last successful save (0 = never) */
   lastSaved: 0,
+  /**
+   * false when storage is blocked (sandboxed iframe, privacy mode): saves then fail and
+   * `save:unavailable {}` is emitted once at boot. Always false in test mode.
+   */
+  available: false,
 
   /**
    * register(key, {save, load}) — registers a persistence handler. `save()` returns plain JSON
@@ -284,9 +355,31 @@ export const save = registerSystem({
 
   init() {
     loadSettings();
+    // the game clock is core state: persisted with the save, reset on a new game
+    this.register('time', {
+      save: () => ({ hour: G.time.hour, day: G.time.day }),
+      load: (d) => {
+        if (!d || typeof d !== 'object') return;
+        if (Number.isFinite(d.day)) G.time.day = Math.max(1, Math.min(1e6, Math.floor(d.day)));
+        if (Number.isFinite(d.hour)) G.time.setHour(d.hour);
+      },
+    });
+    G.events.on('game:new', () => {
+      G.time.day = 1;
+      G.time.setHour(CONFIG.START_HOUR);
+    });
     if (G.flags.test) return;
+    this.available = probeStorage();
+    if (!this.available) {
+      G.events.once('game:ready', () => G.events.emit('save:unavailable', {}));
+      G.events.on('title:closed', () => {
+        if (unavailableNoticeShown || !G.ui || !G.ui.notify) return;
+        unavailableNoticeShown = true;
+        G.ui.notify('この環境ではセーブできません', { type: 'bad', duration: 4 });
+      });
+    }
     const flush = () => {
-      if (G.ready) this.now();
+      if (inSession()) this.now();
     };
     try {
       window.addEventListener('pagehide', flush);
@@ -303,7 +396,7 @@ export const save = registerSystem({
     autosaveTimer += G.time.realDt || dt;
     if (autosaveTimer >= this.interval) {
       autosaveTimer = 0;
-      if (!G.time.paused) this.now();
+      if (!G.time.paused && inSession()) this.now();
     }
   },
 });

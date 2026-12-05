@@ -31,6 +31,8 @@ const ABILITIES = ['infiniteStamina', 'superJump', 'superSpeed', 'explosivePunch
 const CLASS_LABEL = { car: '乗用車', truck: 'トラック', bus: 'バス', bike: 'バイク', bicycle: '自転車', boat: 'ボート', heli: 'ヘリ', plane: '飛行機', tank: '軍用', special: '特殊' };
 
 const cheats = {};
+/** release function of the slowMotion cheat's G.time.pushScale request */
+let slowRelease = null;
 for (const k in CHEATS) cheats[k] = false;
 const spawned = [];
 const place = { x: 0, y: undefined, z: 0 };
@@ -124,7 +126,10 @@ export const sandbox = registerSystem({
     else if (ABILITIES.indexOf(name) >= 0 && p && p.abilities) p.abilities[name] = v;
     else if (name === 'noWanted' && v && G.police) G.police.clear();
     else if (name === 'lowGravity' && G.physics) G.physics.setGravityScale(v ? 0.3 : 1);
-    else if (name === 'slowMotion') G.time.scale = v ? 0.4 : 1;
+    else if (name === 'slowMotion') {
+      if (slowRelease) slowRelease();
+      slowRelease = v ? G.time.pushScale(0.4) : null;
+    }
     G.events.emit('cheat:change', { name, on: v });
     return true;
   },
