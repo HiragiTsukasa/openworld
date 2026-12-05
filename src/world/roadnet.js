@@ -1074,6 +1074,98 @@ function buildIndices(net) {
   net.corridorHash = corridor;
   net.edgeHash = edges;
   net.flatHash = flat;
+  trimCorners(net);
+}
+
+const _tc = { kind: 0, segment: null, node: null, lateral: 0, y: 0, bridge: false };
+
+/** true when some carriageway (strip or junction polygon) covers (x, z) near height y */
+function onCarriageway(net, x, z, y) {
+  corridorAt(net, x, z, _tc, y + 0.5);
+  return _tc.kind === 1 && Math.abs(_tc.y - y) < 2.5;
+}
+
+/** corner paving polygon clear of every carriageway (outer points, outer edge midpoints, centroid) */
+function cornerClear(net, n, cp, nOuter) {
+  const np = cp.length >> 1;
+  let cx = 0;
+  let cz = 0;
+  for (let k = 0; k < np; k++) {
+    cx += cp[k * 2];
+    cz += cp[k * 2 + 1];
+  }
+  cx /= np;
+  cz /= np;
+  if (onCarriageway(net, cx, cz, n.y)) return false;
+  for (let k = np - nOuter - 1; k < np; k++) {
+    const i = (k + np) % np;
+    const j = (k + 1) % np;
+    for (const t of [0, 0.5]) {
+      let x = cp[i * 2] + (cp[j * 2] - cp[i * 2]) * t;
+      let z = cp[i * 2 + 1] + (cp[j * 2 + 1] - cp[i * 2 + 1]) * t;
+      // a little inside: the outer ends touch the strips' own sidewalk bands
+      const l = Math.hypot(cx - x, cz - z) || 1;
+      x += ((cx - x) / l) * 0.3;
+      z += ((cz - z) / l) * 0.3;
+      if (onCarriageway(net, x, z, n.y)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * trimCorners(net) — in tight junction clusters (acute corners, short links) the corner paving
+ * polygon can reach over a neighbouring carriageway: it is narrowed (sidewalk width × 0.7 / 0.45
+ * / 0.25) until clear, or dropped. Runs once the corridor hash exists (the hash buckets cover
+ * the original, larger polygon).
+ */
+function trimCorners(net) {
+  for (const n of net.nodes) {
+    for (const c of n.corners) {
+      if (!c.poly || !c.kerb) continue;
+      if (cornerClear(net, n, c.poly, 3)) continue;
+      const A = n.arms[c.i];
+      const B = n.arms[c.j];
+      let best = null;
+      for (const f of [0.7, 0.45, 0.25]) {
+        const aw = A.half + A.sw * f;
+        const bw = B.half + B.sw * f;
+        const aox = A.sx + A.rx * aw;
+        const aoz = A.sz + A.rz * aw;
+        const box = B.sx - B.rx * bw;
+        const boz = B.sz - B.rz * bw;
+        const cand = c.kerb.slice();
+        cand.push(box, boz);
+        // outer apex: the two outer lines (along the arms) meet; dropped when far or parallel
+        const den = B.tx * A.tz - B.tz * A.tx;
+        let nOuter = 2;
+        if (Math.abs(den) > 0.05) {
+          const u = ((aox - box) * A.tz - (aoz - boz) * A.tx) / den;
+          const qx = box + B.tx * u;
+          const qz = boz + B.tz * u;
+          if (Math.hypot(qx - n.x, qz - n.z) < Math.max(A.cut, B.cut) + 2) {
+            cand.push(qx, qz);
+            nOuter = 3;
+          }
+        }
+        cand.push(aox, aoz);
+        if (Math.abs(polyArea(cand)) > 0.2 && cornerClear(net, n, cand, nOuter)) {
+          best = cand;
+          break;
+        }
+      }
+      c.trimmed = true;
+      c.poly = best;
+      if (best) {
+        const L = best.length;
+        c.qx = (best[L - 2] + best[L - 4]) * 0.5;
+        c.qz = (best[L - 1] + best[L - 3]) * 0.5;
+        const ki = c.arc ? (c.kerb.length >> 2) << 1 : 2;
+        c.cx = (c.kerb[ki] + c.qx) * 0.5;
+        c.cz = (c.kerb[ki + 1] + c.qz) * 0.5;
+      }
+    }
+  }
 }
 
 /**
@@ -1131,12 +1223,15 @@ export function corridorAt(net, x, z, out, refY) {
       const len2 = ex * ex + ez * ez;
       if (len2 < 1e-9) continue;
       let t = ((x - a.x) * ex + (z - a.z) * ez) / len2;
-      // the strip ends meet the junction polygons: a 0.5 m tolerance closes seams
+      const tu = t;
+      // the strip ends meet the junction polygons: a 0.5 m tolerance closes seams; inside the
+      // strip the pieces overlap at the joints (outside of bends) by up to 3 m, where the height
+      // is extrapolated along the piece
       if (t < 0) {
-        if (k === 0 && t * t * len2 > 0.25) continue;
+        if (t * t * len2 > (k === 0 ? 0.25 : 9)) continue;
         t = 0;
       } else if (t > 1) {
-        if (k === strip.length - 2 && (t - 1) * (t - 1) * len2 > 0.25) continue;
+        if ((t - 1) * (t - 1) * len2 > (k === strip.length - 2 ? 0.25 : 9)) continue;
         t = 1;
       }
       const qx = a.x + ex * t;
@@ -1149,7 +1244,7 @@ export function corridorAt(net, x, z, out, refY) {
       kind = d <= sg.half ? 1 : 2;
       seg = sg;
       lat = d * side;
-      y = a.y + (b.y - a.y) * t;
+      y = a.y + (b.y - a.y) * tu;
       bridge = sg.bridge;
     }
     const top = kind === 2 ? y + CURB_H : y;

@@ -35,6 +35,7 @@ import { bridgeEdge, bridgeNode, bridgeInit } from './rm_bridge.js';
 import { edgeFurniture } from './rm_edge.js';
 import { triangulate } from './rm_geo.js';
 import { buildRoadSdf, sdfSegment, sdfNode } from './rm_sdf.js';
+import { tileJob } from './heightfield.js';
 
 const CHUNK = CONFIG.CHUNK;
 const HALF = CONFIG.WORLD_HALF;
@@ -50,6 +51,7 @@ const FAR_COL = [];
 let batches = [];
 let root = null;
 let sdfTex = null;
+export const DBG = { strip: 0, furn: 0, mark: 0 };
 const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0 };
 
 function chunkKeyOf(x, z) {
@@ -59,7 +61,7 @@ function chunkKeyOf(x, z) {
 function bucket(key) {
   let b = pieces.get(key);
   if (!b) {
-    b = { edges: [], nodes: [] };
+    b = { edges: [], nodes: [], reach: new Uint8Array(9) };
     pieces.set(key, b);
   }
   return b;
@@ -106,11 +108,68 @@ function stripEdge0(B, seg, k) {
     B.drapeQuad(part, p0.x - p0.nx * half, p0.z - p0.nz * half, p0.x + p0.nx * half, p0.z + p0.nz * half, p1.x + p1.nx * half, p1.z + p1.nz * half, p1.x - p1.nx * half, p1.z - p1.nz * half, 0, false);
     B.cn = 0;
   }
-  if (seg.sidewalk) sidewalkEdge0(B, seg, p0, p1, ex, ez);
+  if (seg.sidewalk) sidewalkRuns(B, seg, p0, p1, ex, ez);
 }
 
 /** both sidewalks of a strip edge: kerb stones, paving (+ tactile strip on arterials), faces */
-function sidewalkEdge0(B, seg, p0, p1, ex, ez) {
+const _cw = { kind: 0, segment: null, node: null, lateral: 0, y: 0, bridge: false };
+const _qa = { x: 0, y: 0, z: 0, nx: 0, nz: 0, s: 0 };
+const _qb = { x: 0, y: 0, z: 0, nx: 0, nz: 0, s: 0 };
+const SIDE_L = [-1];
+const SIDE_R = [1];
+const SIDES = [-1, 1];
+
+function lerpStrip(p0, p1, t, o) {
+  o.x = p0.x + (p1.x - p0.x) * t;
+  o.y = p0.y + (p1.y - p0.y) * t;
+  o.z = p0.z + (p1.z - p0.z) * t;
+  o.nx = p0.nx + (p1.nx - p0.nx) * t;
+  o.nz = p0.nz + (p1.nz - p0.nz) * t;
+  o.s = p0.s + (p1.s - p0.s) * t;
+  return o;
+}
+
+/** false where a carriageway (another strip, a junction) covers the sidewalk band at t */
+function bandClear(seg, p0, p1, t, side) {
+  const x = p0.x + (p1.x - p0.x) * t;
+  const z = p0.z + (p1.z - p0.z) * t;
+  const nx = p0.nx + (p1.nx - p0.nx) * t;
+  const nz = p0.nz + (p1.nz - p0.nz) * t;
+  const sw = seg.sidewalkWidth;
+  for (const f of [0.15, 0.5, 0.85]) {
+    const l = (seg.half + sw * f) * side;
+    G.roads.corridorAt(x + nx * l, z + nz * l, _cw);
+    if (_cw.kind === 1) return false;
+  }
+  return true;
+}
+
+/**
+ * sidewalk bands of one ground strip edge, cut where they would pave over a neighbouring
+ * carriageway (tight junction clusters); groundAt reports the road there too
+ */
+function sidewalkRuns(B, seg, p0, p1, ex, ez) {
+  if (B.deck) {
+    sidewalkEdge0(B, seg, p0, p1, ex, ez, SIDES);
+    return;
+  }
+  const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+  const n = Math.max(1, Math.ceil(len / 2));
+  for (let side = -1; side <= 1; side += 2) {
+    let start = -1;
+    for (let i = 0; i <= n; i++) {
+      const clear = i < n && bandClear(seg, p0, p1, (i + 0.5) / n, side);
+      if (clear && start < 0) start = i;
+      if (!clear && start >= 0) {
+        if (start === 0 && i === n) sidewalkEdge0(B, seg, p0, p1, ex, ez, side < 0 ? SIDE_L : SIDE_R);
+        else sidewalkEdge0(B, seg, lerpStrip(p0, p1, start / n, _qa), lerpStrip(p0, p1, i / n, _qb), ex, ez, side < 0 ? SIDE_L : SIDE_R);
+        start = -1;
+      }
+    }
+  }
+}
+
+function sidewalkEdge0(B, seg, p0, p1, ex, ez, sides) {
   const half = seg.half;
   const sw = seg.sidewalkWidth;
   const curb = G.roads.curbHeight;
@@ -120,7 +179,7 @@ function sidewalkEdge0(B, seg, p0, p1, ex, ez) {
   // unit right normal of the edge
   const rx = -ez;
   const rz = ex;
-  for (let side = -1; side <= 1; side += 2) {
+  for (const side of sides) {
     const band = (l0, l1, partId, ribbon) => {
       const a0 = (half + l0) * side;
       const a1 = (half + l1) * side;
@@ -204,8 +263,9 @@ function node0(B, n) {
     // paving: inner kerb line → B outer → q → A outer
     const cp = c.poly;
     const pave = inner.slice();
-    const L = cp.length;
-    pave.push(cp[L - 6], cp[L - 5], cp[L - 4], cp[L - 3], cp[L - 2], cp[L - 1]);
+    // the polygon is the kerb line followed by its outer points (B outer, [apex], A outer)
+    const outer = cp.slice(K.length);
+    for (let q = 0; q < outer.length; q++) pave.push(outer[q]);
     B.uvWorld(TILE[PART.SIDEWALK]);
     B.part(PART.SIDEWALK).color(1, 1, 1);
     B.drape(PART.SIDEWALK, pave, pave.length >> 1, curb, true);
@@ -230,10 +290,9 @@ function node0(B, n) {
       u += l;
     }
     // back faces along the outer line
-    const outer = [cp[L - 6], cp[L - 5], cp[L - 4], cp[L - 3], cp[L - 2], cp[L - 1]];
     const mx = (K[0] + K[K.length - 2]) * 0.5;
     const mz = (K[1] + K[K.length - 1]) * 0.5;
-    for (let q = 0; q < 2; q++) {
+    for (let q = 0; q + 1 < outer.length >> 1; q++) {
       const ax = outer[q * 2];
       const az = outer[q * 2 + 1];
       const bx = outer[q * 2 + 2];
@@ -406,18 +465,25 @@ function* buildChunk(chunk, lod, b) {
     const { seg, k } = b.edges[e];
     const ti = performance.now();
     if (lod === 0) {
+      const d0 = performance.now();
       stripEdge0(B, seg, k);
+      const d1 = performance.now();
       if (seg.bridge) bridgeEdge(B, seg, k);
       else edgeFurniture(B, seg, k);
       B.deck = null;
+      const d2 = performance.now();
       markEdge(B, seg, k);
+      const d3 = performance.now();
+      DBG.strip = Math.max(DBG.strip, d1 - d0);
+      DBG.furn = Math.max(DBG.furn, d2 - d1);
+      DBG.mark = Math.max(DBG.mark, d3 - d2);
     } else if (!sdfSegment(seg)) {
       // ground roads beyond the near ring are painted by the terrain (rm_sdf.js)
       if (lod === 1 || seg.type !== 'dirt') stripEdgeFar(B, seg, k);
       if (seg.bridge) bridgeEdge(B, seg, k);
     }
     B.deck = null;
-    item(ti, () => 'edge ' + seg.type + (seg.bridge ? ':' + seg.bridgeKind : '') + ' lod' + lod + ' len ' + Math.round(Math.hypot(seg.strip[k + 1].x - seg.strip[k].x, seg.strip[k + 1].z - seg.strip[k].z)));
+    item(ti, () => 'edge ' + seg.id + ':' + k + ' ' + seg.type + (seg.bridge ? ':' + seg.bridgeKind : '') + ' lod' + lod + ' len ' + Math.round(Math.hypot(seg.strip[k + 1].x - seg.strip[k].x, seg.strip[k + 1].z - seg.strip[k].z)));
     yield* slice();
   }
   for (let i = 0; i < b.nodes.length; i++) {
@@ -438,7 +504,7 @@ function* buildChunk(chunk, lod, b) {
     const p = B.parts[i];
     if (!p || p.empty) continue;
     const tg = performance.now();
-    geos.push({ part: i, geo: p.build() });
+    geos.push({ part: i, geo: p.build(true) });
     if (performance.now() - tg > stats.geoMs) stats.geoMs = performance.now() - tg;
     yield* slice();
   }
@@ -448,7 +514,7 @@ function* buildChunk(chunk, lod, b) {
   stats.lastMs = work + (performance.now() - (B.deadline - SLICE_MS));
   if (stats.lastMs > stats.maxMs) stats.maxMs = stats.lastMs;
   void ms;
-  return { geos, collision };
+  return { geos, collision, builder: B };
 }
 
 function release(d) {
@@ -715,6 +781,20 @@ const provider = {
       return;
     }
     yield;
+    if (lod === 0) {
+      // the 4 m height tiles this chunk samples are filled in slices first (a cold tile costs
+      // ≈ 10–20 ms in one go)
+      const SIDE = CONFIG.CHUNKS_PER_SIDE;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const cx = chunk.cx + dx;
+          const cz = chunk.cz + dz;
+          if (cx < 0 || cz < 0 || cx >= SIDE || cz >= SIDE) continue;
+          if ((dx || dz) && !b.reach[(dx + 1) * 3 + dz + 1]) continue;
+          yield* tileJob(cx, cz);
+        }
+      }
+    }
     const built = yield* buildChunk(chunk, lod, b);
     const ta = performance.now();
     release(d);
@@ -727,6 +807,7 @@ const provider = {
       }
       g.geo.dispose();
     }
+    built.builder.release();
     d.collision = built.collision;
     d.colParts = null;
     d.lod = lod;
@@ -789,6 +870,26 @@ export const roadmesh = registerSystem({
       const n = roads.nodes[i];
       bucket(chunkKeyOf(n.x, n.z)).nodes.push(n);
     }
+    // neighbouring chunks each bucket's pieces reach into (their height tiles are prefilled)
+    const mark = (b, key, x, z, r) => {
+      const cx = Math.floor(key / 64);
+      const cz = key % 64;
+      const x0 = cx * CHUNK - HALF;
+      const z0 = cz * CHUNK - HALF;
+      const ix = x - r < x0 ? 0 : x + r > x0 + CHUNK ? 2 : 1;
+      const iz = z - r < z0 ? 0 : z + r > z0 + CHUNK ? 2 : 1;
+      b.reach[ix * 3 + iz] = 1;
+      b.reach[ix * 3 + 1] = 1;
+      b.reach[3 + iz] = 1;
+    };
+    for (const [key, b] of pieces) {
+      for (const e of b.edges) {
+        const r = e.seg.half + (e.seg.sidewalk ? e.seg.sidewalkWidth : 0) + 3;
+        mark(b, key, e.seg.strip[e.k].x, e.seg.strip[e.k].z, r);
+        mark(b, key, e.seg.strip[e.k + 1].x, e.seg.strip[e.k + 1].z, r);
+      }
+      for (const n of b.nodes) mark(b, key, n.x, n.z, 30);
+    }
     root = new THREE.Group();
     root.name = 'roads';
     root.matrixAutoUpdate = false;
@@ -814,15 +915,35 @@ export const roadmesh = registerSystem({
     return pieces.get(cx * 64 + cz) || null;
   },
 
+  /** profileEdge(segmentId, k, reps) → per-call ms of the near-LOD build of one strip edge (debug) */
+  profileEdge(id, k, reps = 5) {
+    const seg = G.roads.segments[id];
+    const p = seg.strip[k];
+    const cx = Math.floor((p.x + HALF) / CHUNK);
+    const cz = Math.floor((p.z + HALF) / CHUNK);
+    const chunk = G.chunks.at(p.x, p.z) || { cx, cz, key: cx * 64 + cz, x0: cx * CHUNK - HALF, z0: cz * CHUNK - HALF, x1: (cx + 1) * CHUNK - HALF, z1: (cz + 1) * CHUNK - HALF, data: {} };
+    const out = [];
+    for (let r = 0; r < reps; r++) {
+      const B = new Builder(chunk, 0);
+      const t0 = performance.now();
+      stripEdge0(B, seg, k);
+      const t1 = performance.now();
+      out.push(+(t1 - t0).toFixed(2));
+      B.release();
+    }
+    return out;
+  },
+
   /** resetStats() — clears the timing maxima (after loading, before a measurement) */
   resetStats() {
     stats.maxMs = stats.sliceMax = stats.itemMax = stats.addMs = stats.geoMs = stats.colliderMs = 0;
     stats.itemWhat = '';
+    DBG.strip = DBG.furn = DBG.mark = 0;
   },
 
   /** stats() → {batches: {name: {live, verts, ...}}, builds [lod0, lod1, lod2], maxMs, sliceMax, colliders, colliderMs, drawCalls} */
   stats() {
-    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, drawCalls: 0 };
+    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, drawCalls: 0, dbg: Object.assign({}, DBG) };
     for (const b of batches) {
       out.batches[b.name] = b.stats();
       if (b.live > 0) out.drawCalls++;

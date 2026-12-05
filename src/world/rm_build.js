@@ -23,9 +23,15 @@ export class Builder {
     // geomorph partner: the next coarser lattice (LOD 0 → 16 m, LOD 1 → far mesh)
     this.cNode = lod === 0 ? heightNode : lod === 1 ? farNode : null;
     this.cStep = lod === 0 ? STEP[1] : STEP[2];
-    this.parts = [];
-    for (let i = 0; i < 10; i++) this.parts.push(null);
-    this.col = lod === 0 ? new ColBuf(chunk.x0, chunk.z0) : null;
+    // buffers come from a pool (released after their geometries were copied into the batches)
+    const set = POOL.pop() || { parts: [null, null, null, null, null, null, null, null, null, null], col: null };
+    for (let i = 0; i < set.parts.length; i++) if (set.parts[i]) set.parts[i].reset();
+    this._set = set;
+    this.parts = set.parts;
+    if (lod === 0) {
+      if (!set.col) set.col = new ColBuf(chunk.x0, chunk.z0);
+      this.col = set.col.reset(chunk.x0, chunk.z0);
+    } else this.col = null;
     /** deck mode: null = terrain; else {ax, az, ex, ez, len, y0, y1} (linear along a strip edge) or {flat: y} */
     this.deck = null;
     this.ua = new Float64Array(3);
@@ -410,6 +416,13 @@ export class Builder {
     return performance.now() > this.deadline;
   }
 
+  /** hands the buffers back to the pool (after the view geometries were consumed) */
+  release() {
+    if (!this._set) return;
+    if (POOL.length < 4) POOL.push(this._set);
+    this._set = null;
+  }
+
   geometries() {
     const out = [];
     for (let i = 0; i < this.parts.length; i++) {
@@ -420,6 +433,7 @@ export class Builder {
   }
 }
 
+const POOL = [];
 const T01 = new Float64Array([0, 1]);
 const UNI = new Float64Array(512);
 

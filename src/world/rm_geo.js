@@ -123,17 +123,29 @@ export class MeshBuf {
     return this.icount === 0;
   }
 
-  /** → BufferGeometry (copies; null when empty) */
-  build() {
+  /** empties the buffer for reuse (keeps the allocations) */
+  reset() {
+    this.count = 0;
+    this.icount = 0;
+    this.r = this.g = this.b = 1;
+    this.md = this.ml = 0;
+  }
+
+  /**
+   * → BufferGeometry (null when empty). `view`: the attributes are views into this buffer (no
+   * copies; valid until the next reset — for handing straight to a BatchedMesh, which copies)
+   */
+  build(view = false) {
     if (this.icount === 0) return null;
     const n = this.count;
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(this.p.slice(0, n * 3), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(this.n.slice(0, n * 3), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(this.uv.slice(0, n * 2), 2));
-    geo.setAttribute('color', new THREE.BufferAttribute(this.c.slice(0, n * 3), 3));
-    geo.setAttribute('morph', new THREE.BufferAttribute(this.m.slice(0, n * 2), 2));
-    const idx = n > 65535 ? this.i.slice(0, this.icount) : Uint16Array.from(this.i.subarray(0, this.icount));
+    const cut = view ? (a, k) => a.subarray(0, k) : (a, k) => a.slice(0, k);
+    geo.setAttribute('position', new THREE.BufferAttribute(cut(this.p, n * 3), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(cut(this.n, n * 3), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(cut(this.uv, n * 2), 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(cut(this.c, n * 3), 3));
+    geo.setAttribute('morph', new THREE.BufferAttribute(cut(this.m, n * 2), 2));
+    const idx = view ? this.i.subarray(0, this.icount) : n > 65535 ? this.i.slice(0, this.icount) : Uint16Array.from(this.i.subarray(0, this.icount));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
@@ -143,6 +155,15 @@ export class MeshBuf {
 
 /** collision triangle soup (positions relative to an origin, for one Rapier trimesh) */
 export class ColBuf {
+  /** empties the buffer for reuse with a new origin */
+  reset(ox, oz) {
+    this.ox = ox;
+    this.oz = oz;
+    this.count = 0;
+    this.icount = 0;
+    return this;
+  }
+
   constructor(ox, oz) {
     this.ox = ox;
     this.oz = oz;
