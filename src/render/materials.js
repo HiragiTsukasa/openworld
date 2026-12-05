@@ -579,7 +579,7 @@ export const materials = registerSystem({
       const o = Object.assign({}, opts);
       const c = o.color === undefined ? 0xa9adb3 : o.color;
       delete o.color;
-      return this.carPaint(c, Object.keys(o).length ? o : undefined);
+      return materials.carPaint(c, Object.keys(o).length ? o : undefined);
     }
     return cached(stableKey(key, opts), () => create(key, opts));
   },
@@ -595,7 +595,7 @@ export const materials = registerSystem({
     const o = Object.assign({}, opts);
     o.seed = ((o.seed | 0) & 3) >>> 0;
     if (!o.seed) delete o.seed;
-    return this.get(key, Object.keys(o).length ? o : undefined);
+    return materials.get(key, Object.keys(o).length ? o : undefined);
   },
 
   /**
@@ -640,12 +640,12 @@ export const materials = registerSystem({
 
   /** chrome(opts?) → cached polished metal (bumpers, rims, handles). */
   chrome(opts) {
-    return this.get('chrome', opts);
+    return materials.get('chrome', opts);
   },
 
   /** rubber(opts?) → cached tyre-tread rubber (u across the tread, v around the tyre). */
   rubber(opts) {
-    return this.get('rubber', opts);
+    return materials.get('rubber', opts);
   },
 
   /**
@@ -706,7 +706,7 @@ export const materials = registerSystem({
     return cached(stableKey('solid:' + hex(color), opts), () => {
       const m = new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0 });
       applyCommon(m, opts);
-      if (opts && opts.weather) this.applyWetness(m);
+      if (opts && opts.weather) materials.applyWetness(m);
       m.name = 'solid';
       return m;
     });
@@ -851,7 +851,7 @@ export const materials = registerSystem({
    */
   setOverride(name, value) {
     if (name in override) override[name] = value === null || value === undefined ? null : +value;
-    this.update(0);
+    materials.update(0);
   },
 
   /**
