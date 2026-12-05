@@ -399,7 +399,7 @@ export function* genTrees(cx, cz, density = 1) {
       if (W.lotAt(x, z)) continue;
       const sp = pickSpecies(x, z, y, ctx, d, coast, rnd(gx, gz, 104));
       const v = (rnd(gx, gz, 105) * sp.variants) | 0;
-      const sc = (0.78 + 0.42 * rnd(gx, gz, 106)) * (sp === SP.cedar ? 0.85 + 0.25 * clump(x + 300, z) : 1);
+      const sc = (0.78 + 0.42 * rnd(gx, gz, 106)) * (sp === SP.cedar ? 0.85 + 0.25 * clump(x + 300, z) : 1) * (ctx === 0 ? 1 + 0.3 * dens : 1);
       recs.add(x, y, z, rnd(gx, gz, 107) * Math.PI * 2, sc, sp, v, rnd(gx, gz, 108), rnd(gx, gz, 109));
     }
     if ((j & 3) === 3) yield;

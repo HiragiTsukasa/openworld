@@ -203,6 +203,55 @@ export default async (page, h) => {
     h.assert(brk.falling > brk.before, 'felled tree becomes a dynamic body');
   }
 
+  // ---- interactions: shake a palm (coconuts), harvest a crop ---------------------------------------
+  const ix = await h.evalG((G) => {
+    const V = G.vegetation;
+    const out = {};
+    const act = (kind) => {
+      V._updateInteractions();
+      const e = (V._ix || []).find((q) => q.target && q.target.kind === kind);
+      const list = e ? e.getInteractions(G.player) : [];
+      if (list[0]) list[0].action(G.player);
+      return list[0] ? list[0].label : null;
+    };
+    const beach = V.find('palm');
+    if (beach) {
+      G.player.teleport(beach.x, NaN, beach.z, 0);
+      G.debug.settle(30000);
+      G.debug.advance(0.3, { render: true });
+      const palm = V.treesNear(G.player.pos, 120).find((t) => t.species === 'palm' && !t.broken);
+      if (palm) {
+        G.player.teleport(palm.x + 1.2, NaN, palm.z, 0);
+        G.debug.advance(0.3, { render: true });
+        out.palmLabel = act('palm');
+        G.debug.advance(1, { render: true });
+        out.coconuts = V.stats().coconuts;
+      }
+    }
+    const farm = V.find('farm');
+    if (farm) {
+      G.player.teleport(farm.x, NaN, farm.z, 0);
+      G.debug.settle(30000);
+      G.debug.advance(0.3, { render: true });
+      let crop = null;
+      V._visit(G.player.pos.x, G.player.pos.z, 150, true, (d, i) => {
+        const sp = V._species(d, i, true);
+        if (sp.fruit && !(d.pflags[i] & 8)) crop = { d, i, x: d.plants.data[i * 8], z: d.plants.data[i * 8 + 2] };
+        return !!crop;
+      });
+      if (crop) {
+        G.player.teleport(crop.x + 0.6, NaN, crop.z, 0);
+        G.debug.advance(0.3, { render: true });
+        out.cropLabel = act('crop');
+        out.cropGone = !!(crop.d.pflags[crop.i] & 8);
+      }
+    }
+    return out;
+  });
+  h.log('interactions ' + JSON.stringify(ix));
+  if (ix.palmLabel) h.assert(ix.coconuts > 0, 'shaking a palm drops coconuts');
+  if (ix.cropLabel) h.assert(ix.cropGone, 'harvesting removes the crop');
+
   // ---- quality switching -------------------------------------------------------------------------
   const ql = await h.evalG((G) => {
     const out = {};

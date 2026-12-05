@@ -469,7 +469,8 @@ export const vegetation = registerSystem({
     this._readCam();
     const cx = this._camPos.x, cz = this._camPos.z;
     const n = this._near;
-    if (n.t < 0 || Math.hypot(cx - n.x, cz - n.z) > MARGIN * 0.7 || this._t - n.t > 4) {
+    if (n.t < 0 || Math.hypot(cx - n.x, cz - n.z, this._camPos.y - (n.y || 0)) > MARGIN * 0.7 || this._t - n.t > 4) {
+      n.y = this._camPos.y;
       n.x = cx;
       n.z = cz;
       n.t = this._t;
@@ -496,14 +497,21 @@ export const vegetation = registerSystem({
     }
     const a = this._acc;
     a.canopy += dt || 0;
+    const cm = this._canPos || (this._canPos = { x: 1e9, y: 0, z: 1e9 });
+    if (Math.hypot(cx - cm.x, cz - cm.z, this._camPos.y - cm.y) > 120) a.canopyDirty = true;
     if (a.canopyDirty && a.canopy > 0.8) {
+      cm.x = cx;
+      cm.y = this._camPos.y;
+      cm.z = cz;
       a.canopy = 0;
       a.canopyDirty = false;
       this._rebuildCanopy();
     }
     const g = this.grass;
     if (g) {
-      const R = this.D.grass;
+      let R = this.D.grass;
+      const above = this._camPos.y - (G.world && G.world.approxHeightAt ? G.world.approxHeightAt(cx, cz) : 0);
+      if (above > R * 0.7) R = 0;
       if (Math.hypot(cx - g.cx, cz - g.cz) > 3 || g.R !== R || g.dirty) {
         g.dirty = false;
         g.rebuild(cx, cz, R, this.D.grassDensity * this.density);
@@ -571,6 +579,7 @@ export const vegetation = registerSystem({
   },
 
   _emitTrees(d, cx, cz, nearMax, midMin, midMax, dens) {
+    const cy = this._camPos.y;
     const t = d.trees, A = t.data, F = d.tflags;
     const nearMax2 = nearMax * nearMax, midMin2 = Math.max(0, midMin) * Math.max(0, midMin), midMax2 = midMax * midMax;
     for (let c = 0; c < 64; c++) {
@@ -582,7 +591,7 @@ export const vegetation = registerSystem({
       for (let i = a; i < b; i++) {
         const o = i * STRIDE;
         const x = A[o], z = A[o + 2];
-        const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+        const dx = x - cx, dz = z - cz, dy = A[o + 1] - cy, d2 = dx * dx + dz * dz + dy * dy;
         if (d2 > midMax2) continue;
         if (A[o + 7] >= dens) continue;
         const fl = F[i];
@@ -614,6 +623,7 @@ export const vegetation = registerSystem({
   },
 
   _emitPlants(d, cx, cz, maxR, dens) {
+    const cy = this._camPos.y;
     const t = d.plants, A = t.data, F = d.pflags, D = this.D;
     const max2 = maxR * maxR;
     const rockN = D.rock + MARGIN, rockN2 = rockN * rockN, rockM = Math.max(0, D.rock - 6 - MARGIN), rockM2 = rockM * rockM;
@@ -626,7 +636,7 @@ export const vegetation = registerSystem({
       for (let i = a; i < b; i++) {
         const o = i * STRIDE;
         const x = A[o], z = A[o + 2];
-        const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+        const dx = x - cx, dz = z - cz, dy = A[o + 1] - cy, d2 = dx * dx + dz * dz + dy * dy;
         if (d2 > max2) continue;
         if (F[i] & F_GONE) continue;
         if (A[o + 7] >= dens) continue;
@@ -652,6 +662,7 @@ export const vegetation = registerSystem({
   /** far impostor cards — a generator driven from update() with a ~1 ms budget per frame */
   *_rebuildFar(cx, cz) {
     const FC = this.farCards;
+    const cy = this._camPos.y;
     if (!FC || !this.imp) return;
     let t0 = performance.now();
     this.stat.farMs = 0;
@@ -683,8 +694,6 @@ export const vegetation = registerSystem({
         const ex = Math.max(x0 - cx, 0, cx - x0 - 32), ez = Math.max(z0 - cz, 0, cz - z0 - 32);
         const cd2 = ex * ex + ez * ez;
         if (cd2 > out2) continue;
-        const fx = Math.max(Math.abs(x0 + 16 - cx), Math.abs(z0 + 16 - cz)) + 23;
-        if (fx * fx * 0.5 < in2 && fx < inner) continue;
         // thinning upper bound for this cell (closest distance)
         const keepMax = 1 - clamp01((Math.sqrt(cd2) - MARGIN * 3 - t0r) / (t1r - t0r)) * thin + 0.08;
         for (let i = a; i < b; i++) {
@@ -692,12 +701,12 @@ export const vegetation = registerSystem({
           const rank = A[o + 7];
           if (rank >= dens || rank > keepMax) continue;
           const x = A[o], z = A[o + 2];
-          const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
+          const dx = x - cx, dz = z - cz, dy = A[o + 1] - cy, d2 = dx * dx + dz * dz + dy * dy;
           if (d2 < in2 || d2 > out2) continue;
           const fl = F[i];
           if (fl & (F_GONE | F_BROKEN)) continue;
           let code = A[o + 5];
-          let br = 1.12 + A[o + 6] * 0.25;
+          let br = 0.9 + A[o + 6] * 0.22;
           if (fl & F_BURNT) {
             code = S_DEAD * 8;
             br = 0.25;
@@ -719,10 +728,10 @@ export const vegetation = registerSystem({
     P.begin();
     const cam = this._camPos;
     const minD = Math.max(0, this.D.far - this.D.farBand - 200);
-    for (const d of this.datas) {
+    for (const d of this.density > 0.05 ? this.datas : []) {
       const C = d.canopy;
       if (!C || !C.length) continue;
-      if (Math.hypot(d.x0 + 128 - cam.x, d.z0 + 128 - cam.z) + 182 < minD) continue;
+      if (Math.hypot(Math.hypot(d.x0 + 128 - cam.x, d.z0 + 128 - cam.z) + 182, cam.y - C[1]) < minD) continue;
       for (let i = 0; i < C.length; i += 6) {
         canopyColor(C[i + 5], _rgb);
         const k = 0.85 + rnd(C[i] | 0, C[i + 2] | 0, 41) * 0.3;
@@ -1468,6 +1477,7 @@ export const vegetation = registerSystem({
     const W = G.world;
     if (!W) return null;
     const box = W.islandBox || { x0: -6000, z0: -6000, x1: 5000, z1: 3000 };
+    if (kind === 'orchard') kind = 'farm';
     if (kind === 'park' || kind === 'street') {
       const lots = W.lots || [];
       if (kind === 'park') {
@@ -1476,8 +1486,19 @@ export const vegetation = registerSystem({
         return best ? { x: best.cx, z: best.cz, lot: best } : null;
       }
       const segs = (G.roads && G.roads.segments) || [];
-      for (const s of segs) if (s.median > 0.5 && s.points && s.points.length > 1 && !s.bridge) return { x: s.points[0].x, z: s.points[0].z, segment: s.id };
-      return null;
+      let best = null, bl = 0;
+      for (const s of segs) {
+        if (!(s.median > 0.5) || !s.points || s.points.length < 2 || s.bridge || s.ramp || (s.type && s.type !== 'arterial')) continue;
+        const m = s.points[(s.points.length / 2) | 0];
+        const d = W.districtAt ? W.districtAt(m.x, m.z) : null;
+        const len = (s.length || 0) * (d && d.kind === 'city' ? 2 : 1);
+        if (len > bl) {
+          bl = len;
+          const a = s.points[Math.max(0, ((s.points.length / 2) | 0) - 1)], b = s.points[Math.min(s.points.length - 1, ((s.points.length / 2) | 0) + 1)];
+          best = { x: m.x, z: m.z, yaw: Math.atan2(b.x - a.x, b.z - a.z), segment: s.id };
+        }
+      }
+      return best;
     }
     if (kind === 'palm' || kind === 'beach') {
       let best = null, bv = -1;

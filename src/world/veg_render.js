@@ -36,7 +36,7 @@ const V_FADE = `
 #else
   vec3 vgO = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 #endif
-  vVg = vgRamps(distance(vgO.xz, uVgCam.xz));
+  vVg = vgRamps(distance(vgO, uVgCam));
 }
 `;
 const F_HEAD = `
@@ -82,8 +82,8 @@ const V_FAR_NORMAL = `
   vgU2 *= sign(vgU2.y + 1e-4);
   float vgK = smoothstep(0.45, 0.95, -vgF.y);
   vec3 vgUp = normalize(mix(vec3(0.0, 1.0, 0.0), vgU2, vgK));
-  vec3 objectNormal = normalize(-vgF + vgR * position.x * 1.3 + vgUp * (position.y - 0.3) * 0.9 + vec3(0.0, 0.25, 0.0));
-  float vgD = distance(vgC.xz, uVgCam.xz);
+  vec3 objectNormal = normalize(-vgF * (1.0 - vgK * 0.6) + vgR * position.x * 1.3 + vgUp * (position.y - 0.3) * 0.9 + vec3(0.0, 0.25 - vgK * 0.15, 0.0));
+  float vgD = distance(vgC + vec3(0.0, vgH * 0.4, 0.0), uVgCam);
   vVg = vgRamps(vgD);
   float vgKeep = 1.0 - clamp((vgD - uVgThin.x) / max(uVgThin.y - uVgThin.x, 1.0), 0.0, 1.0) * uVgThin.z;
   vVg.y *= clamp((vgKeep - iDat.z) * 14.0, 0.0, 1.0);
