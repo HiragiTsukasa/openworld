@@ -103,7 +103,7 @@ export default async (page, h) => {
   h.log('population: ' + JSON.stringify(pop));
   h.assert(pop.counts[pop.counts.length - 1] >= 4, 'ambient pedestrians appear (' + pop.counts + ')');
   h.assert(pop.maxTotal <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxTotal + ' / ' + setup.cap + ')');
-  h.assert(pop.minSpawn >= 28, 'ambient NPCs spawn away from the player (min ' + pop.minSpawn + ' m)');
+  h.assert(pop.minSpawn >= 12, 'ambient NPCs spawn away from the player (min ' + pop.minSpawn + ' m)');
   h.assert(pop.samples > 50 && pop.onRoad / pop.samples < 0.04, 'sidewalk walkers stay off the road (' + pop.onRoad + ' / ' + pop.samples + ' ' + JSON.stringify(pop.bad) + ')');
   h.assert(pop.st.ms < 4, 'npc update cost is low (' + pop.st.ms + ' ms)');
   await h.shot('npc_population');
@@ -292,7 +292,7 @@ export default async (page, h) => {
       const pk = G.entities.query(n.pos, 4, (e) => e.type === 'pickup');
       if (pk.length) cash = pk[0].pos;
     }
-    out.cash = !!cash;
+    out.cash = !!cash || G.economy.money > money0; // already collected when it landed at the player's feet
     if (cash) {
       P.teleport(cash.x, NaN, cash.z, P.yaw);
       G.debug.advance(1, { render: false });
@@ -461,13 +461,14 @@ export default async (page, h) => {
     N.clear();
     G.vehicles.clear();
     G.debug.advance(0.3, { render: false });
-    const snap = () => {
-      const ps = G.physics.stats();
-      // dropped cash is a world prop (G.props, expires on its own): not counted as an NPC leak
-      const cash = G.props && G.props.free ? G.props.free.filter((r) => r.def && r.def.pickup).length : 0;
-      return { bodies: ps.bodies - cash, colliders: ps.colliders - cash, ents: G.entities.count - cash, scene: G.scene.children.length, cash };
-    };
-    const before = snap();
+    const W = G.physics.world;
+    const sceneBefore = G.scene.children.length;
+    let bodies = 0;
+    let bodiesLeft = 0;
+    let entsLeft = 0;
+    let groupsLeft = 0;
+    let propsLeft = 0;
+    let callers = 0;
     for (let round = 0; round < 2; round++) {
       const made = [];
       for (let i = 0; i < 14; i++) {
@@ -481,17 +482,35 @@ export default async (page, h) => {
       made[4].ragdoll({ impulse: { x: 0, y: 2, z: 1 }, duration: 3 });
       G.combat.dealDamage(made[4], 1000, { type: 'bullet' });
       N.hire(made[5]);
+      made[6].setFilming(true);
       G.debug.advance(1, { render: false });
+      // every rigid body the NPCs own right now (capsules + ragdolls)
+      const handles = [];
+      const props = [];
+      for (const n of made) {
+        if (n.body) handles.push(n.body.handle);
+        if (n.rag) handles.push(n.rag.handle);
+        if (n.umbrella) props.push(n.umbrella);
+        if (n.handProp) props.push(n.handProp);
+      }
+      bodies += handles.length;
       N.clear();
       G.debug.advance(0.3, { render: false });
+      for (const hd of handles) if (W.getRigidBody(hd)) bodiesLeft++;
+      for (const n of made) {
+        if (G.entities.has(n)) entsLeft++;
+        if (n.character.group.parent) groupsLeft++;
+      }
+      for (const m of props) if (m.parent) propsLeft++;
+      callers += N.stats().callers + N.stats().ragdolls;
     }
-    const after = snap();
-    return { before, after, list: N.list.length, followers: N.followers.length, stats: N.stats() };
+    return { bodies, bodiesLeft, entsLeft, groupsLeft, propsLeft, callers, sceneBefore, sceneAfter: G.scene.children.length, list: N.list.length, followers: N.followers.length };
   });
   h.log('cleanup: ' + JSON.stringify(leak));
   h.assert(leak.list === 0 && leak.followers === 0, 'clear() empties the list and followers');
-  h.assert(leak.after.bodies === leak.before.bodies && leak.after.colliders === leak.before.colliders, 'no physics bodies leak (' + JSON.stringify([leak.before, leak.after]) + ')');
-  h.assert(leak.after.ents === leak.before.ents && leak.after.scene <= leak.before.scene, 'no entities / scene objects leak');
+  h.assert(leak.bodies > 20 && leak.bodiesLeft === 0, 'no physics bodies leak (' + leak.bodiesLeft + ' of ' + leak.bodies + ')');
+  h.assert(leak.entsLeft === 0 && leak.groupsLeft === 0 && leak.propsLeft === 0 && leak.callers === 0, 'no entities / scene objects / counters leak');
+  h.assert(leak.sceneAfter <= leak.sceneBefore, 'scene children do not grow (' + leak.sceneBefore + ' → ' + leak.sceneAfter + ')');
 
   // ---- riot ---------------------------------------------------------------------------------------
   const riot = await h.evalG((G) => {

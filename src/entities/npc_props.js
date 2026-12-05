@@ -59,9 +59,9 @@ function build(kind) {
       }
       canopy.computeVertexNormals();
       colored(canopy, 1, 1, 1);
-      canopy.translate(0, 0.86, 0);
-      const shaft = colored(new THREE.CylinderGeometry(0.008, 0.008, 0.98, 5), 0.18, 0.18, 0.2);
-      shaft.translate(0, 0.49, 0);
+      canopy.translate(0, 0.8, 0);
+      const shaft = colored(new THREE.CylinderGeometry(0.008, 0.008, 0.92, 5), 0.18, 0.18, 0.2);
+      shaft.translate(0, 0.46, 0);
       const handle = colored(new THREE.TorusGeometry(0.035, 0.009, 4, 8, Math.PI), 0.12, 0.1, 0.1);
       handle.rotateZ(Math.PI);
       handle.translate(0.035, 0, 0);
@@ -101,21 +101,21 @@ function build(kind) {
   }
 }
 
-export const UMBRELLA_COLORS = [0xeaf2f6, 0xeaf2f6, 0x1d2333, 0xff3d71, 0x2de2e6, 0x3a6fd8, 0xffd23f, 0x6c3a8a, 0x2f7a4d];
+export const UMBRELLA_COLORS = [0xdde8f0, 0xdde8f0, 0x1d2333, 0xff3d71, 0x2de2e6, 0x3a6fd8, 0xffd23f, 0x6c3a8a, 0x2f7a4d];
 
 function material(kind, color) {
   const key = kind + ':' + (color === undefined ? '' : color);
   let m = mats[key];
   if (m) return m;
   if (kind === 'umbrella') {
-    const clear = color === 0xeaf2f6;
+    const clear = color === 0xdde8f0;
     m = new THREE.MeshStandardMaterial({
       color: color === undefined ? 0x1d2333 : color,
       vertexColors: true,
-      roughness: clear ? 0.15 : 0.55,
+      roughness: clear ? 0.2 : 0.55,
       metalness: 0,
       transparent: clear,
-      opacity: clear ? 0.55 : 1,
+      opacity: clear ? 0.72 : 1,
       side: THREE.DoubleSide,
       depthWrite: !clear,
     });

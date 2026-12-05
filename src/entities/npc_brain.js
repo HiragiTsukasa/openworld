@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { C, S, T, KIND_INDEX, rnd, chance, clamp, d2, culprit, playerEntity, pick, weighted, wrap, playerWeaponType } from './npc_shared.js';
 import { LINES } from './npc_lines.js';
+import { makeProp, releaseProp } from './npc_props.js';
 
 export function hasLines(cat) {
   return !!LINES[cat];
@@ -472,7 +473,6 @@ function afterGetUp(n) {
 // ---------------------------------------------------------------------------------------------
 
 const pickups = [];
-let pistolMesh = null;
 
 function dropLoot(n) {
   if (n.dropped) return;
@@ -480,59 +480,98 @@ function dropLoot(n) {
   const base = n.archetype === 'rich' ? 600 : n.archetype === 'office' ? 260 : n.archetype === 'gang' ? 420 : n.archetype === 'tourist' ? 320 : 120;
   const amount = Math.round((base * rnd(0.2, 1.3)) / 10) * 10;
   if (amount >= 10) spawnCash(n.pos, amount);
-  if (n.weapon === 'pistol' || n.weapon === 'bat') spawnWeaponPickup(n.pos, n.weapon);
+  if (n.weapon === 'pistol' || n.weapon === 'bat') makePickup(n.pos, n.weapon, 1);
 }
 
-/** spawnCash(pos, amount) — cash pickup (props 'cash' when available) */
+/**
+ * spawnCash(pos, amount) → pickup entity. NPC loot is a light pickup entity (no physics body:
+ * it never blocks vehicles or spawn-corridor checks); the interaction module auto-collects it.
+ */
 export function spawnCash(pos, amount) {
-  const P = G.props;
-  T.v1.set(pos.x + rnd(-0.4, 0.4), pos.y + 0.4, pos.z + rnd(-0.4, 0.4));
-  if (P && P.spawn) {
-    try {
-      const e = P.spawn('cash', T.v1, rnd(0, 6.28), { amount, velocity: { x: rnd(-1, 1), y: 2, z: rnd(-1, 1) } });
-      if (e) return e;
-    } catch (_) {
-      /* fall back */
-    }
+  return makePickup(pos, 'cash', amount);
+}
+
+/** shared pickup look: a banknote bundle with a paper band / the weapon's hand-prop mesh */
+let cashGeo = null;
+let cashMat = null;
+
+function tint(g, r, gg, b) {
+  const geo = g.toNonIndexed();
+  const n = geo.attributes.position.count;
+  const a = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    a[i * 3] = r;
+    a[i * 3 + 1] = gg;
+    a[i * 3 + 2] = b;
   }
-  return makePickup(T.v1, 'cash', amount);
+  geo.setAttribute('color', new THREE.BufferAttribute(a, 3));
+  g.dispose();
+  return geo;
 }
 
-function spawnWeaponPickup(pos, weapon) {
-  T.v1.set(pos.x + rnd(-0.6, 0.6), pos.y + 0.05, pos.z + rnd(-0.6, 0.6));
-  return makePickup(T.v1, weapon, 1);
+function pickupMesh(kind) {
+  if (kind === 'pistol' || kind === 'bat') {
+    const m = makeProp(kind);
+    if (m) m.scale.setScalar(1.25);
+    return m;
+  }
+  if (!cashGeo) {
+    const parts = [tint(new THREE.BoxGeometry(0.17, 0.05, 0.08), 0.62, 0.74, 0.6), tint(new THREE.BoxGeometry(0.035, 0.056, 0.085), 0.95, 0.9, 0.78)];
+    let total = 0;
+    for (const g of parts) total += g.attributes.position.array.length;
+    const pos = new Float32Array(total);
+    const nor = new Float32Array(total);
+    const clr = new Float32Array(total);
+    let o = 0;
+    for (const g of parts) {
+      pos.set(g.attributes.position.array, o);
+      nor.set(g.attributes.normal.array, o);
+      clr.set(g.attributes.color.array, o);
+      o += g.attributes.position.array.length;
+      g.dispose();
+    }
+    cashGeo = new THREE.BufferGeometry();
+    cashGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    cashGeo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    cashGeo.setAttribute('color', new THREE.BufferAttribute(clr, 3));
+    cashMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, emissive: 0x1d3a12, emissiveIntensity: 0.35 });
+  }
+  const m = new THREE.Mesh(cashGeo, cashMat);
+  m.castShadow = true;
+  return m;
 }
 
-/** minimal pickup entity (interaction auto-collects `type: 'pickup'` with collect()) */
+/** pickup entity (interaction auto-collects `type: 'pickup'` with collect()); tossed, then lies */
 function makePickup(pos, kind, amount) {
   if (!G.entities || !G.scene) return null;
-  let mesh = null;
-  if (kind === 'pistol' || kind === 'bat') {
-    if (!pistolMesh) pistolMesh = {};
-    const geo = kind === 'pistol' ? new THREE.BoxGeometry(0.05, 0.03, 0.22) : new THREE.CylinderGeometry(0.035, 0.018, 0.82, 8);
-    mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: kind === 'pistol' ? 0x222428 : 0x9e7046, roughness: 0.5, metalness: kind === 'pistol' ? 0.7 : 0, emissive: 0x332200, emissiveIntensity: 0.3 }));
-    if (kind === 'bat') mesh.rotation.z = Math.PI / 2;
-  } else {
-    mesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.08), new THREE.MeshStandardMaterial({ color: 0x9fcf8f, roughness: 0.8, emissive: 0x204010, emissiveIntensity: 0.4 }));
-  }
-  mesh.position.set(pos.x, pos.y + 0.06, pos.z);
+  const mesh = pickupMesh(kind);
+  if (!mesh) return null;
+  const x = pos.x + rnd(-0.45, 0.45);
+  const z = pos.z + rnd(-0.45, 0.45);
+  const gy = G.world && G.world.groundAt ? G.world.groundAt(x, z, pos.y + 1) : pos.y;
+  const y0 = pos.y + 0.7;
+  mesh.position.set(x, y0, z);
+  mesh.rotation.set(0, rnd(0, 6.28), 0);
   G.scene.add(mesh);
   const e = {
     type: 'pickup',
     name: kind === 'cash' ? '現金' : kind === 'pistol' ? 'ピストル' : 'バット',
-    pos: new THREE.Vector3(pos.x, pos.y, pos.z),
+    pos: new THREE.Vector3(x, Number.isFinite(gy) ? gy : pos.y, z),
     radius: 0.3,
     alive: true,
     dynamic: false,
     kind,
     amount,
     life: 90,
+    vy: 2.2,
+    y: y0,
+    t0: G.time.game,
     mesh,
     collect(player) {
-      if (!e.alive) return;
+      if (!e.alive || G.time.game - e.t0 < 0.4) return;
       if (kind === 'cash') {
         if (G.economy && G.economy.add) G.economy.add(amount, 'pickup');
-        if (G.ui && G.ui.floatText) G.ui.floatText(e.pos, '+¥' + amount, { kind: 'money' });
+        if (G.ui && G.ui.floatText) G.ui.floatText(e.pos, '+¥' + amount.toLocaleString('ja-JP'), { kind: 'money' });
         if (G.audio) G.audio.play('money', { pos: e.pos });
       } else {
         if (G.inventory && G.inventory.give) G.inventory.give(kind, 1);
@@ -555,20 +594,35 @@ function removePickup(e) {
   if (i >= 0) pickups.splice(i, 1);
   if (G.entities) G.entities.remove(e);
   if (e.mesh) {
-    if (e.mesh.parent) e.mesh.parent.remove(e.mesh);
-    e.mesh.geometry.dispose();
-    e.mesh.material.dispose();
+    if (e.kind === 'cash') {
+      if (e.mesh.parent) e.mesh.parent.remove(e.mesh);
+    } else releaseProp(e.mesh);
     e.mesh = null;
   }
 }
 
-/** tickPickups(dt) — spin + expiry */
+/** tickPickups(dt) — toss / spin / expiry (per frame) */
 export function tickPickups(dt) {
   for (let i = pickups.length - 1; i >= 0; i--) {
     const e = pickups[i];
     e.life -= dt;
-    if (e.mesh) e.mesh.rotation.y += dt * 1.5;
-    if (e.life <= 0) removePickup(e);
+    if (e.life <= 0) {
+      removePickup(e);
+      continue;
+    }
+    const m = e.mesh;
+    if (!m) continue;
+    const rest = e.pos.y + 0.03;
+    if (e.vy !== 0 || e.y > rest) {
+      e.vy -= 14.7 * dt;
+      e.y += e.vy * dt;
+      if (e.y <= rest) {
+        e.y = rest;
+        e.vy = Math.abs(e.vy) > 1.2 ? -e.vy * 0.3 : 0;
+      }
+    }
+    m.position.y = e.y + (e.vy === 0 ? 0.06 + 0.04 * Math.sin((G.time.game - e.t0) * 3) : 0);
+    m.rotation.y += dt * 1.6;
   }
 }
 
@@ -1737,15 +1791,13 @@ function perceiveSeated(n, s, src, dist) {
   const kind = s.kind;
   if (kind === 'jumpOnCar' && s.target === n.vehicle && n.seat === 0 && src && src.pos) {
     n.say('jumpOnCar', { force: true });
-    if (n.traits.aggr > 0.45 && Math.abs(n.vehicle.speed || 0) < 3) {
-      const v = n.vehicle;
-      if (v.ai && v.ai.detach) {
-        try {
-          v.ai.detach();
-        } catch (_) {
-          /* ai gone */
-        }
-        v.ai = null;
+    // only AI-driven (traffic) cars stop and let an angry driver out
+    const ai = G.aiDrivers && G.aiDrivers.of ? G.aiDrivers.of(n.vehicle) : null;
+    if (ai && n.traits.aggr > 0.45 && Math.abs(n.vehicle.speed || 0) < 3) {
+      try {
+        ai.detach();
+      } catch (_) {
+        /* ai gone */
       }
       n.exitVehicle({ keepAct: true });
       startFight(n, src, 'roadRage');

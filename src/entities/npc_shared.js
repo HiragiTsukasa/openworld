@@ -15,11 +15,12 @@ export const C = {
   /** fixed-tick update divider beyond FAR_DIST (m from the camera) */
   FAR_DIST: 70,
   FAR_DIV: 4,
-  /** spawn ring (m from the population centre) */
-  SPAWN_MIN: 38,
+  /** spawn ring (m from the population centre; points in view are always rejected) */
+  SPAWN_MIN: 16,
+  SPAWN_NEAR: 45,
   SPAWN_MAX: 92,
   DESPAWN: 125,
-  DESPAWN_HIDDEN: 78,
+  DESPAWN_HIDDEN: 66,
   /** concurrent dynamic ragdoll bodies */
   MAX_RAGDOLLS: 10,
   MAX_CORPSES: 12,

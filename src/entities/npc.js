@@ -372,8 +372,12 @@ function findSpawnPoint(arch) {
     let z;
     let edge = null;
     let s = 0;
+    // most spawns in the near band (hidden round corners / behind the camera), the rest further out
+    const near = chance(0.7);
+    const lo = near ? minR : C.SPAWN_NEAR;
+    const hi = near ? C.SPAWN_NEAR : maxR;
     if (!A.free && R && R.randomSidewalkNear) {
-      const r = R.randomSidewalkNear(_center.x, _center.z, minR, maxR);
+      const r = R.randomSidewalkNear(_center.x, _center.z, lo, hi);
       if (!r) continue;
       x = r.x;
       z = r.z;
@@ -381,7 +385,7 @@ function findSpawnPoint(arch) {
       s = r.s;
     } else {
       const a = Math.random() * Math.PI * 2;
-      const rr = rnd(minR, maxR);
+      const rr = rnd(lo, hi);
       x = _center.x + Math.cos(a) * rr;
       z = _center.z + Math.sin(a) * rr;
       if (W && W.isWater && W.isWater(x, z)) continue;
@@ -404,7 +408,7 @@ function targetCount() {
   const P = G.player;
   const c = areaContext(P.pos.x, P.pos.z);
   const heat = 1 - 0.6 * S.heat;
-  return Math.max(0, Math.round(cap * S.density * Math.min(1.2, c.density) * heat));
+  return Math.max(0, Math.min(cap, Math.round(cap * S.density * Math.min(1.2, c.density) * heat)));
 }
 
 let spawnCd = 0;

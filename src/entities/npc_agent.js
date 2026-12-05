@@ -22,6 +22,7 @@ const _tv = { x: 0, y: 0, z: 0 };
 const _q = new THREE.Quaternion();
 const _ray = { x: 0, y: 0, z: 0 };
 let wallOpts = null;
+let capsuleMask = null;
 let castOpts = null;
 const swOut = { edge: null, s: 0, t: 0, dist: 0, x: 0, y: 0, z: 0 };
 
@@ -320,7 +321,7 @@ export class Npc {
     let idx = seat;
     if (idx === undefined || idx === null) idx = typeof v.freeSeat === 'function' ? v.freeSeat(true) : 1;
     if (idx === undefined || idx === null || idx < 0) return false;
-    if (!o.walk || o.instant || this.state === 'ragdoll' || this.pos.distanceToSquared(v.pos) < 3.2 * 3.2 || this.far) return this._seat(v, idx, !!o.instant);
+    if (!o.walk || o.instant || this.state === 'ragdoll' || this.pos.distanceToSquared(v.pos) < 3.2 * 3.2 || this.far) return this._seat(v, idx, o.instant !== false);
     B.setBehavior(this, 'enterVehicle', { target: v, seat: idx, run: o.run !== false });
     return true;
   }
@@ -357,11 +358,17 @@ export class Npc {
 
   _makeBody() {
     if (this.body || !G.physics || !G.physics.world) return;
+    if (capsuleMask === null) {
+      // pedestrians steer round props instead of shoving them: an unstoppable kinematic capsule
+      // would knock street furniture into the road (props still see them through queries)
+      const g = G.physics.GROUPS;
+      capsuleMask = G.physics.mask ? G.physics.mask(g.CHARACTER, g.TERRAIN | g.STATIC | g.VEHICLE | g.SENSOR) : 'CHARACTER';
+    }
     this.body = G.physics.addBody({
       type: 'kinematic',
       pos: { x: this.pos.x, y: this.pos.y + C.HALF, z: this.pos.z },
       colliders: [G.physics.RAPIER.ColliderDesc.capsule(C.HALF - C.RADIUS, C.RADIUS)],
-      groups: 'CHARACTER',
+      groups: capsuleMask,
       entity: this,
     });
   }
@@ -461,10 +468,11 @@ export class Npc {
       if (!m) return;
       if (!this.umbGrip) {
         this.umbGrip = new THREE.Object3D();
-        this.umbGrip.position.set(0.13, 1.16, 0.2);
+        // right hand (character -x), in front of the chest; the shaft leans back over the head
+        this.umbGrip.position.set(-0.1, 1.12, 0.24);
       }
-      m.position.set(0.13, 1.16, 0.2);
-      m.rotation.set(-0.12, 0, -0.06);
+      m.position.set(-0.1, 1.12, 0.24);
+      m.rotation.set(-0.2, 0, -0.12);
       ch.group.add(m);
       ch.group.add(this.umbGrip);
       this.umbrella = m;
@@ -801,7 +809,7 @@ export class Npc {
             const dNow = d2(node.x, node.z, nav.destX, nav.destZ);
             const dNext = d2(other.x, other.z, nav.destX, nav.destZ);
             w *= dNext < dNow ? 4 : 0.4;
-          } else if (P && this.ambient && d2(other.x, other.z, P.pos.x, P.pos.z) > 105 * 105) w *= 0.35;
+          } else if (P && this.ambient && d2(other.x, other.z, P.pos.x, P.pos.z) > 60 * 60 && d2(other.x, other.z, P.pos.x, P.pos.z) > d2(node.x, node.z, P.pos.x, P.pos.z)) w *= 0.3;
           if (ne.type === 'sidewalk' && ne.length < 1.5) w *= 0.5;
         }
         if (pass === 0) {
@@ -1289,7 +1297,7 @@ export class Npc {
     this.setFilming(false);
     this.hold(null);
     this.setUpper(null);
-    this._setCollider(false);
+    this._removeBody(); // seated occupants need no capsule (re-made on foot)
     this.velocity.set(0, 0, 0);
     this.nav.mode = 'none';
     this.anim = '';
