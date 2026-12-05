@@ -29,6 +29,17 @@ export const REGION = {
   shoes: [0.75, 0.75, 0.25, 0.1875],
   skirt: [0.75, 0.9375, 0.25, 0.0625],
 };
+const WRAPPED = new Set([REGION.torso, REGION.arms, REGION.legs, REGION.skirt, REGION.hair, REGION.hat]);
+/**
+ * wrapU(region, u) — region u → sampled u. Wrapped lofts put u = 0 / 1 on their back seam; those
+ * regions keep ~3 texels (at 512²) clear of their left / right edges so mip levels never bleed the
+ * neighbouring region in as a bright seam line. The painter maps through the same function.
+ */
+export function wrapU(r, u) {
+  if (!WRAPPED.has(r)) return u;
+  const ins = 0.006 / r[2];
+  return ins + u * (1 - 2 * ins);
+}
 /** swatch cells (2 columns × 12 rows inside REGION.sw) */
 export const SW = {
   hat: 0, hat2: 1, frame: 2, lens: 3, bag: 4, bag2: 5, phones: 6, metal: 7, skin: 8, hair: 9, top: 10, top2: 11,
@@ -142,7 +153,7 @@ class Builder {
   }
   /** region-normalized uv → atlas uv */
   ruv(r, u, v) {
-    this.uv.push(r[0] + Math.min(1, Math.max(0, u)) * r[2], 1 - (r[1] + Math.min(1, Math.max(0, v)) * r[3]));
+    this.uv.push(r[0] + wrapU(r, Math.min(1, Math.max(0, u))) * r[2], 1 - (r[1] + Math.min(1, Math.max(0, v)) * r[3]));
   }
   vert(x, y, z, r, u, v, W, m) {
     const i = this.pos.length / 3;
@@ -909,7 +920,7 @@ function buildTorso(b, P, lod, top, bottom, gear) {
   const waist = bottom.waist;
   if (hem > TORSO_Y0 + 0.02 && hem < 1.4) steps.push({ at: hem, dir: 1 });
   rows = withSteps(rows, 'y', steps, lod);
-  const sides = [12, 7, 5][lod];
+  const sides = [12, 6, 5][lod];
   const infl = (y, stepSide) => {
     let f = 0;
     const underTop = top.collar === 'none' ? false : y >= hem - 1e-4 && (stepSide === undefined || stepSide > 0 || y > hem + 1e-4);
@@ -993,7 +1004,7 @@ function buildLeg(b, P, side, lod, bottom, shoe) {
   const hx = side * P.hipX;
   const kneeX = hx + side * 0.004;
   const ankX = hx + side * 0.008;
-  const sides = [8, 6, 4][lod];
+  const sides = [8, 5, 4][lod];
   const ring = rows.map((r) => {
     const s = r.s;
     let x;
@@ -1013,7 +1024,10 @@ function buildLeg(b, P, side, lod, bottom, shoe) {
     if (inPants) f += bottom.inf * (s < 0 ? 0.6 : 1) + bottom.flare * smooth(1.2, 1.9, s) * (len > 1.5 ? 1 : 0) + (len < 1 ? bottom.flare * smooth(len - 0.4, len, s) : 0);
     const inBoot = shaft > 0 && (s > shaft + 1e-4 || (Math.abs(s - shaft) < 1e-4 && r.step === 1));
     if (inBoot) f = Math.max(f, 0.012 * shoe.bulk + (shoe.shaft > 0.25 ? 0.01 : 0));
-    return { c: [x, y, z], a: r.a + f, bF: r.bF + f, bB: r.bB + f, dz: r.dz, n: 2, v: limbV(s), s };
+    // under a skirt / dress the hip-joint end of the thigh is never seen: slim it so the rotating
+    // thigh top cannot push through the skirt's waist
+    const g = bottom.hidden ? lerp(0.7, 1, smooth(-0.12, 0.3, s)) : 1;
+    return { c: [x, y, z], a: r.a * g + f, bF: r.bF * g + f, bB: r.bB * g + f, dz: r.dz, n: 2, v: limbV(s), s };
   });
   b.begin();
   loft(b, ring, {
@@ -1205,7 +1219,8 @@ function swRegion(sw) {
 // Garment extras: collars, hoods, skirts / coats / robes, wide sleeves, pouches, belts
 // ------------------------------------------------------------------------------------------------
 
-function buildSkirt(b, P, lod, yTop, yBot, flare, split, torsoRowsList, kind) {
+function buildSkirt(b, P, lod, yTop, yBot, flare, split, torsoRowsList, kind, yWaist) {
+  const yRef = yWaist || yTop;
   const n = lod === 0 ? 5 : lod === 1 ? 3 : 2;
   const sides = [16, 10, 6][lod];
   const ring = [];
@@ -1215,23 +1230,25 @@ function buildSkirt(b, P, lod, yTop, yBot, flare, split, torsoRowsList, kind) {
     const tr = interpRow(torsoRowsList, 'y', Math.max(0.82, y));
     const below = Math.max(0, 0.86 - y);
     // around the legs: hip width + leg spread allowance + flare
-    const legR = P.hipX + 0.1 - below * 0.06;
-    let a = Math.max(tr.a, legR) + 0.012 + flare * t;
-    // clear the thighs (front / back of the legs reach ~0.11 m)
-    let bF = Math.max(tr.bF, 0.122) + 0.012 + flare * t * 0.9;
+    // follows the waist, then just clears the hip joints / thighs (the hanging arms pass close by)
+    const legR = P.hipX + 0.108 - below * 0.06;
+    const k = smooth(1.0, 0.93, y);
+    let a = lerp(tr.a, Math.max(tr.a, legR), k) + 0.012 + flare * t;
+    // clear the thighs (front / back of the legs reach ~0.11 m); boxier section lower down
+    let bF = Math.max(tr.bF, 0.128) + 0.014 + flare * t * 0.9;
     let bB = Math.max(tr.bB, 0.128) + 0.012 + flare * t * 0.9;
     if (kind === 'robe') {
       a = lerp(tr.a + 0.014, P.hipX + 0.07, smooth(0.85, 0.3, y));
       bF = lerp(tr.bF + 0.016, 0.09, smooth(0.85, 0.3, y));
       bB = lerp(tr.bB + 0.014, 0.095, smooth(0.85, 0.3, y));
     }
-    ring.push({ c: [0, y, 0], a, bF, bB, n: 2.3, dz: tr.dz, v: 0.04 + 0.92 * t, y, m: M_CLOTH, bumps: tr.bumps && y > 0.83 ? tr.bumps : undefined });
+    ring.push({ c: [0, y, 0], a, bF, bB, n: kind === 'robe' ? 2.3 : 2.4 + 0.5 * k, dz: tr.dz, v: 0.04 + 0.92 * t, y, m: M_CLOTH, bumps: tr.bumps && y > 0.83 ? tr.bumps : undefined });
   }
   // lip at the hem so the skirt has thickness
   const last = ring[ring.length - 1];
   ring.push(Object.assign({}, last, { a: last.a - 0.008, bF: last.bF - 0.008, bB: last.bB - 0.008, c: [0, last.c[1] + 0.012, 0], v: 0.99 }));
   const wfn = (Wt, k, x, y, z) => {
-    const depth = smooth(yTop, yTop - 0.35, y);
+    const depth = smooth(yRef, yRef - 0.35, y);
     const kneeD = smooth(P.kneeY + 0.05, P.kneeY - 0.15, y);
     const side = Math.max(-1, Math.min(1, x / 0.09));
     const wl = 0.5 + 0.5 * side;
@@ -1372,7 +1389,7 @@ function buildHair(b, P, lod, style, hatType, torsoRowsList) {
   let vol = S.vol || 0.012;
   if (hat) vol = Math.min(vol, 0.008);
   const lineVals = HAIRLINES[style] || HAIRLINES.short;
-  const cols = [16, 10, 6][lod];
+  const cols = [16, 9, 6][lod];
   const capRows = [6, 3, 2][lod];
   const dropRows = S.drop ? [3, 2, 1][lod] : 0;
   const part = S.part ? 1 : 0;
@@ -1591,8 +1608,8 @@ function ellipsoid(b, c, r, cols, rows, region, m, wfnOverride, phMax) {
 function dome(b, P, lod, rim, off, region, m, swOverride, scaleTop) {
   const C = P.headC;
   const p = [0, 0, 0];
-  const cols = [14, 9, 6][lod];
-  const rows = [4, 3, 2][lod];
+  const cols = [14, 8, 6][lod];
+  const rows = [4, 2, 2][lod];
   const base = b.pos.length / 3;
   const r = swOverride !== undefined ? swRegion(swOverride) : region;
   for (let i = 0; i <= rows; i++) {
@@ -1625,7 +1642,7 @@ function dome(b, P, lod, rim, off, region, m, swOverride, scaleTop) {
 function brim(b, P, lod, rimPhi, off, w, droop, sw, th0, th1) {
   const C = P.headC;
   const p = [0, 0, 0];
-  const cols = [16, 10, 6][lod];
+  const cols = [16, 8, 6][lod];
   const base = b.pos.length / 3;
   const R = swRegion(sw);
   const a0 = th0 === undefined ? -Math.PI : th0;
@@ -1731,7 +1748,29 @@ function buildHat(b, P, lod, type) {
 /** hachimaki is a band, not a dome: build only the band rows */
 function buildBand(b, P, lod) {
   b.begin();
-  dome(b, P, lod, (th) => lerp(1.32, 1.62, Math.abs(th) / Math.PI), 0.012, REGION.hat, M_SOFT, SW.hat);
+  const C = P.headC;
+  const p = [0, 0, 0];
+  const cols = [14, 9, 6][lod];
+  const base = b.pos.length / 3;
+  const R = swRegion(SW.hat);
+  const rim = (th) => lerp(1.3, 1.55, Math.abs(th) / Math.PI);
+  // a cloth band around the forehead: two rings 3.5 cm apart, 1.2 cm off the skin
+  for (let i = 0; i < 2; i++) {
+    for (let j = 0; j <= cols; j++) {
+      const th = -Math.PI + (j / cols) * Math.PI * 2;
+      const ph = rim(th) - 0.3 * (1 - i);
+      headPoint(P, th, ph, p);
+      const l = Math.hypot(p[0], p[1], p[2]) || 1;
+      W.one(B.head);
+      b.vert(C[0] + p[0] + (p[0] / l) * 0.012, C[1] + p[1] + (p[1] / l) * 0.012, C[2] + p[2] + (p[2] / l) * 0.012, R, j / cols, i, W, M_SOFT);
+    }
+  }
+  const nc = cols + 1;
+  for (let j = 0; j < cols; j++) {
+    const a = base + j;
+    b.tri(a, a + nc, a + nc + 1);
+    b.tri(a, a + nc + 1, a + 1);
+  }
   b.end();
 }
 
@@ -1740,7 +1779,8 @@ function buildBand(b, P, lod) {
 // ------------------------------------------------------------------------------------------------
 
 function buildGlasses(b, P, lod, type) {
-  if (lod > 1) return;
+  // thin frames vanish at LOD1 distances; dark lenses still read
+  if (lod > 1 || (lod === 1 && type !== 'sunglasses' && type !== 'goggles')) return;
   const C = P.headC;
   const p = [0, 0, 0];
   b.begin();
@@ -1748,7 +1788,7 @@ function buildGlasses(b, P, lod, type) {
   const eyeT = FACE.eyeTheta;
   const r = big ? 0.026 : type === 'round' ? 0.019 : 0.021;
   const lens = type === 'sunglasses' || type === 'goggles';
-  const N = lod === 0 ? 10 : 6;
+  const N = lod === 0 ? 10 : 4;
   for (const s of [1, -1]) {
     headPoint(P, s * eyeT, FACE.eyePhi + 0.02, p);
     const cx = C[0] + p[0];
@@ -1940,6 +1980,9 @@ export function buildCharacterGeometry(app, lod) {
     bottom.inf = 0.002;
     bottom.skirt = 0;
   }
+  // a top over a skirt is tucked in at the skirt's waist (its inflation would poke through the skirt)
+  if (bottom.skirt && !top.coat && !top.dress && top.hem < bottom.waist) top.hem = bottom.waist + 0.004;
+  bottom.hidden = !!(bottom.skirt || top.dress);
   const b = new Builder();
   const anchors = {};
   const parts = {};

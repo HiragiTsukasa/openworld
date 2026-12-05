@@ -7,7 +7,7 @@
 // coordinates (ctx transform = size) so the same code paints 256 / 512 / 1024 atlases.
 
 import * as THREE from 'three';
-import { REGION, SW, torsoV, limbV, headU, headV, armS, legS, FACE, HL_KNOTS, HAIRLINES, knotLerp } from './char_geo.js';
+import { REGION, SW, wrapU, torsoV, limbV, headU, headV, armS, legS, FACE, HL_KNOTS, HAIRLINES, knotLerp } from './char_geo.js';
 import { TOPS, BOTTOMS, SHOES, HAIR_STYLES, paintKey } from './char_data.js';
 import { profile } from './char_rig.js';
 import { RNG } from '../core/rng.js';
@@ -208,18 +208,18 @@ function F(th, ph) {
 }
 /** torso: (u, y metres) → canvas */
 function TP(u, y) {
-  return [T[0] + u * T[2], T[1] + torsoV(y) * T[3]];
+  return [T[0] + wrapU(T, u) * T[2], T[1] + torsoV(y) * T[3]];
 }
 /** arms: (u, s) → canvas */
 function AP(u, s) {
-  return [A[0] + u * A[2], A[1] + limbV(s) * A[3]];
+  return [A[0] + wrapU(A, u) * A[2], A[1] + limbV(s) * A[3]];
 }
 /** legs: (u, s) → canvas */
 function LP(u, s) {
-  return [L[0] + u * L[2], L[1] + limbV(s) * L[3]];
+  return [L[0] + wrapU(L, u) * L[2], L[1] + limbV(s) * L[3]];
 }
 function RP(R, u, v) {
-  return [R[0] + u * R[2], R[1] + v * R[3]];
+  return [R[0] + wrapU(R, u) * R[2], R[1] + v * R[3]];
 }
 /** canvas units per metre on the torso (approx. isotropic) */
 const TS = 0.55;
@@ -587,7 +587,7 @@ function paintBody(p) {
     tLine(p, [[0.38, 1.44], [0.47, 1.43]], shade(skin, -0.18), 0.003, 0.35);
     tLine(p, [[0.62, 1.44], [0.53, 1.43]], shade(skin, -0.18), 0.003, 0.35);
     tDot(p, 0.5, 1.02, 0.006, shade(skin, -0.35), 0.7);
-    if (!app.female && app.gender === 'm') {
+    if (app.gender === 'm') {
       // pectoral / abdominal hints for bare torsos
       for (const s of [-1, 1]) {
         tLine(p, [[0.5 + s * 0.02, 1.27], [0.5 + s * 0.09, 1.26], [0.5 + s * 0.13, 1.3]], shade(skin, -0.2), 0.004, app.build === 'muscular' ? 0.45 : 0.22);
@@ -1198,8 +1198,6 @@ function paintBody(p) {
   else if (bt === 'pleated' && kind === 'skirt') {
     for (let k = 0; k < 24; k++) p.rect(SK[0] + (k / 24) * SK[2], SK[1], 0.002, SK[3], shade(sc, -0.3), 0.6);
     if (app.preset !== 'student_f' && (o.bottom.print | 0) % 2) plaid(p, SK[0], SK[1], SK[2], SK[3], sc, s2);
-  } else if (kind === 'coat') {
-    buttonsV(p, 0.5, 0, 0, 0, sc);
   }
   p.rect(SK[0], SK[1] + SK[3] * 0.9, SK[2], SK[3] * 0.1, shade(sc, -0.25));
   p.overlay(tiles().noise, SK[0], SK[1], SK[2], SK[3], 0.12);
@@ -2002,7 +2000,7 @@ function paintHead(p) {
   drawBrows(p, app);
   drawBeard(p, app);
   const masked = drawMask(p, app);
-  const mouthCovered = masked && app.outfit.mask.type !== 'balaclava';
+  const mouthCovered = masked;
   p.overlay(tiles().fine, H[0], H[1], H[2], H[3], 0.08, 'soft-light');
 
   // ---- copy the base face into the lid / mouth decal cells --------------------------------------
@@ -2158,6 +2156,19 @@ export function paintAtlas(app, size, canvas) {
   paintSwatches(p);
   paintMisc(p);
   g.setTransform(1, 0, 0, 1, 0, 0);
+  // seam gutters: the wrapped regions sample u ∈ [ins, 1 - ins] (wrapU); repeat their outermost
+  // painted columns into the gutters so mip levels see the garment, not the neighbouring region
+  g.imageSmoothingEnabled = false;
+  const k = Math.ceil(0.006 * size) + 1;
+  for (const R of [T, A, L, SK, HR, HT]) {
+    const x0 = Math.round(R[0] * size);
+    const x1 = Math.round((R[0] + R[2]) * size);
+    const y0 = Math.round(R[1] * size);
+    const h = Math.round(R[3] * size);
+    g.drawImage(cv, x0 + k, y0, 1, h, x0, y0, k, h);
+    g.drawImage(cv, x1 - k - 1, y0, 1, h, x1 - k, y0, k, h);
+  }
+  g.imageSmoothingEnabled = true;
   return cv;
 }
 

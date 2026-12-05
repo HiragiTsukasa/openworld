@@ -325,7 +325,7 @@ function idleBody(p, t, a, armsK) {
   head(p, -0.02 + 0.04 * noise1(t * 0.31 + k * 3) - old * 0.12, 0.22 * noise1(t * 0.17 + k * 7), 0.03 * noise1(t * 0.23));
   if (armsK !== 0) {
     for (const s of SIDES) {
-      arm(p, s, 0.04 + 0.02 * breathe + old * 0.08, 0.1 + 0.015 * breathe - fem * 0.02, 0.0, 0.16 + fem * 0.08 + old * 0.15, 0.4, 0, fem * 0.08, 0.1);
+      arm(p, s, 0.04 + 0.02 * breathe + old * 0.08, 0.15 + 0.015 * breathe, 0.0, 0.16 + fem * 0.08 + old * 0.15, 0.4, 0, fem * 0.08, 0.1);
       clav(p, s, 0.018 * breathe, 0);
     }
   }

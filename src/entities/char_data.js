@@ -590,7 +590,7 @@ export function shapeKey(a, lod) {
   const o = a.outfit;
   return [
     lod, a.gender, a.build, a.age === 'old' ? 'o' : '', o.top.type, o.bottom.type, o.shoes.type, a.hair.style,
-    o.hat ? o.hat.type : '-', o.glasses ? o.glasses.type : '-', o.mask && o.mask.type === 'fox' ? 'fox' : '-', o.bag ? o.bag.type : '-', o.headphones ? 'hp' : '-',
+    o.hat ? o.hat.type : '-', o.glasses ? o.glasses.type : '-', o.mask && o.mask.type === 'fox' ? 'fox' : '-', o.bag ? o.bag.type : '-', o.headphones ? 'hp' : '-', o.gloves ? 'g' : '-',
   ].join('|');
 }
 
