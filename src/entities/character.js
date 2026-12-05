@@ -714,7 +714,7 @@ export function createCharacter(opts) {
     }
     // arm IK (setIK world targets / seat hand targets)
     if (level < 2) {
-      const seatW = a.handTargetOn ? Math.min(1, a.handTargetW) : 0;
+      const seatW = Math.min(1, a.handTargetOn) * a.handTargetW;
       for (let k = 0; k < 2; k++) {
         const s = k === 0 ? 1 : -1;
         const h = k === 0 ? ik.handL : ik.handR;
@@ -1129,17 +1129,24 @@ export function createCharacter(opts) {
       // upper-body layer (setUpper)
       if (upper && upper.w > 0.001) {
         const ex = a.expr;
+        const prevOn = a.handTargetOn;
+        a.handTargetOn = 0;
         evalPose(upper.name, upper.t, tmp);
         a.expr = ex || a.expr;
         blendMasked(base, tmp, upper.w, UPPER_MASK);
+        a.handTargetOn = a.handTargetOn ? Math.max(prevOn, upper.w) : prevOn;
       }
       // one-shot
       if (os && osW > 0) {
         osBuf.fill(0);
         os.def.fn(osBuf, os.t, a);
         if (os.def.mask === 'add') for (let i = 0; i < NCH; i++) base[i] += osBuf[i] * osW;
-        else if (os.def.mask === 'upper') blendMasked(base, osBuf, osW, UPPER_MASK);
-        else blendPose(base, base, osBuf, osW);
+        else {
+          if (os.def.mask === 'upper') blendMasked(base, osBuf, osW, UPPER_MASK);
+          else blendPose(base, base, osBuf, osW);
+          // the one-shot owns the arms: fade hand IK (grips / wheel) out while it plays
+          a.handTargetOn *= 1 - osW;
+        }
       }
       // state cross-fade
       if (fade < 1) {
@@ -1516,7 +1523,7 @@ function studio(spec) {
   const chars = [];
   const info = [];
   for (const c of s.chars || []) {
-    const ch = createCharacter(Object.assign({ seed: c.seed !== undefined ? c.seed : 1, preset: c.preset }, c.appearance || {}, c.lod !== undefined ? { lod: c.lod } : {}));
+    const ch = createCharacter(Object.assign({ seed: c.seed !== undefined ? c.seed : 1, preset: c.preset }, c.appearance || {}, { lod: c.lod !== undefined ? c.lod : 0 }));
     ch.alwaysUpdate = true;
     ch.group.position.set(c.x || 0, c.y || 0, c.z || 0);
     ch.group.rotation.y = c.yaw || 0;
@@ -1532,8 +1539,10 @@ function studio(spec) {
     for (let i = 0; i < steps; i++) {
       if (c.oneShot && i === Math.max(0, steps - Math.round((c.oneShotT || 0.3) * 60))) ch.playOneShot(c.oneShot, c.oneShotOpts || {});
       if (vel) {
-        ch.group.position.x += Math.sin(ch.group.rotation.y) * vel / 60;
-        ch.group.position.z += Math.cos(ch.group.rotation.y) * vel / 60;
+        // forward, or sideways to the character's right with `strafe`
+        const yw = ch.group.rotation.y;
+        ch.group.position.x += (c.strafe ? -Math.cos(yw) : Math.sin(yw)) * vel / 60;
+        ch.group.position.z += (c.strafe ? Math.sin(yw) : Math.cos(yw)) * vel / 60;
       }
       ch.update(1 / 60);
     }
@@ -1542,7 +1551,9 @@ function studio(spec) {
     info.push({ preset: c.preset, tris: ch.tris, lod: ch.lod, ms: Math.round(ch.lastUpdateMs * 1000) / 1000 });
   }
   if (G.renderer && G.renderer.setOverride) G.renderer.setOverride(scene, cam);
-  STUDIO = { scene, cam, chars };
+  const uiRoot = typeof document !== 'undefined' ? document.getElementById('ui') : null;
+  if (uiRoot && s.ui !== true) uiRoot.style.visibility = 'hidden';
+  STUDIO = { scene, cam, chars, uiRoot };
   return { chars: info, stats: characters.stats() };
 }
 
@@ -1550,6 +1561,7 @@ function studioClear() {
   if (!STUDIO) return;
   for (const ch of STUDIO.chars) ch.dispose();
   if (G.renderer && G.renderer.setOverride) G.renderer.setOverride(null, null);
+  if (STUDIO.uiRoot) STUDIO.uiRoot.style.visibility = '';
   STUDIO.scene.traverse((o) => {
     if (o.isMesh && !o.isSkinnedMesh) {
       o.geometry.dispose();

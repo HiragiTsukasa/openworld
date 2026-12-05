@@ -6,7 +6,7 @@
 // upper arms means "hanging straight down" (character.js applies the bind offset).
 
 export const REF_HEIGHT = 1.75;
-export const ARM_BIND = 0.44; // A-pose abduction of the bind pose (rad)
+export const ARM_BIND = 0.3; // A-pose abduction of the bind pose (rad)
 
 /** bone names in skeleton order (index = bone id used by the skin weights) */
 export const BONES = [
@@ -108,7 +108,7 @@ export function profile(gender, build, age) {
     kneeY: f ? 0.492 : 0.495,
     ankleY: 0.078,
     shX: (f ? 0.162 : 0.18) * m.sh,
-    shY: f ? 1.41 : 1.418,
+    shY: f ? 1.398 : 1.406,
     upperArm: f ? 0.272 : 0.287,
     foreArm: f ? 0.238 : 0.252,
     hand: f ? 0.165 : 0.18,

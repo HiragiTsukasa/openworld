@@ -306,8 +306,7 @@ function neckY(top, type, u) {
   }
 }
 
-/** fill the torso part of a garment: from the neckline curve down to yBot */
-function torsoGarment(p, top, type, yBot, color) {
+function garmentPts(top, type, yBot) {
   const pts = [];
   const N = 96;
   for (let i = 0; i <= N; i++) {
@@ -316,7 +315,19 @@ function torsoGarment(p, top, type, yBot, color) {
   }
   pts.push(TP(1, yBot - 0.001));
   pts.push(TP(0, yBot - 0.001));
-  p.poly(pts, color);
+  return pts;
+}
+
+/** fill the torso part of a garment: from the neckline curve down to yBot */
+function torsoGarment(p, top, type, yBot, color) {
+  p.poly(garmentPts(top, type, yBot), color);
+}
+
+/** clip further painting to the torso garment area (pair with p.unclip()) */
+function clipGarment(p, top, type, yBot) {
+  p.g.save();
+  p.path(garmentPts(top, type, yBot), true);
+  p.g.clip();
 }
 
 /** tank / dress straps over the shoulders */
@@ -808,7 +819,9 @@ function paintBody(p) {
       case 'cardigan': {
         const a0 = TP(0, 1.6);
         const b0 = TP(1, hem);
+        clipGarment(p, top, tt, hem);
         p.overlay(tiles().knit, a0[0], a0[1], b0[0] - a0[0], b0[1] - a0[1], 0.22);
+        p.unclip();
         const s0 = AP(0, -0.22);
         const s1 = AP(1, sleeveS);
         p.overlay(tiles().knit, s0[0], s0[1], s1[0] - s0[0], s1[1] - s0[1], 0.22);
@@ -1319,6 +1332,14 @@ function paintHair(p) {
       p.line([[x, y0], [x + (rng.next() - 0.5) * 0.006, y0 + len]], k < 0.5 ? shade(c, -0.35) : shade(c, 0.25), 0.0012 + rng.next() * 0.0012, 0.55);
     }
   }
+  // underside / inner lip of the shell (v → 1) in shadow
+  {
+    const gl = g.createLinearGradient(0, R[1] + R[3] * 0.84, 0, R[1] + R[3] * 0.93);
+    gl.addColorStop(0, css(shade(c, -0.45), 0));
+    gl.addColorStop(1, css(shade(c, -0.45), 0.85));
+    g.fillStyle = gl;
+    g.fillRect(R[0], R[1] + R[3] * 0.84, R[2], R[3] * 0.16);
+  }
   // parting line for side parts
   if (S.part) {
     const q = RP(R, 0.36, 0.0);
@@ -1588,7 +1609,7 @@ function drawMouth(p, M, app, kind) {
   const lips = [1, 1.25, 0.8][(app.face.lips | 0) % 3] * (app.gender === 'f' ? 1.12 : 0.9);
   const lc = lipColor(app);
   const mp = FACE.mouthPhi;
-  const hw = app.gender === 'f' ? 0.2 : 0.22;
+  const hw = app.gender === 'f' ? 0.25 : 0.27;
   const N = 14;
   const corner = kind === 1 ? -0.035 : kind === 3 ? 0.03 : 0;
   const cy = (x) => mp + corner * x * x;
@@ -1601,9 +1622,9 @@ function drawMouth(p, M, app, kind) {
     const w = 1 - x * x;
     const bow = 0.006 * Math.exp(-((Math.abs(x) - 0.22) ** 2) / 0.02);
     const open = kind === 2 ? 0.05 * Math.pow(w, 0.7) : 0;
-    upper.push(M(th, cy(x) - (0.016 * lips + bow) * Math.pow(w, 0.6) - open * 0.35));
+    upper.push(M(th, cy(x) - (0.024 * lips + bow) * Math.pow(w, 0.6) - open * 0.35));
     mid.push(M(th, cy(x) - open * 0.3));
-    lower.push(M(th, cy(x) + 0.024 * lips * Math.pow(w, 0.7) + open * 0.75));
+    lower.push(M(th, cy(x) + 0.034 * lips * Math.pow(w, 0.7) + open * 0.75));
   }
   if (kind === 2) {
     // open mouth: dark interior, teeth, tongue
@@ -1843,10 +1864,13 @@ function paintHead(p) {
     g.fillRect(top[0] - 0.02, top[1], 0.04, tip[1] - top[1]);
     for (const s of [-1, 1]) {
       const n = F(s * 0.07, 2.025);
-      p.ellipse(n[0], n[1], 0.0055, 0.0022, shade(skin, -0.55), 0.55);
-      p.line([F(s * 0.11, 1.95), F(s * 0.13, 2.02), F(s * 0.09, 2.05)], shade(skin, -0.25), 0.0022, 0.45);
+      p.ellipse(n[0], n[1], 0.006, 0.0026, shade(skin, -0.6), 0.8);
+      p.line([F(s * 0.11, 1.95), F(s * 0.13, 2.02), F(s * 0.09, 2.05)], shade(skin, -0.3), 0.0026, 0.6);
     }
-    p.ellipse(tip[0], tip[1] + 0.006, 0.014, 0.003, shade(skin, -0.25), 0.3);
+    // side shade (key light from the upper left of the viewer)
+    const sd = F(-0.1, 1.85);
+    p.ellipse(sd[0], sd[1], 0.007, 0.03, shade(skin, -0.25), 0.25);
+    p.ellipse(tip[0], tip[1] + 0.007, 0.016, 0.0042, shade(skin, -0.35), 0.5);
     p.ellipse(tip[0], tip[1] - 0.008, 0.008, 0.006, shade(skin, 0.2), 0.3);
   }
   // eye sockets

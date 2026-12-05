@@ -166,7 +166,8 @@ export function updateGait(a, dt) {
   const crouch = a.crouchK;
   const lat = Math.abs(a.moveX);
   let f = lerp(0.62 + 0.25 * v, 1.25 + 0.11 * v, run);
-  f *= 1 + 0.3 * lat + 0.35 * crouch;
+  // side steps are short and quick
+  f *= 1 + 1.1 * lat + 0.35 * crouch;
   f = Math.min(f, 2.4);
   const beta = lerp(0.62, 0.37, run);
   g.cadence = f;
@@ -191,7 +192,7 @@ export function updateGait(a, dt) {
   for (let i = 0; i < 2; i++) {
     const ph = (g.phase + i * 0.5) % 1;
     const side = i === 0 ? 1 : -1;
-    const rx = side * (a.P.hipX + 0.014 + 0.04 * lat);
+    const rx = side * (a.P.hipX + 0.014 + 0.1 * lat);
     if (ph < beta) {
       const tau = ph / beta;
       if (!g.st[i]) {
@@ -253,12 +254,22 @@ export function gaitPose(p, a, style) {
   const crouch = style === 1 ? 1 : a.crouchK;
   const sprint = style === 2 ? 1 : a.sprintK;
   const w = TAU * ph;
-  // feet
-  for (let i = 0; i < 2; i++) {
-    const s = i === 0 ? 1 : -1;
-    const rx = s * (P.hipX + 0.014 + 0.04 * Math.abs(lat));
-    footprint(p, s, rx + g.x[i], g.z[i] - 0.004, g.lift[i], g.pitch[i], a);
+  // feet (side steps never cross: the swinging foot keeps a gap to the planted one)
+  const rw = P.hipX + 0.014 + 0.1 * Math.abs(lat);
+  let xl = rw + g.x[0];
+  let xr = -rw + g.x[1];
+  const gap = 0.11;
+  if (xl - xr < gap) {
+    if (!g.st[0] && g.st[1]) xl = xr + gap;
+    else if (!g.st[1] && g.st[0]) xr = xl - gap;
+    else {
+      const m = (xl + xr) * 0.5;
+      xl = m + gap * 0.5;
+      xr = m - gap * 0.5;
+    }
   }
+  footprint(p, 1, xl, g.z[0] - 0.004, g.lift[0], g.pitch[0], a);
+  footprint(p, -1, xr, g.z[1] - 0.004, g.lift[1], g.pitch[1], a);
   p[C_LIK] = 1;
   set3(p, C.toesL, g.toe[0], 0, 0);
   set3(p, C.toesR, g.toe[1], 0, 0);
@@ -458,21 +469,55 @@ export const STATE_FLAGS = {
 /** locomotion states (use the gait) */
 export const LOCO = { walk: 0, run: 0, sprint: 2, crouchWalk: 1, flee: 3, carry: 0, push: 4 };
 
+/**
+ * handTarget(a, side, x, y, z) — arm IK target for a hand grip in reference-body character space
+ * (1.75 m body, facing +Z); turns hand IK on for both hands (character.js scales seat targets by
+ * invScale, so reference coordinates are stored pre-multiplied by the body scale).
+ */
+function handTarget(a, s, x, y, z) {
+  const k = 1 / a.invScale;
+  const h = s > 0 ? a.handL : a.handR;
+  h[0] = x * k;
+  h[1] = y * k;
+  h[2] = z * k;
+  a.handTargetOn = 1;
+}
+
+/** rotate (x, z) about the body axis by yaw (+ = to the character's left) and write a hand target */
+function handTargetYaw(a, s, x, y, z, yaw) {
+  const c = cos(yaw);
+  const sn = sin(yaw);
+  handTarget(a, s, x * c + z * sn, y, -x * sn + z * c);
+}
+
 function aimUpper(p, t, a, two) {
   const ap = a.aimPitch; // + = down
   const ay = a.aimYaw;
   const yawB = Math.max(-1.2, Math.min(1.2, ay));
   // torso turns with the aim, head finishes it
-  set3(p, C.spine, 0.04 + ap * 0.15, 0.25 * yawB + (two ? 0.32 : 0.18), 0);
-  set3(p, C.chest, 0.03 + ap * 0.25, 0.3 * yawB + (two ? 0.25 : 0.1), 0);
-  set3(p, C.neck, ap * 0.2, 0.2 * yawB - (two ? 0.28 : 0.15), 0);
-  set3(p, C.head, ap * 0.35, 0.25 * yawB - (two ? 0.28 : 0.12), two ? 0.1 : 0);
+  set3(p, C.spine, 0.04 + ap * 0.15, 0.25 * yawB + (two ? 0.2 : 0.18), 0);
+  set3(p, C.chest, 0.03 + ap * 0.25, 0.3 * yawB + (two ? 0.15 : 0.1), 0);
+  set3(p, C.neck, ap * 0.2, 0.2 * yawB - (two ? 0.2 : 0.15), 0);
+  set3(p, C.head, ap * 0.35, 0.25 * yawB - (two ? 0.22 : 0.12), two ? 0.12 : 0);
   if (two) {
-    // rifle: right hand at the grip near the shoulder, left supports the fore-grip
-    arm(p, -1, -1.25 + ap * 0.9, 0.62, 0.0, 1.35, 1.2, 0.0, 0.25, 0.0);
-    arm(p, 1, -1.4 + ap * 0.9, -0.15, 0.6, 0.55, 1.0, 0.0, 0.0, 0.6);
+    // rifle: FK guess (hand curl / wrists) + IK: the trigger hand sits at the stock against the right
+    // shoulder (which turned forward with the torso), the support hand on the fore-grip along the aim
+    arm(p, -1, -1.25 + ap * 0.9, 0.62, -0.2, 1.35, 1.2, 0.0, 0.25, 0.0);
+    arm(p, 1, -1.4 + ap * 0.9, 0.1, -0.5, 0.55, 1.0, 0.0, 0.0, -0.6);
     clav(p, -1, 0.05, 0.05);
     clav(p, 1, 0.02, 0.12);
+    const tyaw = p[C.hips + 1] + p[C.spine + 1] + p[C.chest + 1];
+    const dx = sin(ay) * cos(ap);
+    const dy = -sin(ap);
+    const dz = cos(ay) * cos(ap);
+    // stock point in the torso frame, then along the gun axis
+    const c = cos(tyaw);
+    const sn = sin(tyaw);
+    const sx = -0.1 * c + 0.17 * sn;
+    const sz = 0.1 * sn + 0.17 * c;
+    const sy = 1.36 - 0.05 * ap;
+    handTarget(a, -1, sx + dx * 0.1, sy + dy * 0.1 - 0.04, sz + dz * 0.1);
+    handTarget(a, 1, sx + dx * 0.36, sy + dy * 0.36 - 0.05, sz + dz * 0.36);
   } else {
     arm(p, -1, -1.52 + ap * 0.95, -0.1, 0.0, 0.06, 1.3, 0.0, 0.0, 0.2);
     arm(p, 1, 0.05, 0.12, 0, 0.25, 0.45, 0, 0, 0.1);
@@ -610,7 +655,7 @@ const POSES = {
   aim2h(p, t, a) {
     idleBody(p, t, a, 0);
     stand(p, a, 0.06, 0.12, -0.1, 0, 0);
-    p[C.hips + 1] += 0.15;
+    p[C.hips + 1] += 0.1;
     aimUpper(p, t, a, true);
   },
   shoot(p, t, a) {
@@ -626,7 +671,11 @@ const POSES = {
   },
   carry(p, t, a) {
     idleBody(p, t, a, 0);
-    for (const s of SIDES) arm(p, s, -0.95, 0.15, 0.85, 1.05, 0.9, -0.2, 0, 0.9);
+    // a box held in front of the belly
+    for (const s of SIDES) {
+      arm(p, s, -0.75, 0.2, -0.15, 1.2, 1.0, -0.2, 0, -0.4);
+      handTarget(a, s, s * 0.17, 1.0, 0.3);
+    }
     set3(p, C.spine, -0.06, 0, 0);
     set3(p, C.chest, -0.05, 0, 0);
   },
@@ -635,7 +684,10 @@ const POSES = {
     p[C.hips] += 0.2;
     p[C.spine] += 0.15;
     p[C.chest] += 0.1;
-    for (const s of SIDES) arm(p, s, -1.35, 0.1, 0.3, 0.35, 0.2, -0.9, 0, 0.6);
+    for (const s of SIDES) {
+      arm(p, s, -1.35, 0.1, -0.2, 0.35, 0.2, -0.9, 0, 0.6);
+      handTarget(a, s, s * 0.19, 1.3, 0.52);
+    }
   },
   hit(p, t, a) {
     idleBody(p, t, a, 1);
@@ -663,7 +715,8 @@ const POSES = {
   handsUp(p, t, a) {
     idleBody(p, t, a, 0);
     const tr = 0.03 * sin(t * 13);
-    for (const s of SIDES) arm(p, s, -0.15, 2.4 + tr, 0.9, 1.5, 0.05, 0, -0.3);
+    // upper arms out at shoulder height, forearms straight up, palms forward
+    for (const s of SIDES) arm(p, s, -0.12, 1.5 + tr, 1.5, 1.45, 0.05, 0, -0.2);
     head(p, 0.1, 0.25 * noise1(t), 0);
   },
   cower(p, t, a) {
@@ -708,7 +761,7 @@ const POSES = {
     const cyc = t % 6;
     const k = bump(cyc, 0.5, 2.2);
     arm(p, -1, -0.3 - 0.5 * k, 0.15 + 0.1 * k, 0.3, 0.9 + 1.4 * k, 0.6, 0, 0, 0.6);
-    arm(p, 1, -0.25, 0.1, 0.6, 1.35, 0.4, -0.3, 0, 1.2);
+    arm(p, 1, -0.25, 0.1, -0.9, 1.45, 0.4, -0.3, 0, 0.4);
     head(p, 0.05 - 0.15 * k, 0, 0);
   },
   lean(p, t, a) {
@@ -721,8 +774,8 @@ const POSES = {
     spine(p, -0.08, 0, -0.04);
     head(p, 0.05 + 0.04 * noise1(t * 0.4), 0.3 * noise1(t * 0.2), 0);
     // arms crossed
-    arm(p, 1, -0.55, 0.2, 0.9, 1.75, 0.6, 0.0, 0, 0.5);
-    arm(p, -1, -0.45, 0.25, 0.9, 1.85, 0.6, 0.0, 0, 0.5);
+    arm(p, 1, -0.5, 0.22, -1.0, 1.75, 0.6, 0.0, 0, 0.3);
+    arm(p, -1, -0.42, 0.26, -1.05, 1.85, 0.6, 0.0, 0, 0.3);
   },
   cheer(p, t, a) {
     const c = t * 6.5;

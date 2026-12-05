@@ -102,8 +102,8 @@ export const SHOES = {
 export const HAIR_STYLES = {
   bald: {},
   buzz: {},
-  short: { vol: 0.013 },
-  sidepart: { vol: 0.015, fringe: 0.5, part: 1 },
+  short: { vol: 0.015 },
+  sidepart: { vol: 0.017, fringe: 0.5, part: 1 },
   slick: { vol: 0.011, back: 1 },
   spiky: { vol: 0.016, spikes: 1 },
   mohawk: { vol: 0.004, mohawk: 1 },
