@@ -196,6 +196,11 @@ Everything in the contract is implemented as written unless listed under **Devia
   `Math.random`, no storage writes, no CSS animations, instant fades, no pointer lock.
 * `G.debug` extras: `render()`, `screenStats()`, `clearErrors(match?)`, `setOverlay(on)`,
   `camActive`, `log(tag, ...)`. `showcase()` hides the HUD unless `{ui: true}`.
+  `seedRandom(seed)` replaces `Math.random` with a seeded generator (mulberry32) so an
+  RNG-sensitive check is reproducible; `seedRandom(null)` restores the previous generator
+  (returns the seed or null). The world registers position finders on `G.debug`
+  (`findDriveSpot`, `findOpenGround`, `findClearSpot`, `findSeaSpot`, `findShore`, see
+  world.md *Finding test positions*): scenarios place things by query, not by coordinates.
 * Bound objects (`G.physics.bind`) are interpolated: with exact 1/60 s frames (`advance`) they
   trail the body by one tick.
 * `tools/lib.mjs` helpers passed to scenarios / scripts: `evalG, advance, settle, assert,

@@ -7,12 +7,23 @@
 export const timeout = 420;
 
 export default async (page, h) => {
-  // a quiet spot on the beach (sea to the west)
-  await h.evalG((G) => {
-    G.debug.teleport(-2696, 900);
-    G.debug.cam(-2696, 6, 900, -3200, 4, 860);
+  // a quiet spot on a beach looking out to open sea (found on the real island), and a deep sea
+  // point offshore (≥ 15 m deep within 130 m) for the wave / underwater tests
+  const spots = await h.evalG((G) => {
+    const D = G.debug;
+    const sh = (D.findShore && D.findShore(-2700, 900)) || { x: -2696, y: 2, z: 900, yaw: -Math.PI / 2, seaX: -3100, seaZ: 900 };
+    const sea = (D.findSeaSpot && D.findSeaSpot(sh.seaX, sh.seaZ, { minDepth: 15, radius: 130 })) || { x: -3600, z: 900, depth: 20 };
+    // camera: 6 m above the beach looking out to sea; S = the sea point
+    const fx = Math.sin(sh.yaw);
+    const fz = Math.cos(sh.yaw);
+    const R = { bx: sh.x, by: sh.y, bz: sh.z, tx: sh.x + fx * 500, tz: sh.z + fz * 500, sx: sea.x, sz: sea.z, depth: sea.depth };
+    window.__rs = R;
+    G.debug.teleport(R.bx, R.bz);
+    G.debug.cam(R.bx, R.by + 6, R.bz, R.tx, 4, R.tz);
     G.weather.auto = false;
+    return R;
   });
+  h.log('beach', Math.round(spots.bx), Math.round(spots.bz), 'sea', Math.round(spots.sx), Math.round(spots.sz), 'depth', spots.depth.toFixed(1));
   await h.settle(20000);
 
   // ---- API surface -------------------------------------------------------------------------------
@@ -142,7 +153,7 @@ export default async (page, h) => {
   const lt = await h.evalG(`
     G.debug.setTime(23);
     G.weather.set('storm', { instant: true });
-    G.debug.cam(-2696, 6, 900, -3200, 30, 860);
+    { const R = window.__rs; G.debug.cam(R.bx, R.by + 6, R.bz, R.tx, 30, R.tz); }
     G.debug.advance(0.5);
     const strikes = [];
     const off = G.events.on('weather:lightning', (e) => strikes.push(e.distance));
@@ -163,15 +174,16 @@ export default async (page, h) => {
   const wt = await h.evalG(`
     G.debug.setTime(12);
     G.weather.set('storm', { instant: true });
-    G.debug.cam(-3600, 8, 900, -3700, 0, 880);
+    const S = window.__rs;
+    G.debug.cam(S.sx, 8, S.sz, S.sx - 100, 0, S.sz - 20);
     G.debug.advance(0.5);
     const W = G.water;
     const out = { level: W.level, amp: W.waveHeight, bad: 0, over: 0, min: 1e9, max: -1e9, normals: 0 };
     const n = new G.renderer.THREE.Vector3();
     for (let i = 0; i < 400; i++) {
       // within ~110 m of the camera (inside the wave fade on every tier)
-      const x = -3600 - 76 + (i % 20) * 8.1;
-      const z = 900 - 76 + Math.floor(i / 20) * 7.7;
+      const x = S.sx - 76 + (i % 20) * 8.1;
+      const z = S.sz - 76 + Math.floor(i / 20) * 7.7;
       const y = W.heightAt(x, z);
       if (!Number.isFinite(y)) out.bad++;
       if (Math.abs(y - W.level) > W.waveHeight + 1e-6) out.over++;
@@ -182,14 +194,14 @@ export default async (page, h) => {
     }
     const t0 = performance.now();
     let acc = 0;
-    for (let i = 0; i < 20000; i++) acc += W.heightAt(-3500 + i * 0.37, 900);
+    for (let i = 0; i < 20000; i++) acc += W.heightAt(S.sx + 100 - i * 0.0037, S.sz);
     out.usPerCall = ((performance.now() - t0) * 1000) / 20000;
     out.accFinite = Number.isFinite(acc);
-    out.far = W.heightAt(-3600, 5000) - W.level; // far from the camera the rendered sea is flat
-    out.sea = W.levelAt(-3600, 900);
+    out.far = W.heightAt(S.sx, S.sz + (S.sz > 0 ? -4100 : 4100)) - W.level; // far from the camera the rendered sea is flat
+    out.sea = W.levelAt(S.sx, S.sz);
     out.land = W.levelAt(-326, 40);
-    out.deepUnder = W.isUnderwater({ x: -3600, y: -12, z: 900 });
-    out.aboveUnder = W.isUnderwater({ x: -3600, y: 25, z: 900 });
+    out.deepUnder = W.isUnderwater({ x: S.sx, y: -12, z: S.sz });
+    out.aboveUnder = W.isUnderwater({ x: S.sx, y: 25, z: S.sz });
     return out;
   `);
   h.assert(wt.bad === 0 && wt.accFinite, 'water.heightAt returned non-finite values');
@@ -205,7 +217,7 @@ export default async (page, h) => {
   // ---- underwater camera + screenshot ---------------------------------------------------------------
   const uw = await h.evalG(`
     G.weather.set('clear', { instant: true });
-    G.debug.cam(-3600, -5, 900, -3660, 2, 880);
+    { const S = window.__rs; G.debug.cam(S.sx, -5, S.sz, S.sx - 60, 2, S.sz - 20); }
     G.debug.advance(0.6);
     const u = { cam: G.water.cameraUnderwater, post: G.renderer.post.get('underwater'), sky: G.sky.underwater};
     return u;
@@ -213,7 +225,7 @@ export default async (page, h) => {
   h.assert(uw.cam && uw.post > 0.5 && uw.sky > 0.5, 'underwater not detected: ' + JSON.stringify(uw));
   await h.shot('render-underwater');
   const up = await h.evalG(`
-    G.debug.cam(-3600, 30, 900, -3660, 2, 880);
+    { const S = window.__rs; G.debug.cam(S.sx, 30, S.sz, S.sx - 60, 2, S.sz - 20); }
     G.debug.advance(0.6);
     return { cam: G.water.cameraUnderwater, post: G.renderer.post.get('underwater') };
   `);

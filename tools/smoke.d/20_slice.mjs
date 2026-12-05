@@ -21,15 +21,18 @@ export default async (page, h) => {
       x = w.spawnPoint.x;
       z = w.spawnPoint.z;
       yaw = w.spawnPoint.yaw || 0;
-      // prefer a road: straight, flat and free of obstacles
-      const r = G.roads && G.roads.nearestLane ? G.roads.nearestLane(x, z, 200) : null;
-      if (r && r.lane && G.roads.lanePoint) {
-        const lp = G.roads.lanePoint(r.lane, r.s, {});
-        if (lp && Number.isFinite(lp.x) && Number.isFinite(lp.dx)) {
-          x = lp.x;
-          z = lp.z;
-          yaw = Math.atan2(lp.dx, lp.dz);
-        }
+      // a lane with a long, straight, kerb-free stretch ahead whose corridor (the lane plus the
+      // carriageway to its right, where the test steers) is verified clear of colliders; the
+      // runway is the fallback (open, flat, kilometres long)
+      const D = G.debug;
+      let spot = D.findDriveSpot ? D.findDriveSpot(x, z, { length: 110, left: 1.2, right: 6.5 }) : null;
+      const rw = w.sites && w.sites.runway;
+      if (!spot && rw && D.findDriveSpot) spot = D.findDriveSpot(rw.x, rw.z, { length: 110, left: 6, right: 6.5, types: ['runway', 'taxiway'], traffic: false });
+      if (spot) {
+        G.__sliceSpot = spot.type + ' lane ' + spot.lane;
+        x = spot.x;
+        z = spot.z;
+        yaw = spot.yaw;
       }
     }
     G.debug.teleport(x, z);
@@ -37,8 +40,9 @@ export default async (page, h) => {
     G.cameraRig.setMode('follow');
     G.input.setContext('foot');
     G.__sliceBase = { x, z, yaw };
-    return { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw, state: p.state, hasChar: !!p.character, type: p.type };
+    return { x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw, state: p.state, hasChar: !!p.character, type: p.type, spot: G.__sliceSpot || null };
   });
+  h.log('test base', base.spot, Math.round(base.x), Math.round(base.z));
   await h.settle();
   await h.advance(0.5, { render: false });
   h.assert(base.type === 'player' && base.hasChar, 'G.player is an entity with a character');
@@ -122,10 +126,10 @@ export default async (page, h) => {
     const out = {};
     const B = G.__sliceBase;
     const yaw = B.yaw;
-    p.teleport(B.x, NaN, B.z, yaw);
+    // the car on the lane point (the clear corridor starts there), the player just behind it
+    p.teleport(B.x - Math.sin(yaw) * 3.5, NaN, B.z - Math.cos(yaw) * 3.5, yaw);
     G.debug.advance(0.2, { render: false });
-    // 4 m to the player's right
-    const car = G.vehicles.spawn('sedan', { pos: { x: p.pos.x - Math.cos(yaw) * 4, z: p.pos.z + Math.sin(yaw) * 4 }, yaw });
+    const car = G.vehicles.spawn('sedan', { pos: { x: B.x, z: B.z }, yaw });
     G.debug.advance(1, { render: false });
     const wy = G.world && G.world.groundAt ? G.world.groundAt(car.pos.x, car.pos.z) : NaN;
     out.restY = car.pos.y - (Number.isFinite(wy) ? wy : p.pos.y);
@@ -143,8 +147,9 @@ export default async (page, h) => {
     out.moved = car.pos.distanceTo(a);
     out.playerFollows = p.pos.distanceTo(car.pos) < 0.5;
     const yaw0 = car.yaw;
-    G.input.simulate({ throttle: 0.6, steer: 1 });
-    G.debug.advance(1.5, { render: false });
+    // a lane change to the right (stays inside the verified corridor)
+    G.input.simulate({ throttle: 0.3, steer: 0.6 });
+    G.debug.advance(1, { render: false });
     let d = car.yaw - yaw0;
     d = Math.atan2(Math.sin(d), Math.cos(d));
     out.turn = d;
@@ -215,8 +220,9 @@ export default async (page, h) => {
     const B = G.__sliceBase;
     p.teleport(B.x, NaN, B.z, B.yaw);
     G.debug.advance(0.2, { render: false });
-    const sx = p.pos.x - Math.cos(B.yaw) * 12;
-    const sz = p.pos.z + Math.sin(B.yaw) * 12;
+    // 25 m ahead along the verified clear lane
+    const sx = B.x + Math.sin(B.yaw) * 25;
+    const sz = B.z + Math.cos(B.yaw) * 25;
     for (const id of G.vehicles.ids) {
       const def = G.vehicles.defs[id];
       const d = def.dims;

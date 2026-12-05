@@ -1,177 +1,480 @@
-# World slice (placeholder) — `G.world`, `G.roads`, `G.chunks`, terrain, roads, sky, weather, water
+# World — `G.world`, `G.terrain`, `G.chunks`, `G.roads`
 
-Foundation part 2A ships a **small but API-complete world** so every other module can develop
-against the real contract (ARCHITECTURE §8). The later `world` / `render` modules replace the
-internals (the 16 km island, real atmosphere / ocean) and keep these APIs. `G.world.placeholder`
-is `true` while this version is in place.
+The `world` module: the real **無限島** (island layout, height pipeline, biomes, districts,
+water bodies, map image, terrain rendering, streaming — stage 1), the road network with lanes,
+sidewalks, signals, pathfinding, terrain flattening, lots and POIs (stage 2), and the road meshes,
+road colliders, bridges and the road distance field painted by the terrain (stage 3).
+`G.world.placeholder === false`. This page is the definitive reference for the module.
 
-Files: `src/world/worldmap.js` (G.world), `roads.js` (G.roads), `chunks.js` (G.chunks),
-`terrain.js` (G.terrain, provider `terrain`), `roadmesh.js` (G.roadmesh, provider `roadmesh`),
-`src/render/sky.js` (G.sky), `weather.js` (G.weather), `water.js` (G.water).
-Pure helpers (no system, not in the manifest): `world/landform.js` (island shape, districts,
-ground cover), `world/roadnet.js` (road graph generator + ground plan), `world/geo2d.js`.
-Smoke: `tools/smoke.d/10_world.mjs` (screenshots `shots/world-city|bird|night.png`).
+| file | role |
+|---|---|
+| `src/world/island.js` | hand-authored layout data: coastlines, islets, relief anchors / ridges / cones, flat zones, cliffs, beaches, desert / dunes / canyon, forests, farms, wetlands, lake + dam, rivers, ponds, `DISTRICT_DEFS`, `SITES`, polygon helpers |
+| `src/world/heightfield.js` | height pipeline (macro grids, 8 m height grid, carving, base / final height, 4 m lattice tiles, flattener hook) |
+| `src/world/wnoise.js` | fast seeded simplex / fbm / ridged / eroded noise |
+| `src/world/surface.js` | ground cover: `splatAt` (12 layer weights + tint + wetness) → terrain shader, `surfaceAt`, `biomeAt`, map colours |
+| `src/world/mapimage.js` | 2048² map image (hill-shaded base + overlay layers) |
+| `src/world/worldmap.js` | `G.world` system (order 40) |
+| `src/world/terrain.js`, `terrainmat.js` | `G.terrain` system (order 46): provider `terrain`, far mesh, macro texture, splat material |
+| `src/world/chunks.js` | `G.chunks` system (order 44) |
+| `src/world/roadplan.js`, `roadgraph.js` | planar road plan: named routes per class, interchanges, district street patterns, clean-up (acute / overlapping / crossing edges, stubs, islands) |
+| `src/world/roadnet.js` | plan → nodes / segments / heights / bridges / junction geometry / lanes / controls; `corridorAt`, `roadFlatten` |
+| `src/world/roads.js` | `G.roads` system (order 42): queries, A*, sidewalk graph, signals, parking |
+| `src/world/lots.js`, `pois.js` | lots along every street, lot pads; the POI catalogue (JP names), new-game home |
+| `src/world/roadmesh.js` | `G.roadmesh` system + chunk provider `roadmesh` (order 48): road / sidewalk / junction / marking / furniture meshes per chunk, road colliders, LOD scheduling |
+| `src/world/rm_build.js`, `rm_geo.js` | `Builder` (per-part vertex buffers, lattice-clipped draping, ribbons, walls, collision triangles), pooled buffers |
+| `src/world/rm_batch.js` | growable BatchedMesh pools (one per material part) |
+| `src/world/rm_edge.js` | strip extrusion, guard rails, noise walls, posts |
+| `src/world/rm_mark.js` | markings from the `road_markings` atlas (lines, stop lines, arrows, 止まれ, zebras, chevrons, bays, bus stops, runway marks) |
+| `src/world/rm_bridge.js` | bridge decks, parapets, railings, piers, abutments, suspension towers / cables / hangers / anchorages, cable-stayed pylons / stays |
+| `src/world/rm_sdf.js` | whole-world road distance field (RG8) for the terrain shader |
+| `src/world/testspots.js` | position finders for tests / tools / debug (`G.debug.findDriveSpot` …, see *Finding test positions*) |
 
-## The placeholder island
+Smoke: `tools/smoke.d/10_world.mjs` (API, roads, lots, colliders, streaming tour),
+`tools/smoke.d/11_island.mjs` (layout, biomes, districts, water, 100-point collider check,
+teleport + 150 m/s flight stress), `tools/smoke.d/12_world_roads.mjs` (8 m polylines, grades,
+no wet roads, heightAt = road profile, bridges, junction controls, no at-grade expressway
+junctions, A* between all towns with chained lanes, signal cycle, lots facing streets),
+`tools/smoke.d/13_roadmesh.mjs` (pools and distance field exist; 200 road raycasts against the
+`TERRAIN` group ≤ 3 cm from `groundAt` and no terrain above a road; sidewalk tops at
+`heightAt + 0.15`; the suspension deck is hit by rays and walkable; 6 km streaming run at
+60 m/s with near meshes ready, short build slices and bounded pools),
+`tools/smoke.d/14_world_integration.mjs` (`approxHeightAt` accuracy / speed, the position
+finders, every water body rendered with the right shape, lanes around the spawn free of static
+colliders, the home on a quiet street, a car mounting the bevelled kerb, fog range growing with
+the camera altitude, no self-crossing roads, ramps clear of the expressway main line).
 
-* Roughly circular island, coast ≈ 3 km from the origin, `WORLD_SIZE` stays 16384. Flat city
-  plateau (`y = 3`) out to 900 m, gentle hills beyond (up to ~50 m), a beach ring, then sea floor.
-* Districts (`G.world.districts`): `central` セントラル (|x|,|z| ≤ 220), `residential` 住宅街
-  (west), `industrial` 工業地帯 (east), `beach` ムゲン浜 (coast ring), `countryside` 里山.
-* Roads: 9 × 9 street grid, 110 m spacing, centred on the origin (intersections at multiples of
-  110 m, a few segments removed); two arterials cross at the origin (`x = 0` 無限大通り, `z = 0`
-  中央通り); ring road 環状線 (rounded square, ±580 m); rural road 里山街道 from (580, −220) through
-  the hills to the north-east beach; a dirt track 農道 to a farm.
-* Spawn: `G.world.spawnPoint` ≈ (−325, 3.15, 60), yaw −π/2, on the sidewalk in front of the
-  first safehouse (facing the street). 335 lots, 65 POIs (every basic service near the origin, 8 safehouses).
+## The island (deterministic from `CONFIG.WORLD_SEED`; +X east, +Z south)
 
-## `G.world`
+World 16384 m (±8192). Main island ≈ 11.5 × 9.6 km, **97 km²** of land (`G.world.stats.land`).
 
-Everything of §8.2, plus:
+* **ムゲンシティ** on the south / east coastal plain (≈ 29 km² of city districts, origin =
+  downtown): セントラル (0, 0), ネオン街 (720, 260), 旧市街 (−760, −560), ムゲンヒルズ (−150, −1450,
+  hillside ~60 m), 西 / 北 / 南 / 東住宅街, ムゲン大学 (−1450, −850), スタジアム地区 (1500, 450),
+  工業地帯 (2000, −650), ムゲン港 (2750, −350) on ムゲン湾, ビーチリゾート along ムゲン浜
+  (z ≈ 2450..2880), ムゲン空港 plateau (4000, 1420, y = 6, level runway site 1.8 km E–W).
+* Towns: 北の港町 (−1480, −5780), 山の温泉町 (1500, −2640, y ≈ 206), 砂漠の町 (−4000, 900),
+  農村 (3400, −2400); 鉄島基地 on the military island (6700, −2700).
+* Nature: 無限山脈 west → east through **無限岳** (−700, −2970, 722 m, snow line ≈ 545 m, flat
+  summit r ≈ 120 m for the observatory / radio tower), spurs, forests (north, north-west
+  highland), ムゲン湖 (level 168 m, dam ムゲンダム at (−2090, −1735)), 無限川 from the dam to the
+  south coast (−2640, 2950), 北川, 東川, ponds, 西の砂漠 with dunes and 赤岩峡谷 (terraced canyon),
+  東の平野 farmland, 東湿原 wetland, cliffs (north-west, north cape, east cape, south-west),
+  beaches. Offshore: 焔島 volcano (1500, 6000, ~470 m, crater), 白灯島 lighthouse island
+  (5550, −820), 弁天島, rocks.
+* `G.world.sites` (named anchors for landmarks / roads / missions): `peak, observatory,
+  radio_tower, dam {x, z, yaw}, lighthouse, crater, military_base, runway {x, z, yaw, length,
+  width}, port, bridge {ax, az, bx, bz} (suspension bridge site), fishing_harbor, onsen,
+  desert_town, village, beach, canyon_view, shrine_benten`.
 
-```js
-G.world.lots                       // all lots;  G.world.lotAt(x, z) → lot | null
-G.world.lotToWorld(lot, lx, lz, out?)   // lot-local → world; +lz points to the lot's street
-G.world.poisOfType(type)           // shared array;  G.world.district(id)
-G.world.heightTile(cx, cz)         // Float32Array 65×65, tile[iz * 65 + ix], 4 m lattice (cached)
-G.world.heightTileJob(cx, cz)      // generator version for `yield*` inside provider jobs
-G.world.sampleHeight(x, z)         // analytic height, no cache (== heightAt on 4 m lattice points)
-G.world.groundCover(x, z, h, out)  // [sand, rock, dirt, concrete, tint] weights (grass = rest)
-G.world.mapScale, plateauRadius, islandRadius, heightStep (4), placeholder (true)
+## Heights
+
+```
+macro design (coast SDF, Shepard base anchors, ridge envelopes, cones, flat zones, region channels)
+  + noise (ridged / eroded mountains, domain-warped hills, mesas, dunes, cliffs, shelves)
+  + carving (rivers, lake basin with sloped banks + dam channel, ponds, canyon terraces)
+  → Float32 grid 2049² at 8 m (built at load through G.jobs, ~1–2.5 s, loading screen shows %)
+baseHeightAt(x, z) = bicubic grid + analytic fine detail (10–23 m octaves, region-scaled)
+heightAt(x, z)     = baseHeight through the flattener, cached on a 4 m lattice per chunk (65²
+                     tiles, LRU ≤ 520) and interpolated on the lattice triangles
 ```
 
-* `heightAt` is the **exact** surface of the terrain mesh at LOD 0 and of the heightfield
-  collider (4 m lattice, cells split along the (x1,z0)–(x0,z1) diagonal). On a roadway it *is*
-  the road surface (roads are flattened into the terrain).
-* `groundAt` = `heightAt`, plus `G.roads.curbHeight` (0.15 m) on sidewalks.
-* `surfaceAt` returns `road | sidewalk | dirt | grass | sand | rock | concrete | water`.
-* `waterLevelAt` is `-Infinity` on dry land. `districtAt` is `null` at sea.
-* `mapImage` is a 2048² canvas created lazily on first access (~100 ms). `worldToMap` returns
-  `{u, v}` in 0..1 (north up); `mapToWorld(u, v)` → `{x, z}`.
-* `randomLandPoint(rng?, {biome, district, nearRoad})` → `{x, y, z} | null`; `rng` may be an
-  `RNG`, a `() => float` or omitted. `poisNear` returns a new array sorted by distance.
-* **Lots**: `{id, cx, cz, y, w, d, yaw, frontYaw, district (id), zone, kind, poi, seed, spots}`.
-  `w` is the frontage, `d` the depth; `yaw === frontYaw` and the lot's local +z axis points at
-  its street (front edge at local z = +d/2). All grid lots are axis aligned. `spots` (parking
-  bays) exists on `parking` lots. Lots outside the plateau sit on flattened pads.
-* **POIs** carry `lot` (or `null` for lot-less ones: ATMs, bus stops, pier, collectibles ...)
-  and `district` (id). A POI with a lot stands 1.5 m inside the lot's front edge, `yaw` facing
-  the street.
+* `heightAt` is **exactly** the LOD 0 terrain mesh and the Rapier heightfield collider (4 m
+  lattice, each cell split along the (x1, z0)–(x0, z1) diagonal). Fast, allocation-free.
+* **Flattener:** `G.world.finalFlatten(x, z, h)` is installed at load: exactly the road
+  profile across roadway, sidewalks and a small margin (bridge decks leave the ground alone);
+  exactly `lot.y` inside a lot and its `PAD_APRON` (4.5 m) margin; outside, lot pads blend back
+  over 3–10 m and road corridors over 6–20 m (roads win). `G.world.setFlattener(fn)` with
+  `fn(x, z, naturalHeight) → height` (pure, deterministic, fast) replaces it, clears the tile
+  cache, bumps `heightVersion` and emits **`world:heights {version}`**: terrain rebuilds its far
+  mesh and every loaded chunk; other height-dependent providers should do the same.
+  `getFlattener()` returns the current one (compose with it).
+* **`approxHeightAt(x, z)`** — fast height for wide-area samplers (water shore depth, far
+  shading, test-position searches): the cached lattice value (identical to `heightAt`) when the
+  tile is loaded, else the 8 m bicubic grid through the flattener (mean error ≈ 0.13 m, ≤ ~2 m
+  on cliffs). Never fills or evicts height tiles, so sweeping the whole island stays cheap
+  (thousands of calls per ms) and does not thrash the LRU.
+* `sampleHeight(x, z)` = final height without the tile cache; `heightTile(cx, cz)` /
+  `heightTileJob(cx, cz)` give the 65² lattice of a chunk (`tile[iz * 65 + ix]`).
+* All queries clamp their coordinates into the world (NaN → 0) and never return NaN.
 
-## `G.roads`
+## `G.world` queries (ARCHITECTURE §8.2) and extras
 
-Everything of §8.3. Conventions and extras:
+```js
+heightAt(x, z), approxHeightAt(x, z), baseHeightAt(x, z), normalAt(x, z, out?), groundAt(x, z, refY?)
+isWater(x, z), waterLevelAt(x, z)          // sea 0, lake / river / pond level, else -Infinity
+waterAt(x, z, out?) → {level, dist, kind (1 river | 2 lake | 3 pond | 0), width}
+biomeAt(x, z)      // ocean beach urban suburb industrial farmland forest mountain snow desert wetland park airport
+surfaceAt(x, z)    // road sidewalk grass dirt sand rock snow mud water concrete
+groundCover(x, z, h?, out?) → Float32Array(16): 12 layer weights (groundLayers order), tint rgb, wetness
+coastDistance(x, z) // metres inland (negative at sea)
+districtAt(x, z) → district | null,  district(id),  districts
+randomLandPoint(rng?, {biome, district, nearRoad}) → {x, y, z} | null
+spawnPoint {x, y, z, yaw}, inBounds(x, z), sites, stats {ms, land, maxH, peak}, islandBox
+waterBodies, mapImage, worldToMap(x, z, out?) → {u, v}, mapToWorld(u, v, out?) → {x, z}
+redrawMap(), addMapLayer(name, draw(ctx, m), order), removeMapLayer(name)
+setFlattener(fn), getFlattener(), finalFlatten, heightVersion
+lots, lotAt(x, z), lotsInChunk(cx, cz), lotToWorld(lot, lx, lz, out?), pois, poisNear, nearestPoi, poisOfType
+```
 
-* Segment `a → b`; `dir = +1` lanes drive a → b on the **left**. `lane.index` 0 is next to the
-  centre line; `lane.left` (towards the curb) / `lane.right` (towards the centre) are lane ids or
-  `null`. `lane.next[i]` is entered with `lane.turns[i]` (`straight | left | right | uturn`;
-  U-turns only at dead ends). `lane.from` / `lane.to` are node ids. `next` / `prev` hold ids.
-* Lane polylines end at the stop line. `connectorPoint(laneA, laneB, t, out?)` gives a smooth
-  path through the intersection; `findPath` already includes these connectors in `points`.
-  Consecutive `findPath().lanes` are joined by `next`, or are neighbours on the same segment
-  (`left` / `right`: a lane change into a turn lane).
-* `signalState(node, segment)` takes objects or ids; `laneSignal(lane)` is the state at the end
-  of a lane; `crossingState(node, segment)` → `walk | wait | none` for pedestrians.
-  `signalTiming` = `{green: 14, yellow: 3, allRed: 2, cycle: 38}`; `node.signalOffset`.
-* `corridorAt(x, z, out?)` → `{kind, segment, node, lateral, y}`, kind 0 off-road / 1 roadway /
-  2 sidewalk (the single source of truth for `isOnRoad`, `surfaceAt`, `groundAt` and the meshes).
-* Nodes: `{id, x, y, z, segments, arms, kind ('intersection'|'joint'|'end'), signal, crosswalks,
-  poly, corners, deadEnd, radius}`. Segments: `{id, a, b, type, lanes, laneWidth, width, half,
-  speedLimit, sidewalk, sidewalkWidth, oneWay, parking, name, points, cum, length, strip,
-  lanesFwd, lanesBack}`. `segment.strip` (`[{x, y, z, s, tx, tz, nx, nz}]`) is the part between
-  the two intersections that carries lanes, sidewalks and markings. `G.roads.types` is the
-  per-type table.
-* Sidewalk graph: nodes `{id, x, y, z, edges: [edgeId]}`, edges `{id, a, b, points, cum,
-  length, type: 'sidewalk' | 'crosswalk', segment, node}`; `sidewalkPoint(edge, s, out?)`.
-  `walkPath` returns `{points, edges, length}`.
-* `parkingSpots(cx, cz)` → `[{x, y, z, yaw, kind: 'roadside' | 'lot', segment, lot}]` (shared
-  array). Roadside bays exist on streets with `segment.parking` (wider roadway, painted bays).
-* Query results are plain objects; pass `out` where offered to avoid allocations.
+`groundAt(x, z, refY?)` = walkable surface (terrain, road surface, sidewalks and raised
+arterial medians + `curbHeight` 0.15 m; no buildings / props). Without `refY` the ground level
+(under a bridge: the terrain); with `refY` the highest deck / sidewalk at most 1.5 m above `refY`
+wins (standing on a bridge). It equals the road colliders (smoke: ≤ 3 cm). Kerbs are
+**bevelled for vehicles**: the last `KERB_RAMP` (0.3 m, `roadnet.js`) of carriageway in front
+of a sidewalk or raised median rises linearly to the kerb top, in `groundAt` and in the kerb-face
+colliders alike, so wheels roll up onto a sidewalk (a 12–18 m/s car mounting it at 15–20° keeps
+its speed, vertical speed ≤ ~1.3 m/s) instead of being launched; pedestrians still walk on the
+raised sidewalk.
+`surfaceAt` answers `road` on carriageways, `sidewalk` on sidewalks, `concrete` on runways /
+taxiways.
+
+### Districts
+
+`G.world.districts[i]` = `{index, id, name (JP), type, style, kind ('city' | 'town' |
+'nature' | 'island'), city ('ムゲンシティ' | null), wealth 0..1, density 0..1, baseY (typical
+ground m), flatness 0..1, biome, color, center {x, z}, radius, bounds {x0, z0, x1, z1}, area
+(m²), shape}`. `style` ∈ `downtown neon residential hills oldtown industrial port beach campus
+airport fishing onsen desert village rural` (what `bld_shared.districtStyle` maps to building
+typologies); `type` is finer (`downtown entertainment residential hills oldtown industrial port
+resort campus airport fishing onsen desert village military mountain forest lake canyon
+farmland wetland coast rural volcano island`). City districts are weighted Voronoi cells of
+their seeds inside the city boundary, towns are discs, nature regions Voronoi cells over the rest
+of the land; a 16 m raster makes `districtAt` O(1). `null` at sea.
+
+### Water bodies
+
+`G.world.waterBodies` (for the water renderer; beds are carved below `level`):
+
+* `{type: 'lake', id, name, level, x, z, radius, points: [{x, z}] (shore polygon), bounds,
+  dam {x, z, yaw, width, crest}}`
+* `{type: 'river', id, name, level (source), levelEnd (mouth), x, z, points: [{x, y, z, w, s}]
+  (centreline with water surface height y, width w, arc length s), width (mean), length}`
+* `{type: 'pond', id, level, x, z, radius}`
+
+`waterLevelAt` / `isWater` already include them (rivers slope with their points' `y`).
+`G.water` renders every entry: a lake as its shore polygon (triangulated, pushed ~5 m outward
+under the banks) at `level`, a river as a ribbon along `points` (width `w` + 2.5 m) whose
+vertices carry the sloping surface `y`, a pond as a disc; the inland shader takes the water
+level per vertex and clamps its depth tint (meshes in `G.water.bodies`, `mesh.userData.body`).
+
+### Map image
+
+`G.world.mapImage` — 2048² canvas (8 m / px), built while loading: depth-shaded sea, hill-shaded
+land coloured with the terrain's splat rules, district tints, rivers / lake, labels. Overlays are
+named layers painted in `order` on every `redrawMap()`: `lots` 20, `roads` 30 (drawn by class:
+expressways teal with lighter ramps, arterials amber, rural cream, streets white, alleys grey,
+dirt brown, runways grey; bridge decks pale), `labels` 90.
+`addMapLayer(name, draw(ctx, m), order)` with `m = {size, scale, px(x), py(z)}` (world → pixel);
+call `redrawMap()` after late changes.
+
+### Lots / POIs
+
+Lots `{id, cx, cz, y, w, d, yaw, frontYaw, district (id), zone, kind, poi, seed, spots, street,
+side, site}`; `w` frontage, `d` depth, local +z points at the street (front edge at z = +d/2,
+`LOT_SETBACK` 0.75 m behind the sidewalk); `street` = index into `G.roads.segments` of the road
+it faces, `side` ±1 (which side of that segment), `site` a reserved landmark site id (stadium,
+station, prison, ferris, hospital, terminal, base) or null. Every district gets lots along its
+streets (and rural roads), never overlapping a road corridor or each other; `heightAt` inside a
+lot = `lot.y` (flat pads). Parking lots carry bays in `spots`. The lot RNG of a street side is
+seeded from the street's end positions (not its index), so editing one part of the road plan
+leaves lots elsewhere unchanged.
+
+POIs `{id, type, name (JP), x, y, z, yaw, lot | null, district, data}`; every type of §8.2
+exists, 14 safehouses. A POI on a lot stands 1.5 m inside its front edge, facing the street.
+The **new-game home** (first safehouse, `spawnPoint` on the sidewalk in front of it) is a home in
+南住宅街 on a quiet street (`street`, one lane each way, sidewalks, no ramp), on a straight
+stretch with no left turn, bridge or parking lot just ahead (a first drive from the door is
+clean), chosen among the first 400 candidates by an open-view score (few built lots / little
+relief 12–36 m across the street) plus distance to `HOME_HINT` (1122, 1036). `spawnPoint.yaw`
+looks down the street in the near lane's driving direction (slightly towards the road), so the
+title and the first frame show the street, the home and the starter car; other safehouses prefer south-east facing houses near
+their district centre.
+
+## `G.terrain` (provider `terrain`, order 46)
+
+* **LOD 0** 4 m lattice (= `heightAt`), **LOD 1** 16 m lattice, **far mesh**: one permanent mesh
+  of the whole world on a 64 m lattice (≈ 90k tris, deep sea skipped) that is always drawn
+  where a chunk has no near mesh (coverage mask) — the island silhouette and mountains are
+  visible from anywhere, and the ground never has holes whatever the streaming state.
+* **Geomorphing**: near vertices carry the next coarser level's height; the vertex shader blends
+  to it near the outer edge of their ring (measured from `G.chunks.ring`), so LOD borders are
+  seamless; short skirts only cover transitional states. Near meshes live in BatchedMesh pools
+  (one draw call per page, ≈ 2–4 draw calls for all terrain).
+* **Material** (`terrainmat.js`): 12 ground layers from `G.textures` (`grass grass_dry
+  forest_floor farmland dirt mud sand gravel rock cliff snow concrete`) in texture arrays, UVs =
+  world metres / `meta.tile`; per-vertex weights, macro tint and wetness from `surface.js`;
+  anti-tiling second sample, side projection for rock / cliff, strata, distance blend to a
+  coarse blurred sample, wet sand / banks, tinted sea bed. A whole-world **macro texture** (8 m:
+  normal + cavity) gives LOD 1 / far ground gully-scale shading. Works with fog, shadows
+  (receive) and `G.materials.applyWetness`. Quality tiers: low = one sample per layer, no normal
+  maps, 1024² macro; medium + normal maps; high / ultra + anti-tiling.
+* Colliders: one Rapier heightfield (group `TERRAIN`, friction 0.9) per physics chunk, built
+  from the same lattice tile → identical to `heightAt` (smoke checks ≤ 3 cm at 100 points).
+* `lodHeight(x, z, lod)` → height of a LOD's surface (0 = `heightAt`, 1 = 16 m lattice, ≥ 2 = far
+  mesh) for placing far-LOD geometry; `stats()` → `{pages, lod0, lod1, farTris, builds,
+  farBuilds, farMs, macroMs, layers}`; `material`, `materialFar`, `root`.
 
 ## `G.chunks`
 
 ```js
-G.chunks.registerProvider({
-  name: 'buildings',
-  order: 50,
-  *setLOD(chunk, lod, prevLod) {
-    const d = chunk.data.buildings || (chunk.data.buildings = { mesh: null });
-    if (d.mesh) { chunk.group.remove(d.mesh); d.mesh.geometry.dispose(); d.mesh = null; }
-    if (lod < 0) return;                      // unload: everything disposed above
-    for (const lot of G.world.lotsInChunk(chunk.cx, chunk.cz)) { /* build ... */ yield; }
-    d.mesh = mergedMesh;                      // world coordinates (chunk.group is identity)
-    chunk.group.add(d.mesh);
-  },
-  setPhysics(chunk, active) { /* create / remove static colliders (only called at LOD 0) */ },
-});
+G.chunks.registerProvider({ name, order, *setLOD(chunk, lod, prevLod) {}, setPhysics(chunk, active) {} });
+G.chunks.get(cx, cz), at(x, z), index(v), forEachLoaded(fn), loadedCount, pendingCount, physicsCount
+G.chunks.ensureLoadedAround(x, z)   // sync (jobs.flush) — teleports, spawn, tests
+G.chunks.preload(x, z) → pending, readyAround(x, z, radius), isReady(x, z)
+G.chunks.follow(source | null)      // stream around source.pos (+ look ahead along source.velocity) instead of the player
+G.chunks.stats() → {alive, loaded, pending, inflight, physics, lod:[n0,n1,n2], capacity, ahead, jobs, loads, unloads, promotedUnloads}
+G.chunks.radii {lod0, lod1, lod2, physics}, focus {x, z}, ring {x, z, ax, az, version}, ahead {x, z, px, pz}
+G.chunks.unregisterProvider(name), refresh(), providers
 ```
 
-* One job per chunk at a time; providers run in `order` (reverse on unload). `setLOD` may be a
-  generator (yield every ~0.5 ms) or a plain function. `prevLod` is `-1` on first load — also
-  for a provider registered after the chunk was loaded (late providers are brought up to date).
-* Physics is only ever active at LOD 0: `setPhysics(chunk, false)` always precedes a LOD change
-  away from 0 / an unload. `chunk:lod {chunk, lod, prevLod}` and `chunk:physics {chunk, active}`
-  fire after the providers ran.
-* `chunk.group` has an identity transform and `matrixAutoUpdate = false`: position meshes in
-  world space (`mesh.position.set(chunk.x0, 0, chunk.z0)` + local geometry is the usual way).
-* Streaming focus = `G.player.pos` when a player exists, else the camera position.
-  `ensureLoadedAround(x, z)` loads synchronously and pins the focus there until the player /
-  camera moves. In test mode the world around the start position is loaded during `start()`.
-* `preload(x, z)` → pending count: the non-blocking `ensureLoadedAround` for loading screens
-  (pins the focus and queues the jobs; run them with `G.jobs.flush(ms)` between repaints).
-  `readyAround(x, z, radius)` → every chunk within `radius` is settled (see
-  `docs/api/foundation.md`, "Integrated foundation build").
-* Extras: `unregisterProvider(name)`, `pendingCount`, `physicsCount`, `radii` (`{lod0, lod1,
-  lod2, physics}` from the quality preset), `focus`, `refresh()`, `index(v)`, `providers`,
-  `chunk.key` (`cx * 64 + cz`), `chunk.wantLod`. A chunk keeps its LOD / physics until it is
-  24 m beyond the ring radius (hysteresis).
+* Rings from the quality preset (`lod0Radius`, `lod1Radius`, `lod2Radius`, `physicsRadius`);
+  physics only at LOD 0. A chunk keeps its finer LOD / physics until it is 24 m beyond the ring
+  (hysteresis).
+* **Scheduling**: ≤ 3 chunk jobs queued at a time; the next chunk is picked by a live score
+  (target LOD, physics, distance, in front of the camera), so generation follows the player.
+* **Fast travel**: rings are measured from the travel capsule `focus → focus + velocity ×
+  2.2 s` (≤ 700 m; physics ring ≤ 260 m) using the player's vehicle / own velocity (or the
+  `follow` source), so chunks ahead are ready before a car / jet arrives.
+* **Bounded memory**: when more chunks are alive than the rings need (`capacity`), unloads run
+  before loads (farthest first).
+* Providers run in `order` (reverse on unload); `setLOD` may be a generator (yield every
+  ~0.5 ms); `prevLod` is −1 on first load and for late providers. `setPhysics(chunk, false)`
+  always precedes a LOD change away from 0 / an unload. Events `chunk:lod {chunk, lod,
+  prevLod}` / `chunk:physics {chunk, active}` fire after the providers ran.
+* `chunk = {cx, cz, x0, z0, x1, z1, centerX, centerZ, seed, lod, physics, group (identity
+  transform, matrixAutoUpdate false: place meshes in world space), data:{}, key, wantLod}`.
+* Providers must dispose what they create and keep draw calls low (merge / instance).
 
-## Terrain and road meshes
+## Roads (`G.roads`, ARCHITECTURE §8.3)
 
-* `terrain` provider: LOD 0 = 4 m lattice with a 5-texture splat (grass / sand / rock / dirt /
-  concrete), LOD 1 = 16 m, LOD 2 = 32 m lattice with vertex colours; skirts hide LOD seams;
-  chunks in deep water have no mesh. Heightfield collider (group `TERRAIN`) per physics chunk.
-  `G.terrain.lodHeight(x, z, lod)` is the height of the *visible* mesh of a LOD — use it to
-  place far-LOD geometry on the coarse ground.
-* `roadmesh` provider: LOD 0 = asphalt + sidewalks with curbs + painted markings (centre /
-  lane lines, parking bays, stop lines, zebra crossings), 3 draw calls per chunk; LOD 1 / 2 =
-  one vertex-coloured mesh. Sidewalks get one trimesh collider (group `TERRAIN`) per physics
-  chunk; the roadway collider is the terrain heightfield.
-  `G.roadmesh.piecesInChunk(cx, cz)` → `{edges: [{seg, k}], nodes}`.
-* Visible road surfaces are lifted 3 cm above the physical surface (more at far LODs) and use
-  polygon offset; put decals on roads at `groundAt + 0.05` with their own polygon offset.
+≈ 585 km: ring + cross-island expressways (divided, 3 lanes in the city; 8 diamond
+interchanges, ramps meet the crossing road at grade and leave the main line along its actual
+curve, so they never cross it; no tunnels), arterials, city / suburban
+streets in district patterns, alleys, rural roads to every town and POI, mountain switchbacks,
+dirt tracks, runway / taxiways (`traffic: false`), port and parking roads. Polyline points ≤ 8 m
+apart, grades ≤ 12 % (10 m baseline), no road through a lake or the sea. Routed centrelines
+are smoothed and then **untangled** (a simplified switchback that folds over itself is turned
+into a plain hairpin by reversing the piece between the two crossing edges), so no road
+crosses itself (smoke 14).
 
-## `G.sky`, `G.weather`, `G.water` (basic versions)
+* **Segments** (`roads.segments[i]`): `type` (expressway arterial street alley rural dirt runway
+  taxiway) and finer `cls` (+ ramp narrow mountain expressway3 …), `lanes` per direction,
+  `laneWidth`, `width`/`half`, `median`, `divided`, `oneWay`, `ramp`, `gradeSep` (expressway:
+  no at-grade junctions), `exclusive`/`traffic` (runways), `points` with heights, `cum`,
+  `length`, `strip`, `lanesFwd`/`lanesBack`, `name`.
+* **Bridges**: `segment.bridge === true` with `bridgeKind` `beam` (water) | `viaduct` (valley,
+  overpass) | `cable` (ムゲンベイブリッジ) | `suspension` (焔島大橋); `roads.bridges` lists
+  `{segment, kind, name, length, deck}`. Decks never touch the terrain below; a road crossing
+  under a grade-separated road gets ≥ 7.4 m clearance (the upper one becomes an overpass
+  bridge). `corridorAt` / `isOnRoad` / `roadInfoAt` / `groundAt` take an optional `y` to pick
+  the deck or the road below.
+* **Intersections** are nodes with a `radius`, `poly`, `corners`, `arms` (`{segment, dx, dz,
+  priority, rule, group}`) and `control` `signal | stop | priority | none`; `approachRule(node,
+  segment)` → `signal | priority | stop | yield | none`, `laneRule(lane)`; `signalState(node,
+  segment)` → `green | yellow | red | none` on a global clock (`signalTiming`), `laneSignal`,
+  `crossingState` for pedestrians.
+* **Lanes** (left-hand traffic): each lane has `next` (connected lanes across the node, with
+  `turns`), no U-turns except at dead ends; ramps join / leave the expressway lanes. `lanePoint`,
+  `connectorPoint`, `nearestLane`, `randomLaneNear(x, z, minR, maxR, rng)` (lanes with
+  `traffic !== false`), `findPath(ax, az, bx, bz)` (A*, → `{points, lanes, length}`).
+* **Sidewalks**: `sidewalkGraph` edges (`type` `sidewalk | crosswalk | crossing`); `nearestSidewalk`,
+  `randomSidewalkNear`, `sidewalkPoint`, `walkPath`. `parkingSpots(cx, cz)` → roadside bays
+  and parking-lot bays of a chunk.
+* Per-frame queries (`corridorAt`, `isOnRoad`, `roadInfoAt`, `nearestLane`, `lanePoint`,
+  `signalState`, …) are allocation-free (pass `out` or read the returned shared object at once);
+  spawn / planning helpers (`randomLaneNear`, `randomSidewalkNear`, `findPath`, `walkPath`)
+  return fresh objects; `parkingSpots` returns the chunk's stored array (do not mutate).
+
+## Lane, sidewalk and height conventions
+
+* **Left-hand traffic.** A segment runs `a → b`; its strip points carry the unit normal `(nx,
+  nz)` pointing to the **right** of `a → b`, and `corridorAt(…).lateral` is positive on that
+  side. `dir +1` lanes drive `a → b` on the left (negative lateral), `dir −1` lanes drive `b → a`
+  (positive lateral). `lane.index` 0 is the lane next to the centre line (or median); one-way
+  carriageways are centred. Lane `points` run in the driving direction, `lanePoint(lane, s)`
+  gives position + unit direction at arc length `s`.
+* Lane `{id, segment, dir, index, width, speedLimit, length, points, cum, next, turns}`;
+  `points[i].y` = the road surface (`heightAt` on the ground, the deck profile on bridges).
+* **Heights.** On the ground the carriageway surface **is** the terrain: `heightAt` follows the
+  road profile across the carriageway, sidewalks and a small margin, and the road colliders sit on
+  it. Sidewalks, kerbed corner islands and arterial medians are raised by `curbHeight` (0.15 m)
+  with kerb faces bevelled for wheels over the last `KERB_RAMP` (0.3 m) of carriageway;
+  `groundAt` includes both. Bridge decks follow `segment.points[i].y`
+  (smooth profile) and leave the terrain alone; ask `groundAt(x, z, refY)` /
+  `corridorAt(x, z, out, refY)` with a height to pick a deck.
+* Sidewalk graph edges carry heights `heightAt + curbHeight` (crosswalk interiors drop to the
+  road). `nearestSidewalk` / `randomSidewalkNear` / `sidewalkPoint` give positions on top of
+  the kerb.
+* Lot fields and POIs: see *Lots / POIs* above; lot pads are flat (`heightAt === lot.y` inside
+  the pad), local +z points at the street, `frontYaw` = yaw of the street-facing direction.
+
+## Coordinates and yaw
+
+* World metres, **+X east, +Y up, +Z south**; the world spans `[-8192, 8192)` on X / Z
+  (`CONFIG.WORLD_SIZE` 16384), chunks are 256 m (`CHUNKS_PER_SIDE` 64, key `cx * 64 + cz`,
+  `cx = floor((x + 8192) / 256)`).
+* **Yaw** = `atan2(dx, dz)`: 0 faces +Z (south), π/2 faces +X (east). A local point `(lx, lz)`
+  of an object with yaw `ψ` maps to `x = X + lx·cos ψ + lz·sin ψ`, `z = Z − lx·sin ψ + lz·cos ψ`
+  (`lotToWorld` does this for lots). three.js `rotation.y = ψ` gives the same orientation.
+
+## Road meshes (`G.roadmesh`, provider `roadmesh`, order 48)
+
+* **LOD 0** (near ring): carriageways draped on the 4 m lattice (exactly flush with the terrain,
+  no z-fighting: polygon offset + lattice clipping), junction polygons with rounded kerbs,
+  sidewalks / kerbs / kerb faces / tactile paving, medians, verges, guard rails, noise barriers
+  on urban viaducts, markings (`road_markings` atlas, metre UVs, faded out towards the ring
+  edge), bridges with parapets, railings, piers, abutments; road colliders (trimesh, group
+  `TERRAIN`, friction 0.9, ≤ 2000 triangles per piece, one piece per job step) inside the
+  physics ring.
+* **LOD 1 / 2**: ground roads are **painted by the terrain shader** from a whole-world road
+  distance field (`rm_sdf.js`, RG8, 4096² at 4 m — 2048² on low; R = carriageway, G = sidewalk
+  edge; antialiased with `fwidth`), so far roads cost no geometry. Only bridges (deck, piers,
+  towers, cables), dirt tracks (LOD 1) and runways / taxiways get far geometry.
+* Great bridges: 焔島大橋 (suspension: vermilion painted-steel towers on concrete caissons, main
+  cables, hangers, anchorages) and ムゲンベイブリッジ (cable-stayed: H-pylons, stay fans that
+  thicken with distance so they stay visible); both drawn at every LOD.
+* Materials come from `G.materials.get(key)` (`asphalt`, `asphalt_worn`, `concrete`, `gravel`,
+  `sidewalk`, `curb`, `road_markings`, `metal`); UVs are world metres / `G.textures.meta(key).tile`.
+  Large surfaces use a second rotated texture tap against visible tiling.
+* All parts live in ≈ 10 BatchedMesh pools (one per material) → **≈ 8–10 draw calls** for all
+  roads; pools grow ×1.6 or compact in place.
+* API: `stats()` → `{batches {name: {live, verts, maxVerts, …}}, builds [lod0, lod1, lod2],
+  sliceMax, slices, slicesLong, itemMax, itemWhat, colliders, colliderMs, sdfMs, sdfSize,
+  drawCalls}`, `resetStats()`, `piecesInChunk(cx, cz)` → `{edges: [{seg, k}], nodes}`,
+  debug timers `profileEdge(segId, k, reps)` / `profileNodes(lod, top)`, `dispose()`.
+* Rebuilds every loaded chunk on `world:heights`.
+
+## Writing a chunk provider
+
+A provider adds content per 256 m chunk and follows the streaming rings. Complete example
+(benches along every sidewalk, LOD 0 only, with colliders inside the physics ring):
 
 ```js
-G.sky.sunDir, moonDir, lightDir      // unit Vector3 towards the sun / moon / active light
-G.sky.sunLight, hemiLight, dome      // DirectionalLight (shadows follow the view), HemisphereLight, Mesh
-G.sky.isNight, night (0..1), ambient (0..1), sunColor, ambientColor, fogColor, zenithColor
-G.sky.fogNear, fogFar, setHour(h)
+import * as THREE from 'three';
 
-G.weather.current, kinds             // 'clear' | 'cloudy' | 'rain' | 'storm' | 'fog' | 'snow'
-G.weather.set(name, {instant})       // → boolean; emits weather:change {weather, prev}
-G.weather.wetness, rainIntensity, snowIntensity, overcast, fogAmount, flash   // 0..1
-G.weather.windDir (unit Vector3, blowing towards), windSpeed (m/s), isRaining, isSnowing
+const benches = {
+  name: 'benches',
+  order: 60, // after terrain (46) and roadmesh (48)
+  mesh: null,
 
-G.water.level, waveHeight (0), heightAt(x, z, t?), normalAt(x, z, t?, out?),
-G.water.depthAt(x, z), isUnderwater(pos), cameraUnderwater, mesh
+  init() {
+    const geo = new THREE.BoxGeometry(1.6, 0.45, 0.5);
+    const mat = G.materials.get('concrete');
+    this.mesh = new THREE.InstancedMesh(geo, mat, 4096);
+    this.mesh.count = 0;
+    G.scene.add(this.mesh);
+    G.chunks.registerProvider(this);
+    // heights changed (new flattener): re-place what is loaded
+    G.events.on('world:heights', () => G.chunks.registerProvider(this));
+  },
+
+  // generator: yield every ~0.5 ms of work; prevLod is -1 on first load
+  *setLOD(chunk, lod) {
+    const d = chunk.data.benches || (chunk.data.benches = { items: [], bodies: [] });
+    d.items.length = 0;
+    if (lod === 0) {
+      const R = G.roads;
+      for (const e of R.sidewalkGraph.edges) {
+        if (e.type !== 'sidewalk' || e.length < 12) continue;
+        const p = R.sidewalkPoint(e, e.length * 0.5);
+        if (p.x < chunk.x0 || p.x >= chunk.x1 || p.z < chunk.z0 || p.z >= chunk.z1) continue;
+        // on the kerb top; yaw = atan2(dx, dz) of the sidewalk direction
+        d.items.push({ x: p.x, y: G.world.groundAt(p.x, p.z), z: p.z, yaw: Math.atan2(p.dx, p.dz) });
+        yield;
+      }
+    }
+    this.rebuild();
+  },
+
+  // one InstancedMesh for every loaded chunk (one draw call)
+  rebuild() {
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    let n = 0;
+    G.chunks.forEachLoaded((c) => {
+      const d = c.data.benches;
+      if (!d) return;
+      for (const it of d.items) {
+        if (n >= 4096) return;
+        q.setFromAxisAngle(up, it.yaw);
+        m.compose(new THREE.Vector3(it.x, it.y + 0.225, it.z), q, new THREE.Vector3(1, 1, 1));
+        this.mesh.setMatrixAt(n++, m);
+      }
+    });
+    this.mesh.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  },
+
+  // only at LOD 0; always called with false before a LOD change away from 0 or an unload
+  setPhysics(chunk, active) {
+    const d = chunk.data.benches;
+    if (!d) return;
+    for (const b of d.bodies) G.physics.remove(b);
+    d.bodies.length = 0;
+    if (!active) return;
+    for (const it of d.items) {
+      const desc = G.physics.RAPIER.ColliderDesc.cuboid(0.8, 0.225, 0.25);
+      d.bodies.push(G.physics.addStatic(desc, { pos: { x: it.x, y: it.y + 0.225, z: it.z }, rot: it.yaw }));
+    }
+  },
+};
 ```
 
-* The sun rises in the east (+X), culminates in the south (+Z). The sky owns `scene.fog`
-  (far ≈ LOD 2 radius), `scene.environment` intensity and calls `G.materials.setNight()`.
-* `ambient` is a scalar brightness; use `ambientColor` / `hemiLight` for colours.
-* Weather transitions take ~12 s unless `instant`; `weather:lightning {}` fires in storms.
-  Weather is saved (`G.save` key `weather`).
-* `?time=h`, `?weather=name` and `?pos=x,z` (camera start while there is no player) are applied
-  at start in dev / test runs.
+Rules: place in world space (`chunk.group` has an identity transform); free everything when
+`setLOD` is called with a coarser LOD or `lod < 0` (unload); merge / instance (≤ a few draw calls
+per provider); keep each generator step short (the scheduler runs jobs within a ~3 ms per-frame
+budget, a step over ~5 ms is a visible hitch); never read chunk data of other providers — query
+`G.world` / `G.roads` (global, always ready). `G.chunks.ensureLoadedAround(x, z)` runs
+everything synchronously (teleports, tests).
 
-## Deviations / notes
+## Performance notes
 
-* Placeholder scope: one island, five districts, no bridges / expressways / runways (the type
-  table has them), no lakes or rivers, `biomeAt` never returns `snow | desert | wetland | airport`.
-* `mapImage` is 2048² (contract: ≥ 1024²).
-* Far terrain is one draw call per chunk (≈ 100–200 draw calls for terrain + roads at `high`);
-  the real world module should merge far LODs.
-* `tools/smoke.d/00_core.mjs` no longer uses the removed `_testscene.js`; it builds its own
-  physics fixture at (7000, 7000) and removes it at the end.
+* Height queries: `heightAt` is a cached lattice lookup (cheap); a **cold** 4 m tile costs
+  ≈ 10–20 ms to fill — providers that sample many heights in a new area should first run
+  `yield* G.world.heightTileJob(cx, cz)` (sliced) for that chunk.
+* Road build items are small (one strip edge or one junction); measured slices stay below
+  ~1 ms with rare outliers (smoke 13 asserts ≤ 2 % of slices over 6 ms, none over 60 ms —
+  wall-clock limits loose enough for a busy test machine). Collider pieces
+  are created one per job step (≤ 2000 triangles, ≈ 1–3 ms).
+* Budgets at high quality: roads ≈ 8–10 draw calls; near road geometry ≈ 60–150k triangles in
+  dense downtown, ≈ 10–40k elsewhere; far roads are free (distance field).
+* Memory: pools are bounded by the near ring (smoke: < 4.5 M vertex slots after a 6 km run at
+  60 m/s); per-chunk CPU buffers are pooled and released after upload.
+* `corridorAt` / `groundAt` are hash lookups (≈ 1 µs) and allocation-free.
+* Wide-area sampling (thousands of points spread over the island): `approxHeightAt` — no tile
+  fills, ≈ 1 µs per call.
+
+## Finding test positions (`src/world/testspots.js`)
+
+Tests, tools and debug code find places on the real island **by query**, never by hard-coded
+coordinates (registered on `G.debug` by `roads.start`; deterministic, never throw → `null`):
+
+```js
+G.debug.findDriveSpot(x, z, {length = 80, left = 1.2, right = 1.2, maxR = 2500,
+  types = ['street', 'arterial', 'rural'], maxGrade = 0.05, maxTurn = 0.05, traffic = true, tries = 30})
+  // → {x, y, z, yaw, lane (id), s, length, type}: nearest lane point with a straight, gentle,
+  //   kerb-free stretch of `length` m ahead; the corridor (`left` / `right` m from the lane
+  //   centre, driver's left / right) is checked against sidewalks / kerb bevels and swept for
+  //   STATIC | PROP | VEHICLE colliders with physics overlap tests (chunks are loaded first)
+G.debug.findOpenGround(x, z, {radius = 10, maxSlope = 0.12, maxR = 1500, step = 24, minY = 1})
+  // → {x, y, z}: flat ground (no road, lot or water) of `radius` m, free of colliders
+G.debug.findClearSpot(x, z, {radius = 2.5, maxR = 60, step = 3, maxSlope = 0.25})
+  // → {x, y, z}: nearest dry, gentle point (roads / lots allowed) free of colliders — where a
+  //   vehicle or prop can be dropped next to the player
+G.debug.findSeaSpot(x, z, {minDepth = 12, radius = 120, maxR = 6000, step = 60})
+  // → {x, z, depth, minDepth}: sea (not inland water) whose whole disc is ≥ minDepth deep
+G.debug.findShore(x, z, {maxR = 3000, step = 40})
+  // → {x, y, z, yaw, seaX, seaZ}: a dry beach point with open sea in direction yaw
+```
+
+Use with `G.debug.seedRandom(n)` (core) around RNG-sensitive checks. `tools/shot.d/scan_lanes.mjs`
+(`node tools/shot.mjs --script tools/shot.d/scan_lanes.mjs`) sweeps every lane / sidewalk sample
+of the island for intruding static / prop colliders (current result: none).
+
+## Notes for other modules
+
+* Never assume chunk content exists outside the rings; query `G.world` (global, always ready).
+* Height-dependent placement: `heightAt` near the player; `G.terrain.lodHeight(x, z, lod)` for
+  geometry shown only at a coarse LOD.
+* Fog / view distance belong to `G.sky`; the far terrain mesh covers the whole 16 km world.

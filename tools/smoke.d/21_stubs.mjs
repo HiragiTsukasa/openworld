@@ -32,6 +32,7 @@ export default async (page, h) => {
     p.setInvincible(false);
     p.heal(1000);
     G.police.clear();
+    if (G.debug.seedRandom) G.debug.seedRandom(21);
     G.debug.advance(0.3, { render: false });
   });
 
@@ -118,6 +119,14 @@ export default async (page, h) => {
   const cmb = await h.evalG((G) => {
     const out = {};
     const p = G.player;
+    // open, flat ground with no colliders nearby (found by query, not a fixed offset from spawn)
+    const og = G.debug.findOpenGround ? G.debug.findOpenGround(p.pos.x, p.pos.z, { radius: 18, maxR: 900 }) : null;
+    if (og) {
+      G.debug.teleport(og.x, og.z);
+      p.teleport(og.x, NaN, og.z, p.yaw);
+      G.debug.advance(0.3, { render: false });
+    }
+    out.open = og ? [Math.round(og.x), Math.round(og.z)] : null;
     const yaw = p.yaw;
     const at = (d, side) => ({ x: p.pos.x + Math.sin(yaw) * d - Math.cos(yaw) * side, z: p.pos.z + Math.cos(yaw) * d + Math.sin(yaw) * side });
     const npc = G.npcs.spawn({ pos: at(6, 0), preset: 'civilian_m', behavior: 'wander' });
@@ -275,9 +284,10 @@ export default async (page, h) => {
   const ai = await h.evalG((G) => {
     const out = {};
     const p = G.player;
-    // line up with the nearest lane so the goto target lies along the road, not inside a lot
+    // line up with a straight, clear lane (found by query) so the goto target lies along the road
     let yaw = p.yaw;
-    const nl = G.roads && G.roads.nearestLane ? G.roads.nearestLane(p.pos.x, p.pos.z, 200) : null;
+    const ds = G.debug.findDriveSpot ? G.debug.findDriveSpot(p.pos.x, p.pos.z, { length: 90, left: 1.4, right: 1.4 }) : null;
+    const nl = ds ? ds : G.roads && G.roads.nearestLane ? G.roads.nearestLane(p.pos.x, p.pos.z, 200) : null;
     const lp = nl && nl.lane && G.roads.lanePoint ? G.roads.lanePoint(nl.lane, nl.s, {}) : null;
     if (lp && Number.isFinite(lp.x) && Number.isFinite(lp.dx)) {
       yaw = Math.atan2(lp.dx, lp.dz);
@@ -638,5 +648,6 @@ export default async (page, h) => {
     G.inventory.clear();
     G.economy.set(G.economy.startMoney, 'test');
     G.player.heal(1000);
+    if (G.debug.seedRandom) G.debug.seedRandom(null);
   });
 };

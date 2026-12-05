@@ -11,6 +11,18 @@
 // physics flag (inside the physics radius, LOD 0 only). All transitions run as time-sliced
 // jobs (G.jobs), one job per chunk at a time, providers in `order` (reverse order on unload).
 //
+// Scheduling: at most MAX_INFLIGHT chunk jobs are queued at once; whenever one finishes the
+// best pending chunk is picked by a live score (target LOD, physics, distance to the focus,
+// in front of the camera, memory pressure), so the order follows the player instead of the
+// order chunks were discovered in. Hysteresis keeps a chunk at its finer LOD / physics until
+// it is HYSTERESIS metres beyond the ring, so nothing thrashes at ring borders.
+//
+// High-speed travel: the rings are measured from the *travel capsule* (focus → focus +
+// velocity * LOOKAHEAD_S, clamped), so chunks ahead of a car / jet are generated before it
+// arrives; the terrain far mesh covers every unloaded chunk, so the ground never has holes.
+// Memory is bounded: when more chunks are alive than the rings need (fast flights leave a
+// trail), unloads are promoted above far-LOD loads.
+//
 // Streaming focus: `G.player.pos` when a player exists, else the camera position.
 // `ensureLoadedAround(x, z)` pins the focus to (x, z) until the player / camera moves again.
 //
@@ -28,6 +40,12 @@ const SIDE = CONFIG.CHUNKS_PER_SIDE;
 /** a chunk keeps its finer LOD / physics until it is this far beyond the ring radius */
 const HYSTERESIS = 24;
 const RETARGET_DISTANCE = 16;
+/** chunk jobs queued at once (one may park while waiting; the others keep streaming) */
+const MAX_INFLIGHT = 3;
+/** seconds of travel the rings look ahead / their caps in metres (rings, physics) */
+const LOOKAHEAD_S = 2.2;
+const LOOKAHEAD_MAX = 700;
+const LOOKAHEAD_PHYS_MAX = 260;
 
 /** @type {Map<number, any>} */
 const chunks = new Map();
@@ -36,11 +54,27 @@ const providers = [];
 const radii = { lod0: CONFIG.LOD0_RADIUS, lod1: CONFIG.LOD1_RADIUS, lod2: CONFIG.LOD2_RADIUS, physics: CONFIG.PHYSICS_RADIUS };
 const focus = { x: 0, z: 0 };
 const natural = { x: 0, z: 0 };
+/** travel lookahead vector (metres) applied to the rings (x, z) and the physics ring (px, pz) */
+const ahead = { x: 0, z: 0, px: 0, pz: 0 };
+/** camera forward on the ground plane (view-direction priority) */
+const view = { x: 0, z: 1, valid: false };
+/** chunks waiting for a job (not settled, no job) */
+const pending = new Set();
 const _v = new THREE.Vector3();
+const _probe = { x0: 0, z0: 0, x1: 0, z1: 0 };
+/** the capsule the rings were last measured from: (x, z) → (x + ax, z + az) */
+const ring = { x: 0, z: 0, ax: 0, az: 0, version: 0 };
+let inflight = 0;
+/** streaming source override ({pos, velocity?}) — see follow() */
+let follow = null;
+let alive = 0;
+const counters = { jobs: 0, loads: 0, unloads: 0, promotedUnloads: 0 };
 let root = null;
 let pin = null;
 let lastX = Infinity;
 let lastZ = Infinity;
+let lastAX = 0;
+let lastAZ = 0;
 let dirty = true;
 let started = false;
 let loaded = 0;
@@ -58,6 +92,18 @@ function distanceTo(chunk, x, z) {
   const dx = x < chunk.x0 ? chunk.x0 - x : x > chunk.x1 ? x - chunk.x1 : 0;
   const dz = z < chunk.z0 ? chunk.z0 - z : z > chunk.z1 ? z - chunk.z1 : 0;
   return Math.sqrt(dx * dx + dz * dz);
+}
+
+/** distance from a chunk to the segment (x, z) → (x + ax, z + az) */
+function capsuleDistance(chunk, x, z, ax, az) {
+  let d = distanceTo(chunk, x, z);
+  if (ax === 0 && az === 0) return d;
+  for (let k = 1; k <= 4; k++) {
+    const t = k / 4;
+    const e = distanceTo(chunk, x + ax * t, z + az * t);
+    if (e < d) d = e;
+  }
+  return d;
 }
 
 function createChunk(cx, cz) {
@@ -87,12 +133,17 @@ function createChunk(cx, cz) {
     late: null,
   };
   chunks.set(chunk.key, chunk);
+  alive++;
   if (root) root.add(group);
   return chunk;
 }
 
 function destroyChunk(chunk) {
-  if (chunks.get(chunk.key) === chunk) chunks.delete(chunk.key);
+  if (chunks.get(chunk.key) === chunk) {
+    chunks.delete(chunk.key);
+    alive--;
+  }
+  pending.delete(chunk);
   const group = chunk.group;
   if (group.parent) group.parent.remove(group);
   if (group.children.length > 0) {
@@ -186,8 +237,11 @@ function* transition(chunk) {
     }
   } finally {
     busy--;
+    inflight--;
     chunk.job = null;
     if (chunk.lod < 0 && chunk.wantLod < 0 && !chunk.physics) destroyChunk(chunk);
+    else if (!settled(chunk)) pending.add(chunk);
+    pump();
   }
 }
 
@@ -195,14 +249,74 @@ function settled(chunk) {
   return chunk.lod === chunk.wantLod && chunk.physics === (chunk.wantPhysics && chunk.wantLod === 0) && !(chunk.late && chunk.late.length);
 }
 
-function schedule(chunk, distance) {
-  if (chunk.job || settled(chunk)) return;
-  const want = chunk.wantLod;
-  const base = want === 0 ? (chunk.wantPhysics ? 70 : 60) : want === 1 ? 40 : want === 2 ? 20 : 5;
-  chunk.job = G.jobs.add(transition(chunk), { priority: base - Math.min(9.9, distance / 500) });
+/** ring capacity estimate: chunks the current rings (plus the lookahead) need */
+function capacity() {
+  const r = radii.lod2 + CHUNK + Math.hypot(ahead.x, ahead.z) * 0.5;
+  return Math.ceil((Math.PI * r * r) / (CHUNK * CHUNK) * 1.15) + 24;
 }
 
-function setWant(chunk, d) {
+/** live priority of a pending chunk (higher first) */
+function score(chunk) {
+  const want = chunk.wantLod;
+  const d = chunk.dist;
+  if (want < 0) {
+    // unloads: cheap, low priority unless too many chunks are alive (fast travel trail): then
+    // they go first, farthest first, so memory stays bounded at any speed
+    return alive > capacity() ? 75 + Math.min(9, d / 2000) : 5 - Math.min(4, d / 4000);
+  }
+  let s = want === 0 ? (chunk.wantPhysics ? 70 : 60) : want === 1 ? 40 : 20;
+  // refining an already visible chunk matters less than a missing one
+  if (chunk.lod >= 0 && chunk.lod > want) s -= 2;
+  s -= Math.min(9.9, d / 500);
+  if (view.valid && want > 0 && d > 64) {
+    const dx = chunk.centerX - focus.x;
+    const dz = chunk.centerZ - focus.z;
+    const l = Math.sqrt(dx * dx + dz * dz) || 1;
+    const dot = (dx * view.x + dz * view.z) / l;
+    s += dot > 0.55 ? 3 : dot > 0 ? 1 : -1;
+  }
+  return s;
+}
+
+/** fills the in-flight job slots with the best pending chunks */
+function pump() {
+  if (!started) return;
+  while (inflight < MAX_INFLIGHT && pending.size > 0) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (const chunk of pending) {
+      if (chunk.job || settled(chunk)) {
+        pending.delete(chunk);
+        continue;
+      }
+      const sc = score(chunk);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = chunk;
+      }
+    }
+    if (!best) return;
+    pending.delete(best);
+    if (best.wantLod < 0) {
+      counters.unloads++;
+      if (bestScore >= 70) counters.promotedUnloads++;
+    } else counters.loads++;
+    counters.jobs++;
+    inflight++;
+    best.job = G.jobs.add(transition(best), { priority: bestScore });
+  }
+}
+
+function schedule(chunk, distance) {
+  chunk.dist = distance;
+  if (chunk.job || settled(chunk)) {
+    pending.delete(chunk);
+    return;
+  }
+  pending.add(chunk);
+}
+
+function setWant(chunk, d, dp) {
   let lod = d <= radii.lod0 ? 0 : d <= radii.lod1 ? 1 : d <= radii.lod2 ? 2 : -1;
   const cur = chunk.wantLod;
   if (cur >= 0 && (lod < 0 || lod > cur)) {
@@ -210,33 +324,50 @@ function setWant(chunk, d) {
     if (d <= limit + HYSTERESIS) lod = cur;
   }
   chunk.wantLod = lod;
-  chunk.wantPhysics = lod === 0 && (d <= radii.physics || (chunk.wantPhysics && d <= radii.physics + HYSTERESIS));
+  chunk.wantPhysics = lod === 0 && (dp <= radii.physics || (chunk.wantPhysics && dp <= radii.physics + HYSTERESIS));
   schedule(chunk, d);
 }
 
 function retarget(x, z) {
   lastX = x;
   lastZ = z;
+  ring.x = x;
+  ring.z = z;
+  ring.ax = ahead.x;
+  ring.az = ahead.z;
+  ring.version++;
+  lastAX = ahead.x;
+  lastAZ = ahead.z;
   dirty = false;
-  chunks.forEach((chunk) => setWant(chunk, distanceTo(chunk, x, z)));
+  const ax = ahead.x;
+  const az = ahead.z;
+  const px = ahead.px;
+  const pz = ahead.pz;
+  chunks.forEach((chunk) => setWant(chunk, capsuleDistance(chunk, x, z, ax, az), capsuleDistance(chunk, x, z, px, pz)));
   const reach = radii.lod2;
-  const cx0 = clampIndex(chunkIndex(x - reach));
-  const cx1 = clampIndex(chunkIndex(x + reach));
-  const cz0 = clampIndex(chunkIndex(z - reach));
-  const cz1 = clampIndex(chunkIndex(z + reach));
+  const xa = Math.min(x, x + ax);
+  const xb = Math.max(x, x + ax);
+  const za = Math.min(z, z + az);
+  const zb = Math.max(z, z + az);
+  const cx0 = clampIndex(chunkIndex(xa - reach));
+  const cx1 = clampIndex(chunkIndex(xb + reach));
+  const cz0 = clampIndex(chunkIndex(za - reach));
+  const cz1 = clampIndex(chunkIndex(zb + reach));
   for (let cx = cx0; cx <= cx1; cx++) {
     const x0 = cx * CHUNK - HALF;
-    const dx = x < x0 ? x0 - x : x > x0 + CHUNK ? x - x0 - CHUNK : 0;
-    if (dx > reach) continue;
     for (let cz = cz0; cz <= cz1; cz++) {
       if (chunks.has(cx * SIDE + cz)) continue;
       const z0 = cz * CHUNK - HALF;
-      const dz = z < z0 ? z0 - z : z > z0 + CHUNK ? z - z0 - CHUNK : 0;
-      const d = Math.sqrt(dx * dx + dz * dz);
+      _probe.x0 = x0;
+      _probe.z0 = z0;
+      _probe.x1 = x0 + CHUNK;
+      _probe.z1 = z0 + CHUNK;
+      const d = capsuleDistance(_probe, x, z, ax, az);
       if (d > reach) continue;
-      setWant(createChunk(cx, cz), d);
+      setWant(createChunk(cx, cz), d, capsuleDistance(_probe, x, z, px, pz));
     }
   }
+  pump();
 }
 
 function readRadii() {
@@ -250,7 +381,10 @@ function readRadii() {
 
 function readNatural() {
   const player = G.player;
-  if (player && player.pos) {
+  if (follow && follow.pos && Number.isFinite(follow.pos.x) && Number.isFinite(follow.pos.z)) {
+    natural.x = follow.pos.x;
+    natural.z = follow.pos.z;
+  } else if (player && player.pos) {
     natural.x = player.pos.x;
     natural.z = player.pos.z;
   } else if (G.camera) {
@@ -262,6 +396,51 @@ function readNatural() {
     natural.z = _v.z;
   }
   return natural;
+}
+
+/** travel lookahead from the player's (or its vehicle's) velocity, and the camera heading */
+function readMotion() {
+  let vx = 0;
+  let vz = 0;
+  const player = G.player;
+  if (follow && !pin) {
+    const v = follow.velocity;
+    if (v && Number.isFinite(v.x) && Number.isFinite(v.z)) {
+      vx = v.x;
+      vz = v.z;
+    }
+  } else if (player && !pin) {
+    const veh = player.vehicle;
+    const v = veh && veh.velocity ? veh.velocity : player.velocity;
+    if (v && Number.isFinite(v.x) && Number.isFinite(v.z)) {
+      vx = v.x;
+      vz = v.z;
+    }
+  }
+  const sp = Math.sqrt(vx * vx + vz * vz);
+  if (sp < 12) {
+    ahead.x = ahead.z = ahead.px = ahead.pz = 0;
+  } else {
+    const l = Math.min(sp * LOOKAHEAD_S, LOOKAHEAD_MAX) / sp;
+    const lp = Math.min(sp * 1.4, LOOKAHEAD_PHYS_MAX) / sp;
+    ahead.x = vx * l;
+    ahead.z = vz * l;
+    ahead.px = vx * lp;
+    ahead.pz = vz * lp;
+  }
+  const cam = G.camera;
+  if (cam && cam.matrixWorld) {
+    const e = cam.matrixWorld.elements;
+    // the camera looks down its local -Z
+    const fx = -e[8];
+    const fz = -e[10];
+    const fl = Math.sqrt(fx * fx + fz * fz);
+    view.valid = fl > 0.2;
+    if (view.valid) {
+      view.x = fx / fl;
+      view.z = fz / fl;
+    }
+  }
 }
 
 function readFocus() {
@@ -286,6 +465,11 @@ export const chunksSystem = registerSystem({
   providers,
   /** current streaming focus {x, z} */
   focus,
+  /**
+   * {x, z, ax, az, version}: the travel capsule the LOD rings were last measured from (chunk
+   * LODs follow it, so LOD geomorphing uses it rather than the live focus)
+   */
+  ring,
 
   /**
    * registerProvider({name, order, *setLOD(chunk, lod, prevLod), setPhysics(chunk, active)}) →
@@ -316,6 +500,7 @@ export const chunksSystem = registerSystem({
         chunk.late.push(provider);
         schedule(chunk, distanceTo(chunk, focus.x, focus.z));
       });
+      pump();
     }
     return provider;
   },
@@ -406,6 +591,7 @@ export const chunksSystem = registerSystem({
     pin = { x, z, nx: natural.x, nz: natural.z };
     focus.x = x;
     focus.z = z;
+    ahead.x = ahead.z = ahead.px = ahead.pz = 0;
     for (let pass = 0; pass < 4; pass++) {
       retarget(x, z);
       G.jobs.flush();
@@ -429,7 +615,9 @@ export const chunksSystem = registerSystem({
     }
     focus.x = x;
     focus.z = z;
+    ahead.x = ahead.z = ahead.px = ahead.pz = 0;
     if (started && (dirty || x !== lastX || z !== lastZ)) retarget(x, z);
+    else pump();
     return this.pendingCount;
   },
 
@@ -494,8 +682,40 @@ export const chunksSystem = registerSystem({
   update() {
     if (!started) return;
     const f = readFocus();
-    if (dirty || Math.abs(f.x - lastX) > RETARGET_DISTANCE || Math.abs(f.z - lastZ) > RETARGET_DISTANCE) retarget(f.x, f.z);
+    readMotion();
+    const dax = ahead.x - lastAX;
+    const daz = ahead.z - lastAZ;
+    if (dirty || Math.abs(f.x - lastX) > RETARGET_DISTANCE || Math.abs(f.z - lastZ) > RETARGET_DISTANCE || dax * dax + daz * daz > 2500) retarget(f.x, f.z);
+    else if (pending.size > 0 && inflight < MAX_INFLIGHT) pump();
   },
+
+  /**
+   * stats() → {alive, loaded, pending, inflight, physics, lod:[n0, n1, n2], capacity, ahead,
+   * jobs, loads, unloads, promotedUnloads} (debug / tests; allocates)
+   */
+  stats() {
+    const lod = [0, 0, 0];
+    let phys = 0;
+    chunks.forEach((c) => {
+      if (c.lod >= 0) lod[c.lod]++;
+      if (c.physics) phys++;
+    });
+    return Object.assign({ alive, loaded, pending: this.pendingCount, inflight, physics: phys, lod, capacity: capacity(), ahead: Math.round(Math.hypot(ahead.x, ahead.z)) }, counters);
+  },
+
+  /**
+   * follow(source | null) — streams around `source.pos` (and looks ahead along
+   * `source.velocity`, both {x, z} in metres / m·s⁻¹, read every frame) instead of the player:
+   * free / photo cameras, cutscenes, tests. null returns to the player.
+   */
+  follow(source) {
+    follow = source && source.pos ? source : null;
+    pin = null;
+    dirty = true;
+  },
+
+  /** travel lookahead {x, z, px, pz} in metres the rings currently use (0 when slow / pinned) */
+  ahead,
 });
 
 export default chunksSystem;

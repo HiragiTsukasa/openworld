@@ -311,10 +311,12 @@ export default async (page, h) => {
       // query hits are pooled: read the value now, before more simulation reuses the object
       const colliderDy = hit ? hit.point.y - gy : null;
       // a car dropped next to the player must come to rest on this ground too
-      const car = G.vehicles.spawn('offroad', { pos: { x: p.pos.x + 5, z: p.pos.z + 3 }, yaw: 0.6 });
+      // (the drop point is found by query: next to a safehouse +5 / +3 may be inside its building)
+      const cs = (G.debug.findClearSpot && G.debug.findClearSpot(p.pos.x + 5, p.pos.z + 3, { radius: 2.8, maxR: 50 })) || { x: p.pos.x + 5, z: p.pos.z + 3 };
+      const car = G.vehicles.spawn('offroad', { pos: { x: cs.x, z: cs.z }, yaw: 0.6 });
       G.debug.advance(2.5, { render: false });
       const carDy = car.pos.y - G.world.groundAt(car.pos.x, car.pos.z);
-      const carOk = !car.upsideDown && Math.hypot(car.pos.x - p.pos.x - 5, car.pos.z - p.pos.z - 3) < 25;
+      const carOk = !car.upsideDown && Math.hypot(car.pos.x - cs.x, car.pos.z - cs.z) < 25;
       G.vehicles.despawn(car);
       const st = G.debug.stats();
       return {

@@ -70,6 +70,7 @@ varying vec3 vWorld;
 varying vec3 vWaveN;
 varying float vCrest;
 varying float vDepth;
+varying float vLevel;
 
 float terrainH(vec2 xz) {
   float h = -60.0;
@@ -86,10 +87,16 @@ float terrainH(vec2 xz) {
 void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vec2 xz = wp.xz;
-  float depth = uLevel - terrainH(xz);
+#if INLAND
+  // lakes / rivers / ponds: the mesh carries the water surface height (rivers slope)
+  float lvl = wp.y;
+#else
+  float lvl = uLevel;
+#endif
+  float depth = lvl - terrainH(xz);
   float dist = length(xz - cameraPosition.xz);
   float amp = (1.0 - smoothstep(uFade.x, uFade.y, dist)) * smoothstep(0.0, uFade.z, depth);
-  vec3 p = vec3(xz.x, uLevel, xz.y);
+  vec3 p = vec3(xz.x, lvl, xz.y);
   vec3 n = vec3(0.0, 1.0, 0.0);
   float crest = 0.0;
 #if NUM_WAVES > 0
@@ -116,6 +123,7 @@ void main() {
   vWaveN = n;
   vCrest = crest;
   vDepth = depth;
+  vLevel = lvl;
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
 }`;
 
@@ -140,6 +148,7 @@ varying vec3 vWorld;
 varying vec3 vWaveN;
 varying float vCrest;
 varying float vDepth;
+varying float vLevel;
 
 float terrainHF(vec2 xz) {
   float h = -60.0;
@@ -158,8 +167,14 @@ void main() {
   float dist = length(toCam);
   vec3 V = toCam / max(dist, 1e-3);
   float th = terrainHF(vWorld.xz);
-  float depth = uLevel - th;
+  float depth = vLevel - th;
+#if INLAND
+  // the sampled terrain grids are far coarser than a river or a lake shore: the terrain's own
+  // depth test draws the banks; colour as moderately deep water, no shore discard
+  depth = clamp(depth, 1.4, 7.0);
+#else
   if (depth < -0.6) discard;
+#endif
   // distance to the shore ≈ depth / slope (keeps foam bands narrow on flat beaches)
   float slope = length(vec2(terrainHF(vWorld.xz + vec2(4.0, 0.0)) - th, terrainHF(vWorld.xz + vec2(0.0, 4.0)) - th)) / 4.0;
   float shoreD = max(depth, 0.0) / max(slope, 0.015);
@@ -410,7 +425,7 @@ export const water = registerSystem({
       uniforms: Object.assign({}, SKY_UNIFORMS, FOG_UNIFORMS, this._uni),
       vertexShader: WATER_VERT,
       fragmentShader: WATER_FRAG,
-      defines: { NUM_WAVES: waves, WATER_CLOUDS: wq >= 2 ? 1 : 0 },
+      defines: { NUM_WAVES: waves, WATER_CLOUDS: wq >= 2 ? 1 : 0, INLAND: 0 },
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -447,7 +462,11 @@ export const water = registerSystem({
         let geo = null;
         const lvl = Number(b.level);
         if (!Number.isFinite(lvl)) continue;
-        if (Array.isArray(b.points) && b.points.length >= 2) {
+        if (b.type === 'lake' && Array.isArray(b.points) && b.points.length >= 3) {
+          // shore polygon {x, z}[] at the lake level
+          geo = this._polygon(b.points, lvl, 5);
+        } else if (Array.isArray(b.points) && b.points.length >= 2) {
+          // river centre line {x, y (surface), z, w (width)}[]
           geo = this._ribbon(b.points, Number(b.width) || 20, lvl);
         } else if (Number.isFinite(b.radius) && Number.isFinite(b.x) && Number.isFinite(b.z)) {
           geo = new THREE.CircleGeometry(b.radius * 1.08, 64).rotateX(-Math.PI / 2);
@@ -479,7 +498,7 @@ export const water = registerSystem({
       uniforms: Object.assign({}, SKY_UNIFORMS, FOG_UNIFORMS, uni),
       vertexShader: WATER_VERT,
       fragmentShader: WATER_FRAG,
-      defines: { NUM_WAVES: 0, WATER_CLOUDS: 0 },
+      defines: { NUM_WAVES: 0, WATER_CLOUDS: 0, INLAND: 1 },
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -487,6 +506,54 @@ export const water = registerSystem({
     });
     mat.name = 'lake';
     return mat;
+  },
+
+  /** filled polygon (lake shore) at `level`, pushed `grow` m outwards under the banks */
+  _polygon(points, level, grow) {
+    const n = points.length;
+    let area = 0;
+    for (let i = 0; i < n; i++) {
+      const a = points[i];
+      const b = points[(i + 1) % n];
+      area += a.x * b.z - b.x * a.z;
+    }
+    const sgn = area >= 0 ? 1 : -1;
+    const contour = [];
+    for (let i = 0; i < n; i++) {
+      const a = points[(i + n - 1) % n];
+      const p = points[i];
+      const b = points[(i + 1) % n];
+      // outward normal of the two adjacent edges (orientation from the signed area)
+      let nx = 0;
+      let nz = 0;
+      for (const [u, v] of [[a, p], [p, b]]) {
+        const ex = v.x - u.x;
+        const ez = v.z - u.z;
+        const l = Math.hypot(ex, ez) || 1;
+        nx += (ez / l) * sgn;
+        nz += (-ex / l) * sgn;
+      }
+      const l = Math.hypot(nx, nz) || 1;
+      contour.push(new THREE.Vector2(p.x + (nx / l) * grow, p.z + (nz / l) * grow));
+    }
+    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+    const pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) pos.set([contour[i].x, level, contour[i].y], i * 3);
+    const idx = [];
+    for (const t of tris) {
+      // face up (+Y) whatever the polygon orientation
+      const a = contour[t[0]];
+      const b = contour[t[1]];
+      const c = contour[t[2]];
+      const ny = (b.y - a.y) * (c.x - a.x) - (b.x - a.x) * (c.y - a.y);
+      if (ny >= 0) idx.push(t[0], t[1], t[2]);
+      else idx.push(t[0], t[2], t[1]);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    return geo;
   },
 
   _ribbon(points, width, level) {
@@ -501,7 +568,7 @@ export const water = registerSystem({
       const l = Math.hypot(dx, dz) || 1;
       dx /= l;
       dz /= l;
-      const w = (p.width || width) * 0.5 + 2;
+      const w = (Number(p.w) || Number(p.width) || width) * 0.5 + 2.5;
       const y = Number.isFinite(p.y) ? p.y : level;
       pos.set([p.x - dz * w, y, p.z + dx * w, p.x + dz * w, y, p.z - dx * w], i * 6);
     }
@@ -522,7 +589,8 @@ export const water = registerSystem({
   _sampleHeight(x, z) {
     const w = G.world;
     if (!w || !w.heightAt) return -60;
-    const h = w.heightAt(x, z);
+    // bulk sampling: the world's fast path (no 4 m tile fills / cache thrash) when it exists
+    const h = w.approxHeightAt ? w.approxHeightAt(x, z) : w.heightAt(x, z);
     return Number.isFinite(h) ? Math.max(-200, Math.min(2000, h)) : -60;
   },
 

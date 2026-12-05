@@ -37,6 +37,7 @@ Everything is procedural and allocation-free per frame. All three systems run wh
 | `envUpdates`, `envUpdatedAt` | diagnostics |
 | `setHour(h)` | passthrough to `G.time.setHour` + immediate refresh |
 | `underwater` | 0..1 camera submersion used for fog |
+| `fogReach` | current far range of the distance fog (m): the weather / quality base range at ground level, stretched up to ×4.2 with the camera altitude (from 60 m up), so aircraft see the whole island; the perspective camera's `far` follows it (≥ `CONFIG.CAMERA_FAR`) |
 | `skyUniforms`, `fogUniforms` | the shared uniform objects (read-only diagnostics) |
 
 **Environment map**: a low-res cube capture of the dome (no clouds' lighting baked from flashes)
@@ -52,7 +53,7 @@ milky fog). Gameplay keeps using `G.renderer.post.set(...)` — both are multipl
 **Fog** (global, every built-in and `fog: true` ShaderMaterial): exponential height fog
 (density from weather haze / `fogDensity`, falloff with altitude) whose colour follows the sky
 horizon in the view direction (warm towards the sun, Mie glow), plus range fade into the sky at
-the far plane. Custom ShaderMaterials can `#include <fog_pars_fragment>` / `<fog_fragment>` with
+the far plane (which opens up with the camera altitude, see `fogReach`). Custom ShaderMaterials can `#include <fog_pars_fragment>` / `<fog_fragment>` with
 `fog: true` and get the same result; shaders that need the fog directly can embed
 `FOG_FUNC_GLSL` (`mgFogColorDir(dir)`, `mgFogFactor(worldPos, camY)`) with `FOG_UNIFORMS`.
 
@@ -112,12 +113,18 @@ Debug: `G.debug.skyInfo()`.
   far away, sea state follows the wind (calm ≈ ±0.2 m … storm ≈ ±1.2 m), two scrolling detail
   normal layers, Fresnel reflection of the analytic sky (+ clouds on higher tiers), sun / moon
   glitter, depth colour turquoise → deep blue, animated shore foam bands, night and storm tones.
-* Depth / foam come from height textures sampled from `G.world.heightAt` through `G.jobs`
+* Depth / foam come from height textures sampled from `G.world.approxHeightAt` (falls back to
+  `heightAt`; no height-tile fills) through `G.jobs`
   (`water_height_global` 256² over the island, `water_height_local` 128² / 1.28 km around the
   camera, re-centred as it moves).
-* Inland water: optional `G.world.waterBodies` — `[{type, level, x, z, radius}]` (lake disc) or
-  `[{type, level, points: [{x, z}], width}]` (river ribbon). `levelAt` also asks
-  `G.world.waterLevelAt` when present.
+* Inland water from `G.world.waterBodies` (formats in world.md *Water bodies*): a lake with a
+  shore polygon (`points: [{x, z}]`, ≥ 3) → triangulated polygon at `level`, pushed ~5 m
+  outward under the banks; a river (`points: [{x, y, z, w}]`) → ribbon `w` + 2.5 m wide whose
+  vertices carry the sloping surface `y`; a pond / lake without points → disc of `radius`.
+  Same water shader with `INLAND` defined: the surface level comes per vertex, no swell, the
+  depth tint is clamped (1.4–7 m) because the depth textures cover the sea only. Meshes are in
+  `bodies` (`mesh.userData.body` = the world entry); `levelAt` also asks
+  `G.world.waterLevelAt`.
 * Underwater: dense teal height-less fog for every material, dome dissolved into the water
   colour, `post.underwater` blended by submersion, surface seen from below (Snell window).
 
