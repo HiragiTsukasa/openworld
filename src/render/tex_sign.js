@@ -794,9 +794,9 @@ const NEON_LIST = (() => {
   for (let i = 0; i < 14; i++) {
     let text = shopName(rng, ['bar', 'karaoke', 'izakaya', 'ramen', 'fun'][i % 5]);
     if (Array.from(text).length > 6) text = Array.from(text).slice(0, 6).join('');
-    list.push(['neon_' + list.length, 64, 256, { text, color: NEON_COLS[(i * 5 + 1) % NEON_COLS.length], vertical: true, kind: 'vertical', flicker: rng.chance(0.2) }]);
+    list.push(['neon_' + list.length, 56, 224, { text, color: NEON_COLS[(i * 5 + 1) % NEON_COLS.length], vertical: true, kind: 'vertical', flicker: rng.chance(0.2) }]);
   }
-  for (let i = 0; i < NEON_ICONS.length; i++) list.push(['neon_' + list.length, 128, 128, { text: NEON_ICONS[i], color: NEON_COLS[(i * 7 + 2) % NEON_COLS.length], vertical: false, kind: 'icon', flicker: false }]);
+  for (let i = 0; i < NEON_ICONS.length; i++) list.push(['neon_' + list.length, 112, 112, { text: NEON_ICONS[i], color: NEON_COLS[(i * 7 + 2) % NEON_COLS.length], vertical: false, kind: 'icon', flicker: false }]);
   return list;
 })();
 const NEON_TABLE = frameTable(NEON_LIST, 1024, 1024, 6, (f) => ({ text: f[3].text, color: f[3].color, kind: f[3].kind, vertical: f[3].vertical, flicker: f[3].flicker }));

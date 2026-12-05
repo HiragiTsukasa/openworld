@@ -672,7 +672,9 @@ export function* rectNormal(hc, strength) {
 export function* alphaData(ctx, passes = 6) {
   const w = ctx.canvas.width;
   const h = ctx.canvas.height;
+  const S = new Slicer();
   const src = ctx.getImageData(0, 0, w, h).data;
+  yield;
   const n = w * h;
   const rgb = new Float32Array(n * 3);
   let filled = new Uint8Array(n);
@@ -681,6 +683,7 @@ export function* alphaData(ctx, passes = 6) {
   let sb = 0;
   let cnt = 0;
   for (let i = 0; i < n; i++) {
+    if ((i & 65535) === 0 && S.due()) yield;
     if (src[i * 4 + 3] >= 24) {
       filled[i] = 1;
       rgb[i * 3] = src[i * 4];
@@ -692,7 +695,6 @@ export function* alphaData(ctx, passes = 6) {
       cnt++;
     }
   }
-  const S = new Slicer();
   yield;
   for (let p = 0; p < passes; p++) {
     const next = filled.slice();
@@ -724,6 +726,7 @@ export function* alphaData(ctx, passes = 6) {
   const mb = cnt ? sb / cnt : 128;
   const data = new Uint8Array(n * 4);
   for (let y = 0; y < h; y++) {
+    if (S.due()) yield;
     const row = (h - 1 - y) * w;
     for (let x = 0; x < w; x++) {
       const i = y * w + x;

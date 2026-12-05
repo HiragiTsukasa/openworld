@@ -1073,25 +1073,50 @@ const RM_FRAMES = [
   ['school_text', 256, 352, 3, 5, 'w'],
 ];
 
-/** shelf-pack frames into a 1024² atlas (base px), returns {name: {x, y, w, h, ...}} */
+/** skyline bottom-left pack frames into a W×H atlas (base px), returns {name: {x, y, w, h}} */
 function packFrames(list, W, H, pad) {
-  const order = list.map((f, i) => i).sort((a, b) => list[b][2] - list[a][2]);
+  const order = list.map((f, i) => i).sort((a, b) => list[b][2] - list[a][2] || list[b][1] - list[a][1]);
+  let sky = [{ x: 0, y: 0, w: W }];
   const out = {};
-  let x = pad;
-  let y = pad;
-  let rowH = 0;
+  let maxY = 0;
   for (const i of order) {
     const f = list[i];
-    if (x + f[1] + pad > W) {
-      x = pad;
-      y += rowH + pad;
-      rowH = 0;
+    const w = f[1] + pad;
+    const h = f[2] + pad;
+    let best = null;
+    for (let s = 0; s < sky.length; s++) {
+      const x = sky[s].x;
+      if (x + w + pad > W) break;
+      let y = 0;
+      let rem = w;
+      for (let t = s; t < sky.length && rem > 0; t++) {
+        y = Math.max(y, sky[t].y);
+        rem -= sky[t].w;
+      }
+      if (rem <= 0 && (!best || y + h < best.y + best.h || (y + h === best.y + best.h && x < best.x))) best = { x, y, h };
     }
-    out[f[0]] = { x, y, w: f[1], h: f[2] };
-    x += f[1] + pad;
-    rowH = Math.max(rowH, f[2]);
+    if (!best) best = { x: 0, y: maxY, h };
+    out[f[0]] = { x: best.x + pad, y: best.y + pad, w: f[1], h: f[2] };
+    maxY = Math.max(maxY, best.y + h + pad);
+    const next = [];
+    for (const seg of sky) {
+      const a1 = seg.x + seg.w;
+      if (a1 <= best.x || seg.x >= best.x + w) next.push(seg);
+      else {
+        if (seg.x < best.x) next.push({ x: seg.x, y: seg.y, w: best.x - seg.x });
+        if (a1 > best.x + w) next.push({ x: best.x + w, y: seg.y, w: a1 - best.x - w });
+      }
+    }
+    next.push({ x: best.x, y: best.y + h, w });
+    next.sort((a, b) => a.x - b.x);
+    sky = [];
+    for (const seg of next) {
+      const l = sky[sky.length - 1];
+      if (l && l.y === seg.y && l.x + l.w === seg.x) l.w += seg.w;
+      else sky.push(seg);
+    }
   }
-  if (y + rowH > H) console.warn('[MUGEN] textures: atlas overflow');
+  if (maxY > H) console.warn('[MUGEN] textures: atlas overflow (' + maxY + ' > ' + H + ')');
   return out;
 }
 
@@ -1112,7 +1137,9 @@ export function frameTable(list, W, H, pad, extra) {
   return frames;
 }
 
-export const RM_TABLE = frameTable(RM_FRAMES, 1024, 1024, 8, (f) => ({ metres: { w: f[3], l: f[4] }, color: f[5] === 'y' ? 'yellow' : f[5] === 'b' ? 'blue' : 'white' }));
+/** road-marking atlas is 1024 × 1536 (base px): 29 frames do not fit a square 1024² */
+export const RM_H = 1536;
+export const RM_TABLE = frameTable(RM_FRAMES, 1024, RM_H, 8, (f) => ({ metres: { w: f[3], l: f[4] }, color: f[5] === 'y' ? 'yellow' : f[5] === 'b' ? 'blue' : 'white' }));
 
 function arrowShape(ctx, x, y, w, h, kind) {
   // y grows downwards; arrow head at top. Shaft width ~ 0.15 of 1.2 m frame
@@ -1159,7 +1186,7 @@ function stretchedText(ctx, text, x, y, w, h, family) {
 function* roadMarkings(key, seed) {
   const W = texSize(1024);
   const k = W / 1024;
-  const c = makeCanvas(W);
+  const c = makeCanvas(W, (RM_H * k) | 0);
   const ctx = c.getContext('2d');
   const WHITE = 'rgb(240,240,234)';
   const YELLOW = 'rgb(240,178,30)';
@@ -1304,17 +1331,21 @@ function* roadMarkings(key, seed) {
   yield;
   // wear: erode paint alpha with noise + dirt tint
   const S = W;
+  const SS = S * S;
   const wear = yield* fbm(S, { period: 16, octaves: 4, seed: seed + 1 });
-  const img = ctx.getImageData(0, 0, S, S);
+  yield;
+  const img = ctx.getImageData(0, 0, S, c.height);
   const d = img.data;
+  yield;
   const S2 = new Slicer();
-  for (let i = 0; i < S * S; i++) {
+  for (let i = 0; i < S * c.height; i++) {
     const j = i * 4;
     if (d[j + 3] === 0) continue;
-    const w = wear[i] + (white(i, seed) - 0.5) * 0.3;
+    const wi = wear[i % SS];
+    const w = wi + (white(i, seed) - 0.5) * 0.3;
     const a = sstep(0.22, 0.4, w);
     d[j + 3] = d[j + 3] * (0.45 + 0.55 * a);
-    const g = 0.9 + (wear[i] - 0.5) * 0.2;
+    const g = 0.9 + (wi - 0.5) * 0.2;
     d[j] *= g;
     d[j + 1] *= g;
     d[j + 2] *= g;

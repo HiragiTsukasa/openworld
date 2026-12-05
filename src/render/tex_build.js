@@ -378,6 +378,17 @@ function* windowData(p, size, o) {
   const k = size / p.S;
   const rng = new RNG(p.seed + 99);
   const warmBias = o.warm === undefined ? 0.6 : o.warm;
+  // rank margin (size/256 texels, RGB stays 0): bilinear / first-mip lookups at a window's border
+  // read that window's rank instead of a blend with the 255 "never" background
+  const M = Math.max(1, Math.round(size / 256));
+  for (const w of p.wins) {
+    const x0 = Math.max(0, Math.round(p.px(w.x) * k) - M);
+    const x1 = Math.min(size, Math.round(p.px(w.x + w.w) * k) + M);
+    const y0 = Math.max(0, Math.round(p.py(w.y) * k) - M);
+    const y1 = Math.min(size, Math.round(p.py(w.y + w.h) * k) + M);
+    const rank = Math.round(w.rank * 254);
+    for (let y = y0; y < y1; y++) for (let x = x0, j = ((size - 1 - y) * size + x0) * 4 + 3; x < x1; x++, j += 4) data[j] = rank;
+  }
   for (const w of p.wins) {
     const x0 = Math.max(0, Math.round(p.px(w.x) * k));
     const x1 = Math.min(size, Math.round(p.px(w.x + w.w) * k));
