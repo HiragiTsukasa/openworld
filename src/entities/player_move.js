@@ -61,6 +61,7 @@ export function applyShape(p) {
     cur.y += center - S.centerY;
     p.body.setTranslation(cur, true);
     p.body.setNextKinematicTranslation(cur);
+    syncColliders();
   }
   S.centerY = center;
   col.setRadius(r);
@@ -110,6 +111,13 @@ export function placeBody(p) {
   _cur.z = p.pos.z;
   p.body.setTranslation(_cur, true);
   p.body.setNextKinematicTranslation(_cur);
+  syncColliders();
+}
+
+/** moves the capsule collider with its body right away (Rapier syncs colliders only in step) */
+function syncColliders() {
+  const w = G.physics.world;
+  if (w && typeof w.propagateModifiedBodyPositionsToColliders === 'function') w.propagateModifiedBodyPositionsToColliders();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1032,7 +1040,8 @@ export function swimTick(p, dt) {
   // vertical
   if (S.diving) {
     const pitch = G.cameraRig ? G.cameraRig.pitch : 0;
-    let wantVy = -Math.sin(clamp(pitch, -1.2, 1.2)) * speed * 1.1;
+    // steer with the camera pitch while swimming; buoyancy lifts an idle diver back up
+    let wantVy = -Math.sin(clamp(pitch, -1.2, 1.2)) * speed * 1.1 + (mag < 0.2 ? 1.7 : 0.3);
     if (can && input.btn('jump').down) wantVy = 2.4;
     if (can && input.btn('crouch').down && input.btn('crouch').heldTime > 0.2) wantVy = -2.4;
     S.vy = damp(S.vy, wantVy, 3, dt);

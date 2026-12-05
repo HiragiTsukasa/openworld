@@ -1054,6 +1054,7 @@ export const player = registerSystem({
     S.sinceDamage += dt;
     const def = STATES[this.state] || STATES.foot;
     callState(def, 'fixedUpdate', dt, this, this, this.state);
+    if (this.yaw > Math.PI || this.yaw < -Math.PI) this.yaw = wrap(this.yaw);
     // aiming / trigger / lock-on (after movement so the facing is current)
     combatTick(this, dt);
     // emotes
@@ -1182,6 +1183,5 @@ const BUILTIN_UPDATE = { foot: 1, swim: 1, climb: 1, vehicle: 1, ragdoll: 1, dea
 
 void updateAttackButton;
 void setCrouch;
-void wrap;
 
 export default player;
