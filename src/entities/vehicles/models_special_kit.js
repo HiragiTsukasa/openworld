@@ -182,7 +182,7 @@ export function lens(k, x, y, z, w, h, yaw, lid, col, o) {
 /** small round lamp (lens sphere) + additive halo */
 export function bulb(k, x, y, z, r, lid, col, o) {
   const opt = o || {};
-  k.sphere('light', r, r, r, { at: [x, y, z], lid, col, ws: 8, hs: 6, mirror: opt.mirror, bone: opt.bone, minor: opt.minor });
+  k.sphere('light', r, r, r, { at: [x, y, z], lid, col, ws: k.lod ? 4 : 8, hs: k.lod ? 3 : 6, mirror: opt.mirror, bone: opt.bone, minor: opt.minor });
   if (opt.halo !== false) k.halo([x, y, z], opt.halo || r * 9, col, opt.alpha || 0.7, lid, opt.yaw || 0, { mirror: opt.mirror });
   if (opt.halo2) k.halo([x, y, z], opt.halo2, col, opt.alpha || 0.7, lid, (opt.yaw || 0) + HALF, { mirror: opt.mirror });
 }

@@ -1385,6 +1385,11 @@ export class Kit {
 
   // ---- low level --------------------------------------------------------------------------------
 
+  /** segment count for a primitive: capped at LOD1 */
+  _seg(n, max1) {
+    return this.lod === 1 ? Math.min(n, max1) : n;
+  }
+
   /** resolve the target stream + per-vertex extras for a slot at this LOD (null = skip) */
   _target(slot, o) {
     if (this.lod === 1) {
@@ -1553,7 +1558,7 @@ export class Kit {
 
   /** cyl(slot, r0 (top), r1 (bottom), len, o) — along o.axis ('x'|'y'|'z', default y); o.seg, o.open */
   cyl(slot, r0, r1, len, o) {
-    const g = new THREE.CylinderGeometry(r0, r1, len, (o && o.seg) || 12, 1, !!(o && o.open));
+    const g = new THREE.CylinderGeometry(r0, r1, len, this._seg((o && o.seg) || 12, 6), 1, !!(o && o.open));
     const axis = (o && o.axis) || 'y';
     if (axis === 'x') g.rotateZ(-Math.PI / 2);
     else if (axis === 'z') g.rotateX(Math.PI / 2);
@@ -1565,21 +1570,21 @@ export class Kit {
   sphere(slot, rx, ry, rz, o) {
     const ph = (o && o.phi) || [0, Math.PI * 2];
     const th = (o && o.theta) || [0, Math.PI];
-    const g = new THREE.SphereGeometry(1, (o && o.ws) || 12, (o && o.hs) || 8, ph[0], ph[1], th[0], th[1]);
+    const g = new THREE.SphereGeometry(1, this._seg((o && o.ws) || 12, 8), this._seg((o && o.hs) || 8, 5), ph[0], ph[1], th[0], th[1]);
     g.scale(rx, ry, rz);
     return this.add(slot, g, o);
   }
 
   /** tube(slot, points [[x,y,z]...], radius, o) — swept tube along a polyline (o.seg sides, o.closed) */
   tube(slot, pts, radius, o) {
-    const seg = (o && o.seg) || 6;
+    const seg = this._seg((o && o.seg) || 6, 4);
     const g = sweepTube(pts, radius, seg, !!(o && o.caps));
     return this.add(slot, g, o);
   }
 
   /** torus(slot, R, r, o) — in the XY plane facing +Z (o.rs radial, o.ts tubular segments, o.arc) */
   torus(slot, R, r, o) {
-    const g = new THREE.TorusGeometry(R, r, (o && o.rs) || 6, (o && o.ts) || 16, (o && o.arc) || Math.PI * 2);
+    const g = new THREE.TorusGeometry(R, r, this._seg((o && o.rs) || 6, 3), this._seg((o && o.ts) || 16, 12), (o && o.arc) || Math.PI * 2);
     return this.add(slot, g, o);
   }
 
@@ -1590,7 +1595,7 @@ export class Kit {
 
   /** disc(slot, r, o) — circle facing +Z */
   disc(slot, r, o) {
-    return this.add(slot, new THREE.CircleGeometry(r, (o && o.seg) || 12), o);
+    return this.add(slot, new THREE.CircleGeometry(r, this._seg((o && o.seg) || 12, 8)), o);
   }
 
   /** prism(slot, pts [[z,y]...] side outline, width, o) — side-profile extrusion across x (o.bevel) */
@@ -1625,7 +1630,7 @@ export class Kit {
   lathe(slot, profile, o) {
     const pts = [];
     for (let i = 0; i < profile.length; i++) pts.push(new THREE.Vector2(profile[i][0], profile[i][1]));
-    const g = new THREE.LatheGeometry(pts, (o && o.seg) || 12);
+    const g = new THREE.LatheGeometry(pts, this._seg((o && o.seg) || 12, 8));
     g.rotateZ(-Math.PI / 2); // lathe axis y → x
     return this.add(slot, g, o);
   }

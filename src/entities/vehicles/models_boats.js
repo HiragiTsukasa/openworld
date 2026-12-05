@@ -301,6 +301,10 @@ export function buildJetski(k, def) {
   // decals
   k.quad('detail', 0.5, 0.1, { at: [0.505, 0.38, 0.45], rot: [0, HALF + 0.05, 0], rect: 't_jet', minor: true });
   k.quad('detail', 0.5, 0.1, { at: [-0.505, 0.38, 0.45], rot: [0, -HALF - 0.05, 0], rect: 't_jet', minor: true });
+  // slim LED nose lamp
+  k.box('light', 0.2, 0.035, 0.03, { at: [0, 0.7, 1.16], rot: [-0.5, 0, 0], lid: LID.HEAD, col: COL.head });
+  k.halo([0, 0.7, 1.2], 0.6, COL.head, 0.6, LID.HEAD, 0, { aspect: 0.4 });
+  k.headlightPos.push([0, 0.7, 1.18]);
   k.exhausts.push([0, 0.2, zT - 0.25]);
   sx.thrusters = [[0, 0.18, zT - 0.2]];
   k.enginePos = [0, 0.45, -0.5];

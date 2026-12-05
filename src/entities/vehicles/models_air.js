@@ -16,7 +16,7 @@ import * as THREE from 'three';
 
 /** vertical aerofoil (fin): root at y0, span up by h (down when h < 0), chord along −z from le */
 function fin(k, slot, o) {
-  const g = airfoil({ x0: 0, x1: Math.abs(o.h), le0: o.le0, le1: o.le1, c0: o.c0, c1: o.c1, t0: o.t || 0.12, t1: o.t || 0.12, y0: 0, n: o.n || 6, capTip: true, capRoot: !!o.capRoot });
+  const g = airfoil({ x0: 0, x1: Math.abs(o.h), le0: o.le0, le1: o.le1, c0: o.c0, c1: o.c1, t0: o.t || 0.12, t1: o.t || 0.12, y0: 0, n: k.lod ? 3 : o.n || 6, capTip: true, capRoot: !!o.capRoot });
   g.rotateZ(o.h > 0 ? HALF : -HALF);
   k.add(slot, g, { at: [o.x || 0, o.y0, 0], tone: o.tone, sw: o.sw, bone: o.bone, mirror: o.mirror, minor: o.minor });
 }
@@ -47,7 +47,7 @@ function wing(k, W, sx) {
   const piece = (x0, x1, bone) => {
     const a = wingAt(W, x0);
     const b = wingAt(W, x1);
-    const g = airfoil({ x0, x1, le0: a.le - a.c * (1 - fc), le1: b.le - b.c * (1 - fc), c0: a.c * fc, c1: b.c * fc, t0: 0.32, t1: 0.32, y0: a.y, y1: b.y, n: 5, capTip: true, capRoot: true });
+    const g = airfoil({ x0, x1, le0: a.le - a.c * (1 - fc), le1: b.le - b.c * (1 - fc), c0: a.c * fc, c1: b.c * fc, t0: 0.32, t1: 0.32, y0: a.y, y1: b.y, n: k.lod ? 3 : 5, capTip: true, capRoot: true });
     k.add('paint', g, { tone: W.surfTone !== undefined ? W.surfTone : W.tone || TONE.P1, mirror: true, bone, minor: false });
   };
   for (const f of fill) piece(f.x0, f.x1, undefined);
@@ -55,6 +55,7 @@ function wing(k, W, sx) {
     const a = wingAt(W, (p.x0 + p.x1) / 2);
     const bone = p.name + 'L';
     k.bone(bone, 'body', [(p.x0 + p.x1) / 2, a.y, a.le - a.c * (1 - fc)], null, { rigid: true });
+    k.bone(p.name + 'R', 'body', [-(p.x0 + p.x1) / 2, a.y, a.le - a.c * (1 - fc)], null, { rigid: true });
     piece(p.x0, p.x1, bone);
     if (p.name === 'aileron') {
       sx.surfaces.aileron.push({ bone: 'aileronL', sign: -1, max: 0.35 }, { bone: 'aileronR', sign: 1, max: 0.35 });
@@ -72,7 +73,7 @@ function propeller(k, sx, x, y, z, R, n, o) {
   k.cyl('paint', 0.03, opt.spinR || 0.17, opt.spinL || 0.36, { at: [x, y, z + (opt.spinL || 0.36) / 2], axis: 'z', tone: opt.spinTone !== undefined ? opt.spinTone : TONE.CHROME, bone: 'propeller', seg: 12 });
   for (let i = 0; i < n; i++) {
     const a = (i / n) * PI * 2 + 0.3;
-    const g = airfoil({ x0: 0.1, x1: R, le0: 0.09, le1: 0.06, c0: 0.18, c1: 0.11, t0: 0.12, t1: 0.08, y0: 0, n: 5, capTip: true });
+    const g = airfoil({ x0: 0.1, x1: R, le0: 0.09, le1: 0.06, c0: 0.18, c1: 0.11, t0: 0.12, t1: 0.08, y0: 0, n: k.lod ? 3 : 5, capTip: true });
     k.add('detail', g, { at: [x, y, z + 0.05], rot: [1.15, 0, a, 'ZXY'], sw: 'satin', bone: 'propBlades' });
     k.add('detail', new THREE.BoxGeometry(0.05, 0.02, 0.02), { at: [x + Math.cos(a) * (R - 0.03), y + Math.sin(a) * (R - 0.03), z + 0.05], rot: [0, 0, a], sw: 'yellow', bone: 'propBlades', minor: true });
   }
@@ -106,8 +107,9 @@ function aircraftNav(k, sx, tipL, tail, beaconPts, strobe) {
 
 function seat(k, x, y, z, h, sw, o) {
   const w = (o && o.w) || 0.48;
-  lbox(k, 'detail', w, 0.12, 0.46, 0.04, { at: [x, h - 0.06, z + 0.02], sw, minor: o && o.minor });
-  lbox(k, 'detail', w, 0.62, 0.12, 0.04, { at: [x, h + 0.27, z - 0.22], rot: [-0.18, 0, 0], sw, minor: o && o.minor });
+  const minor = (o && o.minor) || k.lod === 1;
+  lbox(k, 'detail', w, 0.12, 0.46, 0.04, { at: [x, h - 0.06, z + 0.02], sw, minor });
+  lbox(k, 'detail', w, 0.62, 0.12, 0.04, { at: [x, h + 0.27, z - 0.22], rot: [-0.18, 0, 0], sw, minor });
   if (h - 0.12 - y > 0.04) k.box('detail', w * 0.7, h - 0.12 - y, 0.36, { at: [x, (h - 0.12 + y) / 2, z], sw: 'carpet', minor: true });
 }
 
@@ -180,7 +182,7 @@ export function buildHeli(k, def) {
   k.cyl('detail', 0.07, 0.12, 0.16, { at: [0, hubY + 0.14, hubZ], sw: 'darkAlloy', bone: 'rotor', seg: 10 });
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * PI * 2;
-    const g = airfoil({ x0: 0.18, x1: R, le0: 0.15, le1: 0.15, c0: 0.3, c1: 0.28, t0: 0.12, t1: 0.1, y0: 0, n: k.lod ? 4 : 5, capTip: true });
+    const g = airfoil({ x0: 0.18, x1: R, le0: 0.15, le1: 0.15, c0: 0.3, c1: 0.28, t0: 0.12, t1: 0.1, y0: 0, n: k.lod ? 3 : 5, capTip: true });
     k.add('detail', g, { at: [0, hubY, hubZ], rot: [0.05, a, 0, 'YXZ'], sw: 'satin', bone: 'rotorBlades' });
     k.add('detail', new THREE.BoxGeometry(0.3, 0.035, 0.29), { at: [Math.cos(a) * (R - 0.15), hubY + 0.003, -Math.sin(a) * (R - 0.15) + hubZ], rot: [0, a, 0], sw: 'yellow', bone: 'rotorBlades', minor: true });
   }
@@ -200,7 +202,7 @@ export function buildHeli(k, def) {
   k.bone('tailBlades', 'tailRotor', [trX, trY, trZ], null, { rigid: true });
   k.cyl('detail', 0.06, 0.06, 0.1, { at: [trX, trY, trZ], axis: 'x', sw: 'darkAlloy', bone: 'tailRotor', seg: 8 });
   for (let i = 0; i < 2; i++) {
-    const g = airfoil({ x0: 0.05, x1: tR, le0: 0.06, le1: 0.05, c0: 0.13, c1: 0.11, t0: 0.12, t1: 0.1, y0: 0, n: 4, capTip: true });
+    const g = airfoil({ x0: 0.05, x1: tR, le0: 0.06, le1: 0.05, c0: 0.13, c1: 0.11, t0: 0.12, t1: 0.1, y0: 0, n: k.lod ? 3 : 4, capTip: true });
     k.add('detail', g, { at: [trX + 0.04, trY, trZ], rot: [i * PI, 0, HALF, 'XYZ'], sw: 'satin', bone: 'tailBlades' });
   }
   sx.discs.push({ bone: 'tailRotor', axis: 'x', at: [trX + 0.05, trY, trZ], r0: 0.07, r1: tR, reps: 2, seg: 28 });
@@ -380,7 +382,7 @@ export function buildPropPlane(k, def) {
     // floats with retractable wheels (amphibian)
     const fx = 1.3;
     for (const s of [1, -1]) {
-      k.add('paint', floatGeo(), { at: [s * fx, 0, 0.1], tone: TONE.P3 });
+      k.add('paint', floatGeo(k.lod), { at: [s * fx, 0, 0.1], tone: TONE.P3 });
       k.tube('detail', [[s * fx, 0.5, 1.4], [s * 0.42, base + 0.12, 1.2]], 0.04, { sw: 'alu', seg: 5 });
       k.tube('detail', [[s * fx, 0.5, -0.4], [s * 0.42, base + 0.12, -0.2]], 0.04, { sw: 'alu', seg: 5 });
       k.tube('detail', [[s * fx, 0.5, 1.4], [s * 0.42, base + 0.12, -0.2]], 0.03, { sw: 'alu', seg: 5, minor: true });
@@ -421,12 +423,12 @@ export function buildPropPlane(k, def) {
 }
 
 /** seaplane float: lofted hull with a step, along z (centred at its own origin, keel at y = 0) */
-function floatGeo() {
+function floatGeo(lod) {
   const pts = [];
   const L0 = -2.7;
   const L1 = 2.9;
-  const N = 14;
-  const ring = 8;
+  const N = lod ? 7 : 14;
+  const ring = lod ? 4 : 8;
   const pos = [];
   const idx = [];
   for (let i = 0; i <= N; i++) {
@@ -498,7 +500,11 @@ export function buildJet(k, def) {
   for (const s of [1, -1]) {
     fusePoint(F, 5.05, 0.7, tmp);
     k.quad('glass', 0.5, 0.26, { at: [s * (tmp[0] + 0.01), tmp[1], 5.05], rot: [0, s * (HALF - 0.32), 0], pane: 'cockpitSide', zone: s > 0 ? 'left' : 'right', glassSw: 'glassTint' });
-    for (let i = 0; i < 8; i++) {
+    if (k.lod === 1) {
+      fusePoint(F, -0.1, 0.585, tmp);
+      k.quad('detail', 5.6, 0.22, { at: [s * (tmp[0] + 0.01), tmp[1], 0.0], rot: [0, s * HALF, 0], sw: 'gloss' });
+    }
+    for (let i = 0; i < (k.lod ? 0 : 8); i++) {
       const z = 3.0 - i * 0.78;
       if (s > 0 && z > 3.4) continue;
       fusePoint(F, z, 0.585, tmp);

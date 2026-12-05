@@ -126,7 +126,7 @@ export function buildUfo(k, def) {
   const sx = newSx();
   k.livery = { c2: 0x4f5866, c3: 0xdfe6ee };
   const R = def.dims.width / 2;
-  const seg = k.lod ? 20 : 48;
+  const seg = k.lod ? 14 : 48;
   const RIM = 1.1;
   // saucer: lower hull (P2 panels), upper hull (P1), chrome rim lip
   k.add('paint', latheY([[0.9, 0.5], [1.6, 0.58], [2.3, 0.76], [2.9, 0.95], [R - 0.05, RIM - 0.05], [R, RIM - 0.02]], seg), { tone: TONE.P2 });
@@ -150,7 +150,7 @@ export function buildUfo(k, def) {
   for (let i = 0; i < N; i++) {
     const a = (i / N) * TAU;
     const col = i % 4 === 0 ? COL.pink : i % 2 === 0 ? COL.cyan : COL.ufo;
-    k.sphere('light', 0.08, 0.06, 0.08, { at: [Math.cos(a) * (R + 0.03), RIM + 0.02, Math.sin(a) * (R + 0.03)], lid: CH.GLOW, col, ws: 8, hs: 4, bone: 'ring' });
+    k.sphere('light', 0.08, 0.06, 0.08, { at: [Math.cos(a) * (R + 0.03), RIM + 0.02, Math.sin(a) * (R + 0.03)], lid: CH.GLOW, col, ws: k.lod ? 4 : 8, hs: k.lod ? 2 : 4, bone: 'ring' });
   }
   const band = new THREE.CylinderGeometry(R + 0.08, R + 0.08, 0.34, 48, 1, true);
   k.add('glow', band, { at: [0, RIM + 0.02, 0], col: COL.ufo, lid: CH.GLOW, alpha: 0.18 });
@@ -159,11 +159,12 @@ export function buildUfo(k, def) {
   k.bone('dome', 'body', [0, 1.72, 0], null);
   k.joint('dome', 'dome', 'raise', { len: 0.55, door: true, seat: 0 });
   const dome = [];
-  for (let i = 0; i <= 10; i++) {
-    const t = (i / 10) * HALF;
+  const DN = k.lod ? 5 : 10;
+  for (let i = 0; i <= DN; i++) {
+    const t = (i / DN) * HALF;
     dome.push([1.18 * Math.cos(t), 1.74 + 1.1 * Math.sin(t)]);
   }
-  k.add('glass', latheY(dome, k.lod ? 16 : 32), { pane: 'dome', zone: 'front', glassSw: 'glassTint', bone: 'dome' });
+  k.add('glass', latheY(dome, k.lod ? 12 : 32), { pane: 'dome', zone: 'front', glassSw: 'glassTint', bone: 'dome' });
   k.torus('detail', 1.2, 0.05, { at: [0, 1.74, 0], rot: [HALF, 0, 0], sw: 'chrome', rs: 5, ts: 36, bone: 'dome' });
   k.sphere('light', 0.06, 0.06, 0.06, { at: [0, 2.85, 0], lid: CH.GLOW, col: COL.pink, ws: 8, hs: 4, bone: 'dome' });
   // cockpit: floor, pilot seat, console ring
