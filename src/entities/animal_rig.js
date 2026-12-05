@@ -29,7 +29,7 @@ const _p = new THREE.Vector3();
 const UPV = new THREE.Vector3(0, 1, 0);
 const FWD = new THREE.Vector3(0, 0, 1);
 
-class Builder {
+export class Builder {
   constructor() {
     this.pos = [];
     this.col = [];
@@ -143,10 +143,10 @@ class Builder {
   }
 }
 
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
+export const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
 /** Catmull-Rom resample of control points (+ matching radii) to n samples */
-function spline(ctrl, radii, n) {
+export function spline(ctrl, radii, n) {
   const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
   const pts = curve.getSpacedPoints(n - 1);
   const rad = [];
