@@ -31,6 +31,9 @@ export default async (page, h) => {
     p.teleport(best.x + 22, NaN, best.z + 22, 0);
     G.debug.settle(20000);
     G.aiDrivers.resetTelemetry();
+    // other scenarios share the page: full density, late morning
+    G.traffic.setDensity(1);
+    if (G.debug.setTime) G.debug.setTime(10.5);
     G.traffic.setAmbient(true);
     return { ok: true, node: best.id, d: bd, cap: G.quality.trafficCap || G.quality.get?.('trafficCap'), maxPhys: G.aiDrivers.maxPhysics };
   });

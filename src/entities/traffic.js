@@ -227,6 +227,7 @@ export const traffic = registerSystem({
     if (!v) return null;
     v._trf = true;
     v._trfKeep = !!o.keep;
+    if (v.setLights) v.setLights('auto');
     if (G.aiDrivers) {
       const d = G.aiDrivers.attach(v, {
         mode: o.mode || 'cruise',
