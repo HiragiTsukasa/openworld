@@ -102,6 +102,15 @@ export default async (page, h) => {
     let minDy = Infinity;
     let maxDy = -Infinity;
     let airborne = 0;
+    // walk along the street: the spawn faces across it into the lot opposite, which holds a real building now
+    const nl = G.roads && G.roads.nearestLane ? G.roads.nearestLane(p.pos.x, p.pos.z, 200) : null;
+    const lp = nl && nl.lane && G.roads.lanePoint ? G.roads.lanePoint(nl.lane, nl.s, {}) : null;
+    if (lp && Number.isFinite(lp.dx)) {
+      p.teleport(p.pos.x, NaN, p.pos.z, Math.atan2(lp.dx, lp.dz));
+      if (G.cameraRig.snap) G.cameraRig.snap();
+      G.debug.advance(0.1, { render: false });
+      a.copy(p.pos);
+    }
     G.input.simulate({ move: { x: 0, y: 1 } });
     for (let i = 0; i < 50; i++) {
       G.debug.advance(0.1, { render: false });
@@ -299,6 +308,8 @@ export default async (page, h) => {
       G.debug.advance(1.5, { render: false });
       const gy = G.world.groundAt(p.pos.x, p.pos.z);
       const hit = G.physics.raycast({ x: p.pos.x, y: p.pos.y + 40, z: p.pos.z }, { x: 0, y: -1, z: 0 }, 200, { groups: G.physics.GROUPS.TERRAIN, excludeBody: p.body });
+      // query hits are pooled: read the value now, before more simulation reuses the object
+      const colliderDy = hit ? hit.point.y - gy : null;
       // a car dropped next to the player must come to rest on this ground too
       const car = G.vehicles.spawn('offroad', { pos: { x: p.pos.x + 5, z: p.pos.z + 3 }, yaw: 0.6 });
       G.debug.advance(2.5, { render: false });
@@ -314,7 +325,7 @@ export default async (page, h) => {
         state: p.state,
         ready: G.chunks.isReady(p.pos.x, p.pos.z),
         pendingChunks: G.chunks.pendingCount,
-        colliderDy: hit ? hit.point.y - gy : null,
+        colliderDy,
         carDy,
         carOk,
         surface: G.world.surfaceAt(p.pos.x, p.pos.z),
@@ -404,7 +415,9 @@ export default async (page, h) => {
     G.npcs.clear();
     G.debug.advance(0.5);
     const st = G.debug.stats();
-    return { st, vehicles: G.vehicles.list.length, starter: G.traffic.starter, wanted: G.police.level, state: G.player.state, health: G.player.health };
+    // static building colliders (G.buildings, physics radius) are counted on their own (60_buildings checks them)
+    const bldColliders = G.buildings && G.buildings.stats ? G.buildings.stats().colliders : 0;
+    return { st, bldColliders, vehicles: G.vehicles.list.length, starter: G.traffic.starter, wanted: G.police.level, state: G.player.state, health: G.player.health };
   });
   const st = end.st;
   h.log('stats: ' + JSON.stringify(st));
@@ -413,7 +426,7 @@ export default async (page, h) => {
   h.assert(st.chunks > 50 && st.chunks < 4096, 'chunk count is sane (' + st.chunks + ')');
   h.assert(st.drawCalls > 20 && st.drawCalls < 700, 'draw calls are sane (' + st.drawCalls + ')');
   h.assert(st.tris > 5000 && st.tris < 1500000, 'triangle count is sane (' + st.tris + ')');
-  h.assert(st.bodies >= 1 && st.bodies < 40 && st.colliders < 200, 'no leaked physics bodies / colliders (' + st.bodies + ' bodies, ' + st.colliders + ' colliders)');
+  h.assert(st.bodies >= 1 && st.bodies < 40 && st.colliders - end.bldColliders < 200, 'no leaked physics bodies / colliders (' + st.bodies + ' bodies, ' + st.colliders + ' colliders, ' + end.bldColliders + ' of them buildings)');
   h.assert(st.entities >= 1 && st.entities < 40 && st.vehicles === 0 && end.vehicles === 0 && !end.starter, 'no leaked entities (' + st.entities + ' entities, ' + st.vehicles + ' vehicles)');
   h.assert(end.state === 'foot' && end.health > 0 && end.wanted === 0, 'player ends alive, on foot and not wanted');
 };

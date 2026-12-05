@@ -275,7 +275,14 @@ export default async (page, h) => {
   const ai = await h.evalG((G) => {
     const out = {};
     const p = G.player;
-    const yaw = p.yaw;
+    // line up with the nearest lane so the goto target lies along the road, not inside a lot
+    let yaw = p.yaw;
+    const nl = G.roads && G.roads.nearestLane ? G.roads.nearestLane(p.pos.x, p.pos.z, 200) : null;
+    const lp = nl && nl.lane && G.roads.lanePoint ? G.roads.lanePoint(nl.lane, nl.s, {}) : null;
+    if (lp && Number.isFinite(lp.x) && Number.isFinite(lp.dx)) {
+      yaw = Math.atan2(lp.dx, lp.dz);
+      p.teleport(lp.x + Math.cos(yaw) * 5, NaN, lp.z - Math.sin(yaw) * 5, yaw);
+    }
     const fwd = (d, side) => ({ x: p.pos.x + Math.sin(yaw) * d - Math.cos(yaw) * side, z: p.pos.z + Math.cos(yaw) * d + Math.sin(yaw) * side });
     const car = G.traffic.spawn('sedan', { pos: fwd(8, 5), yaw, mode: 'goto', target: fwd(60, 9) });
     out.listed = G.traffic.list.includes(car) && !!car.ai;

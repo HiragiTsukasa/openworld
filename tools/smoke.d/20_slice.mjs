@@ -270,7 +270,8 @@ export default async (page, h) => {
     for (const id of ['motorcycle', 'bicycle', 'speedboat', 'helicopter', 'prop_plane', 'tank', 'bus', 'hover_car']) {
       const B = G.__sliceBase;
       p.teleport(B.x, NaN, B.z, B.yaw);
-      const v = G.vehicles.spawn(id, { pos: { x: p.pos.x - Math.cos(B.yaw) * 10, z: p.pos.z + Math.sin(B.yaw) * 10 }, yaw: B.yaw });
+      // ahead along the lane (the lots beside the road hold real buildings now)
+      const v = G.vehicles.spawn(id, { pos: { x: p.pos.x + Math.sin(B.yaw) * 10, z: p.pos.z + Math.cos(B.yaw) * 10 }, yaw: B.yaw });
       G.debug.advance(0.5, { render: false });
       const ok = p.enterVehicle(v, 0, { instant: true });
       const ctx = G.input.context;
