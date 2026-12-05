@@ -4,7 +4,8 @@
 //     flagged (one suspension bridge), no roads through lakes or the sea
 //   - heightAt follows the road profile on every centre line; bridges leave the ground alone
 //   - A* routes between every pair of towns (and the city), lanes chain through each route
-//   - signals cycle on their own clock, every junction has a control + approach priorities
+//   - signals cycle on their own clock, every junction has a control + approach priorities;
+//     every road but the airfield belongs to the one traffic network
 //   - lots face a street; POIs carry Japanese names
 export default async (page, h) => {
   const r = await h.evalG((G) => {
@@ -117,7 +118,9 @@ export default async (page, h) => {
     const kinds = {};
     for (const b of R.bridges) kinds[b.kind] = (kinds[b.kind] || 0) + 1;
     const flagged = R.bridges.every((b) => b.segment && b.segment.bridge === true);
-    Object.assign(out, { junctions, atGrade, atGradeAt, noRadius, noControl, noPriority, bridgeKinds: kinds, bridgesFlagged: flagged, stats: R.stats });
+    // every road but the airfield is part of the one traffic network (no isolated pieces)
+    const cut = R.lanes.filter((l) => !l.traffic && !skip[l.segment.type]).map((l) => l.segment.name || l.segment.cls);
+    Object.assign(out, { junctions, atGrade, atGradeAt, noRadius, noControl, noPriority, bridgeKinds: kinds, bridgesFlagged: flagged, stats: R.stats, cutOff: cut.length, cutOffAt: [...new Set(cut)].slice(0, 6) });
     // ---- A* between the towns ----------------------------------------------------------------
     const places = [];
     for (const d of W.districts) {
@@ -208,6 +211,7 @@ export default async (page, h) => {
   h.assert(r.junctions > 500 && r.noRadius === 0, 'junctions are nodes with a radius (' + r.junctions + ')');
   h.assert(r.noControl === 0 && r.noPriority === 0, 'every junction has a control and per-approach priorities (' + r.noControl + ' / ' + r.noPriority + ' without)');
   h.assert(r.atGrade === 0, 'expressways have no at-grade junctions (' + r.atGrade + ' ' + JSON.stringify(r.atGradeAt) + ')');
+  h.assert(r.cutOff === 0, 'every road except runways / taxiways carries traffic (connected) (' + r.cutOff + ' lanes cut off: ' + r.cutOffAt.join(' ') + ')');
   h.assert(r.stats.interchanges >= 6 && r.stats.byType.expressway > 40, 'expressway network with interchanges (' + r.stats.interchanges + ' ICs, ' + r.stats.byType.expressway + ' km)');
   h.assert(r.places.length >= 6 && r.routed === r.pairs, 'A* routes between every pair of towns (' + r.routed + '/' + r.pairs + ', ' + r.places.join(' ') + ', failed ' + r.failedPairs.join(' ') + ')');
   h.assert(r.chained === r.routed, 'route lanes chain through next links (' + r.chained + '/' + r.routed + ')');

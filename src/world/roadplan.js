@@ -531,15 +531,14 @@ const RURAL = [
 
 const DIRT = [
   { name: '砂丘トレイル', via: [[-4000, 900], [-4600, 1500], [-5100, 1700], [-4800, 2150], [-4300, 1950]] },
-  { name: '峡谷底道', via: [[-3450, -2300], [-4000, -1650], [-4800, -1230], [-5350, -1170]] },
+  { name: '峡谷底道', via: [[-3450, -2300], [-4000, -1650], [-4250, -1450]] },
   { name: '東の平野 農道', via: [[2700, -3300], [3300, -3150], [3900, -3000], [4100, -2300]] },
   { name: '東の平野 農道', via: [[2800, -2200], [2700, -2900], [2700, -3300]] },
   { name: '川沿い農道', via: [[-2300, 1500], [-2600, 1100], [-3300, 1300], [-3500, 1900]] },
-  { name: '北の森 林道', via: [[-1700, -4500], [-900, -4700], [-300, -5000], [-300, -5450]] },
+  { name: '北の森 林道', via: [[-1700, -4500], [-900, -4700], [-300, -5000]] },
   { name: '北の森 林道', via: [[-2300, -3700], [-3200, -3900], [-3700, -4300]] },
   { name: '西浜トレイル', via: [[-5280, 1150], [-5300, 600], [-5250, 0]] },
   { name: '焔島 外周道', via: [[1000, 5500], [600, 6100], [900, 6700], [1700, 6750]] },
-  { name: '湿原遊歩道', via: [[3200, -5000], [3500, -4900], [3700, -5150]] },
 ];
 
 // ------------------------------------------------------------------------------------------------
@@ -1115,8 +1114,55 @@ export function* planRoads(opts) {
   G.mergeChains();
   // (merged chains are simplified: a cut corner may now cross a neighbour)
   meta.crossings = splitCrossings(G, (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp);
+  meta.trimmed = trimUnderSep(G);
   yield 0.95;
   return { graph: G, meta };
+}
+
+/**
+ * trimUnderSep(G) → count: dead ends of at-grade roads that stop inside the corridor of a
+ * grade-separated road (a street cut off by an expressway) are pulled back until they clear it
+ * by 4 m; ends left shorter than 15 m go.
+ */
+function trimUnderSep(G) {
+  let count = 0;
+  const sep = (e) => !!e.attrs.gradeSep;
+  for (const n of G.nodes) {
+    if (!n.alive || n.edges.length !== 1) continue;
+    const e = G.edges[n.edges[0]];
+    if (!e.alive || e.attrs.gradeSep || e.attrs.exclusive) continue;
+    const clear = (x, z) => {
+      const h = G.nearestEdge(x, z, 60, sep);
+      return !h || h.d >= (h.edge.attrs.width || 20) * 0.5 + (e.attrs.width || 8) * 0.5 + 4;
+    };
+    if (clear(n.x, n.z)) continue;
+    // walk from the dead end along the polyline to the first clear point
+    const pts = e.a === n ? e.pts.slice() : e.pts.slice().reverse();
+    const far = e.a === n ? e.b : e.a;
+    let cut = null;
+    for (let k = 0; k + 1 < pts.length && !cut; k++) {
+      const p = pts[k];
+      const q = pts[k + 1];
+      const L = Math.hypot(q.x - p.x, q.z - p.z);
+      for (let s = 2; s <= L; s += 2) {
+        const x = p.x + ((q.x - p.x) * s) / L;
+        const z = p.z + ((q.z - p.z) * s) / L;
+        if (clear(x, z)) {
+          cut = { k, x, z };
+          break;
+        }
+      }
+    }
+    G.removeEdge(e);
+    count++;
+    if (!cut) continue;
+    const rest = [{ x: cut.x, z: cut.z }, ...pts.slice(cut.k + 1).map((p) => ({ x: p.x, z: p.z }))];
+    if (polyLength(rest) < 15) continue;
+    const m = G.node(cut.x, cut.z);
+    n.alive = false;
+    G.addEdge(far, m, rest.reverse(), e.attrs);
+  }
+  return count;
 }
 
 /**
