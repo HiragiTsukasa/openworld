@@ -665,6 +665,53 @@ function atlasItems() {
   dec('t_bus', 256, 48, 'ムゲン市バス', '#ffffff', { outline: '#123a2a' });
   dec('t_garbage', 256, 64, '無限市 清掃局', '#123a73');
   dec('t_tow', 256, 64, '24H ロードサービス', '#141416');
+  // special vehicles (models_special*.js)
+  dec('t_news', 256, 64, 'ムゲンテレビ', '#ffffff');
+  dec('t_news_sub', 256, 48, '報道 NEWS', '#ffffff', { weight: '800' });
+  dec('t_reg', 256, 48, 'MG-4017', '#1a1c20', { weight: '800' });
+  dec('t_reg_w', 256, 48, 'MG-7203', '#f4f4f0', { weight: '800' });
+  dec('t_fish', 256, 64, '第八 大漁丸', '#141c2c', { weight: '900' });
+  dec('t_yacht', 256, 64, 'SHIRANAMI', '#1b2a44', { weight: '700' });
+  dec('t_army', 256, 64, '陸上防衛隊', '#e8e4d0', { weight: '800' });
+  dec('t_tanknum', 128, 64, '2-1', '#e8e4d0', { weight: '800' });
+  dec('t_mirai', 256, 48, 'MIRAI', '#e8f6ff', { weight: '700' });
+  dec('t_jet', 256, 48, 'RYUSEI', '#1b2a44', { weight: '800' });
+  // 大漁旗 (fishing-boat celebration flag): rising-sun rays, waves, 大漁 lettering
+  items.push(['t_tairyo', 128, 80, (c, o, x, y, w, h) => {
+    o.fillStyle = ormStyle(0.7, 0);
+    o.fillRect(x, y, w, h);
+    c.save();
+    c.beginPath();
+    c.rect(x, y, w, h);
+    c.clip();
+    c.fillStyle = '#f6f1e4';
+    c.fillRect(x, y, w, h);
+    c.fillStyle = '#d42a1e';
+    for (let i = 0; i < 7; i++) {
+      const a0 = i * 0.24;
+      const a1 = a0 + 0.12;
+      c.beginPath();
+      c.moveTo(x, y);
+      c.lineTo(x + Math.cos(a0) * w * 1.6, y + Math.sin(a0) * w * 1.6);
+      c.lineTo(x + Math.cos(a1) * w * 1.6, y + Math.sin(a1) * w * 1.6);
+      c.closePath();
+      c.fill();
+    }
+    c.beginPath();
+    c.arc(x, y, h * 0.3, 0, Math.PI / 2);
+    c.lineTo(x, y);
+    c.fill();
+    c.fillStyle = '#1d4fa0';
+    c.fillRect(x, y + h * 0.74, w, h * 0.26);
+    c.fillStyle = '#f6f1e4';
+    for (let i = 0; i < 5; i++) {
+      c.beginPath();
+      c.arc(x + (i + 0.5) * (w / 5), y + h * 0.8, w / 12, Math.PI, 0);
+      c.fill();
+    }
+    c.restore();
+    drawText(c, x + w * 0.15, y + h * 0.1, w * 0.8, h * 0.6, '大漁', '#151515', { weight: '900', outline: '#f6f1e4' });
+  }]);
   items.push(['t_delivery', 256, 96, (c, o, x, y, w, h) => {
     o.fillStyle = ormStyle(0.4, 0);
     o.fillRect(x, y, w, h);
@@ -1338,6 +1385,11 @@ export class Kit {
 
   // ---- low level --------------------------------------------------------------------------------
 
+  /** segment count for a primitive: capped at LOD1 */
+  _seg(n, max1) {
+    return this.lod === 1 ? Math.min(n, max1) : n;
+  }
+
   /** resolve the target stream + per-vertex extras for a slot at this LOD (null = skip) */
   _target(slot, o) {
     if (this.lod === 1) {
@@ -1506,7 +1558,7 @@ export class Kit {
 
   /** cyl(slot, r0 (top), r1 (bottom), len, o) — along o.axis ('x'|'y'|'z', default y); o.seg, o.open */
   cyl(slot, r0, r1, len, o) {
-    const g = new THREE.CylinderGeometry(r0, r1, len, (o && o.seg) || 12, 1, !!(o && o.open));
+    const g = new THREE.CylinderGeometry(r0, r1, len, this._seg((o && o.seg) || 12, 6), 1, !!(o && o.open));
     const axis = (o && o.axis) || 'y';
     if (axis === 'x') g.rotateZ(-Math.PI / 2);
     else if (axis === 'z') g.rotateX(Math.PI / 2);
@@ -1518,21 +1570,21 @@ export class Kit {
   sphere(slot, rx, ry, rz, o) {
     const ph = (o && o.phi) || [0, Math.PI * 2];
     const th = (o && o.theta) || [0, Math.PI];
-    const g = new THREE.SphereGeometry(1, (o && o.ws) || 12, (o && o.hs) || 8, ph[0], ph[1], th[0], th[1]);
+    const g = new THREE.SphereGeometry(1, this._seg((o && o.ws) || 12, 8), this._seg((o && o.hs) || 8, 5), ph[0], ph[1], th[0], th[1]);
     g.scale(rx, ry, rz);
     return this.add(slot, g, o);
   }
 
   /** tube(slot, points [[x,y,z]...], radius, o) — swept tube along a polyline (o.seg sides, o.closed) */
   tube(slot, pts, radius, o) {
-    const seg = (o && o.seg) || 6;
+    const seg = this._seg((o && o.seg) || 6, 4);
     const g = sweepTube(pts, radius, seg, !!(o && o.caps));
     return this.add(slot, g, o);
   }
 
   /** torus(slot, R, r, o) — in the XY plane facing +Z (o.rs radial, o.ts tubular segments, o.arc) */
   torus(slot, R, r, o) {
-    const g = new THREE.TorusGeometry(R, r, (o && o.rs) || 6, (o && o.ts) || 16, (o && o.arc) || Math.PI * 2);
+    const g = new THREE.TorusGeometry(R, r, this._seg((o && o.rs) || 6, 3), this._seg((o && o.ts) || 16, 12), (o && o.arc) || Math.PI * 2);
     return this.add(slot, g, o);
   }
 
@@ -1543,7 +1595,7 @@ export class Kit {
 
   /** disc(slot, r, o) — circle facing +Z */
   disc(slot, r, o) {
-    return this.add(slot, new THREE.CircleGeometry(r, (o && o.seg) || 12), o);
+    return this.add(slot, new THREE.CircleGeometry(r, this._seg((o && o.seg) || 12, 8)), o);
   }
 
   /** prism(slot, pts [[z,y]...] side outline, width, o) — side-profile extrusion across x (o.bevel) */
@@ -1578,7 +1630,7 @@ export class Kit {
   lathe(slot, profile, o) {
     const pts = [];
     for (let i = 0; i < profile.length; i++) pts.push(new THREE.Vector2(profile[i][0], profile[i][1]));
-    const g = new THREE.LatheGeometry(pts, (o && o.seg) || 12);
+    const g = new THREE.LatheGeometry(pts, this._seg((o && o.seg) || 12, 8));
     g.rotateZ(-Math.PI / 2); // lathe axis y → x
     return this.add(slot, g, o);
   }
@@ -1886,7 +1938,8 @@ export class Kit {
    * wheel(o) → index. o: {x, z, r (outer radius), w (tyre width), y (centre, default r), rim
    * (atlas rim style), rimR (rim radius / r), front, steer (bool | -1 rear steer), tread
    * ('road'|'knobby'|'truck'|'bike'), dual (twin tyres), disc (brake disc, default true),
-   * caliper ('caliper'|'caliperY'|null), bike (thin round tyre, spokes both sides), seg}
+   * caliper ('caliper'|'caliperY'|null), bike (thin round tyre, spokes both sides), seg, parent (bone the
+ * pivot hangs from, e.g. a retracting landing-gear leg; default the model root)}
    */
   wheel(o) {
     const i = this.wheels.length;
@@ -1900,7 +1953,7 @@ export class Kit {
     const pivot = 'wheel' + i;
     const spin = 'spin' + i;
     const tyre = 'tyre' + i;
-    this.bone(pivot, null, [x, y, z], null, { rigid: true });
+    this.bone(pivot, o.parent || null, [x, y, z], null, { rigid: true });
     this.bone(spin, pivot, [x, y, z], null, { rigid: true });
     this.bone(tyre, spin, [x, y, z], null, { rigid: true });
     const totalW = o.dual ? w * 2.08 : w;
@@ -2576,6 +2629,8 @@ export function instantiateKit(bp, opts) {
   }
 
   const lights = { head: false, tail: false, brake: false, reverse: false, indL: false, indR: false, siren: false, interior: false, high: false };
+  // builders may declare extra lamp keys (bp.extraLights) and recompute channels (bp.lightHook)
+  if (bp.extraLights) for (const k in bp.extraLights) lights[k] = bp.extraLights[k];
   const damage = { front: 0, rear: 0, left: 0, right: 0, roof: 0 };
   const applied = { front: 0, rear: 0, left: 0, right: 0, roof: 0 };
   const paneState = new Uint8Array(bp.panes.length);
@@ -2795,6 +2850,8 @@ export function instantiateKit(bp, opts) {
     colliders: bp.colliders,
     /** current lamp state (read-only; change it with setLights) */
     lights,
+    /** per-instance lamp channel intensities (index = LID); for builders' light hooks / animators */
+    lampUniforms: uL,
     /** accumulated damage per zone 0..1 (read-only; change it with setDamage) */
     damage,
     /** glass pane state: 0 intact, 1 cracked, 2 gone (read-only) */
@@ -2833,8 +2890,9 @@ export function instantiateKit(bp, opts) {
       uL[LID.DASH] = anyLamp ? 0.35 : 0;
       uL[LID.PLATE] = lights.tail ? 0.12 : 0;
       uL[LID.AUX] = 0;
+      const extraGlow = bp.lightHook ? bp.lightHook(lights, uL, model) : false;
       if (glowMesh) {
-        let on = false;
+        let on = !!extraGlow;
         for (let i = 1; i < 15; i++) {
           if (uL[i] > 0.05 && i !== LID.SIGN && i !== LID.DASH) {
             on = true;

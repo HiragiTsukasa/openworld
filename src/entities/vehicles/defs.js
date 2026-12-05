@@ -337,65 +337,70 @@ const list = [
 
   // ---- boats (models: models_special.js) ----------------------------------------------------
   def('speedboat', 'ナミカゼ', 'トビウオ', 'boat', 'speedboat', [7.2, 2.4, 1.7], 1700, 110, 5.2, {
-    name: 'スピードボート「飛魚」', rows: [[-0.4, 2, 1.0], [-1.6, 2, 1.0]], doors: 0, engine: 'outboard', price: 9800000, rarity: 0.5,
+    name: 'スピードボート「飛魚」', axles: [], seats: [{ x: -0.45, y: 0.5, z: 0.1, role: 'driver', h: 1.12 }, { x: 0.45, y: 0.5, z: 0.05, role: 'passenger', h: 0.92 }, { x: -0.45, y: 0.5, z: -2.4, role: 'passenger', h: 0.98 }, { x: 0.45, y: 0.5, z: -2.4, role: 'passenger', h: 0.98 }], doors: 0, engine: 'outboard', price: 9800000, rarity: 0.5,
     colors: PALETTES.boat, districts: ['water'], spawn: { traffic: 0.4, parked: 0.6 }, flags: { noDoors: true, openTop: true },
   }),
   def('jetski', 'ナミカゼ', 'スプラッシュ', 'boat', 'jetski', [3.1, 1.2, 1.1], 320, 100, 6.5, {
-    name: '水上バイク', seats: [{ x: 0, y: 0.42, z: -0.3, role: 'driver', h: 0.98 }, { x: 0, y: 0.44, z: -0.8, role: 'passenger', h: 1.0 }], doors: 0, engine: 'jetski',
+    name: '水上バイク', axles: [], seats: [{ x: 0, y: 0.42, z: -0.3, role: 'driver', h: 0.98 }, { x: 0, y: 0.44, z: -0.8, role: 'passenger', h: 1.0 }], doors: 0, engine: 'jetski',
     price: 1900000, rarity: 0.5, colors: PALETTES.bright, districts: ['water'], spawn: { traffic: 0.3, parked: 0.4 }, flags: { noDoors: true, openTop: true, ride: true },
   }),
   def('fishing_boat', 'ハマ造船', 'タイリョウ', 'boat', 'fishing', [10.5, 3.2, 3.4], 7800, 44, 1.6, {
-    name: '漁船「大漁丸」', rows: [[0.8, 1, 1.45], [-2.0, 2, 1.45]], centre: true, doors: 0, engine: 'marine', price: 12000000, rarity: 0.5,
+    name: '漁船「大漁丸」', axles: [], seats: [{ x: 0, y: 1.1, z: 0.7, role: 'driver', h: 1.1 }, { x: 0.95, y: 0.98, z: -2.2, role: 'passenger', h: 1.4 }, { x: -0.95, y: 0.98, z: -2.2, role: 'passenger', h: 1.4 }], doors: 0, engine: 'marine', price: 12000000, rarity: 0.5,
     colors: [0xf4f4f2, 0x2b6ea8], districts: ['water'], spawn: { traffic: 0.3, parked: 0.8 }, flags: { noDoors: true },
   }),
   def('yacht', 'ハマ造船', 'シラナミ', 'boat', 'yacht', [17, 4.6, 5.2], 24000, 62, 1.9, {
-    name: 'クルーザー「白波」', rows: [[2.5, 2, 3.05], [0, 2, 3.05], [-3.5, 2, 3.05]], doors: 0, engine: 'marine', price: 180000000, rarity: 0.08,
+    name: 'クルーザー「白波」', axles: [],
+    seats: [{ x: -0.5, y: 3.95, z: -0.2, role: 'driver', h: 4.55 }, { x: 0.75, y: 3.95, z: -0.1, role: 'passenger', h: 4.37 }, { x: -0.6, y: 3.95, z: -2.35, role: 'passenger', h: 4.4 }, { x: 0.6, y: 3.95, z: -2.35, role: 'passenger', h: 4.4 }, { x: -0.9, y: 1.15, z: -7.3, role: 'passenger', h: 1.67 }, { x: 0.9, y: 1.15, z: -7.3, role: 'passenger', h: 1.67 }], doors: 0, engine: 'marine', price: 180000000, rarity: 0.08,
     colors: [0xf4f4f2], districts: ['water'], spawn: { traffic: 0.1, parked: 0.3 }, flags: { noDoors: true, luxury: true },
   }),
 
   // ---- aircraft (models: models_special.js) -------------------------------------------------
   def('helicopter', 'ソラノ', 'ハヤブサ', 'heli', 'heli', [10.2, 2.4, 3.2], 1900, 230, 6.0, {
-    name: 'ヘリコプター「はやぶさ」', rows: [[1.1, 2, 1.0], [-0.1, 2, 1.0]], doors: 2, engine: 'heli', price: 85000000, rarity: 0.4, colors: PALETTES.air, districts: ['air'],
+    name: 'ヘリコプター「はやぶさ」', axles: [], seats: [{ x: -0.38, y: 0.72, z: 1.55, role: 'driver', h: 1.1 }, { x: 0.38, y: 0.72, z: 1.55, role: 'passenger', h: 1.1 }, { x: -0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }, { x: 0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }], doors: 2, engine: 'heli', price: 85000000, rarity: 0.4, colors: PALETTES.air, districts: ['air'],
     spawn: { traffic: 0.2, parked: 0.5 }, flags: {},
   }),
   def('police_heli', 'ソラノ', 'ハヤブサ', 'heli', 'heli', [10.2, 2.4, 3.2], 2000, 240, 6.4, {
-    name: '無限県警 ヘリ', rows: [[1.1, 2, 1.0], [-0.1, 2, 1.0]], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0x1d3f7a], livery: { c2: 0xf4f4f2 }, districts: ['air'],
+    name: '無限県警 ヘリ', axles: [], seats: [{ x: -0.38, y: 0.72, z: 1.55, role: 'driver', h: 1.1 }, { x: 0.38, y: 0.72, z: 1.55, role: 'passenger', h: 1.1 }, { x: -0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }, { x: 0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0x1d3f7a], livery: { c2: 0xf4f4f2 }, districts: ['air'],
     spawn: { traffic: 0, parked: 0 }, flags: { emergency: 'police', searchlight: true, siren: true },
   }),
   def('news_heli', 'ソラノ', 'ハヤブサ', 'heli', 'heli', [10.2, 2.4, 3.2], 1900, 225, 6.0, {
-    name: '報道ヘリ', rows: [[1.1, 2, 1.0], [-0.1, 2, 1.0]], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0xf4f4f2], livery: { c2: 0xd43c2c }, districts: ['air'],
+    name: '報道ヘリ', axles: [], seats: [{ x: -0.38, y: 0.72, z: 1.55, role: 'driver', h: 1.1 }, { x: 0.38, y: 0.72, z: 1.55, role: 'passenger', h: 1.1 }, { x: -0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }, { x: 0.38, y: 0.72, z: 0.2, role: 'passenger', h: 1.12 }], doors: 2, engine: 'heli', price: 0, rarity: 0, colors: [0xf4f4f2], livery: { c2: 0xd43c2c }, districts: ['air'],
     spawn: { traffic: 0.05, parked: 0.1 }, flags: { news: true, stripe: 0xd43c2c },
   }),
   def('prop_plane', 'ソラノ', 'ツバメ', 'plane', 'prop', [8.3, 10.8, 2.7], 1100, 260, 5.0, {
-    name: 'プロペラ機「つばめ」', wheelRadius: 0.22, clearance: 0.55, rows: [[0.4, 2, 1.2], [-0.6, 2, 1.2]], doors: 2, engine: 'prop', price: 42000000, rarity: 0.4,
+    name: 'プロペラ機「つばめ」', wheelRadius: 0.24, clearance: 0.55, axles: [axle(2.85, 0, 0.22, 0.12, 1), axle(0.55, 2.7, 0.24, 0.14, 0)],
+    seats: [{ x: -0.3, y: 0.8, z: 0.85, role: 'driver', h: 1.12 }, { x: 0.3, y: 0.8, z: 0.85, role: 'passenger', h: 1.12 }, { x: -0.3, y: 0.8, z: -0.3, role: 'passenger', h: 1.12 }, { x: 0.3, y: 0.8, z: -0.3, role: 'passenger', h: 1.12 }], doors: 2, engine: 'prop', price: 42000000, rarity: 0.4,
     colors: PALETTES.air, districts: ['air'], spawn: { traffic: 0.2, parked: 0.6 }, flags: { takeoff: 30 },
   }),
   def('jet', 'ソラノ', 'リュウセイ', 'plane', 'jet', [15.5, 14.2, 4.6], 6800, 780, 9.0, {
-    name: 'ビジネスジェット「流星」', wheelRadius: 0.3, clearance: 0.9, rows: [[4.2, 2, 1.7], [1.5, 2, 1.7], [0.2, 2, 1.7], [-1.1, 2, 1.7]], doors: 1, engine: 'jet',
+    name: 'ビジネスジェット「流星」', wheelRadius: 0.36, clearance: 0.9, axles: [axle(5.4, 0.26, 0.3, 0.12, 1), axle(-0.8, 3.2, 0.36, 0.2, 0)],
+    seats: [{ x: -0.42, y: 1.28, z: 4.3, role: 'driver', h: 1.68 }, { x: 0.42, y: 1.28, z: 4.3, role: 'passenger', h: 1.68 }, { x: -0.45, y: 1.28, z: 2.4, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: 2.4, role: 'passenger', h: 1.7 }, { x: -0.45, y: 1.28, z: 0.9, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: 0.9, role: 'passenger', h: 1.7 }, { x: -0.45, y: 1.28, z: -0.6, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: -0.6, role: 'passenger', h: 1.7 }, { x: -0.45, y: 1.28, z: -2.1, role: 'passenger', h: 1.7 }, { x: 0.45, y: 1.28, z: -2.1, role: 'passenger', h: 1.7 }], doors: 1, engine: 'jet',
     price: 980000000, rarity: 0.08, colors: [0xf4f4f2], districts: ['air'], spawn: { traffic: 0.05, parked: 0.3 }, flags: { takeoff: 55 },
   }),
   def('seaplane', 'ソラノ', 'カモメ', 'plane', 'prop', [9.0, 11.4, 3.3], 1500, 240, 4.6, {
-    name: '水上飛行機「かもめ」', wheelRadius: 0.2, clearance: 0.95, rows: [[0.5, 2, 1.65], [-0.5, 2, 1.65]], doors: 2, engine: 'prop', price: 56000000, rarity: 0.15,
+    name: '水上飛行機「かもめ」', wheelRadius: 0.2, clearance: 0.95, axles: [axle(2.3, 2.6, 0.2, 0.1, 1), axle(0.0, 2.6, 0.2, 0.1, 0)],
+    seats: [{ x: -0.3, y: 1.16, z: 0.85, role: 'driver', h: 1.5 }, { x: 0.3, y: 1.16, z: 0.85, role: 'passenger', h: 1.5 }, { x: -0.3, y: 1.16, z: -0.3, role: 'passenger', h: 1.5 }, { x: 0.3, y: 1.16, z: -0.3, role: 'passenger', h: 1.5 }], doors: 2, engine: 'prop', price: 56000000, rarity: 0.15,
     colors: PALETTES.air, districts: ['air', 'water'], spawn: { traffic: 0.1, parked: 0.3 }, flags: { floats: true, amphibious: true, takeoff: 28 },
   }),
 
   // ---- military / special (models: models_special.js) ---------------------------------------
   def('tank', '陸上防衛隊', 'テツギュウ', 'tank', 'tank', [7.4, 3.4, 2.5], 44000, 62, 2.4, {
-    name: '戦車「鉄牛」', clearance: 0.45, seats: [{ x: 0, y: 0.9, z: 0.6, role: 'driver', h: 1.2 }, { x: 0, y: 1.2, z: -0.6, role: 'gunner', h: 1.65 }], doors: 0, engine: 'tank',
+    name: '戦車「鉄牛」', clearance: 0.45, axles: [], seats: [{ x: 0, y: 0.72, z: 2.3, role: 'driver', h: 1.1 }, { x: 0, y: 1.25, z: -0.3, role: 'gunner', h: 1.65 }], doors: 0, engine: 'tank',
     price: 0, rarity: 0, colors: PALETTES.military, districts: ['military'], spawn: { traffic: 0, parked: 0.05 }, flags: { armored: true, cannon: true, noDoors: true, hatch: true },
   }),
   def('apc', '陸上防衛隊', 'イワガメ', 'tank', 'apc', [6.6, 2.8, 2.5], 14500, 95, 2.8, {
     name: '装甲車「岩亀」', wheelRadius: 0.55, clearance: 0.5,
-    seats: [{ x: -0.5, y: 0.9, z: 1.6, role: 'driver', h: 1.2 }, { x: 0.5, y: 0.9, z: 1.6, role: 'gunner', h: 1.35 }, { x: -0.5, y: 0.75, z: -1.2, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -1.2, role: 'passenger', h: 1.2 }],
+    axles: [axle(2.1, 2.3, 0.55, 0.38, 1, true), axle(0.85, 2.3, 0.55, 0.38, 1, true), axle(-0.75, 2.3, 0.55, 0.38, 0, true), axle(-2.0, 2.3, 0.55, 0.38, 0, true)],
+    seats: [{ x: -0.5, y: 1.0, z: 1.55, role: 'driver', h: 1.35 }, { x: 0, y: 1.0, z: 0.2, role: 'gunner', h: 1.62 }, { x: -0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }],
     doors: 0, engine: 'tank', price: 0, rarity: 0, colors: PALETTES.military, districts: ['military'], spawn: { traffic: 0, parked: 0.05 },
     flags: { armored: true, wheels: 8, noDoors: true, hatch: true, amphibious: true },
   }),
-  def('hover_car', 'ミライ技研', 'ミライ', 'special', 'hover', [4.5, 1.95, 1.2], 1200, 280, 7.5, {
-    name: 'ホバーカー「未来」', clearance: 0.1, rows: [[-0.05, 2, 0.35]], engine: 'hover', price: 250000000, rarity: 0.01, colors: PALETTES.bright, districts: ['central', 'neon'],
+  def('hover_car', 'ミライ技研', 'ミライ', 'special', 'hover', [4.5, 1.95, 1.35], 1200, 280, 7.5, {
+    name: 'ホバーカー「未来」', clearance: 0.1, axles: [], seats: [{ x: -0.4, y: 0.35, z: -0.15, role: 'driver', h: 0.5 }, { x: 0.4, y: 0.35, z: -0.15, role: 'passenger', h: 0.5 }], doors: 2, engine: 'hover', price: 250000000, rarity: 0.01, colors: PALETTES.bright, districts: ['central', 'neon'],
     spawn: { traffic: 0, parked: 0.01 }, flags: { controller: 'heli', hover: true },
   }),
-  def('ufo', '???', 'UFO', 'special', 'ufo', [6.4, 6.4, 2.6], 2500, 420, 14, {
-    name: 'UFO', clearance: 0.5, seats: [{ x: 0, y: 0.9, z: 0, role: 'driver', h: 1.2 }], doors: 0, engine: 'ufo', price: 0, rarity: 0, colors: [0xbfc6cf], districts: ['air'],
+  def('ufo', '???', 'UFO', 'special', 'ufo', [6.4, 6.4, 2.9], 2500, 420, 14, {
+    name: 'UFO', clearance: 0.5, axles: [], seats: [{ x: 0, y: 1.74, z: 0, role: 'driver', h: 1.95 }], doors: 1, engine: 'ufo', price: 0, rarity: 0, colors: [0xbfc6cf], districts: ['air'],
     spawn: { traffic: 0, parked: 0 }, flags: { controller: 'heli', hover: true, noDoors: true, tractorBeam: true },
   }),
 ];
