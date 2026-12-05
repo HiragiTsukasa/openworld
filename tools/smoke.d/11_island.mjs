@@ -177,12 +177,24 @@ export default async (page, h) => {
   const st = await h.evalG((G) => {
     const C = G.chunks;
     const res = { tele: [], flight: [] };
+    // loaded chunks inside their rings (chunks in the 24 m hysteresis band depend on the route)
+    const wanted = () => {
+      let n = 0;
+      C.forEachLoaded((c) => {
+        if (c.wantLod >= 0) n++;
+      });
+      return n;
+    };
     const tour = [[0, 0], [-700, -2970], [-4400, -250], [3400, -2400], [-1480, -5780], [1500, 6000],
       [6700, -2700], [4000, 1420], [-6000, 3000], [5550, -820], [-2300, -2150], [0, 0]];
+    // baseline: the start rendered once (earlier scenarios leave other GPU state behind)
+    G.debug.teleport(0, 0);
+    G.debug.advance(0.1, { render: true });
     for (const [x, z] of tour) {
       G.debug.teleport(x, z);
+      if (x === 0 && z === 0) G.debug.advance(0.1, { render: true });
       const s = C.stats();
-      res.tele.push({ x, z, ready: C.isReady(x, z), alive: s.alive, cap: s.capacity, pending: s.pending, geos: G.renderer.info().geometries });
+      res.tele.push({ x, z, wanted: wanted(), ready: C.isReady(x, z), alive: s.alive, cap: s.capacity, pending: s.pending, geos: G.renderer.info().geometries });
     }
     // fly east → west across the island at 150 m/s, 0.1 s steps (real-time job budget)
     const src = { pos: { x: 3600, z: -1000 }, velocity: { x: -150, z: 0 } };
@@ -205,7 +217,8 @@ export default async (page, h) => {
     res.flight = { steps, under, ahead, maxAlive, cap: s.capacity, lookahead: s.ahead, promoted: s.promotedUnloads, geos: G.renderer.info().geometries };
     C.follow(null);
     G.debug.teleport(0, 0);
-    res.back = { alive: C.stats().alive, geos: G.renderer.info().geometries, ready: C.isReady(0, 0) };
+    G.debug.advance(0.1, { render: true });
+    res.back = { wanted: wanted(), alive: C.stats().alive, geos: G.renderer.info().geometries, ready: C.isReady(0, 0) };
     return res;
   });
   for (const v of st.tele) {
@@ -217,6 +230,6 @@ export default async (page, h) => {
   h.assert(f.under >= f.steps * 0.9, 'the ground under a 150 m/s flight has near terrain (' + f.under + '/' + f.steps + ')');
   h.assert(f.maxAlive <= f.cap * 1.15, 'chunk memory stays bounded during the flight (' + f.maxAlive + ' ≤ ' + f.cap + ')');
   const t0 = st.tele[0];
-  h.assert(st.back.ready && Math.abs(st.back.alive - t0.alive) <= 2 && st.back.geos <= t0.geos + 6, 'back at the start: same chunk count / no geometry leak (' + JSON.stringify(st.back) + ' vs ' + JSON.stringify(t0) + ')');
+  h.assert(st.back.ready && Math.abs(st.back.wanted - t0.wanted) <= 2 && st.back.alive <= t0.alive + 24 && st.back.geos <= t0.geos + 6, 'back at the start: same chunk count / no geometry leak (' + JSON.stringify(st.back) + ' vs ' + JSON.stringify(t0) + ')');
   h.log('streaming: flight ' + JSON.stringify(f) + ', tour alive ' + st.tele.map((v) => v.alive).join('/'));
 };

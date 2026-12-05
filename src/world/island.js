@@ -61,7 +61,7 @@ export const ISLETS = [
 /** base elevation anchors [x, z, height, radius]: smooth Shepard interpolation, background 18 m */
 export const BASE_ANCHORS = [
   // ムゲンシティ coastal plain (rises gently from the beach to the hills)
-  [0, 0, 7, 1400], [0, 2250, 3, 900], [-1000, 1900, 4, 800], [1000, 1900, 4, 900], [2000, 1300, 5, 800],
+  [0, 0, 4, 1400], [0, 2250, 3, 900], [-1000, 1900, 4, 800], [1000, 1900, 4, 900], [2000, 1300, 5, 800],
   [1900, 500, 6, 900], [2500, -300, 5, 700], [-1200, 300, 10, 900], [300, -1000, 20, 700],
   [-300, -1600, 60, 650], [-1350, -900, 26, 700], [1200, -1150, 28, 750],
   // airport promontory

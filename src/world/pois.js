@@ -155,6 +155,143 @@ function sitePois() {
   ];
 }
 
+// ------------------------------------------------------------------------------------------------
+// new-game home
+// ------------------------------------------------------------------------------------------------
+
+const _hp = { x: 0, z: 0 };
+
+/**
+ * Test drive from the lane in front of `lot` (mode 1: the lane, mode 2: the turn). Lane: it
+ * runs straight for 110 m and passes no junction with a road off to the left. Turn: a car 4 m
+ * to the lane's right drives 31–35 m, turns hard right (~1.45 rad, r 14–18 m) and brakes 13 m
+ * on, staying on roads or open lots (park / parking). Returns the number of failed samples
+ * (early exit above `limit`); Infinity when the lot has no usable two-way street.
+ */
+function driveClearance(net, lot, lotWorld, lotAt, tmpC, limit, mode) {
+  const S = lot.street >= 0 ? net.segments[lot.street] : null;
+  if (!S || S.oneWay || S.bridge || !(S.lanes >= 1) || S.traffic === false) return Infinity;
+  const F = lotWorld(lot, 0, lot.d * 0.5 + LOT_SETBACK + 1.25, _hp);
+  const pts = S.points;
+  let best = Infinity;
+  let qx = 0;
+  let qz = 0;
+  let tx = 0;
+  let tz = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const ex = b.x - a.x;
+    const ez = b.z - a.z;
+    const l2 = ex * ex + ez * ez;
+    if (l2 < 1e-6) continue;
+    const t = Math.max(0, Math.min(1, ((F.x - a.x) * ex + (F.z - a.z) * ez) / l2));
+    const px = a.x + ex * t;
+    const pz = a.z + ez * t;
+    const d2 = (F.x - px) * (F.x - px) + (F.z - pz) * (F.z - pz);
+    if (d2 < best) {
+      best = d2;
+      qx = px;
+      qz = pz;
+      const l = Math.sqrt(l2);
+      tx = ex / l;
+      tz = ez / l;
+    }
+  }
+  if (best > 30 * 30) return Infinity;
+  // left-hand traffic: the near lane has the lot on its left (right of a→b = (-tz, tx))
+  const side = (F.x - qx) * -tz + (F.z - qz) * tx;
+  const dx = side > 0 ? -tx : tx;
+  const dz = side > 0 ? -tz : tz;
+  const off = (S.median || 0) * 0.5 + (S.lanes - 0.5) * S.laneWidth;
+  // lane point (left of the heading), then the car 4 m to its right
+  const x0 = qx + dz * off - dz * 4;
+  const z0 = qz - dx * off + dx * 4;
+  let bad = 0;
+  let open = false;
+  const test = (x, z, hx, hz) => {
+    for (let k = -1; k <= 1; k += 2) {
+      const px = x - hz * 1.1 * k;
+      const pz = z + hx * 1.1 * k;
+      const kind = corridorAt(net, px, pz, tmpC).kind;
+      if (kind === 1 || (open && kind === 2)) continue;
+      // the turn may cross a curb into an open lot (park / parking)
+      if (open && !kind) {
+        const L = lotAt(px, pz);
+        if (L && (L.zone === 'park' || L.zone === 'parking')) continue;
+      }
+      bad++;
+    }
+    return bad > limit;
+  };
+  // the lane itself runs straight for 110 m (a parked starter car can drive off along it): the
+  // line keeps the lane's offset from the centre line wherever it is not crossing a junction
+  // and passes no junction with a road off to the left (a pursuing driver drifts into it)
+  let seen = null;
+  for (let t = 0; t <= 110 && (mode & 1); t += 5) {
+    if (test(x0 + dx * t + dz * 4, z0 + dz * t - dx * 4, dx, dz)) return bad;
+    const n = tmpC.node;
+    if (!n && Math.abs(Math.abs(tmpC.lateral) + 1.1 - off) > 0.6 && ++bad > limit) return bad;
+    if (!n || n === seen) continue;
+    seen = n;
+    for (const a of n.arms) {
+      if (a.segment.traffic === false || a.dx * dz - a.dz * dx < 0.3) continue;
+      bad += 4;
+      if (bad > limit) return bad;
+      break;
+    }
+  }
+  // the hard right turn: ~1.45 rad over a 14–18 m radius, then 13 m of braking
+  open = true;
+  for (let v = 0; v < 4 && (mode & 2); v++) {
+    const s0 = v & 1 ? 35 : 31;
+    const r = v & 2 ? 18 : 14;
+    for (let t = 0; t <= s0; t += 3) if (test(x0 + dx * t, z0 + dz * t, dx, dz)) return bad;
+    const cx = x0 + dx * s0 - dz * r;
+    const cz = z0 + dz * s0 + dx * r;
+    let hx = dx;
+    let hz = dz;
+    let ex = 0;
+    let ez = 0;
+    for (let ph = 0.12; ph <= 1.46; ph += 0.12) {
+      const ca = Math.cos(ph);
+      const sa = Math.sin(ph);
+      hx = dx * ca - dz * sa;
+      hz = dz * ca + dx * sa;
+      ex = cx + (dz * ca + dx * sa) * r;
+      ez = cz + (-dx * ca + dz * sa) * r;
+      if (test(ex, ez, hx, hz)) return bad;
+    }
+    for (let t = 2; t <= 13; t += 2) if (test(ex + hx * t, ez + hz * t, hx, hz)) return bad;
+  }
+  return bad;
+}
+
+/** the home lot: a residential house / apartment lot with the best drive clearance (then nearest the centre) */
+function pickHome(net, lots, lotWorld, lotAt, tmpC, okDistrict) {
+  const cands = [];
+  for (const l of lots) {
+    if (!okDistrict(l.district) || l.poi || l.site || (l.zone !== 'house' && l.zone !== 'residential')) continue;
+    if (l.w * l.d < 200) continue;
+    cands.push(l);
+  }
+  cands.sort((a, b) => Math.hypot(a.cx, a.cz) - Math.hypot(b.cx, b.cz));
+  // a straight lane first (lane samples weigh 4×), then the most room for the turn
+  let best = null;
+  let bestBad = 160;
+  for (const l of cands) {
+    const lane = driveClearance(net, l, lotWorld, lotAt, tmpC, (bestBad >> 2) - 1, 1);
+    if (lane * 4 >= bestBad) continue;
+    const bad = lane * 4 + driveClearance(net, l, lotWorld, lotAt, tmpC, bestBad - lane * 4 - 1, 2);
+    if (bad < bestBad) {
+      bestBad = bad;
+      best = l;
+      if (bad === 0) break;
+    }
+  }
+  return best;
+}
+
 /**
  * buildPois(ctx) — ctx: {net, lots, districts, addPoi(type, name, x, y, z, yaw, lot, data),
  * lotWorld(lot, lx, lz, out), groundAt(x, z), lotAt(x, z), water(x, z, out), parkingBays(lot),
@@ -223,15 +360,28 @@ export function buildPois(ctx) {
     onLot(type, name, l, type === 'airport_terminal' ? { runway: I.SITES.runway } : null);
   }
 
+  // ---- the new-game home: a residential lot on a straight street with room to drive -----------
+  // (its district's programme goes first, so its safehouse is the first one = the spawn)
+  const home = pickHome(net, lots, ctx.lotWorld, ctx.lotAt, tmpC, (id) => {
+    const D = dists.get(id);
+    return !!D && D.kind === 'city' && !!(PROGRAMME[id] || []).find((e) => e[0] === 'safehouse');
+  });
+  const order = home ? [home.district, ...ORDER.filter((d) => d !== home.district)] : ORDER;
+
   // ---- district programmes + basic services ----------------------------------------------------
   let ri = 0;
   let bi = 0;
   let ci = 0;
-  for (const did of ORDER) {
+  for (const did of order) {
     const D = dists.get(did);
     if (!D) continue;
+    let homeUsed = false;
     for (const [type, name, zones, minArea, flags] of PROGRAMME[did] || []) {
-      const lot = pick(did, zones, minArea, flags);
+      let lot;
+      if (home && type === 'safehouse' && did === home.district && !homeUsed) {
+        lot = home;
+        homeUsed = true;
+      } else lot = pick(did, zones, minArea, flags);
       if (!lot) continue;
       const poi = onLot(type, name, lot, null, ZONE_FOR[type] || null);
       if (type === 'bank') {
