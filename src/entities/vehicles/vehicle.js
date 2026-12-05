@@ -898,9 +898,24 @@ export class Vehicle {
     if (!this.body || this.mode !== 'physics') return;
     const s = (strength === undefined ? 1 : strength) * Math.min(1.6, 1500 / Math.max(300, this.def.mass)) * 1.2;
     const len = Math.hypot(dir.x, dir.z) || 1;
-    _t.x = (dir.x / len) * s * this.def.mass;
+    let dx = dir.x / len;
+    let dz = dir.z / len;
+    if (this.model.wheels.length > 0) {
+      // a car rolls along its wheels: a push mostly along the body becomes a roll, a push from
+      // the side shoves it sideways (the controller lowers the tyre grip for that moment)
+      const f = this.forward(_v2);
+      const fx = f.x;
+      const fz = f.z;
+      const d = dx * fx + dz * fz;
+      if (Math.abs(d) > 0.35) {
+        const sg = d > 0 ? 1 : -1;
+        dx = fx * sg;
+        dz = fz * sg;
+      }
+    }
+    _t.x = dx * s * this.def.mass;
     _t.y = 0.05 * this.def.mass;
-    _t.z = (dir.z / len) * s * this.def.mass;
+    _t.z = dz * s * this.def.mass;
     this.body.wakeUp();
     this.body.applyImpulse(_t, true);
     const ctl = this.controller;

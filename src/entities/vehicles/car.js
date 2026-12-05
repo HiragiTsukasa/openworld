@@ -424,6 +424,7 @@ export class CarController {
       if (!w.front) mu *= this.hbGrip * powerOS;
       if (w.popped) mu *= 0.5;
       if (v.wrecked) mu *= 0.6;
+      if (pushing) mu *= 0.35;
       vc.setWheelFrictionSlip(i, mu);
     }
     vc.updateVehicle(dt, this.rayFlags, this.rayGroups);
