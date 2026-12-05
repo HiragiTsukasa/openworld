@@ -1091,6 +1091,7 @@ export const Rail = {
     const x = c.x + fx * along;
     const z = c.z + fz * along;
     p.teleport(x, y, z, c.yaw);
+    if (G.cameraRig && G.cameraRig.snap) G.cameraRig.snap();
     if (G.stats && G.stats.inc) G.stats.inc(roof ? 'trainSurf' : 'trainRides', 1);
     G.events.emit('rail:board', { train: t, car: c, roof: !!roof });
     return true;

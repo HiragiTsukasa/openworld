@@ -65,6 +65,7 @@ export const transit = registerSystem({
 
   fixedUpdate(dt) {
     safe(() => Rail.fixedUpdate(dt), 'rail fixed');
+    safe(() => Air.fixedUpdate(dt), 'air fixed');
     safe(() => Sea.fixedUpdate && Sea.fixedUpdate(dt), 'sea fixed');
   },
 
