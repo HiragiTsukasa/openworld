@@ -676,6 +676,42 @@ function atlasItems() {
   dec('t_tanknum', 128, 64, '2-1', '#e8e4d0', { weight: '800' });
   dec('t_mirai', 256, 48, 'MIRAI', '#e8f6ff', { weight: '700' });
   dec('t_jet', 256, 48, 'RYUSEI', '#1b2a44', { weight: '800' });
+  // 大漁旗 (fishing-boat celebration flag): rising-sun rays, waves, 大漁 lettering
+  items.push(['t_tairyo', 128, 80, (c, o, x, y, w, h) => {
+    o.fillStyle = ormStyle(0.7, 0);
+    o.fillRect(x, y, w, h);
+    c.save();
+    c.beginPath();
+    c.rect(x, y, w, h);
+    c.clip();
+    c.fillStyle = '#f6f1e4';
+    c.fillRect(x, y, w, h);
+    c.fillStyle = '#d42a1e';
+    for (let i = 0; i < 7; i++) {
+      const a0 = i * 0.24;
+      const a1 = a0 + 0.12;
+      c.beginPath();
+      c.moveTo(x, y);
+      c.lineTo(x + Math.cos(a0) * w * 1.6, y + Math.sin(a0) * w * 1.6);
+      c.lineTo(x + Math.cos(a1) * w * 1.6, y + Math.sin(a1) * w * 1.6);
+      c.closePath();
+      c.fill();
+    }
+    c.beginPath();
+    c.arc(x, y, h * 0.3, 0, Math.PI / 2);
+    c.lineTo(x, y);
+    c.fill();
+    c.fillStyle = '#1d4fa0';
+    c.fillRect(x, y + h * 0.74, w, h * 0.26);
+    c.fillStyle = '#f6f1e4';
+    for (let i = 0; i < 5; i++) {
+      c.beginPath();
+      c.arc(x + (i + 0.5) * (w / 5), y + h * 0.8, w / 12, Math.PI, 0);
+      c.fill();
+    }
+    c.restore();
+    drawText(c, x + w * 0.15, y + h * 0.1, w * 0.8, h * 0.6, '大漁', '#151515', { weight: '900', outline: '#f6f1e4' });
+  }]);
   items.push(['t_delivery', 256, 96, (c, o, x, y, w, h) => {
     o.fillStyle = ormStyle(0.4, 0);
     o.fillRect(x, y, w, h);

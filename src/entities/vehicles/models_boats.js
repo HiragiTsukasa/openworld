@@ -294,8 +294,8 @@ export function buildJetski(k, def) {
   k.tube('detail', [[0.12, 0.92, -1.15], [0.12, 0.98, -1.25], [-0.12, 0.98, -1.25], [-0.12, 0.92, -1.15]], 0.018, { sw: 'black', seg: 4, minor: true });
   // jet nozzle (steer) + intake grate
   k.bone('nozzle', 'body', [0, 0.18, zT], null, { rigid: true });
-  k.cyl('detail', 0.09, 0.1, 0.22, { at: [0, 0.18, zT - 0.08], axis: 'z', sw: 'steel', bone: 'nozzle', seg: 10 });
-  k.disc('detail', 0.075, { at: [0, 0.18, zT - 0.195], rot: [0, PI, 0], sw: 'gloss', bone: 'nozzle', minor: true });
+  k.cyl('detail', 0.06, 0.072, 0.18, { at: [0, 0.2, zT - 0.06], axis: 'z', sw: 'steel', bone: 'nozzle', seg: 10 });
+  k.disc('detail', 0.05, { at: [0, 0.2, zT - 0.152], rot: [0, PI, 0], sw: 'gloss', bone: 'nozzle', minor: true });
   sx.steer.push({ bone: 'nozzle', axis: 'y', max: -0.35, input: 'steer' });
   k.box('detail', 0.24, 0.02, 0.5, { at: [0, 0.005, -0.9], sw: 'steel', minor: true });
   // decals
@@ -389,14 +389,15 @@ export function buildFishing(k, def) {
   k.cyl('detail', 0.045, 0.055, 2.2, { at: [0, 3.1, 4.1], sw: 'white', seg: 8 });
   k.cyl('detail', 0.14, 0.14, 0.5, { at: [0, 2.2, 3.85], axis: 'x', sw: 'grey', minor: true });
   for (const s of [1, -1]) {
-    const z = 3.9;
-    const y = 1.75;
-    const x = hullHalfWidth(H, z, y) + 0.012;
-    k.quad('detail', 1.3, 0.32, { at: [s * x, y, z], rot: [0, s * (HALF - 0.32), 0], rect: 't_fish', minor: true });
+    const z = 3.2;
+    const y = 1.72;
+    const x = hullHalfWidth(H, z, y) + 0.03;
+    const ang = Math.atan2(hullHalfWidth(H, z - 0.5, y) - hullHalfWidth(H, z + 0.5, y), 1.0);
+    k.quad('detail', 1.15, 0.29, { at: [s * x, y, z], rot: [0, s * (HALF - ang), 0], rect: 't_fish', minor: true });
   }
   // 大漁旗-style flag on the bow mast
-  k.quad('detail', 0.9, 0.6, { at: [0.46, 3.85, 4.1], rot: [0, -HALF, 0], rect: 'checker', minor: true });
-  k.quad('detail', 0.9, 0.6, { at: [0.46, 3.85, 4.1], rot: [0, HALF, 0], rect: 'checker', minor: true });
+  k.quad('detail', 0.9, 0.6, { at: [0.46, 3.85, 4.1], rot: [0, -HALF, 0], rect: 't_tairyo', minor: true });
+  k.quad('detail', 0.9, 0.6, { at: [0.46, 3.85, 4.1], rot: [0, HALF, 0], rect: 't_tairyo', minor: true });
   // aft deck: net hauler, fish crates, hatches, bitts, tyre fenders
   k.cyl('detail', 0.28, 0.28, 0.45, { at: [-0.9, deck + 0.55, 1.95], axis: 'x', sw: 'steel', minor: true });
   k.box('detail', 0.4, 0.5, 0.4, { at: [-0.9, deck + 0.25, 1.95], sw: 'blue', minor: true });

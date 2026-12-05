@@ -385,21 +385,22 @@ const list = [
 
   // ---- military / special (models: models_special.js) ---------------------------------------
   def('tank', '陸上防衛隊', 'テツギュウ', 'tank', 'tank', [7.4, 3.4, 2.5], 44000, 62, 2.4, {
-    name: '戦車「鉄牛」', clearance: 0.45, seats: [{ x: 0, y: 0.9, z: 0.6, role: 'driver', h: 1.2 }, { x: 0, y: 1.2, z: -0.6, role: 'gunner', h: 1.65 }], doors: 0, engine: 'tank',
+    name: '戦車「鉄牛」', clearance: 0.45, axles: [], seats: [{ x: 0, y: 0.72, z: 2.3, role: 'driver', h: 1.1 }, { x: 0, y: 1.25, z: -0.3, role: 'gunner', h: 1.65 }], doors: 0, engine: 'tank',
     price: 0, rarity: 0, colors: PALETTES.military, districts: ['military'], spawn: { traffic: 0, parked: 0.05 }, flags: { armored: true, cannon: true, noDoors: true, hatch: true },
   }),
   def('apc', '陸上防衛隊', 'イワガメ', 'tank', 'apc', [6.6, 2.8, 2.5], 14500, 95, 2.8, {
     name: '装甲車「岩亀」', wheelRadius: 0.55, clearance: 0.5,
-    seats: [{ x: -0.5, y: 0.9, z: 1.6, role: 'driver', h: 1.2 }, { x: 0.5, y: 0.9, z: 1.6, role: 'gunner', h: 1.35 }, { x: -0.5, y: 0.75, z: -1.2, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -1.2, role: 'passenger', h: 1.2 }],
+    axles: [axle(2.1, 2.3, 0.55, 0.38, 1, true), axle(0.85, 2.3, 0.55, 0.38, 1, true), axle(-0.75, 2.3, 0.55, 0.38, 0, true), axle(-2.0, 2.3, 0.55, 0.38, 0, true)],
+    seats: [{ x: -0.5, y: 1.0, z: 1.55, role: 'driver', h: 1.35 }, { x: 0, y: 1.0, z: 0.2, role: 'gunner', h: 1.62 }, { x: -0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }],
     doors: 0, engine: 'tank', price: 0, rarity: 0, colors: PALETTES.military, districts: ['military'], spawn: { traffic: 0, parked: 0.05 },
     flags: { armored: true, wheels: 8, noDoors: true, hatch: true, amphibious: true },
   }),
-  def('hover_car', 'ミライ技研', 'ミライ', 'special', 'hover', [4.5, 1.95, 1.2], 1200, 280, 7.5, {
-    name: 'ホバーカー「未来」', clearance: 0.1, rows: [[-0.05, 2, 0.35]], engine: 'hover', price: 250000000, rarity: 0.01, colors: PALETTES.bright, districts: ['central', 'neon'],
+  def('hover_car', 'ミライ技研', 'ミライ', 'special', 'hover', [4.5, 1.95, 1.35], 1200, 280, 7.5, {
+    name: 'ホバーカー「未来」', clearance: 0.1, axles: [], seats: [{ x: -0.4, y: 0.35, z: -0.15, role: 'driver', h: 0.5 }, { x: 0.4, y: 0.35, z: -0.15, role: 'passenger', h: 0.5 }], doors: 2, engine: 'hover', price: 250000000, rarity: 0.01, colors: PALETTES.bright, districts: ['central', 'neon'],
     spawn: { traffic: 0, parked: 0.01 }, flags: { controller: 'heli', hover: true },
   }),
-  def('ufo', '???', 'UFO', 'special', 'ufo', [6.4, 6.4, 2.6], 2500, 420, 14, {
-    name: 'UFO', clearance: 0.5, seats: [{ x: 0, y: 0.9, z: 0, role: 'driver', h: 1.2 }], doors: 0, engine: 'ufo', price: 0, rarity: 0, colors: [0xbfc6cf], districts: ['air'],
+  def('ufo', '???', 'UFO', 'special', 'ufo', [6.4, 6.4, 2.9], 2500, 420, 14, {
+    name: 'UFO', clearance: 0.5, axles: [], seats: [{ x: 0, y: 1.74, z: 0, role: 'driver', h: 1.95 }], doors: 1, engine: 'ufo', price: 0, rarity: 0, colors: [0xbfc6cf], districts: ['air'],
     spawn: { traffic: 0, parked: 0 }, flags: { controller: 'heli', hover: true, noDoors: true, tractorBeam: true },
   }),
 ];

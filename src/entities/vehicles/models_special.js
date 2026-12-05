@@ -9,6 +9,8 @@ import { newBlueprint, instantiate, sideProfile, topProfile, box, cyl, ellipsoid
 import { finishSpecial, instantiateSpecial, newSx } from './models_special_kit.js';
 import { buildSpeedboat, buildJetski, buildFishing, buildYacht } from './models_boats.js';
 import { buildHeli as buildHeliKit, buildPropPlane, buildJet } from './models_air.js';
+import { buildTank, buildApc } from './models_armor.js';
+import { buildHover as buildHoverKit, buildUfo as buildUfoKit } from './models_future.js';
 
 const cache = new Map();
 
@@ -257,6 +259,10 @@ const NEW_BUILDERS = {
   heli: buildHeliKit,
   prop: buildPropPlane,
   jet: buildJet,
+  tank: buildTank,
+  apc: buildApc,
+  hover: buildHoverKit,
+  ufo: buildUfoKit,
 };
 
 const kitCache = new Map();
