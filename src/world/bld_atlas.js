@@ -165,7 +165,7 @@ export class SignAtlas {
       const words = neon ? NIGHT : rng.pick([FOOD, SHOP, SERVICE]);
       let text = rng.pick(words);
       if (text.length < 3) text = text + rng.pick(['夢', '月', '華', '屋', '亭', '館']);
-      if (text.length > 6) text = text.slice(0, 6);
+      if (text.length > 7) text = rng.pick(words.filter((t) => t.length <= 6)) || text.slice(0, 6);
       this.v.push({ text, style: neon ? 'vneon' : 'vbox', bg: rng.pick(BOX_BG), hue: rng.irange(0, 5), neon, uv: null });
     }
     for (let i = 0; i < B_COUNT; i++) {

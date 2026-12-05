@@ -13,7 +13,7 @@
 
 import { RNG } from '../core/rng.js';
 import { U } from './bld_atlas.js';
-import { PALETTE, facadeKind, tintOf } from './bld_shared.js';
+import { PALETTE, facadeKind, tintOf, craneMastX } from './bld_shared.js';
 
 const FRONT = 1, BACK = 2, RIGHT = 4, LEFT = 8, TOP = 16, BOTTOM = 32;
 const SIDES = FRONT | BACK | RIGHT | LEFT;
@@ -390,7 +390,9 @@ function roofClutter(X, p, rng, o) {
   const y = p.y1;
   const area = W * D;
   if (area < 30) return;
-  const used = [];
+  // the roof centre stays clear: G.buildings.randomRoof() drops people / pickups there
+  const mx = (p.x0 + p.x1) * 0.5, mz = (p.z0 + p.z1) * 0.5;
+  const used = [[mx - 1.5, mz - 1.5, mx + 1.5, mz + 1.5]];
   const free = (x0, z0, x1, z1) => {
     for (const u of used) if (x0 < u[2] + 0.4 && x1 > u[0] - 0.4 && z0 < u[3] + 0.4 && z1 > u[1] - 0.4) return false;
     used.push([x0, z0, x1, z1]);
@@ -1498,7 +1500,7 @@ function construction(X, b, rng) {
 function crane(X, p, H, yaw, rng) {
   const B = X.B;
   const yc = X.col(0xf2c21b);
-  const mx = p.x0 - 3.2;
+  const mx = craneMastX(p, X.lot ? X.lot.w : 1e9);
   const mz = (p.z0 + p.z1) / 2;
   const s = 1.0;
   // mast (lattice look: 4 corner posts + bracing quads)

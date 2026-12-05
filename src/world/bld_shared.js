@@ -166,3 +166,9 @@ export function tintOf(p, id) {
   p.tc = [t * h[0], t * h[1], t * h[2]];
   return p.tc;
 }
+
+/** craneMastX(part, lotW) → lot-frame x of a construction crane mast (beside the frame, else in it) */
+export function craneMastX(p, lotW) {
+  const x = p.x0 - 3.2;
+  return x - 1.1 >= -lotW / 2 + 0.2 ? x : p.x0 + 2.0;
+}

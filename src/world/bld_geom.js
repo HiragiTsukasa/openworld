@@ -98,29 +98,44 @@ export class Bucket {
 }
 
 /**
- * glowGeometry(a, b) → one BufferGeometry holding bucket a then bucket b, with a float aGlow
- * attribute (0 for a's vertices, 1 for b's). Signs + neon share one draw call this way.
+ * glowGeometry(buckets, glows) → one BufferGeometry holding the buckets in order, with a float
+ * aGlow attribute (glows[i] for bucket i's vertices). Shop glass, signs and neon share one draw
+ * call this way; the first bucket keeps its vertex indices (breakable panes rely on that).
  */
-export function glowGeometry(a, b) {
-  const n = a.vn + b.vn;
-  const ni = a.inum + b.inum;
+export function glowGeometry(list, glows) {
+  let n = 0;
+  let ni = 0;
+  for (const q of list) {
+    n += q.vn;
+    ni += q.inum;
+  }
   if (!ni) return null;
   const join = (k, src) => {
     const out = new Float32Array(n * k);
-    out.set(src(a).subarray(0, a.vn * k));
-    out.set(src(b).subarray(0, b.vn * k), a.vn * k);
+    let o = 0;
+    for (const q of list) {
+      out.set(src(q).subarray(0, q.vn * k), o);
+      o += q.vn * k;
+    }
     return out;
   };
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(join(3, (q) => q.pos), 3));
   g.setAttribute('normal', new THREE.BufferAttribute(join(3, (q) => q.nrm), 3));
   g.setAttribute('uv', new THREE.BufferAttribute(join(2, (q) => q.uv), 2));
+  g.setAttribute('color', new THREE.BufferAttribute(join(3, (q) => q.col), 3));
   const glow = new Float32Array(n);
-  glow.fill(1, a.vn);
-  g.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1));
   const idx = n < 65536 ? new Uint16Array(ni) : new Uint32Array(ni);
-  idx.set(a.idx.subarray(0, a.inum));
-  for (let i = 0; i < b.inum; i++) idx[a.inum + i] = b.idx[i] + a.vn;
+  let vo = 0;
+  let io = 0;
+  for (let k = 0; k < list.length; k++) {
+    const q = list[k];
+    glow.fill(glows[k], vo, vo + q.vn);
+    for (let i = 0; i < q.inum; i++) idx[io + i] = q.idx[i] + vo;
+    vo += q.vn;
+    io += q.inum;
+  }
+  g.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   g.computeBoundingSphere();
   g.computeBoundingBox();

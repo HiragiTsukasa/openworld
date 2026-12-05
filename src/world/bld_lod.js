@@ -10,7 +10,7 @@
 // hides buildings whose chunk shows LOD0 / LOD1 content); -1 = never masked.
 
 import * as THREE from 'three';
-import { FACADE_KEYS, FACADE_KINDS, FACADE_WINSTYLE, FACADE_AVG, facadeKind, tintOf } from './bld_shared.js';
+import { FACADE_KEYS, FACADE_KINDS, FACADE_WINSTYLE, FACADE_AVG, facadeKind, tintOf, craneMastX } from './bld_shared.js';
 
 export const CODE_PLAIN = 30;
 export const CODE_ROOF = 31;
@@ -102,7 +102,7 @@ export function warningLights(b, cb) {
   const parts = b.parts;
   if (b.type === 'construction') {
     const p = parts[0];
-    cb(p.x0 - 3.2, b.p.craneH + 6.3, (p.z0 + p.z1) / 2);
+    cb(craneMastX(p, b.lot ? b.lot.w : 1e9), b.p.craneH + 6.3, (p.z0 + p.z1) / 2);
     return;
   }
   // like real aviation rules: only structures of roughly 60 m and more carry obstruction lights

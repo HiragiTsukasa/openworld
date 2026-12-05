@@ -3,8 +3,9 @@
 // Builds every lot of G.world.lotsInChunk except landmark POI lots (bld_shared.js
 // LANDMARK_POI_TYPES). Pipeline:
 //   plan     bld_plan.js   typology + massing per lot (deterministic from lot.seed, cached)
-//   LOD0     bld_detail.js full detail merged per chunk by material (facades ≤ 4, structure,
-//                          tile roofs, metal, shop glass, signs, neon) + cuboid / hull colliders
+//   LOD0     bld_detail.js full detail merged per chunk by material (≤ 4 facades, structure,
+//                          tile roofs, metal, one atlas mesh for shop glass + signs + neon)
+//                          = ≤ 8 draw calls per chunk, + cuboid / hull colliders
 //   LOD1     bld_lod.js    simplified shells, 1 draw call per chunk (procedural windows)
 //   far      bld_lod.js    whole-island skyline merged per 4x4-chunk region, always visible;
 //                          a 64x64 mask hides the buildings of chunks that show LOD0 / LOD1
@@ -243,26 +244,27 @@ function makeMaterials() {
   });
   m.metal.name = 'buildings:metal';
   const tex = atlas.texture;
-  m.glass = new THREE.MeshStandardMaterial({
-    vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.3,
-    roughness: 0.1, metalness: 0.15, envMapIntensity: 1.4, color: 0x6a7076,
+  // shop glass, signs and neon share one atlas material / draw call. aGlow per vertex:
+  // 0 sign (dim emissive), 1 neon (HDR emissive), 2 glass (tinted, glossy, lit interior)
+  m.sign = new THREE.MeshStandardMaterial({
+    vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.48, metalness: 0, envMapIntensity: 1.3,
   });
-  m.glass.name = 'buildings:glass';
-  // signs and neon share one material / draw call: aGlow (0 sign, 1 neon) picks the emissive gain
-  m.sign = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.48, metalness: 0 });
   m.sign.name = 'buildings:sign';
-  m.signU = { uSignK: { value: 0.12 }, uNeonK: { value: 0.55 } };
+  m.signU = { uSignK: { value: 0.12 }, uNeonK: { value: 0.55 }, uGlassK: { value: 0.3 }, uGlassTint: { value: new THREE.Color(0x6a7076) } };
   m.sign.onBeforeCompile = (sh) => {
-    sh.uniforms.uSignK = m.signU.uSignK;
-    sh.uniforms.uNeonK = m.signU.uNeonK;
+    Object.assign(sh.uniforms, m.signU);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uSignK;\nuniform float uNeonK;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(uSignK, uNeonK, vGlow);');
+      .replace('#include <common>', '#include <common>\nuniform float uSignK;\nuniform float uNeonK;\nuniform float uGlassK;\nuniform vec3 uGlassTint;\nvarying float vGlow;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat bGlass = step(1.5, vGlow);\ndiffuseColor.rgb *= mix(vec3(1.0), uGlassTint, bGlass);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.1, bGlass);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.15, bGlass);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(mix(uSignK, uNeonK, clamp(vGlow, 0.0, 1.0)), uGlassK, bGlass);');
   };
-  m.sign.customProgramCacheKey = () => 'buildings-sign-v1';
+  m.sign.customProgramCacheKey = () => 'buildings-sign-v2';
+  m.glass = m.sign;
   shellU = createShellUniforms();
   m.shell = createShellMaterial(shellU);
   return m;
@@ -420,6 +422,11 @@ function makeCtx(set, chunk, d) {
         for (const f of set.facs) if (facadeKind(f.fac) === kind) return f.bucket;
         const fam = FAC_FAMILY[kind];
         for (const f of set.facs) if (FAC_FAMILY[facadeKind(f.fac)] === fam) return f.bucket;
+        // hard cap (one extra slot for a new family): share the office-family facade, else the first
+        if (set.facs.length > MAX_FACADES) {
+          for (const f of set.facs) if (FAC_FAMILY[facadeKind(f.fac)] === 0) return f.bucket;
+          return set.facs[0].bucket;
+        }
       }
       const bucket = set.spare.pop() || new Bucket('fac');
       set.facs.push({ fac: id, bucket });
@@ -617,8 +624,8 @@ function* buildLOD0(chunk, d) {
     addMesh(chunk, out.meshes, set.struct.toGeometry(), mats.struct, true);
     addMesh(chunk, out.meshes, set.tile.toGeometry(), mats.tile, true);
     addMesh(chunk, out.meshes, set.metal.toGeometry(), mats.metal, true);
-    out.glassMesh = addMesh(chunk, out.meshes, set.glass.toGeometry(), mats.glass, false);
-    addMesh(chunk, out.meshes, glowGeometry(set.sign, set.neon), mats.sign, false);
+    // glass first: pane vertex indices (v0) stay valid inside the merged geometry
+    out.glassMesh = addMesh(chunk, out.meshes, glowGeometry([set.glass, set.sign, set.neon], [2, 0, 1]), mats.sign, false);
     for (const p of out.panes) p.mesh = out.glassMesh;
   } finally {
     releaseSet(set);
@@ -789,16 +796,23 @@ function breakPane(p, info) {
 }
 
 function breakNear(pt, building, maxDist, info) {
-  const d = chunkDataAt(pt.x, pt.z);
-  if (!d) return false;
+  // panes live in the chunk of their lot's centre, which may be a neighbour of the hit point's
   let best = null;
   let bd = maxDist;
-  for (const p of d.panes) {
-    if (p.broken || (building && p.building !== building)) continue;
-    const dist = paneDist(p, pt);
-    if (dist < bd) {
-      bd = dist;
-      best = p;
+  const c0 = Math.floor((pt.x + HALF) / CHUNK);
+  const d0 = Math.floor((pt.z + HALF) / CHUNK);
+  for (let cx = c0 - 1; cx <= c0 + 1; cx++) {
+    for (let cz = d0 - 1; cz <= d0 + 1; cz++) {
+      const d = loadedData(cx, cz);
+      if (!d || d.lod !== 0) continue;
+      for (const p of d.panes) {
+        if (p.broken || (building && p.building !== building)) continue;
+        const dist = paneDist(p, pt);
+        if (dist < bd) {
+          bd = dist;
+          best = p;
+        }
+      }
     }
   }
   return best ? breakPane(best, info) : false;
@@ -814,20 +828,16 @@ function paneDist(p, pt) {
   return Math.hypot(ea, ey, n);
 }
 
-function chunkDataAt(x, z) {
-  const ch = G.chunks && G.chunks.at ? G.chunks.at(x, z) : null;
-  return ch && ch.data && ch.data.buildings && ch.data.buildings.lod === 0 ? ch.data.buildings : null;
-}
-
 function onExplosion(e) {
   if (!e || !e.pos) return;
   const r = Math.max(2, (e.radius || 6) * 1.6);
   let n = 0;
-  for (let ox = -1; ox <= 1; ox++) {
-    for (let oz = -1; oz <= 1; oz++) {
-      const d = chunkDataAt(e.pos.x + ox * r, e.pos.z + oz * r);
-      if (!d || d._seen === e) continue;
-      d._seen = e;
+  const c0 = Math.floor((e.pos.x + HALF) / CHUNK);
+  const d0 = Math.floor((e.pos.z + HALF) / CHUNK);
+  for (let cx = c0 - 1; cx <= c0 + 1; cx++) {
+    for (let cz = d0 - 1; cz <= d0 + 1; cz++) {
+      const d = loadedData(cx, cz);
+      if (!d || d.lod !== 0) continue;
       for (const p of d.panes) {
         if (p.broken || n > 24) continue;
         if (paneDist(p, e.pos) < r) {
@@ -1118,15 +1128,18 @@ export const buildings = registerSystem({
     }
     for (let t = 0; t < 8 && cand.length; t++) {
       const b = cand[Math.floor(rand() * cand.length) % cand.length];
-      // the highest non-crown part whose top equals roofRel
+      // the highest walkable part (helipad crowns count); its centre is kept clear of roof clutter
       let top = null;
-      for (const p of b.parts) if (p.kind !== 'crown' && p.kind !== 'skeleton' && Math.abs(p.y1 - b.roofRel) < 0.05) top = p;
-      if (!top) top = b.parts[0];
-      if ((top.x1 - top.x0) * (top.z1 - top.z0) < 40) continue;
+      for (const p of b.parts) {
+        if (p.kind === 'spire' || p.kind === 'skeleton' || (p.kind === 'crown' && !(b.p && b.p.helipad))) continue;
+        if (p.roof !== 'flat' && p.roof !== undefined) continue;
+        if (!top || p.y1 > top.y1) top = p;
+      }
+      if (!top || (top.x1 - top.x0) * (top.z1 - top.z0) < 40) continue;
       const lot = b.lot;
       const lx = (top.x0 + top.x1) * 0.5, lz = (top.z0 + top.z1) * 0.5;
       const c = Math.cos(lot.yaw), s = Math.sin(lot.yaw);
-      return { x: lot.cx + lx * c + lz * s, y: b.roofY + 0.05, z: lot.cz - lx * s + lz * c, building: b };
+      return { x: lot.cx + lx * c + lz * s, y: lot.y + top.y1 + 0.05, z: lot.cz - lx * s + lz * c, building: b };
     }
     return null;
   },
@@ -1205,7 +1218,7 @@ export const buildings = registerSystem({
       shellU.uNight.value = night;
       mats.signU.uSignK.value = 0.12 + night * 1.05;
       mats.signU.uNeonK.value = 0.55 + night * 2.9;
-      mats.glass.emissiveIntensity = 0.28 + night * 0.95;
+      mats.signU.uGlassK.value = 0.28 + night * 0.95;
       if (lights) lights.material.uniforms.uNight.value = Math.min(1, night * 1.2);
     }
     // facade clones follow the shared originals' night emissive (driven by G.materials)
