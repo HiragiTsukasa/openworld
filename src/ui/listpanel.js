@@ -15,7 +15,7 @@ const CSS = `
 .mg-sheet.mg-lp-prev{max-height:min(60%,560px)}
 .mg-sheet-host.mg-lp-studio{background:linear-gradient(180deg,rgba(4,6,12,0) 0%,rgba(4,6,12,0) 45%,rgba(4,6,12,.5) 100%)}
 .mg-lp-drag{position:absolute;left:0;right:0;top:0;pointer-events:auto;touch-action:none}
-.mg-lp-drag .hint{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 12px;
+.mg-lp-drag .hint{position:absolute;left:50%;top:calc(var(--sat,0px) + 14px);transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 12px;
   border-radius:16px;background:rgba(8,10,20,.55);border:1px solid var(--mg-line);font-size:11.5px;color:var(--mg-dim);white-space:nowrap;
   backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 .mg-lp-wallet{display:flex;align-items:center;gap:5px;height:34px;padding:0 11px;border-radius:17px;flex:none;
@@ -133,7 +133,8 @@ export function registerListPanel() {
       const back = iconButton('back', { label: '戻る', onTap: () => showList() });
       back.classList.add('mg-hidden');
       head.appendChild(back);
-      if (o.icon) head.appendChild(el('div', { class: 'mg-sheet-ic', html: icon(o.icon, 20) }));
+      const headIc = o.icon ? el('div', { class: 'mg-sheet-ic', html: icon(o.icon, 20) }) : null;
+      if (headIc) head.appendChild(headIc);
       const titles = el('div', { class: 'mg-sheet-titles' });
       const titleNode = el('div', { class: 'mg-title', text: o.title || '' });
       titles.appendChild(titleNode);
@@ -330,6 +331,7 @@ export function registerListPanel() {
       function showList() {
         current = null;
         back.classList.add('mg-hidden');
+        if (headIc) headIc.classList.remove('mg-hidden');
         if (tabsH) tabsH.node.classList.remove('mg-hidden');
         titleNode.textContent = o.title || '';
         renderItems();
@@ -340,6 +342,7 @@ export function registerListPanel() {
         current = it;
         if (!keepQty) qty = Math.max(1, (it.qty && it.qty.value) | 0 || 1);
         back.classList.remove('mg-hidden');
+        if (headIc) headIc.classList.add('mg-hidden');
         if (tabsH) tabsH.node.classList.add('mg-hidden');
         titleNode.textContent = o.title || '';
         scroller.textContent = '';

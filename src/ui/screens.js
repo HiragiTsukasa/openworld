@@ -51,7 +51,7 @@ const CSS = `
 .mg-sheet.mg-wd{max-height:min(58%,540px)}
 .mg-sheet.mg-wd.noprev{max-height:calc(100% - var(--sat,0px) - 56px)}
 .mg-wd .mg-sheet-body{display:flex;flex-direction:column;gap:12px}
-.mg-wd-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:8px}
+.mg-wd-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:8px}
 .mg-wd-it{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:84px;padding:8px 4px;border-radius:15px;
   background:rgba(255,255,255,.05);border:1.5px solid rgba(255,255,255,.07);pointer-events:auto;cursor:pointer;touch-action:manipulation;text-align:center;
   font-size:11.5px;font-weight:700;line-height:1.2;transition:transform .09s,border-color .15s}
@@ -63,7 +63,9 @@ const CSS = `
 .mg-wd-it .pr.no{color:var(--mg-bad)}
 .mg-wd-it.locked{opacity:.4;pointer-events:none}
 .mg-wd-sec{font-size:12px;font-weight:800;color:var(--mg-dim);letter-spacing:.12em}
-.mg-wd-colors{display:flex;flex-wrap:wrap;gap:9px}
+.mg-wd-colors{display:flex;gap:9px;overflow-x:auto;scrollbar-width:none;padding:3px 2px 4px;flex:none;touch-action:pan-x}
+.mg-wd-colors::-webkit-scrollbar{display:none}
+.mg-wd-col{flex:none}
 .mg-wd-col{width:40px;height:40px;border-radius:50%;pointer-events:auto;cursor:pointer;touch-action:manipulation;border:2px solid rgba(255,255,255,.18);
   box-shadow:inset 0 -6px 10px rgba(0,0,0,.25),inset 0 4px 8px rgba(255,255,255,.25);transition:transform .1s}
 .mg-wd-col:active{transform:scale(.9)}
@@ -268,26 +270,6 @@ function registerWardrobe() {
           return;
         }
         const sel = value[c.id];
-        if (Array.isArray(c.items) && c.items.length) {
-          scroller.appendChild(el('div', { class: 'mg-wd-sec', text: c.itemsLabel || 'アイテム' }));
-          const g = el('div', { class: 'mg-wd-items' });
-          for (const it of c.items) {
-            const n = el('div', { class: 'mg-wd-it' + (it.id === sel.item ? ' on' : '') + (it.locked ? ' locked' : ''), attrs: { role: 'button' } });
-            const sw = el('div', { class: 'sw', html: icon(it.icon || c.icon || 'shirt', 22) });
-            const col = it.color !== undefined ? it.color : sel.color;
-            if (col !== null && col !== undefined) sw.style.setProperty('--c', colorCss(col));
-            n.appendChild(sw);
-            n.appendChild(el('div', { text: it.label || '' }));
-            if (typeof it.price === 'number' && !it.owned && it.price > 0) n.appendChild(el('div', { class: 'pr', text: yen(it.price) }));
-            onTap(n, () => {
-              sel.item = it.id;
-              render();
-              change(c.id);
-            });
-            g.appendChild(n);
-          }
-          scroller.appendChild(g);
-        }
         if (Array.isArray(c.colors) && c.colors.length) {
           scroller.appendChild(el('div', { class: 'mg-wd-sec', text: c.colorsLabel || 'カラー' }));
           const row = el('div', { class: 'mg-wd-colors' });
@@ -302,6 +284,29 @@ function registerWardrobe() {
             row.appendChild(sw);
           }
           scroller.appendChild(row);
+        }
+        if (Array.isArray(c.items) && c.items.length) {
+          scroller.appendChild(el('div', { class: 'mg-wd-sec', text: c.itemsLabel || 'アイテム' }));
+          const g = el('div', { class: 'mg-wd-items' });
+          for (const it of c.items) {
+            const n = el('div', { class: 'mg-wd-it' + (it.id === sel.item ? ' on' : '') + (it.locked ? ' locked' : ''), attrs: { role: 'button' } });
+            const sw = el('div', { class: 'sw', html: icon(it.icon || c.icon || 'shirt', 22) });
+            const col = it.color !== undefined ? it.color : sel.color;
+            if (col !== null && col !== undefined) {
+              sw.style.setProperty('--c', colorCss(col));
+              if (light(col)) sw.style.color = '#1a1d2b';
+            }
+            n.appendChild(sw);
+            n.appendChild(el('div', { text: it.label || '' }));
+            if (typeof it.price === 'number' && !it.owned && it.price > 0) n.appendChild(el('div', { class: 'pr', text: yen(it.price) }));
+            onTap(n, () => {
+              sel.item = it.id;
+              render();
+              change(c.id);
+            });
+            g.appendChild(n);
+          }
+          scroller.appendChild(g);
         }
       };
       t.select(0, true);
@@ -343,6 +348,16 @@ function registerWardrobe() {
       this._d = null;
     },
   });
+}
+
+/** true for light colours (dark icon on top) */
+function light(c) {
+  let n = typeof c === 'number' ? c : parseInt(String(c).replace('#', ''), 16);
+  if (!Number.isFinite(n)) return false;
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 170;
 }
 
 function cloneValue(v) {

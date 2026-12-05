@@ -46,7 +46,7 @@ const CSS = `
 .mg-pa-call .nm{font-size:24px;font-weight:900;margin-top:16px}
 .mg-pa-call .st{font-size:14px;color:var(--mg-dim);letter-spacing:.2em}
 .mg-pa-call .end{margin-top:40px;width:68px;height:68px;border-radius:50%;border:0;display:flex;align-items:center;justify-content:center;color:#fff;
-  background:linear-gradient(180deg,#ff5d6e,#d92f45);box-shadow:0 10px 26px rgba(255,77,94,.45);pointer-events:auto;cursor:pointer;transform:rotate(135deg)}
+  background:linear-gradient(180deg,#ff5d6e,#d92f45);box-shadow:0 10px 26px rgba(255,77,94,.45);pointer-events:auto;cursor:pointer}
 /* news */
 .mg-pa-brk{position:relative;padding:14px 14px 13px;border-radius:18px;margin-bottom:12px;overflow:hidden;
   background:linear-gradient(135deg,#ff3d71,#7a2bff);box-shadow:0 10px 26px rgba(255,61,113,.3)}
@@ -270,7 +270,7 @@ function callPage(c) {
       box.appendChild(el('div', { class: 'nm', text: c.name || '' }));
       const st = el('div', { class: 'st', text: '発信中…' });
       box.appendChild(st);
-      const end = el('button', { class: 'end', html: icon('phone', 28), attrs: { type: 'button', 'aria-label': '通話を終了' } });
+      const end = el('button', { class: 'end', html: icon('close', 30), attrs: { type: 'button', 'aria-label': '通話を終了' } });
       onTap(end, () => nav.back());
       box.appendChild(end);
       container.appendChild(box);

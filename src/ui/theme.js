@@ -659,7 +659,7 @@ const BASE_CSS = `
 /* sheets / panels */
 .mg-sheet-host{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;pointer-events:auto;
   background:linear-gradient(180deg,rgba(4,6,12,.25),rgba(4,6,12,.62));animation:mg-fade-in .18s}
-.mg-sheet{position:relative;margin:0 8px calc(var(--sab,0px) + 8px);max-height:calc(100% - var(--sat,0px) - 56px);display:flex;flex-direction:column;
+.mg-sheet{position:relative;align-self:center;width:min(calc(100% - 16px),620px);margin:0 0 calc(var(--sab,0px) + 8px);max-height:calc(100% - var(--sat,0px) - 56px);display:flex;flex-direction:column;
   padding:8px 14px 14px;animation:mg-sheet-up .28s cubic-bezier(.2,.9,.3,1.05)}
 .mg-sheet::before{content:"";display:block;width:40px;height:4px;border-radius:2px;background:rgba(255,255,255,.22);margin:0 auto 8px;flex:none}
 .mg-sheet-inner{display:flex;flex-direction:column;min-height:0;flex:1}

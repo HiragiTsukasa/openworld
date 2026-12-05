@@ -35,11 +35,12 @@ const CSS = `
 .mg-ph-wall{position:absolute;inset:0;z-index:-1;background:
   radial-gradient(120% 55% at 85% 8%,rgba(255,61,113,.45),transparent 60%),radial-gradient(90% 50% at 0% 30%,rgba(45,226,230,.28),transparent 65%),
   linear-gradient(180deg,#151a3d 0%,#2a1846 42%,#47204a 62%,#1a0d22 80%,#07060c 100%)}
-.mg-ph-wall .sk{position:absolute;left:0;right:0;bottom:0;height:40%}
+.mg-ph-wall .sk{position:absolute;left:0;right:0;bottom:0;height:34%}
 .mg-ph-wall .sk::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 40%,rgba(5,5,10,.75))}
 .mg-ph-wall .moon{position:absolute;right:16%;top:14%;width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 40% 40%,#fff6e0,#ffd9a8 60%,rgba(255,200,150,0) 72%);
   box-shadow:0 0 40px rgba(255,210,160,.45)}
-.mg-ph-scr.app .mg-ph-wall::after{content:"";position:absolute;inset:0;background:rgba(7,8,16,.93)}
+.mg-ph-scr.app .mg-ph-wall::after{content:"";position:absolute;inset:0;background:rgba(7,8,16,.94)}
+.mg-ph-scr.app .mg-ph-wall .moon,.mg-ph-scr.app .mg-ph-wall .sk{display:none}
 .mg-ph-sb{position:relative;z-index:3;flex:none;height:46px;display:flex;align-items:center;justify-content:space-between;padding:6px 26px 0 30px;
   font:700 14.5px/1 var(--mg-num);font-variant-numeric:tabular-nums;pointer-events:auto;cursor:pointer;touch-action:none}
 .mg-ph-sb .l,.mg-ph-sb .r{display:flex;align-items:center;gap:6px;min-width:84px}
@@ -176,7 +177,7 @@ function build(body) {
   body.textContent = '';
   const ph = el('div', { class: 'mg-ph' });
   const scr = el('div', { class: 'mg-ph-scr' });
-  const wall = el('div', { class: 'mg-ph-wall', html: '<div class="moon"></div><div class="sk">' + skylineSVG({ seed: 23, width: 400, height: 170, back: 'rgba(120,60,150,.55)', color: '#0b0a16' }) + '</div>' });
+  const wall = el('div', { class: 'mg-ph-wall', html: '<div class="moon"></div><div class="sk">' + skylineSVG({ seed: 23, width: 420, height: 170, back: 'rgba(130,70,170,.32)', color: '#0b0a16' }) + '</div>' });
   scr.appendChild(wall);
   // status bar
   const sb = el('div', { class: 'mg-ph-sb', attrs: { role: 'button', 'aria-label': '通知を表示' } });

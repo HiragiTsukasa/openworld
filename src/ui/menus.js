@@ -73,7 +73,19 @@ const CSS = `
   font-size:12.5px;color:#cfe9ee;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .mg-ts-save .k{color:var(--mg-cyan);font-weight:800;letter-spacing:.1em}
 .mg-ts-save .m{margin-left:auto;color:var(--mg-money);font:800 13px var(--mg-num)}
-.mg-ts-foot{margin-top:16px;display:flex;justify-content:space-between;width:min(330px,88%);font-size:10.5px;color:rgba(255,255,255,.45);letter-spacing:.08em}
+.mg-ts-foot{margin-top:16px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;width:min(330px,88%);font-size:10px;color:rgba(255,255,255,.45);letter-spacing:.06em}
+@media (max-height:720px){
+  .mg-ts{padding-top:calc(var(--sat,0px) + 5vh)}
+  .mg-ts .mg-emblem{width:84px;height:42px}
+  .mg-ts-w1{font-size:clamp(46px,14vw,70px)}
+  .mg-ts-w2{margin-top:8px}
+  .mg-ts-jp{margin-top:10px;padding:5px 14px 5px 18px;font-size:13px}
+  .mg-ts-tag{margin-top:9px;font-size:12px}
+  .mg-ts-menu{gap:8px}
+  .mg-ts-menu .mg-btn{min-height:50px;font-size:16px}
+  .mg-ts-foot{margin-top:10px}
+  .mg-ts-press{margin-bottom:9vh}
+}
 @keyframes mg-ts-in{from{transform:translateY(18px) scale(1.12);opacity:0;filter:blur(6px)}to{transform:none;opacity:1}}
 @keyframes mg-ts-spread{from{letter-spacing:0;opacity:0}to{opacity:1}}
 @keyframes mg-ts-up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}

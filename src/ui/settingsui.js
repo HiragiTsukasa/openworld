@@ -33,7 +33,10 @@ export const UI_SETTING_DEFAULTS = {
 const CSS = `
 .mg-set{display:flex;flex-direction:column;min-height:0;flex:1}
 .mg-sheet.mg-settings-panel{max-height:calc(100% - var(--sat,0px) - 40px);height:calc(100% - var(--sat,0px) - 40px)}
-.mg-set .mg-tabs{margin-bottom:10px}
+.mg-set .mg-tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-bottom:10px;overflow:visible}
+.mg-set .mg-tab{flex-direction:column;justify-content:center;gap:3px;min-height:52px;padding:4px 2px;border-radius:14px;font-size:11px;letter-spacing:0;min-width:0}
+.mg-set .mg-tab span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.mg-set .mg-tab svg{width:19px;height:19px}
 .mg-set-body{flex:1;min-height:0;padding-bottom:8px}
 .mg-set-sec{margin:16px 4px 8px;font:800 11.5px/1 var(--mg-font);letter-spacing:.22em;color:var(--mg-cyan);display:flex;align-items:center;gap:8px}
 .mg-set-sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(45,226,230,.35),transparent)}
@@ -58,7 +61,7 @@ const CSS = `
 `;
 
 const TABS = [
-  { id: 'graphics', label: 'グラフィック', icon: 'eye' },
+  { id: 'graphics', label: '画質', icon: 'eye' },
   { id: 'audio', label: 'サウンド', icon: 'volume' },
   { id: 'controls', label: '操作', icon: 'joystick' },
   { id: 'game', label: 'ゲーム', icon: 'sliders' },
@@ -300,7 +303,7 @@ function coreToggle(card, label, sub, key, def) {
 }
 
 function renderGraphics(body) {
-  let card = section(body, '画質');
+  let card = section(body, 'プリセット');
   segField(card, '画質プリセット', '端末に合わせるならオート', [
     { value: 'auto', label: 'オート' },
     { value: 'low', label: '低' },

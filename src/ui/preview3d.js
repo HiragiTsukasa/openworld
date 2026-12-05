@@ -188,7 +188,7 @@ function frameCamera() {
   const vfov = (cam.fov * Math.PI) / 180;
   const tanHalf = Math.tan(vfov / 2) * frac;
   const aspectArea = W / S.viewH;
-  const fitR = S.radius * 1.08;
+  const fitR = S.radius * 0.92;
   const distV = fitR / tanHalf;
   const distH = fitR / (tanHalf * aspectArea);
   const dist = Number.isFinite(o.distance) ? o.distance : Math.max(distV, distH) * 1.02;
