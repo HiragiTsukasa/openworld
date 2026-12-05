@@ -785,7 +785,7 @@ function makeAtlasTexture(res) {
 function buildPools() {
   const cap = qualityCap();
   capBase = cap;
-  qMul = Math.max(0.35, Math.min(1.3, cap / 3000));
+  qMul = Math.max(0.5, Math.min(1.2, Math.sqrt(cap / 3000)));
   if (soft) soft.dispose();
   if (glow) glow.dispose();
   soft = new SpritePool('soft', Math.max(256, Math.round(cap * 0.75)), material, 20);
@@ -1150,9 +1150,15 @@ export const particles = registerSystem({
 
   /**
    * configure({cap, debrisCap}) — resizes the pools (tests / settings). Clears live particles.
+   * configure({reset: true}) restores the G.quality-driven pools.
    */
   configure(o) {
     if (!built || !o) return;
+    if (o.reset) {
+      // back to the quality-driven pools
+      buildPools();
+      return;
+    }
     if (o.cap > 0) {
       const cap = Math.max(256, Math.min(16384, o.cap | 0));
       capBase = cap;
