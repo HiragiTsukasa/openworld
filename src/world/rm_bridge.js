@@ -357,21 +357,22 @@ function suspension(B, seg, D, p0, p1, ex, ez, sA, sB, L) {
     const y = _p.y;
     const g = Math.min(G.world.heightAt(_p.x, _p.z), y - 20) - 4;
     const top = y + SUSP_H;
-    P.color(VERMILION[0], VERMILION[1], VERMILION[2]);
+    // massive concrete caissons in the water, then the tapering painted-steel legs
+    P.color(CONC[0], CONC[1], CONC[2]);
+    M.color(VERMILION[0], VERMILION[1], VERMILION[2]);
     for (let side = -1; side <= 1; side += 2) {
       const lx = _p.x + rx * legL * side;
       const lz = _p.z + rz * legL * side;
-      // massive caisson in the water, then the tapering leg
       box(P, lx, g - 6, lz, tx, tz, 9, 7, Math.max(4, y - 18 - g + 6));
-      box(P, lx, y - 18, lz, tx, tz, 5.2, 3.8, top - (y - 18), 0.62);
+      box(M, lx, y - 18, lz, tx, tz, 5.2, 3.8, top - (y - 18), 0.62);
     }
     // portal struts + crown
     for (const [hy, hh] of [[y - 6, 4], [y + SUSP_H * 0.42, 4.5], [y + SUSP_H * 0.78, 4.5], [top - 4.5, 4.5]]) {
-      box(P, _p.x, hy, _p.z, tx, tz, 2.8, legL, hh);
+      box(M, _p.x, hy, _p.z, tx, tz, 2.8, legL, hh);
     }
     if (lod === 0) {
       // saddles on top
-      for (let side = -1; side <= 1; side += 2) box(P, _p.x + rx * cl * side, top, _p.z + rz * cl * side, tx, tz, 3, 1.2, 2.2);
+      for (let side = -1; side <= 1; side += 2) box(M, _p.x + rx * cl * side, top, _p.z + rz * cl * side, tx, tz, 3, 1.2, 2.2);
     }
   }
   // main cables (sampled every 12 m inside this edge)
@@ -488,7 +489,7 @@ function cableStayed(B, seg, D, p0, p1, ex, ez, sA, sB, L) {
     for (let side = -1; side <= 1; side += 2) {
       const x = lerpEdge(p0, p1, sA, sB, s, cl * side, 'x');
       const z = lerpEdge(p0, p1, sA, sB, s, cl * side, 'z');
-      beam(M, x, yd - 0.2, z, _p.x + rx * (legL - 0.9) * side, ay, _p.z + rz * (legL - 0.9) * side, lod === 0 ? 0.1 : lod === 1 ? 0.2 : 0.45);
+      beam(M, x, yd - 0.2, z, _p.x + rx * (legL - 0.9) * side, ay, _p.z + rz * (legL - 0.9) * side, lod === 0 ? 0.1 : lod === 1 ? 0.3 : 0.8);
     }
   }
 }

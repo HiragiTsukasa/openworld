@@ -71,7 +71,7 @@ export function surfacePart(seg) {
   if (!seg) return PART.ASPHALT;
   if (seg.type === 'runway' || seg.type === 'taxiway') return PART.CONCRETE;
   if (seg.type === 'dirt') return PART.GRAVEL;
-  if (seg.type === 'alley' || seg.type === 'rural') return PART.WORN;
+  if (seg.type === 'alley') return PART.WORN;
   if (seg.type === 'street' && (seg.district === 'industrial' || seg.district === 'port' || seg.cls === 'narrow')) return PART.WORN;
   return PART.ASPHALT;
 }
@@ -567,10 +567,10 @@ function averageColor(tex, out) {
 }
 
 /** clone of a library material with the terrain geomorph and a depth bias */
-function roadMaterial(key, opts, offset) {
+function roadMaterial(key, opts, offset, extra) {
   const base = G.materials.get(key, Object.assign({ vertexColors: true }, opts || {}));
   const m = G.materials.clone ? G.materials.clone(base) : base.clone();
-  patchMorph(m);
+  patchMorph(m, extra);
   if (offset) {
     m.polygonOffset = true;
     m.polygonOffsetFactor = offset[0];
@@ -605,6 +605,15 @@ function markFade(shader) {
 }
 markFade.key = 'fade';
 
+/** large surfaces: a second, rotated and scaled tap of the colour map hides the tile repeat */
+function antiTile(shader) {
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <map_fragment>',
+    '#ifdef USE_MAP\n  diffuseColor *= mix(texture2D(map, vMapUv), texture2D(map, mat2(0.8, 0.6, -0.6, 0.8) * vMapUv * 0.47 + vec2(0.31, 0.17)), 0.5);\n#endif'
+  );
+}
+antiTile.key = 'antitile';
+
 function createBatches() {
   const T = G.textures;
   const tileOf = (k, d) => {
@@ -637,9 +646,9 @@ function createBatches() {
 
   const ground = [-1, -4];
   const mats = [];
-  mats[PART.ASPHALT] = roadMaterial('asphalt', null, ground);
-  mats[PART.WORN] = roadMaterial('asphalt_worn', null, ground);
-  mats[PART.CONCRETE] = roadMaterial('concrete', null, ground);
+  mats[PART.ASPHALT] = roadMaterial('asphalt', null, ground, antiTile);
+  mats[PART.WORN] = roadMaterial('asphalt_worn', null, ground, antiTile);
+  mats[PART.CONCRETE] = roadMaterial('concrete', null, ground, antiTile);
   mats[PART.GRAVEL] = roadMaterial('gravel', null, ground);
   mats[PART.SIDEWALK] = roadMaterial('sidewalk', null, [-1, -2]);
   mats[PART.CURB] = roadMaterial('curb', null, [-1, -2]);
