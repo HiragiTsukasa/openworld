@@ -63,6 +63,21 @@ export class Bucket {
     return this.inum === 0;
   }
 
+  /** append(other) — copy another bucket's vertices / indices (aWin is not carried) */
+  append(o) {
+    if (!o.inum) return;
+    this.grow(this.vn + o.vn, this.inum + o.inum);
+    const vn = this.vn;
+    this.pos.set(o.pos.subarray(0, o.vn * 3), vn * 3);
+    this.nrm.set(o.nrm.subarray(0, o.vn * 3), vn * 3);
+    this.uv.set(o.uv.subarray(0, o.vn * 2), vn * 2);
+    this.col.set(o.col.subarray(0, o.vn * 3), vn * 3);
+    if (this.hasWin) this.win.fill(0, vn * 4, (vn + o.vn) * 4);
+    for (let i = 0; i < o.inum; i++) this.idx[this.inum + i] = o.idx[i] + vn;
+    this.vn += o.vn;
+    this.inum += o.inum;
+  }
+
   /** toGeometry() → BufferGeometry (exact-size copies) or null when empty */
   toGeometry() {
     if (this.inum === 0) return null;
@@ -80,6 +95,36 @@ export class Bucket {
     g.computeBoundingBox();
     return g;
   }
+}
+
+/**
+ * glowGeometry(a, b) → one BufferGeometry holding bucket a then bucket b, with a float aGlow
+ * attribute (0 for a's vertices, 1 for b's). Signs + neon share one draw call this way.
+ */
+export function glowGeometry(a, b) {
+  const n = a.vn + b.vn;
+  const ni = a.inum + b.inum;
+  if (!ni) return null;
+  const join = (k, src) => {
+    const out = new Float32Array(n * k);
+    out.set(src(a).subarray(0, a.vn * k));
+    out.set(src(b).subarray(0, b.vn * k), a.vn * k);
+    return out;
+  };
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(join(3, (q) => q.pos), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(join(3, (q) => q.nrm), 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(join(2, (q) => q.uv), 2));
+  const glow = new Float32Array(n);
+  glow.fill(1, a.vn);
+  g.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1));
+  const idx = n < 65536 ? new Uint16Array(ni) : new Uint32Array(ni);
+  idx.set(a.idx.subarray(0, a.inum));
+  for (let i = 0; i < b.inum; i++) idx[a.inum + i] = b.idx[i] + a.vn;
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  g.computeBoundingBox();
+  return g;
 }
 
 /** temp colour (linear floats) */

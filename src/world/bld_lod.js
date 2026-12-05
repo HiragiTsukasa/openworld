@@ -105,16 +105,18 @@ export function warningLights(b, cb) {
     cb(p.x0 - 3.2, b.p.craneH + 6.3, (p.z0 + p.z1) / 2);
     return;
   }
-  if (!b.tall) return;
+  // like real aviation rules: only structures of roughly 60 m and more carry obstruction lights
+  if (!b.tall || b.height < 60) return;
   let top = parts[0];
   for (const p of parts) if (p.y1 > top.y1) top = p;
   if (b.p && b.p.spireH > 0) {
     cb((top.x0 + top.x1) / 2, top.y1 + b.p.spireH + 0.4, (top.z0 + top.z1) / 2);
+    if (b.height < 110) return;
   }
   const y = top.y1 + 0.5;
   cb(top.x0 + 0.3, y, top.z0 + 0.3);
   cb(top.x1 - 0.3, y, top.z1 - 0.3);
-  if (top.x1 - top.x0 > 20 || b.height > 120) {
+  if (b.height > 140) {
     cb(top.x1 - 0.3, y, top.z0 + 0.3);
     cb(top.x0 + 0.3, y, top.z1 - 0.3);
   }
@@ -192,11 +194,13 @@ vec3 bLitCol = vec3(0.0);`)
     vec2 w2 = smoothstep(lo - e, lo + e, f) * (1.0 - smoothstep(hi - e, hi + e, f));
     float wm = w2.x * w2.y * step(0.0, vWin.y);
     bWin = mix(wm, frac * step(0.0, vWin.y), blur);
-    float h = bHash(cell + vec2(floor(vWin.x / 64.0) * 7.0, 0.0));
-    float on = step(h, lr * uNight);
-    bLit = mix(wm * on, frac * lr * uNight, blur);
-    float tone = bHash(cell.yx + 3.1);
-    bLitCol = mix(uWinWarm, uWinCool, step(0.62, tone)) * (0.6 + 0.8 * bHash(cell + 9.7));
+    // occupancy clusters: whole floor sections share a bias so lit windows group like real offices
+    float sect = bHash(vec2(floor(cell.x / 5.0), cell.y) + 17.3);
+    float h = mix(bHash(cell + vec2(floor(vWin.x / 64.0) * 7.0, 0.0)), sect, 0.55);
+    float on = step(h, lr * 0.62 * uNight);
+    bLit = mix(wm * on, frac * lr * 0.45 * uNight, blur);
+    float tone = bHash(vec2(floor(cell.x / 5.0), cell.y) + 3.1);
+    bLitCol = mix(uWinWarm, uWinCool, step(0.6, tone)) * (0.45 + 0.6 * bHash(cell + 9.7));
     diffuseColor.rgb = mix(diffuseColor.rgb, uGlass * (0.7 + 0.5 * bHash(cell + 1.3)), bWin * 0.92);
   } else if (code == 32) {
     bLit = 1.0;

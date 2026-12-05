@@ -882,9 +882,9 @@ function balconies(X, p, g, fh, bay, rng, resort) {
       B.box(X.struct, p.x0 + 0.15, y + 0.04, z + dep - 0.1, p.x1 - 0.15, y + 1.05, z + dep, rail, FRONT | TOP | BACK | LEFT | RIGHT);
     }
     // dividers
-    for (let x = p.x0 + unit; x < p.x1 - 0.5; x += unit) B.box(X.struct, x - 0.04, y + 0.04, z, x + 0.04, y + fh - 0.25, z + dep - 0.1, X.col(0xe9e5dd), LEFT | RIGHT);
-    // laundry / futons now and then
-    if (rng.chance(0.25)) {
+    if (!X.lite) for (let x = p.x0 + unit; x < p.x1 - 0.5; x += unit) B.box(X.struct, x - 0.04, y + 0.04, z, x + 0.04, y + fh - 0.25, z + dep - 0.1, X.col(0xe9e5dd), LEFT | RIGHT);
+    // laundry / futons now and then (rng drawn either way so the layout stays the same)
+    if (rng.chance(0.25) && !X.lite) {
       const lx = p.x0 + rng.range(0.5, W - 2.5);
       B.box(X.struct, lx, y + 1.05, z + dep - 0.06, lx + rng.range(1, 2), y + 1.7, z + dep - 0.02, X.col(rng.pick([0xf4f1e8, 0x9cc3e0, 0xf0b8c0, 0xe8d58a])), FRONT | BACK);
     }
@@ -1147,9 +1147,18 @@ function villa(X, b, rng) {
 function warehouse(X, b, rng) {
   const B = X.B;
   const p = b.parts[0];
-  if (b.p.barn) {
+  if (b.p.barn || b.p.clad) {
     B.box(X.metal, p.x0, p.y0, p.z0, p.x1, p.y1, p.z1, X.col(p.wall), SIDES);
+    if (b.p.clad) {
+      // concrete plinth + a high clerestory strip on the long faces
+      B.box(X.struct, p.x0 - 0.05, p.y0, p.z0 - 0.05, p.x1 + 0.05, 1.0, p.z1 + 0.05, X.col(0x9a968e), SIDES | TOP);
+      const g = X.col(0x2e3a44);
+      const ys = p.y1 - 2.4;
+      B.box(X.struct, p.x0 + 1, ys, p.z1, p.x1 - 1, ys + 1.0, p.z1 + 0.04, g, FRONT);
+      B.box(X.struct, p.x0 + 1, ys, p.z0 - 0.04, p.x1 - 1, ys + 1.0, p.z0, g, BACK);
+    }
   } else walls(X, p);
+  if (b.p.yard && X.lot) yard(X, b, p, rng);
   const W = p.x1 - p.x0;
   // roller shutters / doors along the front
   const n = b.p.barn ? 1 : Math.max(1, Math.min(b.p.docks || 2, Math.floor(W / 7)));
@@ -1180,6 +1189,50 @@ function warehouse(X, b, rng) {
   else {
     flatRoof(X, p);
     roofClutter(X, p, rng, { solar: rng.chance(0.4), noStair: true });
+  }
+}
+
+/** truck apron, perimeter fence (sides + back) and container stacks in a side yard */
+function yard(X, b, p, rng) {
+  const B = X.B;
+  const w = X.lot.w;
+  const d = X.lot.d;
+  const lx0 = -w / 2 + 0.4, lx1 = w / 2 - 0.4, lz0 = -d / 2 + 0.4, lz1 = d / 2 - 0.4;
+  // apron (slightly darker than the lot ground)
+  B.floorQuad(X.struct, lx0, p.z1, lx1, lz1, 0.03, X.col(0x5d5e60));
+  // fence: posts would be too many triangles — a mesh-like panel band + top rail
+  const fc = X.col(0x8c949a);
+  const fh = 2.0;
+  const panel = (x0, z0, x1, z1) => {
+    B.box(X.metal, x0, 0, z0, x1, fh, z1, fc, SIDES);
+    X.box(x0, 0, z0, x1, fh, z1);
+  };
+  panel(lx0, lz0, lx1, lz0 + 0.06);
+  panel(lx0, lz0, lx0 + 0.06, lz1 - 6);
+  panel(lx1 - 0.06, lz0, lx1, lz1 - 6);
+  // containers in the larger side yard
+  const left = p.x0 - lx0;
+  const right = lx1 - p.x1;
+  const side = left > right ? -1 : 1;
+  const free = Math.max(left, right);
+  const n = b.p.containers || 0;
+  if (free < 4 || !n) return;
+  const cl = 12.2, cw = 2.44, ch = 2.6;
+  const xa = side < 0 ? lx0 + 1 : p.x1 + 1;
+  const cols = Math.max(1, Math.min(3, Math.floor((free - 2) / (cw + 0.4))));
+  let k = 0;
+  for (let c = 0; c < cols && k < n; c++) {
+    const x0 = xa + c * (cw + 0.4);
+    if (x0 + cw > (side < 0 ? p.x0 - 1 : lx1 - 1)) break;
+    for (let z = lz0 + 1.5; z + cl < p.z1 + 6 && k < n; z += cl + 1.2) {
+      const stack = rng.irange(1, 3);
+      for (let s = 0; s < stack; s++) {
+        const col = X.col(rng.pick([0xb2452f, 0x2f6a8e, 0x3b7a4a, 0xc79a2e, 0x7a7f86, 0x8d3f6a, 0xd8d4c8]));
+        B.box(X.metal, x0, s * ch, z, x0 + cw, (s + 1) * ch - 0.02, z + cl, col, SIDES | TOP);
+      }
+      X.box(x0, 0, z, x0 + cw, stack * ch, z + cl);
+      k++;
+    }
   }
 }
 
@@ -1529,7 +1582,27 @@ export function detailOpen(X, lot, kind, rng) {
     // paving grid lines
     const lc = X.col(0xa79f90);
     for (let x = x0 + 4; x < x1; x += 4) B.box(X.struct, x - 0.04, 0.04, z0, x + 0.04, 0.05, z1, lc, TOP);
-    fountain(X, 0, 0, Math.min(w, d) * 0.12);
+    const fr = Math.max(2.5, Math.min(w, d) * 0.12);
+    fountain(X, 0, 0, fr);
+    // planters with low hedges + benches around the fountain (walkable, low colliders)
+    const stone = X.col(0xb9b2a5);
+    const hedge = X.col(0x3f6b34);
+    const wood = X.col(PALETTE.wood[1]);
+    const ring = fr + 5;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const px = Math.cos(a) * ring, pz = Math.sin(a) * ring;
+      if (Math.abs(px) > w / 2 - 3 || Math.abs(pz) > d / 2 - 3) continue;
+      if (i % 2) {
+        B.box(X.struct, px - 1.4, 0, pz - 1.4, px + 1.4, 0.6, pz + 1.4, stone, SIDES | TOP);
+        B.box(X.struct, px - 1.2, 0.6, pz - 1.2, px + 1.2, 1.3, pz + 1.2, hedge, SIDES | TOP);
+        X.box(px - 1.4, 0, pz - 1.4, px + 1.4, 1.3, pz + 1.4);
+      } else {
+        B.box(X.struct, px - 1.1, 0.38, pz - 0.3, px + 1.1, 0.46, pz + 0.3, wood, SIDES | TOP);
+        B.box(X.struct, px - 0.9, 0, pz - 0.2, px - 0.7, 0.38, pz + 0.2, stone, SIDES);
+        B.box(X.struct, px + 0.7, 0, pz - 0.2, px + 0.9, 0.38, pz + 0.2, stone, SIDES);
+      }
+    }
     return;
   }
   // park: paths + pond + fountain

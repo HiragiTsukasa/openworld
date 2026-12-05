@@ -69,13 +69,13 @@ export function facadeId(kind, variant) {
  */
 const STYLE_RULES = [
   ['neon', /neon|ネオン|歓楽|entertain|nightlife|kabuki/],
-  ['oldtown', /old|旧市街|古都|historic/],
+  ['oldtown', /\bold\b|old.?town|旧市街|古都|historic/],
   ['hills', /hill|ヒルズ|高台|uptown/],
   ['onsen', /onsen|温泉|hot.?spring/],
-  ['desert', /desert|砂漠|canyon|dust/],
+  ['desert', /desert|砂漠|canyon|\bdust\b|dunes?\b/],
   ['fishing', /fish|漁|港町|harbou?r.?town/],
-  ['port', /port|港|container|dock/],
   ['airport', /airport|空港|airfield/],
+  ['port', /\bport\b|港|container|dock|harbou?r/],
   ['campus', /univ|campus|大学|stadium|スタジアム|school/],
   ['beach', /beach|resort|浜|ビーチ|coast/],
   ['village', /village|農村|farm|rural.?town|里/],
@@ -143,10 +143,25 @@ export const PALETTE = {
 };
 
 const HUES = [[1, 1, 1], [1.04, 1.0, 0.94], [0.94, 0.99, 1.05], [0.97, 1.01, 0.96], [1.03, 0.99, 0.97], [0.98, 0.98, 1.0]];
+// linear multipliers on the (mostly neutral) facade textures: beige, warm grey, brown tile,
+// charcoal, cool white, sand… Japanese mid-rises are famously tiled in these tones.
+const KIND_HUES = {
+  office: [[1, 1, 1], [1.0, 0.88, 0.72], [0.74, 0.71, 0.66], [0.56, 0.4, 0.3], [0.4, 0.4, 0.43], [0.86, 0.9, 1.0], [0.95, 0.8, 0.62], [1, 1, 1]],
+  glass: [[1.22, 1.04, 0.88], [0.72, 1.02, 0.9], [1.7, 1.12, 0.66], [0.55, 0.58, 0.63], [1.28, 1.24, 1.2], [1, 1, 1]],
+  apartment: [[1, 1, 1], [1.02, 0.92, 0.8], [0.86, 0.78, 0.7], [0.62, 0.47, 0.36], [0.96, 0.97, 0.94], [0.88, 0.92, 0.98], [0.94, 0.86, 0.9]],
+  shop: [[1, 1, 1], [1.02, 0.9, 0.76], [0.8, 0.78, 0.76], [0.66, 0.52, 0.42], [0.9, 0.95, 1.0]],
+};
+const kindOf = (fac) => {
+  if (!(fac >= 0)) return '';
+  const key = FACADE_KEYS[fac] || '';
+  return key.slice(7, key.lastIndexOf('_'));
+};
 /** tintOf(part, buildingId) → cached linear RGB multiplier for facade albedo */
 export function tintOf(p, id) {
   if (p.tc) return p.tc;
-  const h = HUES[(id >>> 0) % HUES.length];
+  const pal = KIND_HUES[kindOf(p.fac)];
+  const k = Math.imul(id >>> 0, 0x9e3779b1) >>> 0;
+  const h = pal ? pal[(k >>> 7) % pal.length] : HUES[(id >>> 0) % HUES.length];
   const t = p.tint || 1;
   p.tc = [t * h[0], t * h[1], t * h[2]];
   return p.tc;

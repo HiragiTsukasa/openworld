@@ -66,11 +66,11 @@ export function planLot(lot, ctx) {
   if (zone === 'parking') {
     if ((S === 'downtown' || S === 'neon') && w * d > 900 && rng.chance(0.55) && !poiType) addB(env, planGarage(env, R));
     else plan.open = 'parking';
-    return plan;
+    return finish(plan);
   }
   if (zone === 'farm' || S === 'village' && zone !== 'commercial' && zone !== 'office') {
     planFarm(env, R);
-    return plan;
+    return finish(plan);
   }
 
   // POI overrides
@@ -136,7 +136,45 @@ export function planLot(lot, ctx) {
   return finish(plan);
 }
 
+/** keep every footprint inside the lot (tiny / odd lots): clamp parts, drop degenerate ones */
+function contain(plan) {
+  const lot = plan.lot;
+  const hx = lot.w / 2 - 0.2;
+  const hz = lot.d / 2 - 0.2;
+  const out = [];
+  for (const b of plan.buildings) {
+    const keep = [];
+    for (const p of b.parts) {
+      if (p.kind === 'spire') {
+        keep.push(p);
+        continue;
+      }
+      p.x0 = Math.max(-hx, p.x0);
+      p.x1 = Math.min(hx, p.x1);
+      p.z0 = Math.max(-hz, p.z0);
+      p.z1 = Math.min(hz, p.z1);
+      if (p.x1 - p.x0 > 0.8 && p.z1 - p.z0 > 0.8 && p.y1 > p.y0) keep.push(p);
+      else if (keep.length === 0 && p === b.parts[0]) break; // main part gone → drop building
+    }
+    if (!keep.length || keep[0] !== b.parts[0]) continue;
+    b.parts = keep;
+    const m = keep[0];
+    if (!b.door || !Number.isFinite(b.door.x)) b.door = { x: (m.x0 + m.x1) * 0.5, z: m.z1 };
+    b.door.x = Math.max(m.x0 + 0.5, Math.min(m.x1 - 0.5, b.door.x));
+    b.door.z = Math.min(b.door.z, hz);
+    out.push(b);
+  }
+  if (out.length !== plan.buildings.length) {
+    plan.buildings = out;
+    for (let i = 0; i < out.length; i++) {
+      out[i].k = i;
+      out[i].id = lot.id * 16 + i;
+    }
+  }
+}
+
 function finish(plan) {
+  contain(plan);
   // the POI building: the one nearest the POI point (front-most), defaults to the first
   const lot = plan.lot;
   if (lot.poi && plan.buildings.length) {
@@ -144,8 +182,10 @@ function finish(plan) {
     let bd = Infinity;
     const c = Math.cos(lot.yaw);
     const s = Math.sin(lot.yaw);
-    const dx = lot.poi.x - lot.cx;
-    const dz = lot.poi.z - lot.cz;
+    const px = Number.isFinite(lot.poi.x) ? lot.poi.x : lot.cx + Math.sin(lot.yaw) * lot.d * 0.5;
+    const pz = Number.isFinite(lot.poi.z) ? lot.poi.z : lot.cz + Math.cos(lot.yaw) * lot.d * 0.5;
+    const dx = px - lot.cx;
+    const dz = pz - lot.cz;
     const lx = dx * c - dz * s;
     const lz = dx * s + dz * c;
     for (const b of plan.buildings) {
@@ -163,6 +203,9 @@ function finish(plan) {
   return plan;
 }
 
+const DEFAULT_ROOFS = new Set([0x86847f, 0x8d8b86, 0x7c7e80]);
+const FLAT_ROOFS = [0x6f6d69, 0x605e5b, 0x77726a, 0x5b6061, 0x6a7069, 0x7d756b, 0x56595c, 0x837f78];
+
 function addB(env, b) {
   if (!b) return null;
   const { lot, plan } = env;
@@ -179,6 +222,9 @@ function addB(env, b) {
     if (p.kind !== 'crown' && p.kind !== 'spire' && p.y1 > roofTop) roofTop = p.y1;
   }
   b.height = Math.max(b.height || 0, top);
+  // flat roofs: weathered membrane / concrete tones, one per building (plain grey reads as white from above)
+  const rc = FLAT_ROOFS[(Math.imul(b.id, 0x85ebca6b) >>> 9) % FLAT_ROOFS.length];
+  for (const p of b.parts) if (p.roof === 'flat' && DEFAULT_ROOFS.has(p.roofCol)) p.roofCol = rc;
   b.roofRel = b.roofRel !== undefined ? b.roofRel : roofTop;
   b.flatRoof = b.flatRoof !== undefined ? b.flatRoof : FLAT_TYPES.has(b.type);
   if (!b.door) {
@@ -576,18 +622,21 @@ function planWarehouse(env, R, o) {
   const M = m(env, fac);
   const W = R.x1 - R.x0;
   const D = R.z1 - R.z0;
-  const bw = snap(Math.min(W - 2, rng.range(24, 60)), M.bay, 3);
-  const bd = snap(Math.min(D - 8, rng.range(18, 40)), M.bay, 3);
-  const x0 = (R.x0 + R.x1) * 0.5 - bw / 2;
-  const z1 = R.z1 - rng.range(6, 9);
+  // barns stay modest; logistics warehouses fill most of the lot, leaving a truck apron in front
+  // and (sometimes) a side yard for containers
+  const bw = o.barn ? snap(Math.min(W - 2, rng.range(24, 60)), M.bay, 3) : snap(Math.min(W - 6, W * rng.range(0.6, 0.9)), M.bay, 3);
+  const bd = o.barn ? snap(Math.min(D - 8, rng.range(18, 40)), M.bay, 3) : snap(Math.min(D - 14, Math.max(14, D * rng.range(0.55, 0.78))), M.bay, 3);
+  const x0 = o.barn ? (R.x0 + R.x1) * 0.5 - bw / 2 : rng.chance(0.5) ? R.x0 + 2 : R.x1 - 2 - bw;
+  const z1 = R.z1 - (o.barn ? rng.range(6, 9) : rng.range(10, 13));
   const y1 = o.barn ? rng.range(6, 8) : M.floor * rng.irange(2, 3);
   const pitched = o.barn || rng.chance(0.55);
+  const clad = !o.barn && rng.chance(0.6);
   const colWall = o.barn ? rng.pick([0x8e3b2f, 0x6b4a33, 0x9a8f7d, 0x5f6d72]) : rng.pick(PALETTE.metalRoof);
   const parts = [part(x0, z1 - bd, x0 + bw, z1, -1.2, y1, {
-    fac: o.barn ? -1 : fac, tint: tint(rng), facBase: 0, wall: colWall, roof: pitched ? 'gable' : 'flat', ridgeX: bw < bd ? false : true,
+    fac: o.barn || clad ? -1 : fac, tint: tint(rng), facBase: 0, wall: colWall, roof: pitched ? 'gable' : 'flat', ridgeX: bw < bd ? false : true,
     roofH: pitched ? Math.min(bw, bd) * rng.range(0.07, 0.13) : 0, over: pitched ? 0.6 : 0, roofCol: rng.pick(PALETTE.metalRoof), parapet: pitched ? 0 : 0.8,
   })];
-  const b = B(o.barn ? 'barn' : 'warehouse', parts, { docks: rng.irange(1, 4), shutters: true, sign: rng.chance(0.7), barn: !!o.barn });
+  const b = B(o.barn ? 'barn' : 'warehouse', parts, { docks: rng.irange(1, 4), shutters: true, sign: rng.chance(0.7), barn: !!o.barn, clad, yard: !o.barn, containers: rng.irange(0, 5) });
   b.flatRoof = !pitched;
   return b;
 }
@@ -695,6 +744,16 @@ function planConstruction(env, R) {
   return b;
 }
 
+/** free(plan, part) → true when the footprint clears every building already in the plan (1 m gap) */
+function free(plan, q) {
+  for (const b of plan.buildings) {
+    for (const p of b.parts) {
+      if (Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) > -1 && Math.min(p.z1, q.z1) - Math.max(p.z0, q.z0) > -1) return false;
+    }
+  }
+  return true;
+}
+
 function planFarm(env, R) {
   const { rng, plan } = env;
   const W = R.x1 - R.x0;
@@ -724,7 +783,7 @@ function planFarm(env, R) {
       fac: -1, wall: rng.pick([0x8e3b2f, 0x6b4a33, 0x7d6b55]), roof: 'gable', ridgeX: bw > bd, roofH: Math.min(bw, bd) * 0.35, over: 0.4, roofCol: rng.pick(PALETTE.metalRoof),
     })], { shutters: true, barn: true });
     b.flatRoof = false;
-    addB(env, b);
+    if (free(plan, b.parts[0])) addB(env, b);
   }
   // greenhouses
   const gN = W > 30 ? rng.irange(1, 3) : 0;
@@ -736,7 +795,7 @@ function planFarm(env, R) {
     if (x0 + gw > R.x1 - 20) break;
     const b = B('greenhouse', [part(x0, z0, x0 + gw, z0 + gl, -0.3, 1.6, { fac: -1, wall: 0xdfe8e6, roof: 'vault', roofH: 2.2 })], {});
     b.flatRoof = false;
-    addB(env, b);
+    if (free(plan, b.parts[0])) addB(env, b);
   }
   void plan;
 }

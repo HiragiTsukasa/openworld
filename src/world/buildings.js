@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
 import { RNG } from '../core/rng.js';
-import { Bucket, Builder } from './bld_geom.js';
+import { Bucket, Builder, glowGeometry } from './bld_geom.js';
 import { SignAtlas } from './bld_atlas.js';
 import { planLot } from './bld_plan.js';
 import { detailBuilding, detailOpen } from './bld_detail.js';
@@ -28,7 +28,9 @@ const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const NCH = Math.round((HALF * 2) / CHUNK);
 const REGION = 4; // far skyline region = 4 x 4 chunks
-const MAX_FACADES = 4;
+const MAX_FACADES = 3;
+const SMALL_BUCKET = 1800; // indices (600 triangles)
+const FAC_FAMILY = { office: 0, glass: 3, shop: 0, apartment: 1, house: 1, old: 1, industrial: 2 };
 
 // ------------------------------------------------------------------------------------------------
 // state
@@ -44,7 +46,8 @@ const pool = []; // free bucket sets
 const _tmpColor = new THREE.Color();
 
 let atlas = null;
-let mats = null; // {struct, tile, metal, glass, sign, neon, shell}
+let mats = null; // {struct, tile, metal, glass, sign (+neon via aGlow), shell}
+const facMats = new Map(); // facade id → {mat (owned clone), src (shared G.materials instance)}
 let shellU = null;
 let farGroup = null;
 let farMeshes = [];
@@ -245,10 +248,21 @@ function makeMaterials() {
     roughness: 0.1, metalness: 0.15, envMapIntensity: 1.4, color: 0x6a7076,
   });
   m.glass.name = 'buildings:glass';
-  m.sign = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.12, roughness: 0.5, metalness: 0 });
+  // signs and neon share one material / draw call: aGlow (0 sign, 1 neon) picks the emissive gain
+  m.sign = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.48, metalness: 0 });
   m.sign.name = 'buildings:sign';
-  m.neon = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.7, roughness: 0.45, metalness: 0 });
-  m.neon.name = 'buildings:neon';
+  m.signU = { uSignK: { value: 0.12 }, uNeonK: { value: 0.55 } };
+  m.sign.onBeforeCompile = (sh) => {
+    sh.uniforms.uSignK = m.signU.uSignK;
+    sh.uniforms.uNeonK = m.signU.uNeonK;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uSignK;\nuniform float uNeonK;\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(uSignK, uNeonK, vGlow);');
+  };
+  m.sign.customProgramCacheKey = () => 'buildings-sign-v1';
   shellU = createShellUniforms();
   m.shell = createShellMaterial(shellU);
   return m;
@@ -401,8 +415,11 @@ function makeCtx(set, chunk, d) {
     fac(id) {
       for (const f of set.facs) if (f.fac === id) return f.bucket;
       if (set.facs.length >= MAX_FACADES) {
+        // draw-call cap: reuse a facade of the same kind, then of a similar family
         const kind = facadeKind(id);
         for (const f of set.facs) if (facadeKind(f.fac) === kind) return f.bucket;
+        const fam = FAC_FAMILY[kind];
+        for (const f of set.facs) if (FAC_FAMILY[facadeKind(f.fac)] === fam) return f.bucket;
       }
       const bucket = set.spare.pop() || new Bucket('fac');
       set.facs.push({ fac: id, bucket });
@@ -488,9 +505,57 @@ function addMesh(chunk, list, geo, mat, shadow) {
   mesh.updateMatrix();
   mesh.castShadow = !!shadow;
   mesh.receiveShadow = shadow !== 'none';
-  mesh.name = 'buildings:' + (mat.name || '');
+  mesh.name = (mat.name || '').startsWith('buildings:') ? mat.name : 'buildings:' + (mat.name || '');
   list.push(mesh);
   return mesh;
+}
+
+/**
+ * facadeMaterial(fac) → this module's clone of the shared facade material (G.materials owns the
+ * original and drives its night emissive; update() copies that intensity across). The clone adds
+ * occupancy: each window cell of the facade texture is switched on/off by a clustered hash so the
+ * night skyline is not a repeating checkerboard of the texture's own lit pattern.
+ */
+function facadeMaterial(fac) {
+  let e = facMats.get(fac);
+  if (e) return e.mat;
+  let src = null;
+  try {
+    src = G.materials.get(FACADE_KEYS[fac], { vertexColors: true });
+  } catch (_) {
+    src = null;
+  }
+  if (!src) return mats.struct;
+  const mat = src.clone();
+  mat.name = 'buildings:' + FACADE_KEYS[fac];
+  const M = metrics(fac);
+  const uCells = { value: new THREE.Vector2(M.bays || 4, M.floors || 4) };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uCells = uCells;
+    sh.uniforms.uWinWarm = shellU.uWinWarm;
+    sh.uniforms.uWinCool = shellU.uWinCool;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform vec2 uCells;
+uniform vec3 uWinWarm;
+uniform vec3 uWinCool;
+float bOcc(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+#ifdef USE_EMISSIVEMAP
+{
+  vec2 cell = floor(vEmissiveMapUv * uCells);
+  float sect = bOcc(vec2(floor(cell.x / 5.0), cell.y) + 17.3);
+  float h = mix(bOcc(cell + 0.37), sect, 0.55);
+  float tone = bOcc(vec2(floor(cell.x / 5.0), cell.y) + 3.1);
+  vec3 tint = mix(uWinWarm, uWinCool, step(0.6, tone)) / 1.6;
+  totalEmissiveRadiance *= step(h, 0.52) * (0.55 + 0.6 * bOcc(cell + 9.7)) * tint;
+}
+#endif`);
+  };
+  mat.customProgramCacheKey = () => 'buildings-facade-v1';
+  e = { mat, src };
+  facMats.set(fac, e);
+  return mat;
 }
 
 function* buildLOD0(chunk, d) {
@@ -498,6 +563,7 @@ function* buildLOD0(chunk, d) {
   const out = { meshes: [], colliders: [], panes: [], doors: [], spots: [], glassMesh: null, count: 0, key: d.key };
   try {
     const X = makeCtx(set, chunk, out);
+    X.lite = !!(G.quality && G.quality.level === 'low');
     const B = set.B;
     const lots = [];
     eachLotInChunk(chunk.cx, chunk.cz, (lot) => lots.push(lot));
@@ -536,20 +602,23 @@ function* buildLOD0(chunk, d) {
     // meshes
     for (const f of set.facs) {
       facadeUsed[f.fac] = 1;
-      let mat;
-      try {
-        mat = G.materials.get(FACADE_KEYS[f.fac], { vertexColors: true });
-      } catch (_) {
-        mat = mats.struct;
-      }
-      addMesh(chunk, out.meshes, f.bucket.toGeometry(), mat, true);
+      addMesh(chunk, out.meshes, f.bucket.toGeometry(), facadeMaterial(f.fac), true);
+    }
+    // a handful of tile / metal triangles is not worth its own draw call: fold them into struct
+    // (all three use vertex colours as albedo, so only the fine texture pattern is lost)
+    if (set.tile.inum && set.tile.inum < SMALL_BUCKET) {
+      set.struct.append(set.tile);
+      set.tile.reset();
+    }
+    if (set.metal.inum && set.metal.inum < SMALL_BUCKET) {
+      set.struct.append(set.metal);
+      set.metal.reset();
     }
     addMesh(chunk, out.meshes, set.struct.toGeometry(), mats.struct, true);
     addMesh(chunk, out.meshes, set.tile.toGeometry(), mats.tile, true);
     addMesh(chunk, out.meshes, set.metal.toGeometry(), mats.metal, true);
     out.glassMesh = addMesh(chunk, out.meshes, set.glass.toGeometry(), mats.glass, false);
-    addMesh(chunk, out.meshes, set.sign.toGeometry(), mats.sign, false);
-    addMesh(chunk, out.meshes, set.neon.toGeometry(), mats.neon, 'none');
+    addMesh(chunk, out.meshes, glowGeometry(set.sign, set.neon), mats.sign, false);
     for (const p of out.panes) p.mesh = out.glassMesh;
   } finally {
     releaseSet(set);
@@ -857,7 +926,7 @@ function buildLights(arr) {
   geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
   geo.computeBoundingSphere();
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uTime: { value: 0 }, uNight: { value: 0 }, uSize: { value: 7 } },
+    uniforms: { uTime: { value: 0 }, uNight: { value: 0 }, uSize: { value: 5 } },
     vertexShader: `attribute float aPhase; uniform float uTime; uniform float uSize; varying float vA;
       void main() {
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
@@ -865,7 +934,7 @@ function buildLights(arr) {
         float t = fract(uTime * 0.75 + aPhase);
         vA = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.45, 0.6, t));
         float d = -mv.z;
-        gl_PointSize = uSize * clamp(600.0 / max(d, 1.0), 0.55, 1.6);
+        gl_PointSize = uSize * clamp(260.0 / max(d, 1.0), 0.5, 1.4);
       }`,
     fragmentShader: `uniform float uNight; varying float vA;
       void main() {
@@ -873,7 +942,7 @@ function buildLights(arr) {
         float r = length(c) * 2.0;
         float a = exp(-r * r * 3.5) * (0.35 + 0.65 * vA) * uNight;
         if (a < 0.01) discard;
-        gl_FragColor = vec4(vec3(5.0, 0.35, 0.12) * a, a);
+        gl_FragColor = vec4(vec3(3.2, 0.25, 0.08) * a, a);
       }`,
     transparent: true,
     depthWrite: false,
@@ -1134,16 +1203,18 @@ export const buildings = registerSystem({
     if (Math.abs(night - nightCur) > 0.002) {
       nightCur = night;
       shellU.uNight.value = night;
-      mats.sign.emissiveIntensity = 0.12 + night * 1.05;
-      mats.neon.emissiveIntensity = 0.55 + night * 2.9;
+      mats.signU.uSignK.value = 0.12 + night * 1.05;
+      mats.signU.uNeonK.value = 0.55 + night * 2.9;
       mats.glass.emissiveIntensity = 0.28 + night * 0.95;
       if (lights) lights.material.uniforms.uNight.value = Math.min(1, night * 1.2);
     }
+    // facade clones follow the shared originals' night emissive (driven by G.materials)
+    for (const e of facMats.values()) e.mat.emissiveIntensity = e.src.emissiveIntensity;
     if (lights) {
       lightTime += dt > 0 ? dt : 0.016;
       lights.material.uniforms.uTime.value = lightTime;
       const pr = G.renderer && G.renderer.three ? G.renderer.three.getPixelRatio() : 1;
-      lights.material.uniforms.uSize.value = 7 * pr;
+      lights.material.uniforms.uSize.value = 5 * pr;
     }
     if (!normDone) {
       normTimer -= dt > 0 ? dt : 0.016;
