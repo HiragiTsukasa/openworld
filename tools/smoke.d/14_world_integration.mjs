@@ -185,10 +185,28 @@ export default async (page, h) => {
     const spot = G.debug.findDriveSpot(sp.x, sp.z, { length: 60, left: 1.2, right: 1.4 });
     if (!spot) return null;
     const runs = [];
+    const GR = G.physics.GROUPS;
+    // the sidewalk edge may carry street trees / props: start each run where the car's path is clear
+    const pathClear = (lp, yaw, dist) => {
+      for (let d = 2; d <= dist; d += 1.5) {
+        const x = lp.x + Math.sin(yaw) * d, z = lp.z + Math.cos(yaw) * d;
+        let hit = false;
+        G.physics.overlapSphere({ x, y: G.world.groundAt(x, z) + 0.9, z }, 1.2, () => {
+          hit = true;
+        }, { groups: GR.STATIC | GR.PROP });
+        if (hit) return false;
+      }
+      return true;
+    };
     for (const [ang, spd] of [[0.35, 12], [0.25, 18]]) {
       G.vehicles.clear();
-      const lp = G.roads.lanePoint(spot.lane, spot.s + 5, {});
-      const yaw = Math.atan2(lp.dx, lp.dz) + ang; // towards the driver's left = the kerb
+      let lp = null, yaw = 0;
+      for (let s = spot.s + 5; s < spot.s + spot.length - 5; s += 2) {
+        const q = G.roads.lanePoint(spot.lane, s, {});
+        const y = Math.atan2(q.dx, q.dz) + ang; // towards the driver's left = the kerb
+        if (!lp) { lp = q; yaw = y; }
+        if (pathClear(q, y, spd * 1.5)) { lp = q; yaw = y; break; }
+      }
       G.debug.teleport(lp.x, lp.z);
       const car = G.vehicles.spawn('sedan', { pos: { x: lp.x, z: lp.z }, yaw });
       G.debug.advance(0.6, { render: false });
