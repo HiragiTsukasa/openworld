@@ -20,6 +20,7 @@ import { districtStyle, isLandmarkLot } from './bld_shared.js';
 
 const CHUNK = 256;
 const HALF_WORLD = 8192;
+let SPAWN = null; // the player spawn point stays clear
 
 // district style → street furniture profile (rates are chances per slot / per 100 m)
 const BASE = { light: 'led', lightSp: 30, poles: 0, vend: 0.2, bench: 0.1, bin: 0.15, planter: 0.1, bollard: 0.2, bikes: 0.1, aboard: 0.1, nobori: 0.1, crates: 0, chairs: 0, bags: 0.1, phone: 0.02, news: 0.02, post: 0.04, guard: 0.15, mirror: 0.3, hydrant: 90, cones: 0.04, ac: 0.1, lanterns: 0, rural: false };
@@ -101,6 +102,10 @@ class Placer {
    */
   valid(x, z, r, where = 'walk', doorGap = 1.4, skipOcc = false) {
     if (!(Math.abs(x) < HALF_WORLD - 40 && Math.abs(z) < HALF_WORLD - 40)) return false;
+    if (SPAWN) {
+      const sx = SPAWN.x - x, sz = SPAWN.z - z;
+      if (sx * sx + sz * sz < (3 + r) * (3 + r)) return false;
+    }
     const W = G.world;
     if (where === 'water') {
       if (!W.isWater(x, z)) return false;
@@ -204,6 +209,9 @@ export function* placeChunk(cd, env) {
     density = 1;
   }
   const P = new Placer(cd, rng, density);
+  const lampsOnly = !!env.lampsOnly;
+  const sp = W.spawnPoint;
+  SPAWN = sp && Number.isFinite(sp.x) ? sp : null;
   let t0 = performance.now();
   const tick = () => performance.now() - t0 > 0.5;
 
@@ -246,7 +254,7 @@ export function* placeChunk(cd, env) {
 
   // ---- intersections -------------------------------------------------------------------------------
   const tmp = {};
-  for (const n of env.nodes) {
+  for (const n of lampsOnly ? [] : env.nodes) {
     const arms = armsOf(n);
     if (arms.length < 3) continue;
     const { P: prof, st } = profileAt(n.x, n.z);
@@ -445,7 +453,7 @@ export function* placeChunk(cd, env) {
     }
 
     // -- per side: curb and building line clutter
-    for (const side of [1, -1]) {
+    for (const side of lampsOnly ? [] : [1, -1]) {
       const sr = new RNG(sideSeed(side) ^ (pc.k * 7919));
       const curbLat = half + (hasWalk ? 0.42 : 0.95);
       const bldLat = hasWalk ? half + sw - 0.42 : half + 1.3;
@@ -613,7 +621,7 @@ export function* placeChunk(cd, env) {
     }
 
     // -- traffic signs along the segment (once per segment, in the piece holding its middle)
-    if (!segDone.has(seg) && sA <= (strip[0].s + strip[strip.length - 1].s) / 2 && sB > (strip[0].s + strip[strip.length - 1].s) / 2) {
+    if (!lampsOnly && !segDone.has(seg) && sA <= (strip[0].s + strip[strip.length - 1].s) / 2 && sB > (strip[0].s + strip[strip.length - 1].s) / 2) {
       segDone.add(seg);
       const midS = (strip[0].s + strip[strip.length - 1].s) / 2;
       const side = seg.id & 1 ? 1 : -1;
@@ -671,6 +679,7 @@ export function* placeChunk(cd, env) {
     const w = lot.w;
     const d = lot.d;
     const open = plan ? plan.open : null;
+    if (lampsOnly && !(open === 'park' || lot.zone === 'park' || open === 'plaza' || lot.zone === 'plaza')) continue;
     if (open === 'park' || lot.zone === 'park') {
       const fr = Math.max(3, Math.min(w, d) * 0.1) + 1.8;
       const pondX = w * 0.22, pondZ = -d * 0.22, pondR = Math.min(w, d) * 0.12 + 1.5;
@@ -739,18 +748,14 @@ export function* placeChunk(cd, env) {
       for (const b of plan.buildings) for (const p of b.parts || []) front = Math.max(front, p.z1);
       const apron = d / 2 - front;
       if (b0.type === 'construction') {
-        // site fence along the front with a gate gap, cones + barriers at the gate
-        for (let lx = -w / 2 + 1; lx < w / 2 - 0.9; lx += 1.95) {
-          if (Math.abs(lx) < 2.2) continue;
-          const p = L(lx, d / 2 - 0.5);
-          P.add('construction_fence', (Math.round(lx) & 3) === 0 ? 1 : 0, p.x, p.z, lyaw(0), { r: 0.25, where: 'any', doorGap: 0, skipOcc: true });
-        }
+        // (the site fence is drawn by buildings) cones + a barrier + materials inside the gate
         for (const sx of [-1.4, 1.4]) {
           const p = L(sx, d / 2 - 0.6);
           P.add('traffic_cone', 0, p.x, p.z, 0, { r: 0.2, where: 'any', doorGap: 0 });
         }
         const bp = L(0, d / 2 - 3);
         P.add('barrier', 2, bp.x, bp.z, lyaw(0), { r: 1.0, where: 'any', doorGap: 0 });
+        industrialCluster(P, lr, lr.chance(0.5) ? 'pallets' : 'barrels', L, lyaw, -w / 2 + 3, d / 2 - 4);
       } else if ((lot.zone === 'industrial' || b0.type === 'warehouse' || b0.type === 'factory') && apron > 4) {
         for (const sx of [-1, 1]) {
           if (lr.chance(0.25)) continue;
@@ -793,6 +798,12 @@ export function* placeChunk(cd, env) {
     }
   }
 
+  if (lampsOnly) {
+    cd.items = P.items;
+    cd.wires = null;
+    return;
+  }
+
   // ---- POIs: lot-less ATMs ---------------------------------------------------------------------------
   if (W.poisOfType) {
     for (const poi of W.poisOfType('atm')) {
@@ -802,6 +813,70 @@ export function* placeChunk(cd, env) {
       if (!it) it = P.add('atm', 0, poi.x - Math.sin(yaw) * 1.2, poi.z - Math.cos(yaw) * 1.2, yaw, { r: 0.6, where: 'any', doorGap: 0.6 });
       if (it) it.ex = { poi: poi.id };
     }
+  }
+
+  // ---- POIs: bus stops get a shelter (+ bench-less timetable pole is part of the model) ---------------
+  if (W.poisOfType) {
+    for (const poi of W.poisOfType('bus_stop')) {
+      if (!(poi.x >= x0 && poi.x < x1 && poi.z >= z0 && poi.z < z1)) continue;
+      const yaw = Number.isFinite(poi.yaw) ? poi.yaw : 0;
+      // POI yaw faces the street: shelter back to the buildings, open side to the road
+      const bx = poi.x - Math.sin(yaw) * 0.6;
+      const bz = poi.z - Math.cos(yaw) * 0.6;
+      const it = P.add('bus_shelter', 0, bx, bz, yaw, { r: 1.2, where: 'any', doorGap: 0.8 }) || P.add('bus_shelter', 0, poi.x, poi.z, yaw, { r: 1.0, where: 'any', doorGap: 0.5 });
+      if (it) it.ex = { poi: poi.id };
+    }
+  }
+
+  // ---- billboards along big roads / yards ; fences around farms + empty industrial yards ------------
+  for (const pc of env.pieces) {
+    const seg = pc.seg;
+    const strip = seg.strip;
+    if (!strip || strip.length < 2 || pc.k !== ((strip.length - 1) >> 1)) continue; // once per segment
+    const t = seg.type;
+    if (!(t === 'arterial' || t === 'expressway' || t === 'rural' || t === 'collector')) continue;
+    const h = hash2(seg.id | 0, 313, env.worldSeed | 0);
+    if (h % 4 !== 0) continue;
+    const { st } = profileAt(strip[pc.k].x, strip[pc.k].z);
+    if (st === 'downtown' || st === 'oldtown' || st === 'hills') continue;
+    const side = h & 16 ? 1 : -1;
+    const half = seg.half || 4;
+    const sw = seg.sidewalk ? seg.sidewalkWidth || 2.5 : 0;
+    const a = strip[pc.k];
+    stripAt(strip, a.s + 1, tmp);
+    for (const off of [4.5, 7, 10]) {
+      const bx = tmp.x + tmp.nx * (half + sw + off) * side;
+      const bz = tmp.z + tmp.nz * (half + sw + off) * side;
+      // face the oncoming traffic diagonally
+      const yaw = Math.atan2(-tmp.nx * side, -tmp.nz * side) + (side > 0 ? 0.35 : -0.35);
+      if (P.add('billboard', (h >>> 5) % 4, bx, bz, yaw, { r: 3.3, where: 'any', doorGap: 3 })) break;
+    }
+  }
+  for (const lot of lots) {
+    if (!lot || isLandmarkLot(lot)) continue;
+    const isFarm = lot.zone === 'farm';
+    const isYard = lot.zone === 'industrial' && !(B && B.plan && (B.plan(lot) || {}).buildings?.length);
+    if (!isFarm && !isYard) continue;
+    const L = (lx, lz) => W.lotToWorld(lot, lx, lz, {});
+    const v = isFarm ? 3 : 0;
+    const w = lot.w, d = lot.d;
+    const run = (ax, az, bx, bz, gate) => {
+      const len = Math.hypot(bx - ax, bz - az);
+      const n = Math.floor(len / 2.5);
+      const yaw = lot.yaw + Math.atan2(bz - az, bx - ax) * -1;
+      for (let i = 0; i < n; i++) {
+        const t = (i + 0.5) / n;
+        const lx = ax + (bx - ax) * t, lz = az + (bz - az) * t;
+        if (gate && Math.abs(lx) < 3) continue;
+        const p = L(lx, lz);
+        P.add('fence', v, p.x, p.z, yaw, { r: 0.3, where: 'any', doorGap: 0.5, skipOcc: true });
+      }
+    };
+    const e = 0.6;
+    run(-w / 2 + e, d / 2 - e, w / 2 - e, d / 2 - e, true);
+    run(-w / 2 + e, -d / 2 + e, w / 2 - e, -d / 2 + e, false);
+    run(-w / 2 + e, -d / 2 + e, -w / 2 + e, d / 2 - e, false);
+    run(w / 2 - e, -d / 2 + e, w / 2 - e, d / 2 - e, false);
   }
 
   // ---- biomes: beach / sea / farmland ------------------------------------------------------------------

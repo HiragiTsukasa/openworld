@@ -197,6 +197,9 @@ export class PropRender {
    */
   *buildChunk(cd, ox, oz) {
     const recs = cd.list;
+    // staged rebuild: new ranges go to rec.rng2 / rec.mk2 until the caller swaps the meshes in
+    const RK = cd.stage ? 'rng2' : 'rng';
+    const MK = cd.stage ? 'mk2' : 'mk';
     const vCount = new Int32Array(BUCKETS);
     const iCount = new Int32Array(BUCKETS);
     let t0 = performance.now();
@@ -297,18 +300,18 @@ export class PropRender {
         B.v += nv;
         rng.push(b, start, nv);
       }
-      rec.rng = rng;
+      rec[RK] = rng;
       if (t.marks) {
-        rec.mk = {};
+        rec[MK] = {};
         for (const name in t.marks) {
           const mk = t.marks[name];
           const b = PropRender.bucketOf(mk.slot, rec.def);
           // the template slot starts where this record's range in bucket b starts
           let base = -1;
           for (let k = 0; k < rng.length; k += 3) if (rng[k] === b) base = rng[k + 1];
-          if (base >= 0) rec.mk[name] = [b, base + mk.start, mk.count];
+          if (base >= 0) rec[MK][name] = [b, base + mk.start, mk.count];
         }
-      } else rec.mk = null;
+      } else rec[MK] = null;
       if ((r & 15) === 15 && performance.now() - t0 > 0.6) {
         yield;
         t0 = performance.now();
@@ -416,6 +419,7 @@ export class PropRender {
         I[B.ii++] = base + 2;
         I[B.ii++] = base + 3;
         pl.rng = [B_GLOW, base, 4];
+        if (pl.rec && pl.rec[RK]) pl.rec[RK].push(B_GLOW, base, 4);
       }
     }
     // meshes

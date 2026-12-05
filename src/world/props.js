@@ -1,44 +1,1533 @@
 // MUGEN CITY — street furniture / props (G.props).
 //
-// FOUNDATION STUB — to be replaced by the `props` module. Static instanced props that turn into dynamic bodies on impact (`prop:break`).
-// The chunk provider is registered only when the chunk system exists
-// (`G.chunks.registerProvider`); it creates nothing, so chunks stream exactly as before.
+// Chunk provider + system tying the prop helpers together:
+//   prop_defs.js    catalogue (mode, mass, hp, colliders, break behaviour, interactions)
+//   prop_models.js  procedural models (Kit primitives) · prop_atlas.js one canvas sign atlas
+//   prop_place.js   deterministic per-chunk placement · prop_render.js merged buckets, dyn pool, far lamps
 //
-// Provider contract (ARCHITECTURE §8.4): `*setLOD(chunk, lod, prevLod)` builds / replaces /
-// disposes this module's content of a chunk (lod 0 | 1 | 2, -1 = unload; a generator —
-// `yield` every ~0.5 ms of work), `setPhysics(chunk, active)` creates / removes its static
-// colliders. Keep per-chunk state in `chunk.data.props`, add meshes to `chunk.group`
-// (world coordinates), be deterministic for `chunk.seed`.
+// Life of a prop record (`rec`):
+//   * LOD0 chunk  → merged into ≤ 6 bucket meshes (state 0); LOD1 → only its lamp as a far point;
+//     LOD2 / unload → nothing.
+//   * physics chunk → anchored / static kinds get fixed colliders tagged with a (lazily made)
+//     entity; within PROMOTE_R of the player the entity is registered with G.entities and light
+//     kinds get a sleeping dynamic body.
+//   * a body that moves, or an anchored prop that breaks away (vehicle Δv, run-over, explosion,
+//     damage) is hidden from the merged mesh and drawn by the global dynamic pool (state 1);
+//     shattered / exploded / ridden-away props are gone (state 2).
+//   * moved / broken props are remembered per session by position key and rebaked into the
+//     chunk mesh where they came to rest; everything is repaired after REPAIR_HOURS game hours.
 
+import * as THREE from 'three';
 import { G, registerSystem } from '../core/game.js';
+import { CONFIG } from '../core/config.js';
+import { DEFS, KIND_LIST, KIND_ID } from './prop_defs.js';
+import { PropAtlas } from './prop_atlas.js';
+import { PropRender, B_GLOW, BUCKETS } from './prop_render.js';
+import { placeChunk, buildRoadIndex } from './prop_place.js';
+
+const CHUNK = CONFIG.CHUNK || 256;
+const HALF = CONFIG.WORLD_HALF || 8192;
+const PROMOTE_R = 42;
+const DEMOTE_R = 54;
+const MAX_AWAKE = 60;
+const MAX_BODIES = 140;
+const MAX_FREE = 60;
+const REPAIR_HOURS = 10;
+const SIG_ON = 2.6;
+
+const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _qy = new THREE.Quaternion();
+const _up = new THREE.Vector3(0, 1, 0);
+const _near = [];
+
+function gameHours() {
+  const t = G.time;
+  return t ? (t.day - 1) * 24 + t.hour : 0;
+}
+function focus() {
+  const p = G.player;
+  if (p && p.pos && Number.isFinite(p.pos.x)) return p.pos;
+  return G.camera ? G.camera.position : _v.set(0, 0, 0);
+}
+function warn(where, err) {
+  if (G.debug && typeof G.debug.reportError === 'function') G.debug.reportError(err, 'props', where);
+  else console.warn('[MUGEN] props.' + where, err && err.message);
+}
+function emitFx(name, pos, opts) {
+  if (G.particles && G.particles.emit) G.particles.emit(name, pos, opts);
+}
+function sound(name, pos, volume) {
+  if (G.audio && G.audio.play) return G.audio.play(name, { pos, volume: volume || 1 });
+  return null;
+}
+function notify(text, type, icon) {
+  if (G.ui && typeof G.ui.notify === 'function') G.ui.notify(text, { type: type || 'info', icon });
+}
+function chunkKeyOf(x, z) {
+  return Math.floor((x + HALF) / CHUNK) * 64 + Math.floor((z + HALF) / CHUNK);
+}
+function yawQuat(yaw, out) {
+  return out.setFromAxisAngle(_up, yaw);
+}
+
+const HEADLINES = [
+  '無限市、夜景ランキングで全国三位に', '港湾地区の新しい観覧車、来春オープン', '商店街の夏祭り、今年は花火を増量',
+  '市営バス、深夜便を試験運行へ', '温泉街の源泉、水温が過去最高に', '迷子の柴犬、駅前で無事保護',
+];
+
+// ---- prop entity ---------------------------------------------------------------------------------
+
+class PropEntity {
+  constructor(rec) {
+    const def = rec.def;
+    this.type = 'prop';
+    this.kind = def.kind;
+    this.name = def.jp;
+    this.rec = rec;
+    this.pos = new THREE.Vector3(rec.pos.x, rec.pos.y, rec.pos.z);
+    const t = props.render ? props.render.template(def.id, rec.v) : null;
+    this.radius = Math.max(0.25, Math.min(2.5, t ? t.r * 0.6 : 0.6));
+    this.alive = true;
+    this.health = rec.hp;
+    this.maxHealth = def.hp;
+    this.mass = def.mass;
+    this.material = def.mat;
+    this.flammable = !!def.flammable;
+    this.onFire = false;
+    this.carryable = !!def.carryable && rec.state !== 2;
+    this.dynamic = def.mode === 'light' || !!rec.moved || !!rec.free;
+    this.vehicleBreakable = def.mode !== 'static';
+    this.body = undefined;
+    this.broken = false;
+    this.registered = false;
+    this._prop = true;
+    if (def.interact === 'bench' || def.interact === 'shelter') this.getSeat = seatOf;
+  }
+  takeDamage(amount, info) {
+    return props._damage(this.rec, amount, info || {});
+  }
+  onBreak(info) {
+    return props._break(this.rec, info || {});
+  }
+  ignite(info) {
+    if (!this.flammable || this.onFire || this.rec.state === 2) return false;
+    this.onFire = true;
+    this.rec.burnT = 0;
+    if (G.fire && G.fire.ignite && !(info && info.fromFire)) G.fire.ignite(this, { size: 0.6, instigator: info && info.instigator });
+    return true;
+  }
+  extinguish() {
+    this.onFire = false;
+  }
+  getInteractions(player) {
+    return props._interactions(this.rec, player);
+  }
+  onCarry() {
+    props._detach(this.rec);
+    this.rec.carried = true;
+  }
+  onThrow() {
+    this.rec.carried = false;
+    this.rec.moved = true;
+  }
+  onDrop() {
+    this.rec.carried = false;
+    this.rec.moved = true;
+  }
+}
+
+function seatOf() {
+  const rec = this.rec;
+  if (rec.state !== 0 || rec.moved) return null;
+  const s = Math.sin(rec.yaw), c = Math.cos(rec.yaw);
+  const f = rec.def.interact === 'shelter' ? 0.05 : 0.32;
+  return { pos: new THREE.Vector3(rec.pos.x + s * f, rec.pos.y, rec.pos.z + c * f), yaw: rec.yaw };
+}
+
+// ---- system ----------------------------------------------------------------------------------------
 
 export const props = registerSystem({
   name: 'props',
   order: 52,
-  stub: true,
 
-  /** the chunk provider (registered with G.chunks when it exists) */
+  /** the chunk provider (registered with G.chunks) */
   provider: {
     name: 'props',
     order: 52,
-    *setLOD(chunk, lod) {
-      if (lod < 0 && chunk && chunk.data) delete chunk.data.props;
+    *setLOD(chunk, lod, prevLod) {
+      yield* props._setLOD(chunk, lod, prevLod);
     },
-    setPhysics() {},
+    setPhysics(chunk, active) {
+      props._setPhysics(chunk, active);
+    },
   },
 
-  /** prop kinds the module can place (none in the stub) */
-  kinds: [],
-  /** dynamic (knocked over) props currently simulated */
+  /** every prop kind name */
+  kinds: KIND_LIST.slice(),
+  /** catalogue (read only) */
+  defs: DEFS,
+  /** records currently simulated by a dynamic body (read only) */
   active: [],
 
-  /** spawn(kind, {pos, yaw}) → prop entity, or null (the stub has no props). */
-  spawn() {
-    return null;
-  },
+  atlas: null,
+  render: null,
+  roadIndex: null,
+  chunks: new Map(), // key → chunk data (LOD0 + LOD1)
+  saved: new Map(), // position key → {t, gone, pos, quat, dark}
+  bodies: new Set(), // recs with a dynamic body
+  ents: new Set(), // recs with a registered entity
+  signals: new Set(), // signal recs in LOD0 chunks
+  free: [], // spawned recs (cans, cash, API spawns)
+  jets: [],
+  booms: [],
+  farDirty: true,
+  _farT: 0,
+  _nearT: 0,
+  _sigT: 0,
+  _repairT: 0,
+  _placeCache: new Map(),
+  _offs: [],
 
   init() {
+    try {
+      this.atlas = new PropAtlas(2048);
+      this.render = new PropRender(this.atlas);
+    } catch (err) {
+      warn('init', err);
+    }
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
+    if (G.jobs && this.atlas) {
+      const atlas = this.atlas;
+      G.jobs.add(
+        function* () {
+          try {
+            const R = G.roads;
+            if (R && R.segments) atlas.setStreetNames(R.segments.map((s) => s && s.name).filter(Boolean));
+          } catch (_) {
+            /* fallback names */
+          }
+          yield* atlas.draw();
+        },
+        { priority: 3, key: 'props:atlas' },
+      );
+    }
+    const E = G.events;
+    if (E && E.on) {
+      this._offs.push(E.on('explosion', (e) => this._onExplosion(e)));
+      this._offs.push(E.on('vehicle:collision', (e) => this._onVehicleHit(e)));
+    }
+    if (G.debug && G.debug.register) G.debug.register('props', () => this.stats());
+  },
+
+  // ---- public API ------------------------------------------------------------------------------------
+
+  /**
+   * spawn(kind, pos, yaw = 0, {dynamic, velocity, amount}) → prop entity | null. A free prop
+   * (not bound to a chunk): dynamic body when `dynamic` or the kind is light, else a fixed
+   * collider that breaks away like the placed ones. Drawn by the dynamic pool.
+   */
+  spawn(kind, pos, yaw, opts) {
+    const def = DEFS[kind];
+    if (!def || !pos || !this.render || !G.physics || !G.physics.world) return null;
+    const o = opts || {};
+    yaw = Number.isFinite(yaw) ? yaw : typeof yaw === 'object' && yaw && Number.isFinite(yaw.yaw) ? yaw.yaw : 0;
+    if (this.free.length >= MAX_FREE) {
+      let idx = this.free.findIndex((r) => r.def.spawnOnly);
+      if (idx < 0) idx = 0;
+      this._removeFree(this.free[idx]);
+    }
+    const y = Number.isFinite(pos.y) ? pos.y : G.world ? G.world.groundAt(pos.x, pos.z) : 0;
+    const rec = this._newRec(null, -1, { k: def.id, v: (o.variant | 0) % Math.max(1, def.variants), x: pos.x, y, z: pos.z, yaw, key: 'free:' + (this._freeId = (this._freeId || 0) + 1), ex: null });
+    rec.free = true;
+    rec.t0 = G.time ? G.time.game : 0;
+    rec.amount = o.amount || 0;
+    rec.quat = yawQuat(yaw, new THREE.Quaternion());
+    rec.state = 1;
+    rec.dyn = this.render.addDyn(rec, false);
+    this.render.setDynMatrix(rec.dyn, _v.set(rec.pos.x, rec.pos.y, rec.pos.z), rec.quat);
+    this.free.push(rec);
+    const ent = this._ent(rec);
+    this._register(rec);
+    if (o.dynamic || def.mode === 'light') {
+      this._makeBody(rec, false, o.velocity || null);
+    } else {
+      rec.coll = this._staticColliders(rec, ent);
+    }
+    return ent;
+  },
+
+  /** nearest(pos, r = 10, kind?) → prop entity (made on demand, not necessarily registered) | null */
+  nearest(pos, r, kind) {
+    if (!pos) return null;
+    const R = r > 0 ? r : 10;
+    const kid = kind ? KIND_ID[kind] : -1;
+    if (kind && kid === undefined) return null;
+    let best = null;
+    let bd = R * R;
+    this._forRecs(pos, R, (rec) => {
+      if (rec.state === 2 || (kid >= 0 && rec.def.id !== kid)) return;
+      const p = rec.body ? rec.ent.pos : rec.pos;
+      const dx = p.x - pos.x, dz = p.z - pos.z, dy = (p.y || 0) - (pos.y || p.y || 0);
+      const d = dx * dx + dz * dz + dy * dy * 0.25;
+      if (d < bd) {
+        bd = d;
+        best = rec;
+      }
+    });
+    return best ? this._ent(best) : null;
+  },
+
+  /** query(pos, r, kind?) → [prop entity] within r (made on demand). */
+  query(pos, r, kind) {
+    const out = [];
+    const kid = kind ? KIND_ID[kind] : -1;
+    this._forRecs(pos, r, (rec) => {
+      if (rec.state === 2 || (kid >= 0 && rec.def.id !== kid)) return;
+      const p = rec.body ? rec.ent.pos : rec.pos;
+      if ((p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 <= r * r) out.push(this._ent(rec));
+    });
+    return out;
+  },
+
+  /** breakAll(pos, r, info?) → number of props broken (anchored break away, light ones scatter). */
+  breakAll(pos, r, info) {
+    if (!pos || !(r > 0)) return 0;
+    const list = [];
+    this._forRecs(pos, r, (rec) => {
+      if (rec.state === 2 || rec.def.mode === 'static' || rec.def.brk === 'none') return;
+      const p = rec.body ? rec.ent.pos : rec.pos;
+      const d = Math.hypot(p.x - pos.x, p.z - pos.z);
+      if (d <= r) list.push(rec);
+    });
+    let n = 0;
+    for (const rec of list) {
+      const ent = this._ent(rec);
+      if (ent.broken && rec.state === 1) {
+        // already loose: just shove it
+        if (rec.body) this._shove(rec, pos, 6);
+        continue;
+      }
+      const i = Object.assign({ type: 'explosion', point: new THREE.Vector3(pos.x, pos.y || rec.pos.y, pos.z) }, info || {});
+      if (G.destruction && G.destruction.break ? G.destruction.break(ent, i) : this._break(rec, i) !== false) n++;
+    }
+    return n;
+  },
+
+  /** stats() → counters for debug / tests */
+  stats() {
+    let recs = 0, visible = 0, lod0 = 0, lod1 = 0, meshes = 0, tris = 0, colliders = 0, lamps = 0;
+    for (const cd of this.chunks.values()) {
+      if (cd.list) recs += cd.list.length;
+      if (cd.meshes) {
+        lod0++;
+        for (const m of cd.meshes) {
+          if (!m) continue;
+          meshes++;
+          if (m.geometry.index) tris += m.geometry.index.count / 3;
+        }
+        for (const r of cd.list) if (r.state === 0) visible++;
+      } else lod1++;
+      if (cd.lamps) lamps += cd.lamps.length / 6;
+      if (cd.collCount) colliders += cd.collCount;
+    }
+    let awake = 0;
+    for (const r of this.bodies) if (r.body && !r.body.isSleeping()) awake++;
+    return {
+      chunks0: lod0, chunks1: lod1, records: recs, visible, meshes, tris: Math.round(tris), colliders, lamps,
+      entities: this.ents.size, bodies: this.bodies.size, awake, dyn: this.render && this.render.pool ? this.render.pool.live : 0,
+      free: this.free.length, jets: this.jets.length, saved: this.saved.size, signals: this.signals.size,
+      atlas: !!(this.atlas && this.atlas.ready), placeCache: this._placeCache.size,
+    };
+  },
+
+  // ---- chunk provider --------------------------------------------------------------------------------
+
+  *_setLOD(chunk, lod) {
+    if (!this.render) return;
+    let cd = chunk.data.props;
+    if (lod < 0 || lod >= 2) {
+      if (cd) this._dropChunk(cd);
+      delete chunk.data.props;
+      this.farDirty = true;
+      return;
+    }
+    if (!cd) {
+      cd = chunk.data.props = {
+        key: chunk.key, cx: chunk.cx, cz: chunk.cz, x0: chunk.x0, z0: chunk.z0, x1: chunk.x1, z1: chunk.z1,
+        seed: chunk.seed, chunk, items: null, wires: null, full: false, list: null, meshes: null, lamps: null,
+        pools: null, coll: false, collCount: 0, alive: true,
+      };
+      this.chunks.set(cd.key, cd);
+    }
+    if (lod === 0) {
+      if (!cd.full) yield* this._place(cd, false);
+      if (!cd.list) this._makeRecords(cd);
+      if (!cd.meshes) yield* this._build(cd);
+    } else {
+      this._dropMeshes(cd);
+      if (!cd.items) yield* this._place(cd, true);
+      if (!cd.lamps) this._lampsFromItems(cd);
+    }
+    this.farDirty = true;
+  },
+
+  *_place(cd, lampsOnly) {
+    const cached = this._placeCache.get(cd.key);
+    if (cached && (cached.full || lampsOnly)) {
+      cd.items = cached.items;
+      cd.wires = cached.wires;
+      cd.full = cached.full;
+      return;
+    }
+    if (!this.roadIndex) this.roadIndex = buildRoadIndex();
+    const RI = this.roadIndex;
+    const env = {
+      cx: cd.cx, cz: cd.cz, seed: cd.seed, worldSeed: CONFIG.WORLD_SEED | 0, atlas: this.atlas, lampsOnly,
+      pieces: RI.pieces.get(cd.key) || [],
+      nodes: RI.nodes.get(cd.key) || [],
+    };
+    const out = {};
+    try {
+      yield* placeChunk(out, env);
+    } catch (err) {
+      warn('place', err);
+      out.items = out.items || [];
+    }
+    cd.items = out.items || [];
+    cd.wires = out.wires || null;
+    cd.full = !lampsOnly;
+    this._placeCache.set(cd.key, { items: cd.items, wires: cd.wires, full: cd.full });
+    if (this._placeCache.size > 48) this._placeCache.delete(this._placeCache.keys().next().value);
+  },
+
+  _newRec(cd, i, it) {
+    const def = DEFS[KIND_LIST[it.k]];
+    return {
+      i, key: it.key, def, v: it.v, pos: { x: it.x, y: it.y, z: it.z }, yaw: it.yaw, quat: null, state: 0,
+      ex: it.ex, cd, coll: null, ent: null, body: null, dyn: null, hp: def.hp, dark: false, moved: false,
+      orig: it, rng: null, mk: null, sig: -1, carried: false, free: false, baking: false,
+    };
+  },
+
+  _makeRecords(cd) {
+    const list = [];
+    const now = gameHours();
+    for (let i = 0; i < cd.items.length; i++) {
+      const rec = this._newRec(cd, i, cd.items[i]);
+      const s = this.saved.get(rec.key);
+      if (s) {
+        if (now - s.t > REPAIR_HOURS) this.saved.delete(rec.key);
+        else if (s.gone) rec.state = 2;
+        else {
+          rec.pos = { x: s.pos.x, y: s.pos.y, z: s.pos.z };
+          rec.quat = new THREE.Quaternion(s.quat.x, s.quat.y, s.quat.z, s.quat.w);
+          rec.moved = true;
+          rec.dark = !!rec.def.lamp;
+          rec.hp = Math.max(1, s.hp || rec.def.hp * 0.5);
+        }
+      }
+      if (rec.ex && rec.ex.sig && rec.state === 0 && !rec.moved) this.signals.add(rec);
+      list.push(rec);
+    }
+    cd.list = list;
+  },
+
+  /** lamp anchors of a record in world space → cb(x, y, z, r, c[3]) */
+  _lampAnchors(rec, cb) {
+    const t = this.render.template(rec.def.id, rec.v);
+    if (!t.glow || !t.glow.length) return;
+    const c = Math.cos(rec.yaw), s = Math.sin(rec.yaw);
+    for (const g of t.glow) cb(rec.pos.x + g.x * c + g.z * s, rec.pos.y + g.y, rec.pos.z - g.x * s + g.z * c, g.r, g.c);
+  },
+
+  _lampsFromItems(cd) {
+    const L = [];
+    for (const it of cd.items) {
+      const def = DEFS[KIND_LIST[it.k]];
+      if (!def.lamp) continue;
+      const s = this.saved.get(it.key);
+      if (s) continue; // broken / moved lamps are dark
+      this._lampAnchors({ def, v: it.v, yaw: it.yaw, pos: it }, (x, y, z, r, c) => L.push(x, y, z, c[0] / 255, c[1] / 255, c[2] / 255));
+    }
+    cd.lamps = L;
+  },
+
+  /** ground light pools + far lamp points from the lit records of a LOD0 chunk */
+  _lighting(cd) {
+    const W = G.world;
+    const pools = [];
+    const L = [];
+    for (const rec of cd.list) {
+      if (rec.state !== 0 || rec.dark || !rec.def.lamp) continue;
+      this._lampAnchors(rec, (x, y, z, r, c) => {
+        L.push(x, y, z, c[0] / 255, c[1] / 255, c[2] / 255);
+        if (r > 0.5) pools.push({ x, y: W.groundAt(x, z) + 0.07, z, r, col: c, rec });
+      });
+    }
+    cd.pools = pools;
+    cd.lamps = L;
+    this.farDirty = true;
+  },
+
+  *_build(cd) {
+    this._lighting(cd);
+    let meshes = null;
+    try {
+      meshes = yield* this.render.buildChunk(cd, cd.x0, cd.z0);
+    } catch (err) {
+      warn('build', err);
+      meshes = new Array(BUCKETS).fill(null);
+    }
+    if (!cd.alive) {
+      this.render.disposeMeshes(meshes);
+      return;
+    }
+    this._installMeshes(cd, meshes);
+  },
+
+  _installMeshes(cd, meshes) {
+    const group = cd.chunk.group;
+    for (const m of meshes) if (m) group.add(m);
+    cd.meshes = meshes;
+    // dark (moved) lamps: hide their glow ranges; signals re-evaluated
+    for (const rec of cd.list) {
+      if (rec.state === 0 && rec.dark) this._collapseBucket(rec, B_GLOW);
+      rec.sig = -1;
+    }
+  },
+
+  _collapseBucket(rec, bucket) {
+    if (!rec.rng || !rec.cd || !rec.cd.meshes) return;
+    const keep = [];
+    const drop = [];
+    for (let k = 0; k < rec.rng.length; k += 3) (rec.rng[k] === bucket ? drop : keep).push(rec.rng[k], rec.rng[k + 1], rec.rng[k + 2]);
+    if (!drop.length) return;
+    this.render.collapse({ rng: drop }, rec.cd.meshes);
+    rec.rng = keep;
+  },
+
+  _dropMeshes(cd) {
+    if (cd.rebake) {
+      cd.rebake.cancel();
+      cd.rebake = null;
+      cd.stage = false;
+    }
+    for (let i = this.jets.length - 1; i >= 0; i--) if (this.jets[i].cd === cd) this._endJet(i);
+    if (cd.list) {
+      for (const rec of cd.list) {
+        this._releaseRec(rec, true);
+        this.signals.delete(rec);
+        rec.rng = null;
+        rec.mk = null;
+      }
+    }
+    if (cd.meshes) {
+      this.render.disposeMeshes(cd.meshes);
+      cd.meshes = null;
+    }
+    // LOD1 keeps records only as lamps
+    cd.list = null;
+    cd.pools = null;
+    if (cd.items) this._lampsFromItems(cd);
+  },
+
+  _dropChunk(cd) {
+    cd.alive = false;
+    this._dropMeshes(cd);
+    if (cd.physJob) {
+      cd.physJob.cancel();
+      cd.physJob = null;
+    }
+    cd.items = null;
+    cd.wires = null;
+    cd.lamps = null;
+    this.chunks.delete(cd.key);
+  },
+
+  /** remove body / dyn instance / entity / colliders of a record, persisting where it lies */
+  _releaseRec(rec, persist) {
+    if (rec.body) {
+      if (persist && rec.state === 1) this._persistPose(rec);
+      this._removeBody(rec);
+    }
+    if (rec.dyn) {
+      this.render.removeDyn(rec.dyn);
+      rec.dyn = null;
+    }
+    if (rec.coll) this._removeColliders(rec);
+    this._unregister(rec);
+    if (rec.ent) {
+      rec.ent.alive = false;
+      rec.ent = null;
+    }
+  },
+
+  _persistPose(rec) {
+    if (rec.free) return;
+    const b = rec.body;
+    let pos = rec.pos, quat = rec.quat;
+    if (b) {
+      const t = b.translation();
+      const r = b.rotation();
+      pos = { x: t.x, y: t.y, z: t.z };
+      quat = { x: r.x, y: r.y, z: r.z, w: r.w };
+    }
+    if (!quat) {
+      yawQuat(rec.yaw, _q);
+      quat = { x: _q.x, y: _q.y, z: _q.z, w: _q.w };
+    }
+    if (!Number.isFinite(pos.x) || pos.y < -50) {
+      this.saved.set(rec.key, { t: gameHours(), gone: true });
+      return;
+    }
+    const old = this.saved.get(rec.key);
+    this.saved.set(rec.key, { t: old ? old.t : gameHours(), gone: false, pos: { x: pos.x, y: pos.y, z: pos.z }, quat: { x: quat.x, y: quat.y, z: quat.z, w: quat.w }, hp: rec.hp });
+  },
+
+  _markGone(rec) {
+    if (rec.free) return;
+    this.saved.set(rec.key, { t: gameHours(), gone: true });
+  },
+
+  // ---- physics ----------------------------------------------------------------------------------------
+
+  _setPhysics(chunk, active) {
+    const cd = chunk.data.props;
+    if (!cd || !cd.list) return;
+    if (cd.physJob) {
+      cd.physJob.cancel();
+      cd.physJob = null;
+    }
+    if (!active) {
+      for (const rec of cd.list) {
+        if (rec.body) this._settle(rec);
+        if (rec.coll) this._removeColliders(rec);
+        this._unregister(rec);
+      }
+      cd.coll = false;
+      cd.collCount = 0;
+      return;
+    }
+    cd.coll = true;
+    const self = this;
+    const f = focus();
+    const run = function* () {
+      let t0 = performance.now();
+      // nearest first
+      const order = cd.list.slice().sort((a, b) => (a.pos.x - f.x) ** 2 + (a.pos.z - f.z) ** 2 - ((b.pos.x - f.x) ** 2 + (b.pos.z - f.z) ** 2));
+      for (const rec of order) {
+        if (!cd.coll || !cd.alive) return;
+        if (rec.state !== 0 || rec.coll || rec.body || rec.moved) continue;
+        const m = rec.def.mode;
+        if (m !== 'anchor' && m !== 'static') continue;
+        rec.coll = self._staticColliders(rec, self._ent(rec));
+        cd.collCount += rec.coll.length;
+        if (performance.now() - t0 > 1.2) {
+          yield;
+          t0 = performance.now();
+        }
+      }
+      cd.physJob = null;
+    };
+    if (G.jobs && G.jobs.add) cd.physJob = G.jobs.add(run, { priority: 4, key: 'props:phys:' + cd.key });
+    else for (const _ of run()) void _;
+  },
+
+  _shapes(rec) {
+    const R = G.physics.RAPIER;
+    const out = [];
+    for (const c of rec.def.col(rec.v)) {
+      let desc = null;
+      if (c.b) desc = R.ColliderDesc.cuboid(c.b[0], c.b[1], c.b[2]);
+      else if (c.cone) desc = R.ColliderDesc.cone(c.c[0], c.cone);
+      else if (c.c) desc = R.ColliderDesc.cylinder(c.c[0], c.c[1]);
+      else if (c.s) desc = R.ColliderDesc.ball(c.s);
+      if (!desc) continue;
+      desc.setFriction(0.7);
+      out.push({ desc, o: c.o || [0, 0, 0] });
+    }
+    return out;
+  },
+
+  _staticColliders(rec, ent) {
+    const out = [];
+    const P = G.physics;
+    if (!P || !P.world) return out;
+    const q = rec.quat || yawQuat(rec.yaw, _qy);
+    for (const s of this._shapes(rec)) {
+      _v.set(s.o[0], s.o[1], s.o[2]).applyQuaternion(q);
+      try {
+        out.push(P.addStatic(s.desc, { pos: { x: rec.pos.x + _v.x, y: rec.pos.y + _v.y, z: rec.pos.z + _v.z }, rot: { x: q.x, y: q.y, z: q.z, w: q.w }, entity: ent, groups: 'STATIC' }));
+      } catch (err) {
+        warn('collider', err);
+      }
+    }
+    return out;
+  },
+
+  _removeColliders(rec) {
+    if (!rec.coll) return;
+    for (const c of rec.coll) G.physics.remove(c);
+    if (rec.cd) rec.cd.collCount = Math.max(0, rec.cd.collCount - rec.coll.length);
+    rec.coll = null;
+  },
+
+  _makeBody(rec, awake, vel, angvel) {
+    if (rec.body) return rec.body;
+    const P = G.physics;
+    if (!P || !P.world || this.bodies.size >= MAX_BODIES + (awake ? 20 : 0)) return null;
+    const shapes = this._shapes(rec);
+    const descs = shapes.map((s) => s.desc.setTranslation(s.o[0], s.o[1], s.o[2]));
+    const q = rec.quat || yawQuat(rec.yaw, _qy);
+    const ent = this._ent(rec);
+    let body = null;
+    try {
+      body = P.addBody({
+        type: 'dynamic', pos: { x: rec.pos.x, y: rec.pos.y + 0.005, z: rec.pos.z }, rot: { x: q.x, y: q.y, z: q.z, w: q.w },
+        colliders: descs, mass: rec.def.mass, entity: ent, sleeping: !awake, linearDamping: 0.15, angularDamping: 0.35,
+        ccd: rec.def.mass < 30 && !!vel, linvel: vel || undefined, angvel: angvel || undefined,
+      });
+    } catch (err) {
+      warn('body', err);
+      return null;
+    }
+    rec.body = body;
+    ent.body = body;
+    rec.lastQ = new THREE.Quaternion(q.x, q.y, q.z, q.w);
+    rec.lastP = new THREE.Vector3(rec.pos.x, rec.pos.y, rec.pos.z);
+    rec.restT = 0;
+    this.bodies.add(rec);
+    this.active.push(rec);
+    if (!ent.dynamic) {
+      // re-add so the entity hash follows the body
+      const was = ent.registered;
+      if (was) this._unregister(rec);
+      ent.dynamic = true;
+      if (was) this._register(rec);
+    }
+    return body;
+  },
+
+  _removeBody(rec) {
+    if (!rec.body) return;
+    try {
+      if (G.player && G.player.carrying === rec.ent && G.interaction && G.interaction.drop) G.interaction.drop();
+    } catch (_) {
+      /* ignore */
+    }
+    G.physics.remove(rec.body);
+    rec.body = null;
+    if (rec.ent) rec.ent.body = null;
+    this.bodies.delete(rec);
+    const i = this.active.indexOf(rec);
+    if (i >= 0) this.active.splice(i, 1);
+  },
+
+  /** body sleeping / chunk leaving physics: keep the pose, drop the body (stays in the dyn pool) */
+  _settle(rec) {
+    const b = rec.body;
+    if (!b) return;
+    const t = b.translation();
+    const r = b.rotation();
+    if (rec.state === 1) {
+      rec.pos = { x: t.x, y: t.y, z: t.z };
+      rec.quat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+      this._persistPose(rec);
+      if (rec.dyn) this.render.setDynMatrix(rec.dyn, _v.set(t.x, t.y, t.z), rec.quat);
+      if (rec.cd) this._queueRebake(rec.cd);
+    }
+    this._removeBody(rec);
+  },
+
+  // ---- entities ---------------------------------------------------------------------------------------
+
+  _ent(rec) {
+    if (!rec.ent) rec.ent = new PropEntity(rec);
+    return rec.ent;
+  },
+
+  _register(rec) {
+    const e = this._ent(rec);
+    if (e.registered || !G.entities) return;
+    if (rec.body) {
+      const t = rec.body.translation();
+      e.pos.set(t.x, t.y, t.z);
+    } else e.pos.set(rec.pos.x, rec.pos.y, rec.pos.z);
+    G.entities.add(e);
+    e.registered = true;
+    this.ents.add(rec);
+  },
+
+  _unregister(rec) {
+    const e = rec.ent;
+    if (!e || !e.registered) return;
+    G.entities.remove(e);
+    e.registered = false;
+    this.ents.delete(rec);
+  },
+
+  /** iterate records of LOD0 chunks + free records near a point */
+  _forRecs(pos, r, cb) {
+    const c0x = Math.floor((pos.x - r + HALF) / CHUNK), c1x = Math.floor((pos.x + r + HALF) / CHUNK);
+    const c0z = Math.floor((pos.z - r + HALF) / CHUNK), c1z = Math.floor((pos.z + r + HALF) / CHUNK);
+    for (let cx = c0x; cx <= c1x; cx++) {
+      for (let cz = c0z; cz <= c1z; cz++) {
+        const cd = this.chunks.get(cx * 64 + cz);
+        if (!cd || !cd.list) continue;
+        for (const rec of cd.list) {
+          const p = rec.pos;
+          if (Math.abs(p.x - pos.x) > r + 3 || Math.abs(p.z - pos.z) > r + 3) {
+            if (!rec.body) continue;
+          }
+          cb(rec);
+        }
+      }
+    }
+    for (const rec of this.free) cb(rec);
+  },
+
+  /** near-player upkeep: register entities, promote light props to sleeping bodies, demote far ones */
+  _nearUpkeep() {
+    const f = focus();
+    const fx = f.x, fz = f.z;
+    const R2 = PROMOTE_R * PROMOTE_R;
+    const D2 = DEMOTE_R * DEMOTE_R;
+    // demote
+    for (const rec of Array.from(this.ents)) {
+      if (rec.free || rec.carried) continue;
+      const p = rec.body ? rec.body.translation() : rec.pos;
+      const d2 = (p.x - fx) ** 2 + (p.z - fz) ** 2;
+      if (d2 <= D2) continue;
+      if (rec.body) {
+        if (!rec.body.isSleeping()) continue;
+        if (rec.state === 1) this._settle(rec);
+        else this._removeBody(rec);
+      }
+      this._unregister(rec);
+    }
+    // promote
+    const cdx = Math.floor((fx + HALF) / CHUNK), cdz = Math.floor((fz + HALF) / CHUNK);
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        const cd = this.chunks.get((cdx + i) * 64 + cdz + j);
+        if (!cd || !cd.list || !cd.coll) continue;
+        if (fx < cd.x0 - PROMOTE_R || fx > cd.x1 + PROMOTE_R || fz < cd.z0 - PROMOTE_R || fz > cd.z1 + PROMOTE_R) continue;
+        for (const rec of cd.list) {
+          if (rec.state === 2 || rec.baking) continue;
+          const d2 = (rec.pos.x - fx) ** 2 + (rec.pos.z - fz) ** 2;
+          if (d2 > R2) continue;
+          if (!rec.ent || !rec.ent.registered) this._register(rec);
+          const loose = rec.def.mode === 'light' || rec.moved;
+          if (loose && !rec.body && rec.def.mode !== 'static') this._makeBody(rec, false);
+        }
+      }
+    }
+  },
+
+  /** hide a record from the merged mesh and draw it with the dynamic pool */
+  _detach(rec) {
+    if (rec.state !== 0) return;
+    rec.state = 1;
+    if (rec.cd && rec.cd.meshes) this.render.collapse(rec, rec.cd.meshes);
+    this.signals.delete(rec);
+    if (!rec.dyn) rec.dyn = this.render.addDyn(rec, !!rec.def.lamp);
+    if (rec.def.lamp && !rec.dark) {
+      rec.dark = true;
+      this._dropLamp(rec);
+    }
+    const b = rec.body;
+    if (b) {
+      const t = b.translation();
+      const r = b.rotation();
+      this.render.setDynMatrix(rec.dyn, _v.set(t.x, t.y, t.z), _q.set(r.x, r.y, r.z, r.w));
+    } else this.render.setDynMatrix(rec.dyn, _v.set(rec.pos.x, rec.pos.y, rec.pos.z), rec.quat || yawQuat(rec.yaw, _q));
+    rec.moved = true;
+  },
+
+  _dropLamp(rec) {
+    const cd = rec.cd;
+    if (!cd || !cd.lamps) return;
+    // remove lamp points near the record (rebuild from the remaining lit records)
+    const L = [];
+    for (const r of cd.list) {
+      if (r.state !== 0 || r.dark || !r.def.lamp) continue;
+      this._lampAnchors(r, (x, y, z, rr, c) => L.push(x, y, z, c[0] / 255, c[1] / 255, c[2] / 255));
+    }
+    cd.lamps = L;
+    this.farDirty = true;
+  },
+
+  _queueRebake(cd) {
+    if (cd.rebake || !G.jobs || !cd.meshes) return;
+    const self = this;
+    cd.rebake = G.jobs.add(
+      function* () {
+        if (G.jobs.sleep) yield G.jobs.sleep(1.5);
+        if (!cd.alive || !cd.meshes || !cd.list) return;
+        const bake = cd.list.filter((r) => r.state === 1 && !r.body && !r.carried);
+        if (!bake.length) {
+          cd.rebake = null;
+          return;
+        }
+        for (const r of bake) {
+          r.state = 0;
+          r.baking = true;
+        }
+        self._lighting(cd);
+        const old = cd.meshes;
+        let meshes = null;
+        cd.stage = true;
+        try {
+          meshes = yield* self.render.buildChunk(cd, cd.x0, cd.z0);
+        } catch (err) {
+          warn('rebake', err);
+        }
+        cd.stage = false;
+        cd.rebake = null;
+        if (!meshes || !cd.alive || cd.meshes !== old || !cd.list) {
+          for (const r of bake) {
+            r.baking = false;
+            if (r.dyn) r.state = 1;
+          }
+          if (meshes) self.render.disposeMeshes(meshes);
+          return;
+        }
+        self.render.disposeMeshes(old);
+        for (const r of cd.list) {
+          r.rng = r.rng2 || null;
+          r.mk = r.mk2 || null;
+          r.rng2 = null;
+          r.mk2 = null;
+        }
+        self._installMeshes(cd, meshes);
+        for (const r of bake) {
+          r.baking = false;
+          r.repairing = false;
+          if (r.state === 0 && r.dyn) {
+            self.render.removeDyn(r.dyn);
+            r.dyn = null;
+          }
+        }
+        // changed while the new meshes were being built
+        for (const r of cd.list) if (r.state !== 0 && r.rng) self.render.collapse(r, meshes);
+        if (cd.list.some((r) => r.state === 1 && !r.body && !r.carried && !r.free)) self._queueRebake(cd);
+      },
+      { priority: 1, key: 'props:bake:' + cd.key },
+    );
+  },
+
+  // ---- damage / breaking --------------------------------------------------------------------------------
+
+  _damage(rec, amount, info) {
+    if (rec.state === 2 || !(amount > 0)) return 0;
+    const def = rec.def;
+    const type = info.type || 'bullet';
+    const pt = info.point || rec.ent.pos;
+    if (type === 'bullet') {
+      emitFx(def.mat === 'metal' ? 'spark' : def.mat === 'wood' ? 'splinter' : def.mat === 'glass' ? 'glass' : 'grit', pt, { normal: info.normal || undefined, scale: 0.6 });
+      sound(def.mat === 'wood' ? 'hit_wood' : def.mat === 'glass' ? 'hit_glass' : 'hit_metal', pt, 0.6);
+    }
+    if (type === 'fire' && !def.flammable) return 0;
+    if (type === 'melee' && def.interact === 'vending' && Math.random() < 0.45) this._dropCan(rec);
+    // push loose bodies
+    if (rec.body && info.dir && (type === 'bullet' || type === 'melee')) {
+      const k = Math.min(def.mass * 3, (info.impulse || (type === 'melee' ? 120 : 40)) * 0.5);
+      rec.body.applyImpulseAtPoint({ x: info.dir.x * k, y: info.dir.y * k + k * 0.2, z: info.dir.z * k }, pt, true);
+    }
+    if (def.mode === 'static' && def.brk === 'none') return 0;
+    const mul = type === 'collision' ? 0.6 : type === 'explosion' ? 1.2 : 1;
+    rec.hp -= amount * mul;
+    if (rec.ent) rec.ent.health = Math.max(0, rec.hp);
+    if (rec.hp <= 0 && !rec.ent.broken) {
+      if (G.destruction && G.destruction.break) G.destruction.break(rec.ent, info);
+      else this._break(rec, info);
+    } else if (rec.hp <= 0 && rec.state === 1 && (def.brk === 'explode' || rec.hp < -def.hp)) {
+      // loose and battered → finally destroyed
+      this._break(rec, Object.assign({}, info, { final: true }));
+    }
+    return amount;
+  },
+
+  /** onBreak — returns false to refuse (static kinds) */
+  _break(rec, info) {
+    const def = rec.def;
+    if (rec.state === 2) return false;
+    if (def.brk === 'none' && !info.final) return false;
+    const pos = rec.body ? rec.ent.pos : _v2.set(rec.pos.x, rec.pos.y, rec.pos.z);
+    const at = new THREE.Vector3(pos.x, pos.y + 0.4, pos.z);
+    const mode = info.final ? (def.brk === 'explode' ? 'explode' : 'shatter') : def.brk;
+    if (mode === 'explode') {
+      this._gone(rec);
+      this._boom(at, def.explode || {}, info, info.type === 'explosion' ? 0.15 + Math.random() * 0.25 : 0.02);
+      return true;
+    }
+    if (mode === 'shatter') {
+      emitFx(def.mat === 'plastic' ? 'debris' : def.mat === 'wood' ? 'wood' : def.mat === 'metal' ? 'debris_metal' : 'debris', at, { scale: 0.8 });
+      if (def.flammable && info.type === 'fire') emitFx('ember', at, { scale: 0.8 });
+      this._gone(rec);
+      return true;
+    }
+    // topple: break away from the anchor and become a dynamic body
+    const wasLight = def.mode === 'light';
+    if (rec.coll) this._removeColliders(rec);
+    let vel = null;
+    let ang = null;
+    const src = info.source;
+    if (src && src.velocity && src.type === 'vehicle') {
+      const sv = src.velocity;
+      vel = { x: sv.x * 0.75, y: 1.2 + Math.min(4, sv.length() * 0.12), z: sv.z * 0.75 };
+      // tip over around the axis perpendicular to the hit direction
+      const l = Math.hypot(sv.x, sv.z) || 1;
+      const w = Math.min(4, l * 0.25);
+      ang = { x: (sv.z / l) * w, y: (Math.random() - 0.5) * 2, z: (-sv.x / l) * w };
+    } else if (info.point) {
+      _v.set(pos.x - info.point.x, 0, pos.z - info.point.z);
+      const d = _v.length() || 1;
+      const k = info.type === 'explosion' ? Math.min(14, 9 / Math.max(0.6, d)) * Math.min(1, 300 / def.mass) + 2 : 2.5;
+      vel = { x: (_v.x / d) * k, y: info.type === 'explosion' ? k * 0.7 : 1, z: (_v.z / d) * k };
+      ang = { x: (_v.z / d) * 2, y: 0, z: (-_v.x / d) * 2 };
+    }
+    if (!rec.body) {
+      // body first (so the pool matrix comes from it), then hide the static copy
+      if (!this._makeBody(rec, true, vel, ang)) {
+        // body budget exhausted: shatter instead of leaving a floating prop
+        this._gone(rec);
+        return true;
+      }
+    } else if (vel) {
+      rec.body.setLinvel(vel, true);
+      if (ang) rec.body.setAngvel(ang, true);
+    }
+    rec.body.wakeUp();
+    this._detach(rec);
+    this._register(rec);
+    if (!wasLight) {
+      this.saved.set(rec.key, { t: gameHours(), gone: false, pos: { ...rec.pos }, quat: { x: 0, y: 0, z: 0, w: 1 }, hp: rec.hp });
+      emitFx(def.mat === 'concrete' ? 'concrete' : 'spark_shower', _v.set(rec.orig.x, rec.orig.y + 0.2, rec.orig.z), { scale: def.size === 'big' ? 1 : 0.6 });
+      emitFx('debris_metal', _v, { scale: 0.5 });
+      sound(def.size === 'big' ? 'crash_big' : 'crash_small', at, 0.8);
+    }
+    if (def.interact === 'hydrant' && !rec.jet) this._startJet(rec);
+    if (def.interact === 'atm' && !rec.looted) this._lootAtm(rec, info);
+    if (def.interact === 'vending' && !rec.looted) {
+      rec.looted = true;
+      for (let i = 0; i < 4; i++) this._dropCan(rec, true);
+    }
+    rec.ent.carryable = !!def.carryable;
+    return true;
+  },
+
+  _gone(rec) {
+    rec.state === 0 && rec.cd && rec.cd.meshes && this.render.collapse(rec, rec.cd.meshes);
+    if (rec.def.lamp && !rec.dark) {
+      rec.dark = true;
+      rec.state = 2;
+      this._dropLamp(rec);
+    }
+    rec.state = 2;
+    this.signals.delete(rec);
+    if (rec.body) this._removeBody(rec);
+    if (rec.dyn) {
+      this.render.removeDyn(rec.dyn);
+      rec.dyn = null;
+    }
+    if (rec.coll) this._removeColliders(rec);
+    this._unregister(rec);
+    if (rec.ent) {
+      rec.ent.alive = false;
+      rec.ent.carryable = false;
+    }
+    if (rec.free) {
+      const i = this.free.indexOf(rec);
+      if (i >= 0) this.free.splice(i, 1);
+    } else this._markGone(rec);
+  },
+
+  _boom(at, ex, info, delay) {
+    this.booms.push({ t: (G.time ? G.time.game : 0) + delay, pos: at.clone(), ex, instigator: (info && (info.instigator || null)) || null });
+  },
+
+  _onExplosion(e) {
+    if (!e || !e.pos || !(e.radius > 0)) return;
+    const pos = e.pos;
+    const r = e.radius;
+    const list = [];
+    this._forRecs(pos, r, (rec) => {
+      if (rec.state === 2) return;
+      if (rec.ent && rec.ent.registered && rec.def.brk !== 'explode') return; // got combat damage already
+      const p = rec.body ? rec.ent.pos : rec.pos;
+      const d = Math.hypot(p.x - pos.x, (p.y || 0) + 0.5 - pos.y, p.z - pos.z);
+      if (d <= r) list.push([rec, d]);
+    });
+    for (const [rec, d] of list) {
+      const k = 1 - d / r;
+      if (rec.def.brk === 'explode') {
+        if (rec.chain) continue;
+        rec.chain = true;
+        // chain reaction: delayed so the blasts ripple through a stack
+        const ent = this._ent(rec);
+        ent.broken = true;
+        const at = new THREE.Vector3(rec.pos.x, rec.pos.y + 0.4, rec.pos.z);
+        if (rec.body) at.copy(rec.ent.pos).y += 0.3;
+        this._gone(rec);
+        this._boom(at, rec.def.explode || {}, { instigator: e.instigator }, 0.12 + (1 - k) * 0.3 + Math.random() * 0.12);
+        G.events.emit('prop:break', { prop: ent, kind: rec.def.kind, pos: at, info: { type: 'explosion', instigator: e.instigator || null } });
+        continue;
+      }
+      if (rec.ent && rec.ent.registered) continue;
+      if (k < 0.25 || rec.def.mode === 'static' || rec.def.brk === 'none') continue;
+      const ent = this._ent(rec);
+      if (ent.broken) continue;
+      const info = { type: 'explosion', point: pos, instigator: e.instigator || null };
+      if (G.destruction && G.destruction.break) G.destruction.break(ent, info);
+      else this._break(rec, info);
+    }
+  },
+
+  _onVehicleHit(e) {
+    const ent = e && e.other;
+    if (!ent || !ent._prop || ent.broken) return;
+    const rec = ent.rec;
+    if (!rec || rec.state === 2 || rec.body || rec.moved || rec.def.mode !== 'anchor') return;
+    if (!(e.dv >= rec.def.breakDv)) return;
+    const v = e.vehicle;
+    const info = { type: 'collision', source: v, instigator: (v && (v.driver || null)) || null, point: e.point ? e.point.clone() : null, dir: v && v.velocity ? v.velocity.clone().normalize() : null };
+    if (G.destruction && G.destruction.break) G.destruction.break(ent, info);
+    else this._break(rec, info);
+  },
+
+  _shove(rec, from, k) {
+    const b = rec.body;
+    if (!b) return;
+    const t = b.translation();
+    _v.set(t.x - from.x, 0.6, t.z - from.z).normalize().multiplyScalar(k * rec.def.mass);
+    b.applyImpulse(_v, true);
+  },
+
+  // ---- hydrant jets -------------------------------------------------------------------------------------
+
+  _startJet(rec) {
+    const base = new THREE.Vector3(rec.orig.x, rec.orig.y + 0.35, rec.orig.z);
+    const jet = { rec, cd: rec.cd, pos: base, t: 0, life: 150, tick: 0, wetT: 0, em: null, snd: null };
+    rec.jet = jet;
+    if (G.particles && G.particles.emitter) jet.em = G.particles.emitter('water_jet', { pos: base, dir: new THREE.Vector3(0, 1, 0), rate: 70, cull: 260 });
+    if (G.audio && G.audio.play) jet.snd = G.audio.play('rain', { pos: base, loop: true, volume: 0.7 });
+    emitFx('splash', base, { scale: 1.4 });
+    sound('splash', base, 0.9);
+    if (G.decals && G.decals.add) G.decals.add('water', base, { x: 0, y: 1, z: 0 }, 5.5);
+    this.jets.push(jet);
+  },
+
+  _updateJets(dt) {
+    for (let i = this.jets.length - 1; i >= 0; i--) {
+      const j = this.jets[i];
+      j.t += dt;
+      if (j.t > j.life) {
+        this._endJet(i);
+        continue;
+      }
+      j.tick -= dt;
+      if (j.tick > 0) continue;
+      j.tick = 0.1;
+      const P = j.pos;
+      // lift / push dynamic bodies standing in the column (props, vehicles, ragdolls)
+      G.entities.query(_v.set(P.x, P.y + 2.5, P.z), 3.2, null, _near);
+      for (const e of _near) {
+        const b = e.body;
+        if (!b || typeof b.isDynamic !== 'function' || !b.isDynamic()) continue;
+        const t = b.translation();
+        const dx = t.x - P.x, dz = t.z - P.z;
+        const h = Math.hypot(dx, dz);
+        if (h > 1.4 || t.y - P.y > 7) continue;
+        const m = b.mass();
+        const k = m * 0.1 * (18 + 10 * (1 - h / 1.4)) * Math.min(1, 1500 / Math.max(m, 1));
+        b.applyImpulse({ x: dx * m * 0.05, y: k, z: dz * m * 0.05 }, true);
+      }
+      _near.length = 0;
+      // people standing on it get knocked back
+      const pl = G.player;
+      if (pl && pl.pos && pl.state === 'foot' && Math.hypot(pl.pos.x - P.x, pl.pos.z - P.z) < 0.7 && typeof pl.ragdoll === 'function' && !j.hitPlayer) {
+        j.hitPlayer = true;
+        pl.ragdoll({ impulse: new THREE.Vector3(pl.pos.x - P.x, 7, pl.pos.z - P.z), duration: 1.5 });
+      }
+      j.wetT -= 0.1;
+      if (j.wetT <= 0) {
+        j.wetT = 1;
+        if (G.fire && G.fire.extinguish) G.fire.extinguish(P, 6);
+        if (G.decals && G.decals.add && Math.random() < 0.3) G.decals.add('water', _v2.set(P.x + (Math.random() - 0.5) * 4, P.y, P.z + (Math.random() - 0.5) * 4), { x: 0, y: 1, z: 0 }, 3 + Math.random() * 3);
+      }
+    }
+  },
+
+  _endJet(i) {
+    const j = this.jets[i];
+    if (j.em) j.em.stop();
+    if (j.snd && j.snd.stop) j.snd.stop(1);
+    if (j.rec) j.rec.jet = null;
+    this.jets.splice(i, 1);
+  },
+
+  // ---- pickups / free props --------------------------------------------------------------------------
+
+  _dropCan(rec, burst) {
+    const s = Math.sin(rec.yaw), c = Math.cos(rec.yaw);
+    const p = rec.body ? rec.ent.pos : rec.pos;
+    const pos = { x: p.x + s * 0.5, y: p.y + (burst ? 0.9 : 0.35), z: p.z + c * 0.5 };
+    const vel = new THREE.Vector3(s * 1.5 + (Math.random() - 0.5), burst ? 2.5 : 0.8, c * 1.5 + (Math.random() - 0.5));
+    return this.spawn('can', pos, Math.random() * 6.28, { dynamic: true, velocity: vel, variant: (Math.random() * 4) | 0 });
+  },
+
+  _lootAtm(rec, info) {
+    rec.looted = true;
+    const p = rec.orig;
+    const n = 4 + ((Math.random() * 4) | 0);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.spawn('cash', { x: p.x + Math.sin(rec.yaw) * 0.6, y: p.y + 1.0, z: p.z + Math.cos(rec.yaw) * 0.6 }, a, { dynamic: true, amount: 500 + ((Math.random() * 20) | 0) * 100, velocity: new THREE.Vector3(Math.cos(a) * 1.5, 2.5, Math.sin(a) * 1.5) });
+    }
+    emitFx('money', _v.set(p.x, p.y + 1, p.z), { scale: 1 });
+    sound('alarm', _v, 0.8);
+    const who = info && (info.instigator || info.source);
+    const byPlayer = who && (who === G.player || who.type === 'player' || (who.driver && who.driver === G.player) || (G.player && G.player.vehicle === who));
+    if (byPlayer && G.police && G.police.reportCrime) G.police.reportCrime('robbery', _v.set(p.x, p.y, p.z), { severity: 1, instigator: G.player });
+  },
+
+  _removeFree(rec) {
+    const i = this.free.indexOf(rec);
+    if (i >= 0) this.free.splice(i, 1);
+    this._releaseRec(rec, false);
+    rec.state = 2;
+  },
+
+  _updateFree() {
+    const now = G.time ? G.time.game : 0;
+    const f = focus();
+    for (let i = this.free.length - 1; i >= 0; i--) {
+      const rec = this.free[i];
+      const p = rec.ent ? rec.ent.pos : rec.pos;
+      const d = Math.hypot(p.x - f.x, p.z - f.z);
+      if (rec.def.pickup && G.player && G.player.state === 'foot' && Math.abs(p.y - f.y) < 1.6 && d < 1.2 && now - rec.t0 > 0.6) {
+        if (G.economy && G.economy.add) G.economy.add(rec.amount || 1000, 'pickup');
+        sound('money', p, 0.8);
+        if (G.ui && G.ui.notify) notify('¥' + (rec.amount || 1000).toLocaleString('ja-JP') + ' 拾った', 'money', 'yen');
+        this._removeFree(rec);
+        continue;
+      }
+      if (p.y < -60 || (rec.def.spawnOnly && now - rec.t0 > 150 && d > 30)) this._removeFree(rec);
+    }
+  },
+
+  // ---- interactions --------------------------------------------------------------------------------
+
+  _interactions(rec, player) {
+    const def = rec.def;
+    const out = [];
+    if (rec.state === 2) return out;
+    const intact = rec.state === 0 && !rec.moved;
+    const k = def.interact;
+    if (k === 'vending' && intact) {
+      out.push({
+        id: 'buy', label: '買う ¥120', icon: 'vending', priority: 3, action: () => this._buy(rec, player),
+      });
+    } else if (k === 'bin' && intact) {
+      out.push({ id: 'rummage', label: 'あさる', icon: 'trash', priority: 2, hold: 1.0, enabled: !(rec.rummaged > (G.time ? G.time.game : 0)), action: () => this._rummage(rec) });
+    } else if (k === 'bicycle' && rec.state !== 2) {
+      out.push({ id: 'ride', label: '乗る', icon: 'bike', priority: 3, action: () => this._ride(rec, player) });
+    } else if (k === 'atm' && intact) {
+      out.push({ id: 'atm', label: '引き出す', icon: 'bank', priority: 3, action: () => this._atm(rec) });
+    } else if (k === 'phone' && intact) {
+      out.push({ id: 'call', label: '電話する', icon: 'phone', priority: 2, action: () => this._phone(rec) });
+    } else if (k === 'post' && intact) {
+      out.push({ id: 'post', label: '投函する', icon: 'mail', priority: 2, action: () => {
+        sound('ui_tap', rec.pos, 0.6);
+        notify('手紙を投函した。届くといいな', 'info', 'mail');
+      } });
+    } else if (def.kind === 'newspaper_stand' && intact) {
+      out.push({ id: 'read', label: '新聞を読む', icon: 'news', priority: 2, action: () => this._news() });
+    } else if (def.kind === 'can') {
+      out.push({ id: 'drink', label: '飲む', icon: 'coffee', priority: 2, action: () => {
+        if (G.player && G.player.heal) G.player.heal(8);
+        sound('pickup', rec.ent.pos, 0.6);
+        this._removeFree(rec);
+      } });
+    }
+    return out;
+  },
+
+  _buy(rec, player) {
+    const price = 120;
+    const E = G.economy;
+    if (E && E.spend && !E.spend(price, 'vending')) {
+      sound('ui_error', null, 0.8);
+      notify('お金が足りない', 'bad', 'yen');
+      return false;
+    }
+    sound('vending', rec.pos, 0.9);
+    const p = player || G.player;
+    if (p && p.heal) p.heal(15);
+    notify('ジュースを買った (体力 +15)', 'good', 'vending');
+    this._dropCan(rec);
+    if (G.events) G.events.emit('stimulus', { kind: 'purchase', pos: rec.ent ? rec.ent.pos : rec.pos, radius: 4, intensity: 0.1, source: p || null });
+    return true;
+  },
+
+  _rummage(rec) {
+    const now = G.time ? G.time.game : 0;
+    rec.rummaged = now + 120;
+    const r = Math.random();
+    if (r < 0.45) notify('何もなかった…', 'info', 'trash');
+    else if (r < 0.8) {
+      const n = 10 + ((Math.random() * 20) | 0) * 10;
+      if (G.economy && G.economy.add) G.economy.add(n, 'rummage');
+      sound('money', rec.pos, 0.6);
+      notify('¥' + n + ' 見つけた', 'money', 'yen');
+    } else {
+      this._dropCan(rec);
+      notify('まだ冷たい缶ジュースを見つけた', 'good', 'coffee');
+    }
+    if (G.events) G.events.emit('stimulus', { kind: 'rummage', pos: rec.ent ? rec.ent.pos : rec.pos, radius: 6, intensity: 0.15, source: G.player || null });
+  },
+
+  _ride(rec, player) {
+    const V = G.vehicles;
+    const p = player || G.player;
+    if (!V || !V.spawn) return false;
+    const pos = rec.body ? rec.ent.pos : rec.pos;
+    let yaw = rec.yaw;
+    if (rec.body) {
+      const r = rec.body.rotation();
+      _q.set(r.x, r.y, r.z, r.w);
+      _v.set(0, 0, 1).applyQuaternion(_q);
+      yaw = Math.atan2(_v.x, _v.z);
+    }
+    let v = null;
+    try {
+      v = V.spawn('bicycle', { pos: { x: pos.x, y: G.world.groundAt(pos.x, pos.z) + 0.05, z: pos.z }, yaw, parked: true });
+    } catch (err) {
+      warn('ride', err);
+    }
+    if (!v) return false;
+    this._gone(rec);
+    if (p && p.enterVehicle) p.enterVehicle(v, 0, { instant: true });
+    return true;
+  },
+
+  _atm(rec) {
+    const E = G.economy;
+    sound('atm', rec.pos, 0.8);
+    if (E && typeof E.openAtm === 'function') return E.openAtm(rec.ent);
+    const bal = E && Number.isFinite(E.money) ? E.money : 0;
+    notify('ATM — 残高 ¥' + bal.toLocaleString('ja-JP') + '(手数料無料の時間帯です)', 'info', 'bank');
+    return true;
+  },
+
+  _phone(rec) {
+    sound('phone_open', rec.pos, 0.7);
+    const lines = ['ツー、ツー… 誰も出ない', '「本日の天気は晴れ、ところにより爆発」', '時報: ピッ、ピッ、ポーン', '「間違い電話ですよ!」'];
+    notify(lines[(Math.random() * lines.length) | 0], 'info', 'phone');
+  },
+
+  _news() {
+    let h = null;
+    try {
+      const N = G.news;
+      if (N && Array.isArray(N.items) && N.items.length) h = N.items[0].title || N.items[0].text || null;
+    } catch (_) {
+      h = null;
+    }
+    notify('新聞: ' + (h || HEADLINES[(Math.random() * HEADLINES.length) | 0]), 'info', 'news');
+  },
+
+  // ---- per frame ---------------------------------------------------------------------------------------
+
+  update(dt) {
+    if (!this.render) return;
+    const now = G.time ? G.time.game : 0;
+    // near upkeep 5 Hz
+    this._nearT -= dt;
+    if (this._nearT <= 0 && G.physics && G.physics.world) {
+      this._nearT = 0.2;
+      try {
+        this._nearUpkeep();
+      } catch (err) {
+        warn('near', err);
+      }
+    }
+    this._syncBodies(dt);
+    // delayed explosions (chains)
+    for (let i = this.booms.length - 1; i >= 0; i--) {
+      const b = this.booms[i];
+      if (now < b.t) continue;
+      this.booms.splice(i, 1);
+      const ex = b.ex || {};
+      if (G.combat && G.combat.explode) G.combat.explode(b.pos, { radius: ex.radius || 6, damage: ex.damage || 100, force: ex.force || 6000, size: ex.size || 1, fire: ex.fire !== false, instigator: b.instigator });
+    }
+    if (this.jets.length) this._updateJets(dt);
+    if (this.free.length) this._updateFree();
+    this._burn(dt);
+    // signals 4 Hz
+    this._sigT -= dt;
+    if (this._sigT <= 0) {
+      this._sigT = 0.25;
+      this._updateSignals();
+    }
+    // far lamps
+    this._farT -= dt;
+    if (this.farDirty && this._farT <= 0) {
+      this._farT = 0.5;
+      this.farDirty = false;
+      const cds = [];
+      for (const cd of this.chunks.values()) if (cd.lamps && cd.lamps.length) cds.push(cd);
+      this.render.setFarLamps(cds);
+    }
+    // repairs
+    this._repairT -= dt;
+    if (this._repairT <= 0) {
+      this._repairT = 5;
+      this._repair();
+    }
+    const loaded = [];
+    for (const cd of this.chunks.values()) if (cd.meshes) loaded.push(cd);
+    this.render.update(dt, loaded);
+  },
+
+  _syncBodies() {
+    let awake = 0;
+    let far = null;
+    let farD = -1;
+    const f = focus();
+    for (const rec of this.bodies) {
+      const b = rec.body;
+      if (!b) continue;
+      if (b.isSleeping()) {
+        if (rec.state === 1 && !rec.carried) {
+          rec.restT = (rec.restT || 0) + 1;
+          // resting loose prop far from the player: give the body back, bake it later
+          if (rec.restT > 90 && !rec.free) {
+            const t = b.translation();
+            if ((t.x - f.x) ** 2 + (t.z - f.z) ** 2 > PROMOTE_R * PROMOTE_R * 0.5) this._settle(rec);
+          }
+        }
+        continue;
+      }
+      rec.restT = 0;
+      awake++;
+      const t = b.translation();
+      const r = b.rotation();
+      if (rec.ent) rec.ent.pos.set(t.x, t.y, t.z);
+      if (rec.state === 0) {
+        const dp = (t.x - rec.lastP.x) ** 2 + (t.y - rec.lastP.y) ** 2 + (t.z - rec.lastP.z) ** 2;
+        _q.set(r.x, r.y, r.z, r.w);
+        if (dp > 0.0004 || _q.angleTo(rec.lastQ) > 0.03) this._detach(rec);
+      }
+      if (rec.state === 1 && rec.dyn) this.render.setDynMatrix(rec.dyn, _v.set(t.x, t.y, t.z), _q.set(r.x, r.y, r.z, r.w));
+      if (t.y < -80) {
+        this._gone(rec);
+        continue;
+      }
+      if (!rec.carried) {
+        const d = (t.x - f.x) ** 2 + (t.z - f.z) ** 2;
+        if (d > farD) {
+          farD = d;
+          far = rec;
+        }
+      }
+    }
+    // bounded simulation: put the farthest awake body to sleep
+    if (awake > MAX_AWAKE && far && far.body) far.body.sleep();
+    this.awake = awake;
+  },
+
+  _burn(dt) {
+    if (G.fire) return; // the fire system hurts what burns
+    for (const rec of this.ents) {
+      const e = rec.ent;
+      if (!e || !e.onFire) continue;
+      rec.burnT = (rec.burnT || 0) + dt;
+      if (rec.burnT > 1) {
+        rec.burnT = 0;
+        this._damage(rec, rec.def.hp * 0.12 + 2, { type: 'fire' });
+      }
+    }
+  },
+
+  _updateSignals() {
+    const R = G.roads;
+    if (!R || !R.signalState || !this.signals.size) return;
+    const cam = G.camera ? G.camera.position : focus();
+    for (const rec of this.signals) {
+      const cd = rec.cd;
+      if (!cd || !cd.meshes || rec.state !== 0 || !rec.mk) continue;
+      if (Math.abs(rec.pos.x - cam.x) > 320 || Math.abs(rec.pos.z - cam.z) > 320) continue;
+      const ex = rec.ex;
+      const s = R.signalState(ex.node, ex.seg);
+      const p = R.crossingState ? R.crossingState(ex.node, ex.xseg) : 'none';
+      const code = (s === 'green' ? 1 : s === 'yellow' ? 2 : s === 'red' ? 3 : 0) * 4 + (p === 'walk' ? 1 : p === 'wait' ? 2 : 0);
+      if (code === rec.sig) continue;
+      rec.sig = code;
+      const M = rec.mk;
+      const m = cd.meshes;
+      this.render.setGlow(m, M.green, s === 'green' ? SIG_ON : 0);
+      this.render.setGlow(m, M.yellow, s === 'yellow' ? SIG_ON : 0);
+      this.render.setGlow(m, M.red, s === 'red' ? SIG_ON : 0);
+      this.render.setGlow(m, M.pedGreen, p === 'walk' ? SIG_ON : 0);
+      this.render.setGlow(m, M.pedRed, p === 'wait' ? SIG_ON : 0);
+    }
+  },
+
+  _repair() {
+    if (!this.saved.size) return;
+    const now = gameHours();
+    const f = focus();
+    for (const [key, s] of this.saved) {
+      if (now - s.t <= REPAIR_HOURS) continue;
+      // only out of sight: the prop pops back on the next chunk build / rebake
+      const p = s.pos;
+      if (p && Math.hypot(p.x - f.x, p.z - f.z) < 90) continue;
+      this.saved.delete(key);
+      const parts = key.split(':');
+      const x = Number(parts[1]) / 10, z = Number(parts[2]) / 10;
+      const cd = this.chunks.get(chunkKeyOf(x, z));
+      if (!cd || !cd.list) continue;
+      for (const rec of cd.list) {
+        if (rec.key !== key || rec.body || rec.carried) continue;
+        if (Math.hypot(rec.orig.x - f.x, rec.orig.z - f.z) < 90) {
+          this.saved.set(key, s);
+          continue;
+        }
+        if (rec.dyn) {
+          this.render.removeDyn(rec.dyn);
+          rec.dyn = null;
+        }
+        if (rec.coll) this._removeColliders(rec);
+        this._unregister(rec);
+        if (rec.ent) rec.ent.alive = false;
+        rec.ent = null;
+        rec.pos = { x: rec.orig.x, y: rec.orig.y, z: rec.orig.z };
+        rec.quat = null;
+        rec.moved = false;
+        rec.dark = false;
+        rec.hp = rec.def.hp;
+        rec.looted = false;
+        rec.chain = false;
+        rec.state = 1; // rebake picks it up (state 1 without body → baked)
+        rec.repairing = true;
+        cd.needLamps = true;
+        if (rec.ex && rec.ex.sig) this.signals.add(rec);
+        this._queueRebake(cd);
+      }
+    }
+  },
+
+  dispose() {
+    for (const off of this._offs) if (typeof off === 'function') off();
+    this._offs.length = 0;
+    for (const cd of Array.from(this.chunks.values())) this._dropChunk(cd);
+    for (const rec of this.free.slice()) this._removeFree(rec);
+    if (this.render) this.render.dispose();
+    if (this.atlas) this.atlas.dispose();
   },
 });
 
