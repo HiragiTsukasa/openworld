@@ -877,7 +877,7 @@ const DECAL_FN = {
     // long fissure with branches (ground impacts)
     const n = vnoise(x * 6 + 3, 1);
     const d = Math.abs(y - (n - 0.5) * 0.35 - Math.sin(x * 4) * 0.05);
-    const main = (1 - sstep(0.008, 0.03 * (1 - Math.abs(x)), d)) * (1 - sstep(0.8, 0.95, Math.abs(x)));
+    const main = (1 - sstep(0.004, 0.008 + 0.024 * (1 - Math.abs(x)), d)) * (1 - sstep(0.8, 0.95, Math.abs(x)));
     const c = Math.max(main, crackField(x, y, 47, 5) * 0.8);
     o.r = o.g = o.b = 0.07;
     o.a = c;

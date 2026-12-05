@@ -74,7 +74,7 @@ void main() {
 export const RIBBON_STYLES = {
   smoke: { width: 0.35, grow: 1.1, life: 2.4, color: 0xd0d0d0, alpha: 0.5, add: 0, emissive: 1, lit: 1, minDist: 0.5 },
   rocket: { width: 0.45, grow: 1.4, life: 3.2, color: 0xc4c4c4, alpha: 0.62, add: 0, emissive: 1, lit: 1, minDist: 0.6 },
-  tracer: { width: 0.045, grow: 0, life: 0.1, color: 0xffd890, alpha: 1, add: 1, emissive: 14, lit: 0, minDist: 0.8 },
+  tracer: { width: 0.03, grow: 0, life: 0.08, color: 0xffd890, alpha: 0.75, add: 1, emissive: 7, lit: 0, minDist: 0.8 },
   light: { width: 0.09, grow: 0, life: 0.35, color: 0xff3d71, alpha: 1, add: 1, emissive: 6, lit: 0, minDist: 0.35 },
   tyre: { width: 0.55, grow: 1.6, life: 1.5, color: 0xe4e4e4, alpha: 0.32, add: 0, emissive: 1, lit: 1, minDist: 0.45 },
   water: { width: 0.4, grow: 0.7, life: 1.2, color: 0xf2f8ff, alpha: 0.45, add: 0, emissive: 1, lit: 1, minDist: 0.5 },
