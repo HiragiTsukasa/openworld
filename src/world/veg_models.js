@@ -276,7 +276,7 @@ const TREES = {
     const lean = [(rng.next() - 0.5) * 0.8, (rng.next() - 0.5) * 0.8];
     tube(g, trunkPts(P.fork + 0.6, 0.32, 0.22, lean, lod ? 2 : 4, 0.3, rng), lod ? 5 : 8, 'bark_sakura', BARK);
     branches(g, rng, [lean[0], P.fork, lean[1]], lod ? 3 : 6, { elMin: 0.25, elMax: 0.75, len: P.R * 0.9, r0: 0.16, r1: 0.04, sides: lod ? 3 : 5, spread: 0.6, strip: 'bark_sakura', arch: 0.9 });
-    crown(g, rng, { ctr: [lean[0], P.cy, lean[1]], rx: P.R, ry: P.ry, n: lod ? 12 : P.n, len: lod ? 3.6 : 2.3, cell: 'sakura', tint: [1, 1, 1], tint2: [1.05, 0.96, 1.0], shell: !!lod, yMin: -0.5, up: 0.5 });
+    crown(g, rng, { ctr: [lean[0], P.cy, lean[1]], rx: P.R, ry: P.ry, n: lod ? 12 : P.n, len: lod ? 3.6 : 2.3, cell: 'sakura', tint: [1.12, 0.9, 0.86], tint2: [1.16, 0.86, 0.84], shell: !!lod, yMin: -0.5, up: 0.5 });
   },
   maple(g, rng, v, lod) {
     const lean = [(rng.next() - 0.5) * 0.7, (rng.next() - 0.5) * 0.7];
@@ -724,7 +724,7 @@ const PLANTS = {
 // rocks (rock material: uv in metres / 2, vertex colour AO)
 // ------------------------------------------------------------------------------------------------
 function rockGeo(variant, lod) {
-  const detail = lod ? 1 : 3;
+  const detail = lod ? 1 : 2;
   const base = new THREE.IcosahedronGeometry(1, detail);
   const pos = base.getAttribute('position');
   // merge duplicate vertices so displacement keeps the surface closed
@@ -822,10 +822,10 @@ export function grassGeometry(blades = 9, seed = 5) {
   const uc = (u0 + u1) / 2, vc = (v0 + v1) / 2;
   for (let i = 0; i < blades; i++) {
     const a = rng.next() * Math.PI * 2;
-    const r = Math.sqrt(rng.next()) * 0.22;
+    const r = Math.sqrt(rng.next()) * 0.26;
     const bx = Math.cos(a) * r, bz = Math.sin(a) * r;
     const h = 0.55 + rng.next() * 0.45;
-    const w = 0.035 + rng.next() * 0.02;
+    const w = 0.012 + rng.next() * 0.01;
     const fa = rng.next() * Math.PI * 2;
     const lean = 0.12 + rng.next() * 0.25;
     const fx = Math.cos(fa), fz = Math.sin(fa);

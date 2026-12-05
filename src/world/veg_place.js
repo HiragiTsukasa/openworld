@@ -124,12 +124,12 @@ export function clump(x, z) {
  * `c` (16 floats). Also writes ctx flags used by the species choice into `ctxOut`.
  */
 export function treeDensity(c, x, z, h, ny, coast, d, ctxOut) {
-  const f = Math.min(1, c[FOREST] / 0.8);
+  const f = smooth(0.06, 0.5, c[FOREST]);
   const grass = c[GRASS] + c[DRY];
   const alt = 1 - smooth(470, 560, h);
   const slopeF = smooth(0.62, 0.8, ny);
   const cl = clump(x, z);
-  let dens = f * (0.22 + 0.78 * cl) * alt * slopeF;
+  let dens = f * (0.38 + 0.62 * cl) * alt * slopeF;
   let ctx = 0; // 0 forest, 1 meadow, 2 riparian, 3 coast, 4 desert, 5 wetland, 6 alpine
   const meadow = grass * (1 - c[DRY] * 0.5) * 0.045 * smooth(-0.2, 0.6, simplex2(x / 150, z / 150, 13)) * slopeF * alt;
   if (meadow > dens) {
@@ -180,14 +180,14 @@ function pickSpecies(x, z, h, ctx, d, coast, r) {
   if (type === 'volcano' || type === 'island') return r < 0.6 ? SP.pine : r < 0.75 ? SP.dead : SP.broad;
   if (h < 150) {
     if (s1 > 0.42 && h < 130) return r < 0.85 ? SP.bamboo : SP.broad;
-    if (s2 > 0.68) return SP.sakura;
+    if (s2 > 0.72 && r < 0.45) return SP.sakura;
     if (s1 < -0.48) return r < 0.8 ? SP.cedar : SP.broad;
     if (ctx === 1 && r < 0.12) return SP.sakura;
     return r < 0.08 ? SP.pine : r < 0.13 ? SP.maple : SP.broad;
   }
   if (h < 380) {
     if (s1 < 0.05) return r < 0.84 ? SP.cedar : r < 0.92 ? SP.pine : SP.broad;
-    if (s2 > 0.2) return r < 0.72 ? SP.maple : SP.broad;
+    if (s2 > 0.38) return r < 0.6 ? SP.maple : SP.broad;
     if (s2 < -0.45) return r < 0.7 ? SP.birch : SP.broad;
     return r < 0.12 ? SP.pine : r < 0.2 ? SP.maple : SP.broad;
   }
@@ -198,13 +198,28 @@ function pickSpecies(x, z, h, ctx, d, coast, r) {
   return SP.dead;
 }
 
-/** densityAt(x, z) → 0..1 tree cover of the natural model (no lots / roads) */
-export function densityAt(x, z) {
+/**
+ * densityAt(x, z, out?) → 0..1 tree cover of the natural model (no lots / roads). With `out`,
+ * also writes out.d, out.h (approx ground) and out.sp (dominant species index or -1).
+ */
+const _dc = new Float32Array(16);
+const _dctx = { ctx: 0 };
+export function densityAt(x, z, out) {
   const W = G.world;
-  if (W.isWater(x, z)) return 0;
-  const c = new Float32Array(16);
-  const h = cover(x, z, c);
-  return treeDensity(c, x, z, h, c.ny || 0.95, W.coastDistance ? W.coastDistance(x, z) : 999, W.districtAt(x, z), null);
+  if (!W || (W.isWater && W.isWater(x, z))) {
+    if (out) { out.d = 0; out.sp = -1; out.h = 0; }
+    return 0;
+  }
+  const h = cover(x, z, _dc);
+  const coast = W.coastDistance ? W.coastDistance(x, z) : 999;
+  const dist = W.districtAt ? W.districtAt(x, z) : null;
+  const d = treeDensity(_dc, x, z, h, _dc.ny || 0.95, coast, dist, _dctx);
+  if (out) {
+    out.d = d;
+    out.h = h;
+    out.sp = d > 0 ? pickSpecies(x, z, h, _dctx.ctx, dist, coast, rnd(x * 0.37, z * 0.37, 104)).index : -1;
+  }
+  return d;
 }
 
 // ------------------------------------------------------------------------------------------------
