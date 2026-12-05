@@ -79,9 +79,9 @@ export const SW = {
   mirror: [0xdfe6ee, 0.02, 1, 1, L1.METAL],
   gold: [0xc8a23a, 0.3, 1, 1, L1.METAL],
   hose: [0xd8d0b8, 0.7, 0, 1, L1.FLAT],
-  glassClear: [0x2b3843, 0.05, 0, 0.4, L1.GLASS],
+  glassClear: [0x2b3843, 0.05, 0, 0.46, L1.GLASS],
   glassTint: [0x12171c, 0.05, 0, 0.8, L1.GLASS],
-  glassWind: [0x33414b, 0.05, 0, 0.3, L1.GLASS],
+  glassWind: [0x33414b, 0.05, 0, 0.36, L1.GLASS],
   glassLamp: [0xdfe6ec, 0.05, 0, 0.25, L1.GLASS],
   glassNone: [0x000000, 1, 0, 0, L1.GLASS],
   lens: [0xffffff, 0.1, 0, 1, L1.LENS],
@@ -749,12 +749,13 @@ function atlasItems() {
 export function atlas() {
   if (ATLAS) return ATLAS;
   const S = 1024;
-  const cv = makeCanvas(S, S);
-  const ov = makeCanvas(S, S);
+  const SH = 2048;
+  const cv = makeCanvas(S, SH);
+  const ov = makeCanvas(S, SH);
   const c = cv.getContext('2d');
   const o = ov.getContext('2d');
   o.fillStyle = ormStyle(0.6, 0);
-  o.fillRect(0, 0, S, S);
+  o.fillRect(0, 0, S, SH);
   const rects = {};
   const sws = {};
   // swatches: 32 px cells
@@ -768,7 +769,7 @@ export function atlas() {
     c.fillRect(x, y, 32, 32);
     o.fillStyle = ormStyle(s[1], s[2]);
     o.fillRect(x, y, 32, 32);
-    sws[name] = [(x + 16) / S, 1 - (y + 16) / S];
+    sws[name] = [(x + 16) / S, 1 - (y + 16) / SH];
     i++;
   }
   let y0 = Math.ceil(i / 32) * 32;
@@ -785,8 +786,8 @@ export function atlas() {
       y0 += rowH;
       rowH = 0;
     }
-    if (y0 + H > S) {
-      if (G.debug && G.debug.log) G.debug.log('vmodel', 'atlas full at ' + name);
+    if (y0 + H > SH) {
+      console.warn('[MUGEN] vehicle atlas full at ' + name);
       rects[name] = rects.crack || [0, 0, 0.01, 0.01];
       continue;
     }
@@ -795,7 +796,7 @@ export function atlas() {
     } catch (err) {
       // fonts / canvas features may be missing in exotic browsers: keep going
     }
-    rects[name] = [(x + 2) / S, 1 - (y0 + 2 + h) / S, (x + 2 + w) / S, 1 - (y0 + 2) / S];
+    rects[name] = [(x + 2) / S, 1 - (y0 + 2 + h) / SH, (x + 2 + w) / S, 1 - (y0 + 2) / SH];
     x += W;
     rowH = Math.max(rowH, H);
   }
@@ -1028,8 +1029,8 @@ function makePaintMaterial(lod1) {
   m.userData.vm = {
     uC2: { value: new THREE.Color(0x111111) },
     uC3: { value: new THREE.Color(0xffffff) },
-    uDmg: { value: new THREE.Vector4() },
-    uMisc: { value: new THREE.Vector4() },
+    uDmg: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uMisc: { value: new THREE.Vector4(0, 0, 0, 0) },
     uDims: { value: new THREE.Vector3(2, 1, 1.5) },
     uNoise: { value: noiseTex() },
     uL: { value: new Float32Array(16) },
@@ -1090,7 +1091,10 @@ function glassCompile(shader) {
   // premultiplied output that keeps reflections at full strength on see-through glass
   shader.fragmentShader = shader.fragmentShader.replace(
     '#include <opaque_fragment>',
-    'gl_FragColor = vec4( totalDiffuse * diffuseColor.a + totalSpecular * mix(0.35, 1.0, diffuseColor.a) + totalEmissiveRadiance, diffuseColor.a );'
+    'if (diffuseColor.a < 0.01) discard;\n' +
+      'float vmFr = pow(1.0 - clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0), 4.0);\n' +
+      'float vmA = min(1.0, diffuseColor.a + vmFr * 0.4);\n' +
+      'gl_FragColor = vec4( totalDiffuse * vmA + totalSpecular * mix(0.5, 1.0, vmA) + totalEmissiveRadiance, vmA );'
   );
 }
 
@@ -1111,7 +1115,7 @@ function glassMaterial() {
   m.blendSrcAlpha = THREE.OneFactor;
   m.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
   m.onBeforeCompile = glassCompile;
-  m.customProgramCacheKey = () => 'vmodel-glass-v1';
+  m.customProgramCacheKey = () => 'vmodel-glass-v2';
   m.name = 'vmodel:glass';
   SHARED.glass = m;
   return m;
@@ -1901,7 +1905,7 @@ export class Kit {
     this.bone(tyre, spin, [x, y, z], null, { rigid: true });
     const totalW = o.dual ? w * 2.08 : w;
     this.wheels.push({ x, y, z, radius: r, width: totalW, front: !!o.front, steer: o.steer === undefined ? !!o.front : o.steer, left, rimR: (o.rimR || 0.62) * r });
-    const seg = o.seg || (this.lod === 1 ? 8 : r > 0.45 ? 18 : 16);
+    const seg = o.seg || (this.lod === 1 ? 8 : r > 0.45 ? 16 : 14);
     if (this.lod === 1) {
       const g = new THREE.CylinderGeometry(r, r, totalW, seg, 1, false);
       g.rotateZ(-Math.PI / 2);
@@ -1922,7 +1926,8 @@ export class Kit {
       side.translate(ax, 0, 0);
       this.add('detail', side, { at: [x, y, z], scale: [sgn, 1, 1], sw: 'tyreSide', bone: tyre });
       if (!o.bike) {
-        const inner = new THREE.LatheGeometry(prof.map((p) => new THREE.Vector2(p[0], -p[1])).reverse(), seg);
+        // inner sidewall (rarely seen): one flat band
+        const inner = new THREE.LatheGeometry([new THREE.Vector2(rimR * 0.99, -hw * 0.86), new THREE.Vector2(r, -hw * 0.74)], seg);
         inner.rotateZ(-Math.PI / 2);
         inner.translate(ax, 0, 0);
         this.add('detail', inner, { at: [x, y, z], scale: [sgn, 1, 1], sw: 'tyreSide', bone: tyre });
@@ -1952,12 +1957,12 @@ export class Kit {
     // brake disc + caliper
     if (o.disc !== false && !o.dual) {
       const dr = rimR * (o.bike ? 0.55 : 0.78);
-      const d = new THREE.CylinderGeometry(dr, dr, 0.022, seg, 1, false);
-      d.rotateZ(-Math.PI / 2);
+      const d = new THREE.CircleGeometry(dr, 10);
+      d.rotateY(Math.PI / 2);
       d.translate(o.bike ? w * 0.4 : -w * 0.05, 0, 0);
       this.add('detail', d, { at: [x, y, z], scale: [sgn, 1, 1], sw: 'disc', bone: spin, minor: true });
       if (o.caliper !== null) {
-        const cg = roundedBox(0.05, dr * 0.55, dr * 0.32, 0.012, 1);
+        const cg = new THREE.BoxGeometry(0.05, dr * 0.55, dr * 0.32);
         cg.translate(o.bike ? w * 0.4 : -w * 0.05, dr * 0.8, -dr * 0.2);
         this.add('detail', cg, { at: [x, y, z], scale: [sgn, 1, 1], sw: o.caliper || 'darkAlloy', bone: pivot, minor: true });
       }

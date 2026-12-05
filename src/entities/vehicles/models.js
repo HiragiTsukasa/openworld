@@ -153,10 +153,21 @@ export const vehicleModels = registerSystem({
         if (opts.joints) for (const k in opts.joints) if (model.setJoint) model.setJoint(k, opts.joints[k]);
         if (opts.damage) model.setDamage(opts.damageZone || 'front', opts.damage);
         if (opts.dirt) model.setDirt(opts.dirt);
-        // frame on the body (the glow cones would widen the bounding box)
+        // framed on the body bounds (the glow geometry reports the body box, not its cones)
+        const r = G.debug.showcase(model.group, opts);
+        if (!r || opts.distance > 0) return r;
+        // tighter fit than the bounding sphere: the footprint as seen from this yaw
         const d = model.def.dims;
-        const sc = Object.assign({ distance: Math.max(d.length, d.width * 1.4, d.height * 1.8) * 1.3 + 1.5 }, opts);
-        return G.debug.showcase(model.group, sc);
+        const cam = r.camera;
+        const yaw = opts.yaw !== undefined ? opts.yaw : 0.7;
+        const pitch = opts.pitch !== undefined ? opts.pitch : 0.28;
+        const ex = (Math.abs(Math.sin(yaw)) * d.length + Math.abs(Math.cos(yaw)) * d.width) / 2;
+        const ey = (d.height * Math.cos(pitch) + (Math.abs(Math.cos(yaw)) * d.length + Math.abs(Math.sin(yaw)) * d.width) * Math.sin(pitch)) / 2;
+        const vH = Math.tan((cam.fov * Math.PI) / 360);
+        const hH = vH * cam.aspect;
+        const depth = ((Math.abs(Math.cos(yaw)) * d.length + Math.abs(Math.sin(yaw)) * d.width) / 2) * Math.cos(pitch);
+        const dist = Math.max(ex / hH, ey / vH) * 1.1 + depth * 0.3;
+        return G.debug.showcase(model.group, Object.assign({}, opts, { distance: dist }));
       });
       G.debug.register('vehicleLineup', (ids, o) => {
         const g = lineup(ids || ROAD_IDS, o);

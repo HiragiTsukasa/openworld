@@ -115,7 +115,7 @@ function addWheels(k, def, o) {
 /** steering wheel on bone 'steer', linked to the first steered wheel */
 function steeringWheel(k, x, y, z, r, tilt, o) {
   k.bone('steer', 'body', [x, y, z], [tilt, 0, 0]);
-  k.torus('detail', r, r * 0.11, { at: [x, y, z], rot: [tilt, 0, 0], sw: 'black', bone: 'steer', minor: true, rs: 5, ts: 14 });
+  k.torus('detail', r, r * 0.11, { at: [x, y, z], rot: [tilt, 0, 0], sw: 'black', bone: 'steer', minor: true, rs: 4, ts: 12 });
   k.box('detail', r * 1.7, r * 0.16, r * 0.1, { at: [x, y, z], rot: [tilt, 0, 0], sw: 'black', bone: 'steer', minor: true });
   k.cyl('detail', r * 0.32, r * 0.28, r * 0.25, { at: [x, y, z + 0.02], rot: [tilt + HALF, 0, 0], sw: 'satin', bone: 'steer', minor: true, seg: 8 });
   const col = (o && o.column) || 0.3;
@@ -129,14 +129,20 @@ function steeringWheel(k, x, y, z, r, tilt, o) {
 function seatsGeo(k, def, sw, o) {
   const seats = def.seats || [];
   const floor = (o && o.floor) || 0;
+  const cheap = seats.length > 9;
+  let zFront = -1e9;
+  for (let i = 0; i < seats.length; i++) zFront = Math.max(zFront, seats[i].z);
   for (let i = 0; i < seats.length; i++) {
     const s = seats[i];
     if (o && o.skip && o.skip(s, i)) continue;
     const bench = s.x === 0 && seats.some((q) => q !== s && Math.abs(q.z - s.z) < 0.25);
     const w = (o && o.w) || (bench ? 0.36 : 0.5);
     const h = s.h;
-    k.rbox('detail', w, 0.13, 0.5, 0.04, { at: [s.x, h - 0.07, s.z + 0.03], sw, minor: true });
-    k.rbox('detail', w, 0.62, 0.13, 0.04, { at: [s.x, h + 0.25, s.z - 0.23], rot: [-0.2, 0, 0], sw, minor: true });
+    // soft-edged front row (seen through the windscreen), plain boxes behind it
+    const soft = !cheap && s.z > zFront - 0.3;
+    const part = (pw, ph, pd, po) => (soft ? k.rbox('detail', pw, ph, pd, 0.04, po) : k.box('detail', pw, ph, pd, po));
+    k.box('detail', w, 0.13, 0.5, { at: [s.x, h - 0.07, s.z + 0.03], sw, minor: true });
+    part(w, 0.62, 0.13, { at: [s.x, h + 0.25, s.z - 0.23], rot: [-0.2, 0, 0], sw, minor: true });
     if (!bench) k.box('detail', w * 0.52, 0.15, 0.1, { at: [s.x, h + 0.66, s.z - 0.31], rot: [-0.2, 0, 0], sw, minor: true, only0: true });
     if (h - 0.14 - floor > 0.05) k.box('detail', w * 0.7, h - 0.14 - floor, 0.36, { at: [s.x, (h - 0.14 + floor) / 2, s.z + 0.02], sw: 'carpet', minor: true });
   }
@@ -237,7 +243,8 @@ function carBody(k, def, st) {
     const yt = Math.max(yb + 0.004, top(z));
     const gh = yt - yb;
     const g = clamp01(gh / 0.3);
-    const ysh = Math.max(ys + 0.12, yb - st.shoulder);
+    // the shoulder crease rides over a tall wheel arch (low sports cars: fender bulge)
+    const ysh = Math.max(ys + 0.12, yb - st.shoulder, Math.min(yb - 0.025, ya + 0.08));
     const wt = Math.max(0.1, w - lerp(st.hoodIn, st.tum, g));
     const cr = lerp(st.hoodCrown, st.crown, g);
     const xin = Math.min(xIn, w - 0.08);
@@ -400,15 +407,15 @@ function carBody(k, def, st) {
   };
   add(zR, 1);
   add(zF, 1);
-  for (const f of [0.12, 0.3, 0.55, 0.8, 1]) {
-    add(zF - st.cF * f, f === 0.55);
-    add(zR + st.cR * f, f === 0.55);
+  for (const f of [0.15, 0.42, 0.72, 1]) {
+    add(zF - st.cF * f, f === 0.42);
+    add(zR + st.cR * f, f === 0.42);
   }
   for (let i = 0; i < arches.length; i++) {
     const a = arches[i];
     add(a.z - a.R - 0.02, 1);
     add(a.z + a.R + 0.02, 1);
-    for (let j = 0; j <= 10; j++) add(a.z + a.R * Math.cos((PI * j) / 10), j === 2 || j === 5 || j === 8);
+    for (let j = 0; j <= 7; j++) add(a.z + a.R * Math.cos((PI * j) / 7), j === 2 || j === 5);
   }
   add(zW0, 1);
   add(zW1, 1);
@@ -472,9 +479,59 @@ function carBody(k, def, st) {
 
   return {
     def, st, k, H, hw, zF, zR, zW0, zW1, zR0, zR1, yS, nose, cowl, deck, tail, roof, roofR, hasRG,
-    belt, top, plan, sill, at, wt: wtOf, doors, arches, T, bootKind, hasBonnet,
+    belt, top, plan, sill, at, wt: wtOf, doors, arches, T, bootKind, hasBonnet, xIn,
     beltMid: belt((zW0 + zR1) * 0.5),
   };
+}
+
+/** underside skin of a lid (bonnet / boot), 3–5 cm under the belt line, following it */
+function lidSkin(k, B, z0, z1, bone) {
+  const pts = [];
+  const n = 4;
+  for (let i = 0; i <= n; i++) {
+    const z = lerp(z0, z1, i / n);
+    pts.push([z, B.belt(z) - 0.03]);
+  }
+  for (let i = n; i >= 0; i--) {
+    const z = lerp(z0, z1, i / n);
+    pts.push([z, B.belt(z) - 0.055]);
+  }
+  const w = 2 * Math.min(B.plan(z0), B.plan(z1)) - 0.2;
+  k.prism('paint', pts, w, { tone: TONE.P1, bone, minor: true });
+}
+
+/** engine bay under the bonnet, boot tub under the boot lid (seen with the lids open; LOD0 only) */
+function bays(k, B) {
+  const st = B.st;
+  const xi = Math.max(0.25, B.xIn - 0.02);
+  const engine = (zc, yb, len) => {
+    k.rbox('detail', xi * 1.05, 0.16, len, 0.03, { at: [0.04, yb + 0.08, zc], sw: 'engine', minor: true });
+    k.box('detail', xi * 0.7, 0.04, len * 0.8, { at: [0.04, yb + 0.17, zc], sw: 'black', minor: true });
+    k.box('detail', 0.2, 0.16, 0.15, { at: [-(xi - 0.16), yb + 0.08, zc - len * 0.25], sw: 'black', minor: true });
+    k.box('detail', 0.1, 0.12, 0.1, { at: [xi - 0.1, yb + 0.06, zc - len * 0.3], sw: 'white', minor: true });
+  };
+  if (B.hasBonnet) {
+    lidSkin(k, B, B.zW0 + 0.06, B.zF - 0.08, 'bonnet');
+    const z0 = B.zW0 + 0.04;
+    const z1 = B.zF - Math.max(0.12, st.bumpF) - 0.04;
+    const y1 = Math.min(B.belt(z0), B.belt(z1)) - 0.12;
+    const y0 = B.yS + 0.05;
+    if (z1 - z0 > 0.3 && y1 - y0 > 0.12) {
+      k.box('detail', xi * 2, y1 - y0, z1 - z0, { at: [0, (y0 + y1) / 2, (z0 + z1) / 2], sw: 'under', minor: true });
+      if (!st.midEngine) engine((z0 + z1) / 2, y1 - 0.06, (z1 - z0) * 0.55);
+    }
+  }
+  if (B.bootKind === 'boot') {
+    lidSkin(k, B, B.zR + 0.08, B.zR1 - 0.06, 'boot');
+    const z0 = B.zR + Math.max(0.12, st.bumpR) + 0.04;
+    const z1 = B.zR1 - 0.04;
+    const y1 = Math.min(B.belt(z0), B.belt(z1)) - 0.08;
+    const y0 = B.yS + 0.08;
+    if (z1 - z0 > 0.3 && y1 - y0 > 0.12) {
+      k.box('detail', xi * 2, y1 - y0, z1 - z0, { at: [0, (y0 + y1) / 2, (z0 + z1) / 2], sw: st.midEngine ? 'under' : 'carpet', minor: true });
+      if (st.midEngine) engine((z0 + z1) / 2, y1 - 0.06, (z1 - z0) * 0.6);
+    }
+  }
 }
 
 /** collision: lower body box + cabin box */
@@ -702,7 +759,7 @@ const STY = {
   wagon: { hood: 1.38, screen: 0.7, deckLen: 0.1, rglass: 0.28, nose: 0.46, cowl: 0.6, deck: 0.62, tail: 0.6, tum: 0.13, cF: 0.34, cR: 0.18, kR: 0.4, rear: 'hatch', dF: [0.04, 1.06], dR: 0.84, quarter: true, tintRear: true, roofDrop: 0.03, rim: 'mesh' },
   kei: { hood: 0.5, screen: 0.62, deckLen: 0.06, rglass: 0.14, nose: 0.42, cowl: 0.5, deck: 0.5, tail: 0.48, tum: 0.08, hoodIn: 0.07, crown: 0.03, shoulder: 0.08, cF: 0.28, cR: 0.12, kR: 0.4, bumpF: 0.22, bumpR: 0.16, rear: 'hatch', dF: [-0.1, 0.95], dR: 0.75, slide: 'both', quarter: true, head: 'round', headH: 0.17, tailL: 'classic', tailW: 0.14, tailH: 0.28, grille: 'grille_slat', fRound: 0.15, rim: 'hubcap', roofTone: TONE.P2, coneLen: 9 },
   coupe: { hood: 1.45, screen: 0.74, deckLen: 0.55, rglass: 0.78, nose: 0.36, cowl: 0.6, deck: 0.74, tail: 0.72, tum: 0.2, crown: 0.03, flare: 0.03, cF: 0.4, cR: 0.3, rear: 'hatch', dF: [0.05, 1.2], dR: 0, quarter: true, tintRear: true, headW: 0.42, headH: 0.09, tailW: 0.42, tailH: 0.07, rim: 'sport5', caliper: 'caliper', twinExhaust: true, spoiler: true },
-  supercar: { hood: 1.25, screen: 0.85, deckLen: 0.76, rglass: 0.9, nose: 0.3, cowl: 0.55, deck: 0.72, tail: 0.72, noseDrop: 0.02, tum: 0.27, crown: 0.03, hoodCrown: 0.02, flare: 0.05, cF: 0.5, kF: 0.55, cR: 0.35, shoulder: 0.07, rear: 'boot', dF: [0.0, 1.2], dR: 0, quarter: false, headW: 0.4, headH: 0.07, tailL: 'led', tailW: 0.5, tailH: 0.05, grille: 'grille_honey', rim: 'turbine', caliper: 'caliperY', twinExhaust: true, exhaustX: -0.2, wing: true, scissor: true },
+  supercar: { hood: 1.25, screen: 0.85, deckLen: 0.76, rglass: 0.9, nose: 0.36, cowl: 0.62, deck: 0.74, tail: 0.72, noseDrop: 0.02, tum: 0.27, crown: 0.03, hoodCrown: 0.02, flare: 0.05, cF: 0.5, kF: 0.55, cR: 0.35, shoulder: 0.07, rear: 'boot', dF: [0.0, 1.2], dR: 0, quarter: false, headW: 0.4, headH: 0.07, tailL: 'led', tailW: 0.5, tailH: 0.05, grille: 'grille_honey', rim: 'turbine', caliper: 'caliperY', twinExhaust: true, exhaustX: -0.2, wing: true, scissor: true },
   muscle: { hood: 1.75, screen: 0.72, deckLen: 0.62, rglass: 0.62, nose: 0.56, cowl: 0.62, deck: 0.68, tail: 0.66, tum: 0.2, crown: 0.03, flare: 0.025, cF: 0.25, kF: 0.5, cR: 0.2, shoulder: 0.08, dF: [0.06, 1.3], dR: 0, quarter: true, head: 'twin', headH: 0.15, tailL: 'classic', tailW: 0.5, tailH: 0.1, grille: 'grille_slat', bumpTone: TONE.CHROME, stripe: true, rim: 'deep', twinExhaust: true, drl: false },
   suv: { hood: 1.25, screen: 0.7, deckLen: 0.1, rglass: 0.4, nose: 0.55, cowl: 0.6, deck: 0.6, tail: 0.58, tum: 0.13, crown: 0.035, flare: 0.03, cF: 0.32, cR: 0.2, kR: 0.35, rear: 'hatch', dF: [0.04, 1.05], dR: 0.9, quarter: true, tintRear: true, lowTone: TONE.BLACK, flareTone: TONE.BLACK, bumpTone: TONE.BLACK, headW: 0.42, rim: 'turbine', roofRails: true, sill: 0.3 },
   offroad: { hood: 1.2, screen: 0.25, deckLen: 0.05, rglass: 0.08, nose: 0.6, cowl: 0.6, deck: 0.6, tail: 0.58, tum: 0.07, hoodIn: 0.06, crown: 0.02, hoodCrown: 0.015, flare: 0.06, flareTone: TONE.BLACK, cF: 0.12, kF: 0.5, cR: 0.1, kR: 0.5, shoulder: 0.06, beltIn: 0.02, bulge: 0, fRound: 0.06, rRound: 0.05, bumpF: 0.12, bumpR: 0.1, bumpTone: TONE.BLACK, rear: 'hatch', dF: [0.03, 0.95], dR: 0.8, quarter: true, head: 'round', headH: 0.19, tailL: 'classic', tailW: 0.12, tailH: 0.26, grille: 'grille_slat', rim: 'offroad', tread: 'knobby', sill: 0.42, drl: false },
@@ -722,6 +779,7 @@ function passenger(k, def, name, over) {
   carRear(k, B);
   cabin(k, B);
   carDoorDetails(k, B);
+  bays(k, B);
   addWheels(k, def, st);
   bodyColliders(k, B);
   k.enginePos = st.midEngine ? [0, B.deck - 0.2, B.zR + 1.2] : [0, B.nose - 0.1, B.zF - st.hood * 0.45];
@@ -949,7 +1007,15 @@ function truckCab(k, def, o) {
   if (st.badge) k.quad('detail', 0.16, 0.08, { at: [0, B.cowl - 0.1, zF + 0.008], rect: 'badge', minor: true });
   // steps under the doors
   const dr = B.doors[0];
-  if (dr) for (const yy of [B.yS - 0.18, B.yS - 0.42]) k.box('detail', 0.18, 0.04, 0.45, { at: [B.hw - 0.12, yy, (dr.z0 + dr.z1) / 2], sw: 'aluDark', mirror: true, minor: yy < B.yS - 0.3 });
+  if (dr) {
+    // behind the front wheel when the door sits over it (cab-over kei trucks)
+    const a0 = def.axles[0];
+    let zs = (dr.z0 + dr.z1) / 2;
+    if (Math.abs(zs - a0.z) < a0.r + 0.25) zs = a0.z - a0.r - 0.2;
+    for (const yy of [B.yS - 0.18, B.yS - 0.42]) {
+      if (yy > 0.14) k.box('detail', 0.18, 0.04, 0.4, { at: [B.hw - 0.12, yy, zs], sw: 'aluDark', mirror: true, minor: yy < B.yS - 0.3 });
+    }
+  }
   // cab interior
   cabin(k, B);
   carDoorDetails(k, B);
@@ -1288,13 +1354,20 @@ function buildSwat(k, def) {
   roofRails(k, B, { sw: 'black' });
   sideDecal(k, 't_swat', B.hw + 0.016, B.beltMid - 0.12, -1.0, 1.3, 0.32);
   sideDecal(k, 't_swat_sub', B.hw + 0.016, B.beltMid - 0.45, -1.0, 1.3, 0.22);
-  // rear barn doors (two hinged halves)
+  // rear barn doors (two hinged halves), carrying the body's livery bands
+  const sc = B.at(B.zR + 0.04);
+  const xw = B.plan(B.zR + 0.03) - 0.03;
+  const yb = [sc[0][1] + 0.04, sc[5][1], sc[6][1], H - 0.35];
+  const tones = [TONE.P2, TONE.P3, TONE.P1];
   for (const s of [1, -1]) {
     const name = 'doorB' + (s > 0 ? 'L' : 'R');
-    k.bone(name, 'body', [s * (B.hw - 0.05), B.yS + 1.0, B.zR - 0.01]);
+    k.bone(name, 'body', [s * xw, B.yS + 1.0, B.zR - 0.01]);
     k.joint(name, name, 'hinge', { side: s > 0 ? 'left' : 'right', max: 1.6, door: true });
-    k.box('paint', B.hw - 0.08, H - B.yS - 0.35, 0.04, { at: [s * (B.hw / 2), (H + B.yS - 0.35) / 2, B.zR - 0.025], tone: TONE.P1, bone: name });
-    k.quad('detail', 0.4, 0.3, { at: [s * (B.hw / 2), H - 0.75, B.zR - 0.047], rot: [0, PI, 0], rect: 'grille_mesh', bone: name, minor: true });
+    for (let i = 0; i < 3; i++) {
+      k.box('paint', xw - 0.015, yb[i + 1] - yb[i], 0.04, { at: [s * (xw / 2 + 0.005), (yb[i] + yb[i + 1]) / 2, B.zR - 0.025], tone: tones[i], bone: name });
+    }
+    k.quad('detail', 0.4, 0.3, { at: [s * (xw / 2), H - 0.75, B.zR - 0.047], rot: [0, PI, 0], rect: 'grille_mesh', bone: name, minor: true });
+    k.box('detail', 0.03, 0.18, 0.03, { at: [s * 0.08, yb[2] + 0.1, B.zR - 0.055], sw: 'satin', bone: name, minor: true });
   }
 }
 
