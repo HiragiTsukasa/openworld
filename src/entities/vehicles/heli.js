@@ -224,7 +224,8 @@ export class HeliController {
     const vy = f.vel.y;
     // ---- rotor speed ---------------------------------------------------------------------------
     if (running) {
-      this.rpm = approach(this.rpm, 1, dt / S.spool);
+      // pulling the collective rolls the throttle open: a quicker spool-up
+      this.rpm = approach(this.rpm, 1, (dt / S.spool) * (1 + Math.max(0, c.lift || 0)));
       this.autorotating = false;
     } else if (this.rotorBroken || !S.rotor) {
       this.rpm = approach(this.rpm, 0, dt * (this.rotorBroken ? 2.5 : 0.8));

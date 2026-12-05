@@ -292,6 +292,10 @@ export class PlaneController {
       burst('tire_smoke', p, _eo);
       play('tire_screech', p, clamp01(sink / 6) * 0.6, 1.2);
     }
+    if (sink > 14) {
+      this._crash(sink); // the gear collapses
+      return;
+    }
     if (sink > 6.5 && v.takeDamage) {
       v.takeDamage((sink - 6.5) * 90, { type: 'crash', point: p, source: null });
       play('crash_small', p, clamp01(sink / 12));
@@ -344,7 +348,7 @@ export class PlaneController {
       ap.radius = Math.max(250, Vs * 8);
     }
     // ground: take-off roll first
-    if (this.nContact > 0 && f.speed < Vs * 1.25) {
+    if (this.onGround && f.speed < Vs * 1.25) {
       out.throttle = 1;
       out.bankT = 0;
       out.gammaT = NaN;

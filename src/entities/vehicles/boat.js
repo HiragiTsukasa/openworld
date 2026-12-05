@@ -398,8 +398,13 @@ export class BoatController {
     this.beached = wet < 0.34 && this.groundD < 0.4 && !this.capsized;
     if (this.beached && running && cmd !== 0) {
       // crawl a little on the sand so a stranded boat can wriggle free
+      // (the hull's own friction is ~0.5 g: the shove has to beat it, and the bouncing hull rides
+      // a little lighter on the ground)
       const want = Math.sign(cmd) * 1.6;
-      if (Math.abs(u) < 2.5) impulse(body, f.az.x * m * (want - u) * Math.min(1, 3 * dt), 0, f.az.z * m * (want - u) * Math.min(1, 3 * dt));
+      if (Math.abs(u) < 2.5) {
+        const a = Math.max(-20, Math.min(20, (want - u) * 12));
+        impulse(body, f.az.x * m * a * dt, m * 5 * dt, f.az.z * m * a * dt);
+      }
       dwy = (-c.steer * 0.45 * Math.sign(cmd) - f.wy) * Math.min(1, 3 * dt);
       rateImpulse(body, f, this.I, 0, dwy, 0);
     }
