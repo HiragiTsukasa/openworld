@@ -369,7 +369,7 @@ export function barEvents(song, bar) {
   if (S.comp2 && (intensity >= 3 || sec.name === 'solo' || (S.prog === 'wafu' && intensity >= 2))) comp(ctx, S.comp2, S.comp2Inst);
   // ---- melody
   const leadOn = sec.name === 'verse' || sec.name === 'chorus' || sec.name === 'solo' || (sec.name === 'bridge' && S.form === 'ambient');
-  if (leadOn) melody(ctx, sec.name === 'chorus' && S.leadAlt && song.seed % 3 === 0 ? S.leadAlt : S.lead);
+  if (leadOn) melody(ctx, sec.name === 'chorus' && S.leadAlt && (song.seed >>> 0) % 3 === 0 ? S.leadAlt : S.lead);
   // ---- transitions
   if (i === 0 && S.kit.c && intensity >= 2) add(0, 2, S.kit.c, 60, 0.7, true, 0.2);
   if (lastBarOfSec && (into === 'chorus' || into === 'verse') && intensity <= 2 && S.form !== 'ambient' && S.prog !== 'wafu') add(2, 2, 'riser', 60, 0.6, true);
@@ -507,7 +507,7 @@ function bassLine(ctx) {
     const nextRoot = chords[ci + 1] ? rootMidi(ctx, chords[ci + 1], 36) : root;
     const steps = Math.round(len * 4);
     if (style === 'funk') {
-      const p = ['x.....x...x..x..', 'x..x......x.x...', 'x.....x.x...x.x.'][ctx.song.seed % 3];
+      const p = ['x.....x...x..x..', 'x..x......x.x...', 'x.....x.x...x.x.'][(ctx.song.seed >>> 0) % 3];
       for (let st = 0; st < steps; st++) {
         const v = pat(p, st);
         if (!v) continue;
@@ -559,7 +559,7 @@ function comp(ctx, style, inst) {
     const b0 = ch.beat;
     const steps = Math.round(ch.len * 4);
     if (style === 'stab') {
-      const p = ['x.....x...x...x.', '..x...x.....x...', 'x..x..x...x..x..'][(ctx.song.seed >> 3) % 3];
+      const p = ['x.....x...x...x.', '..x...x.....x...', 'x..x..x...x..x..'][(ctx.song.seed >>> 3) % 3];
       const v = voicing(ctx, ch, 55, 76, 4, true);
       for (let st = 0; st < steps; st++) {
         if (!pat(p, st)) continue;
@@ -575,7 +575,7 @@ function comp(ctx, style, inst) {
     } else if (style === 'arp') {
       const v = voicing(ctx, ch, 60, 84, 4);
       const seq = v.concat(v.map((m) => m + 12)).slice(0, 6);
-      const order = (ctx.song.seed >> 5) % 2 ? seq : seq.concat(seq.slice(1, -1).reverse());
+      const order = (ctx.song.seed >>> 5) % 2 ? seq : seq.concat(seq.slice(1, -1).reverse());
       for (let st = 0; st < steps; st++) add(b0 + st / 4, 0.22, inst, order[st % order.length], (st % 4 === 0 ? 0.6 : 0.42) * (intensity >= 3 ? 1 : 0.8), false, st % 2 ? 0.3 : -0.3);
     } else if (style === 'stabOff') {
       const v = voicing(ctx, ch, 57, 76, 4);

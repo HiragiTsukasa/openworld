@@ -26,6 +26,11 @@ function sustained(c, sec, ls, fn) {
     const t = i / X;
     out[L0 + i] = out[L0 + i] * Math.sin(t * Math.PI * 0.5) + raw[L1 + i] * Math.cos(t * Math.PI * 0.5);
   }
+  // remove DC from the sustained (looped) part, e.g. narrow pulse waves
+  let m = 0;
+  for (let i = L0; i < out.length; i++) m += out[i];
+  m /= Math.max(1, out.length - L0);
+  if (Math.abs(m) > 1e-4) for (let i = 0; i < out.length; i++) out[i] -= m;
   return out;
 }
 

@@ -34,7 +34,7 @@ const MAX_LOGICAL_LOOPS = 64;
 const SPEED_OF_SOUND = 343;
 const CACHE_BYTES = 24 * 1048576;
 const PREWARM = ('ui_tap ui_open ui_close ui_notify ui_error whoosh footstep_concrete footstep_grass footstep_dirt jump land hit_body punch ' +
-  'city _suburb forest night ocean rain wind gun_pistol explosion glass_break crash_small horn door_open door_close engine_start splash ' +
+  'gun_pistol explosion glass_break crash_small horn door_open door_close engine_start splash ' +
   'voice_m_neutral voice_f_neutral voice_m_scared voice_f_scared scream_m scream_f siren hit_metal _radio_tune bird dog').split(' ');
 
 const BUS_NAMES = ['sfx', 'voice', 'ui', 'ambient', 'music'];
@@ -763,7 +763,7 @@ export const audio = registerSystem({
           const res = resolveSfx(name);
           if (!res) continue;
           const nv = Math.max(1, (res.meta && res.meta.var) || 1);
-          for (let v = 0; v < Math.min(nv, 4); v++) {
+          for (let v = 0; v < Math.min(nv, 2); v++) {
             self._buffer(res.key, v, name);
             yield;
           }
