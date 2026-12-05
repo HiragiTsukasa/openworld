@@ -1,10 +1,16 @@
-# UI — API notes (`G.ui` 24, `G.hud` 25, `G.touch` 26, `G.minimap` 27, `G.markers` 29.5)
+# UI — API notes (`G.ui` 24, `G.hud` 25, `G.touch` 26, `G.minimap` 27, `G.phone` 28, `G.menus` 29, `G.markers` 29.5)
 
 Source JSDoc is the ground truth for signatures. Smoke coverage: `tools/smoke.d/63_ui.mjs`
 (API completeness, confirm / wheel / hint / loading, toast budget, banners, money count-up,
 wanted stars, real CDP multi-touch: joystick + look + jump at once, tap-to-interact, hold weapon
 button → wheel slide-select, action pill, car throttle / steering modes, left-handed mirror, heli
-lift slider, full map tap → waypoint + card, pinch zoom, GPS route, every HUD mode).
+lift slider, full map tap → waypoint + card, pinch zoom, GPS route, every HUD mode) and
+`tools/smoke.d/64_menus.mjs` (title buttons, credits, new-game confirmation → loading → `game:new`,
+pause rows, settings live-apply through the real controls: quality, render scale, bloom, look
+sensitivity → `feedLook`, HUD scale, day length; phone home / registration / `createApp` page
+stack / contact call / news → shade / built-in apps / phone button; list panel affordability,
+quantity, detail, tabs, grid, 3D preview; dialog / confirm / result / wardrobe promises and
+callbacks; one-time hint cards; every panel opens and closes with the input context restored).
 
 | file | role |
 |---|---|
@@ -18,6 +24,14 @@ lift slider, full map tap → waypoint + card, pinch zoom, GPS route, every HUD 
 | `src/ui/mapview.js` | panel `'map'`: north-up full map (pinch / pan / wheel zoom, filters, legend, POI card, fast travel) |
 | `src/ui/poi.js` | `POI_TYPES` (icon / colour / JP label / category / priority for every world POI type), `POI_CATEGORIES`, `poiStyle(type)` |
 | `src/ui/markers.js` | system `markers`: screen pins with edge arrows, 3D beams + rings, speech bubbles, floating text, lock-on brackets |
+| `src/ui/menus.js` | system `menus`: title screen, loading screen with tips, pause menu, credits panel, new game / continue flow |
+| `src/ui/settingsui.js` | settings panel + phone settings app (`buildSettings`), live-apply of every setting, UI setting defaults |
+| `src/ui/phone.js` | system `phone`: in-game smartphone (panel `'phone'`, overlay layout): status bar, home grid, app page stack, notification shade |
+| `src/ui/phoneapps.js` | phone app templates (`views`, `createApp`), contacts + call screen, built-in apps (マップ, 連絡先, ニュース, セーブ, 設定) |
+| `src/ui/listpanel.js` | panel `'list'` behind `G.ui.listPanel` (shops / menus / garages) |
+| `src/ui/screens.js` | result screen (`G.ui.result`), wardrobe panel, hint cards |
+| `src/ui/preview3d.js` | `G.ui.preview3D`: turntable studio rendered by the main renderer (`setOverride`) above a sheet |
+| `src/ui/art.js` | `emblemSVG` (∞ logo / loader), `skylineSVG` (procedural silhouettes) |
 
 ## Look
 
@@ -54,16 +68,142 @@ const s = sheet({ title, sub, icon, onBack }); s.body.appendChild(...);   // ins
   `'sheet'` (default, bottom sheet) | `'center'` | `'full'` | `'overlay'`. `openPanel(name, data)` →
   bool (closes the open one, pushes input context `'menu'`, emits `ui:open {panel}`);
   `closePanel()` (emits `ui:close {panel}`); `panelOpen` = name or null; `hasPanel(name)`.
-* `listPanel({title, sub, icon, items, tabs, onTab, grid, empty, closeOnSelect, onClose})` →
-  `{close(), setItems(items)}` — shops / menus.
-* `dialog({title, speaker, text, icon, choices:[{label, sub, icon, action, style}]})` →
-  `Promise<index>` (typewriter text, tap to complete). `confirm(text | {title, text, ok, cancel,
+* `listPanel(opts)` → handle — see *List panel* below.
+* `dialog({title, speaker, text, icon, portrait, color, speed = 48, choices:[{label, sub, icon,
+  action, style, disabled}]})` → `Promise<index>` (-1 when closed programmatically). `portrait` is
+  1–2 characters in a ring coloured `color`; the text types out (tap to complete); choices slide
+  in once typing ends. Without choices a single 「OK」. `confirm(text | {title, text, ok, cancel,
   danger, icon})` → `Promise<boolean>`. Never `window.confirm`. Tests: `G.ui.activeDialog.choose(i)`.
 * `wheel({title, items:[{id, label, icon, sub, badge, disabled}], current, onSelect(id, item),
   onCancel, slowmo = true})` → `{close(), select(id)}`. Radial picker: slide the opening finger
   and release, or tap; centre / backdrop cancels; keys 1–9 on desktop. Game runs at 25 % while
   open. Labels collapse into the centre read-out when items get dense. `G.ui.activeWheel`.
-* `registerPhoneApp({id, name, icon, order, render(container), onOpen, onClose, badge})`.
+* `registerPhoneApp({id, name, icon, color, order, render(container, nav), onOpen, onClose, badge,
+  fill})` — see *Phone* below. Re-registering an id replaces it; the open home grid refreshes.
+
+## List panel (`G.ui.listPanel`, listpanel.js)
+
+`listPanel(opts)` → `{close(), setItems(items), refresh(), select(id), showDetail(id), back(),
+detailItem, node}`. One sheet for shops, garages, menus and inventories.
+
+* opts: `title, sub, icon, items, tabs:[{id, label, icon, items?}], onTab(tab, handle) → items?,
+  grid (cards instead of rows), gridMin (card px, 104), money (wallet chip, default on when an item
+  has a price), detail (bool | fn(item) → bool: open a detail pane on tap; default when the item
+  has desc / stats / qty / maxQty > 1 / a preview), actionLabel ('購入'), equipLabel ('装備'),
+  checkMoney (default true), onPreview(item) → Object3D | null, previewOpts (see preview3D),
+  closeOnSelect, onSelect(item, handle), empty, onClose`.
+* item: `id, label, sub, desc, icon, iconColor, color, price (¥), value (right text when no
+  price), badge, disabled, locked (+lockedLabel), owned (+ownedLabel), equipped (+equippedLabel),
+  selected, free, stats:[{label, value 0..1, text}], qty:{min, max, step, value} | maxQty,
+  actionLabel, detail:false, action(item, {qty, total, handle})`.
+* Prices: `total = price × qty`. When `G.economy.canAfford(total)` is false the price is red, the
+  row shakes with `ui_error` and the action is NOT called (detail pane: disabled button +
+  「お金が足りません」). The panel never spends money itself: `action` does `G.economy.spend`.
+  Owned items have no price chip (pass `owned:true, price` to show 「所持」).
+* After `action` the list redraws (mutate the item, or call `handle.setItems`). The wallet chip
+  follows `money:change`.
+* Preview: with `onPreview` the sheet shrinks to the lower part of the screen and the 3D object is
+  shown above it on a turntable (drag to rotate); the HUD hides while it is up. `onPreview` runs on
+  open (first item), on tab change and on every selection; return `null` to clear.
+
+## 3D preview (`G.ui.preview3D`, preview3d.js)
+
+`preview3D(object3d | null, {yaw = 0.6, pitch = 0.2, spin = 0.35 rad/s, distance (auto-fit),
+height, area (element whose top edge ends the view)})` → bool. Renders a studio scene (gradient
+backdrop, glossy floor, contact shadow, ring light) with the main renderer via
+`G.renderer.setOverride` (no second WebGL context). The object is re-parented while shown and put
+back (or detached) on clear; the caller still owns it (dispose it yourself). Cleared automatically
+on `ui:close`. `G.ui.previewState` = `{active, object}`. `bindPreviewDrag(node)` (named export)
+turns a node into a rotate handle with inertia.
+
+## Result screen, wardrobe, hint cards (screens.js)
+
+* `G.ui.result({kicker, title, sub, style ('pass' | 'fail'), rank ('S'…), stats:[{label, value}],
+  rewards:[{money} | {label, icon}], buttons:[{label, icon, style}]})` → `Promise<index>`.
+  Full-screen overlay with a stamp animation; money rewards count up; plays `mission_pass` /
+  `mission_fail`. `G.ui.activeDialog.choose(i)` in tests.
+* `G.ui.openPanel('wardrobe', {title, sub, icon, categories:[{id, label, icon, items:[{id, label,
+  icon, color, price, owned, locked, equipped}], colors:[hex]}], value, onChange(catId, sel,
+  value), onConfirm(value, cost), onClose(value, confirmed), onPreview() → Object3D, previewOpts,
+  confirmLabel, freeNote})`. `value` = `{[catId]: {item, color}}`; `onChange` fires on every item /
+  colour tap (apply it to the preview model); `cost` = sum of prices of chosen unowned items (the
+  caller charges it). `G.ui.activeWardrobe` = `{value, select(catId, itemId, color), confirm()}`.
+* `G.ui.hint(id, text, {title, icon, duration})` → true when shown (false when that id was already
+  seen: remembered in the save under the hud section). Shows a card above the
+  touch controls, one at a time, queued; held while a panel, the title, pause, loading or a
+  cinematic hides the HUD. `G.ui.hintCard(text, opts)` shows one unconditionally,
+  `G.ui.dismissHint()`, `G.ui.currentHint()` → `{text, title}` | null.
+
+## Title, loading, pause (`G.menus`, menus.js)
+
+* Title (layer `title`, z 35) over the live world with `G.cameraRig.setMode('cinematic')`: ∞ logo,
+  intro animation (the first touch anywhere unlocks audio), then つづきから (only with `G.save.hasSave()`,
+  shows the save's day / time / money) / はじめから or はじめる / 設定 / クレジット. Not shown
+  automatically in test mode (`?test=1`).
+* `showTitle()`, `hideTitle()`, `titleShown`, `titleMenuShown`, `continueGame()`,
+  `startNewGame({confirm}) → Promise<boolean>` (confirmation when a save exists; false =
+  cancelled), `loading`, `loadCount`.
+* Loading screen (layer `loading`, z 37): skyline, ∞ loader, progress bar + %, status line and a
+  TIPS card cycling `G.ui.tips` (array of strings; modules may push their own).
+* Pause (layer `pause`, z 38; `openPause()`, `closePause()`, `pauseShown`): day / time, district,
+  money; 再開 / マップ / 設定 / セーブ / タイトルへ (asks first). The pause button closes an open
+  panel first, otherwise toggles the pause menu.
+* `openSettings(tab)`, `openCredits()`, `saveNow()` (toast + returns bool), `afterSaveReset()`.
+
+## Settings (settingsui.js, panel `'settings'` and the phone 設定 app)
+
+Tabs 画質 / サウンド / 操作 / ゲーム / データ (`openSettings('graphics' | 'audio' | 'controls' |
+'game' | 'data')`). Every control writes `G.settings` and applies live; `applySetting(key | '*')`
+re-applies (also at start and after `quality:change`).
+
+| key | default | applied by |
+|---|---|---|
+| `quality` | `'auto'` | `G.quality.set` / `detect` + `autoLevel` |
+| `dynamicResolution`, `renderScale` | true, 1 | `G.quality.setRenderScale` when dynamic is off |
+| `shadows` | true | `G.sky.setShadowsEnabled` if present, else `sunLight.castShadow` |
+| `bloom` | true | `post.set('bloomStrength', 0 | base)` |
+| `viewDistance` | 1 (0.7 / 1 / 1.35) | `G.chunks.setViewScale` if present, else scales `G.chunks.radii` |
+| `fpsCap` | 60 | `G.setFpsCap` if present (stored otherwise) |
+| `showFps` | false | `G.debug.setOverlay` |
+| `volumeMaster/Music/Sfx/Ambient` | core | `G.audio` (core listens) |
+| `lookSensitivity`, `invertY`, `leftHanded`, `haptics`, `pointerLock` | core | `G.input` / `G.touch` |
+| `touchButtonScale`, `touchOpacity`, `steeringMode` | 1, 0.85, `'joystick'` | `G.touch` |
+| `autoAim` | 0.5 | stored: combat reads it |
+| `cameraShake` | 1 | stored: camera / fx multiply shake by it |
+| `speechBubbles` | true | `G.ui.speechBubble` (skipped unless `opts.force`) |
+| `hudScale` | 1 | root CSS var `--mg-hud-scale` |
+| `clock24` | true | HUD + phone clock (12 h = 午前 / 午後) |
+| `dayLength` | 1440 s | `G.time.dayLengthSec` |
+
+データ: save now, delete save (confirm → `G.save.reset()`), reset settings (confirm).
+`buildSettings(container, {tab})` → `{node, tab, select(id)}` embeds the same UI anywhere;
+`G.ui.activeSettings` is the open instance.
+
+## Phone (`G.phone`, phone.js + phoneapps.js)
+
+Panel `'phone'` (overlay). Opening slows time (`G.time.pushScale(0.6)`) and switches the input
+context to `'menu'`; the `phone` button toggles it (not during title / loading / death).
+
+* `open(appId?) → bool`, `close()`, `toggle()`, `isOpen`, `app` (open app id | null), `refresh()`,
+  `push({title, render(container, nav), fill, onLeave})`, `back()`, `home()`, `openShade()`,
+  `closeShade()`, `shadeOpen`, `unread`, `notifications` (newest first, max 60:
+  `{kind: 'news' | 'notify', text, sub, icon, type, time}`), `clearNotifications()`.
+* Apps: `G.ui.registerPhoneApp({id, name, icon, color, order, badge (number | fn), render(container,
+  nav), fill, onOpen, onClose})`. Sorted by `order`; an app without `render` is a launcher (the
+  phone closes, then `onOpen` runs). `nav` = `{app, push, back, home, close, refresh,
+  setTitle}`. Built-ins: マップ 10 (launcher), 連絡先 20, ニュース 30, セーブ 80, 設定 90.
+* `G.phone.createApp({id, name, icon, color, order, badge, type ('list' | 'grid' | 'tabs'), items |
+  fn, tabs:[{id, label, icon, items}], header(container, nav), detail(item) → spec, onSelect(item,
+  nav), empty, min, onOpen, onClose})` builds a list / grid / tabbed app with a detail sub page.
+* `G.phone.views`: `section(c, title)`, `list(c, items, {onSelect, empty})`, `grid(c, items,
+  {onSelect, min})`, `detail(c, {icon, color, title, sub, chips, text, stats:[{label, value}],
+  actions:[{label, icon, style, action(nav)}]}, nav)`, `tabs(c, defs, renderTab)`.
+* Contacts: `G.phone.addContact({id, name, icon, color, sub, onCall(contact)})`,
+  `removeContact(id)`, `contacts`. Calling shows a ringing screen, then runs `onCall`; the phone
+  closes afterwards unless `onCall` returns `'keep'`.
+* ニュース reads `G.news.feed` when present, else the `news` events it recorded. The notification
+  shade (tap / pull the status bar) lists `news` events and every `G.ui.notify` (`ui:notify`).
+
 
 ## HUD (`G.ui` methods from hud.js)
 
@@ -162,5 +302,7 @@ positions are written as transforms once per frame; bubbles (8) and float texts 
 ## Events emitted
 
 `ui:open {panel}`, `ui:close {panel}`, `ui:hudmode {mode}`, `ui:controls {height}`,
-`ui:controlsmode {touch}`, `ui:waypoint {x, z} | null`, `ui:phoneapp`, `fasttravel:request`,
-`fasttravel:done`.
+`ui:controlsmode {touch}`, `ui:waypoint {x, z} | null`, `ui:phoneapp`, `ui:notify {text, sub,
+type, icon}` (every `G.ui.notify`), `phone:app {app}` (an app page opened), `title:shown`,
+`title:closed {newGame}`, `game:new` (new game confirmed, before the world is re-entered),
+`fasttravel:request`, `fasttravel:done`.

@@ -7,7 +7,7 @@
 //   G.menus.openSettings(tab?)                            panel 'settings' (tabs graphics audio controls game data)
 //   G.menus.openCredits()                                 panel 'credits'
 //   G.menus.saveNow() → bool                              G.save.now() + feedback
-//   G.menus.pressStart()                                  title: first touch (audio unlock) → menu buttons
+//   G.menus.pressStart()                                  title: reveal the menu buttons + unlock audio
 //
 // Also installs G.ui.preview3D, G.ui.result, the 'wardrobe' / 'result' / 'credits' panels and
 // ticks them (see preview3d.js, screens.js, settingsui.js).
@@ -59,13 +59,8 @@ const CSS = `
   animation:mg-ts-up .6s 1.55s both}
 .mg-ts-tag{margin-top:14px;font-size:13px;color:rgba(255,255,255,.78);letter-spacing:.2em;text-indent:.2em;text-shadow:0 1px 3px #000;animation:mg-ts-up .6s 1.75s both}
 .mg-ts-sp{flex:1;min-height:16px}
-.mg-ts-press{display:flex;flex-direction:column;align-items:center;gap:10px;font:800 14px/1 var(--mg-font);letter-spacing:.32em;text-indent:.32em;color:#fff;
-  text-shadow:0 0 12px rgba(45,226,230,.9),0 1px 2px #000;margin-bottom:14vh;animation:mg-ts-up .6s 2s both}
-.mg-ts-press span{animation:mg-ts-pulse 1.8s 2.4s ease-in-out infinite}
-.mg-ts-press .ring{width:46px;height:46px;border-radius:50%;border:2px solid rgba(255,255,255,.75);box-shadow:0 0 16px rgba(45,226,230,.6);
-  animation:mg-ts-ring 1.8s 2.4s ease-out infinite}
 .mg-ts-menu{width:min(330px,88%);display:flex;flex-direction:column;gap:11px}
-.mg-ts-menu>*{animation:mg-ts-up .45s both;animation-delay:calc(var(--i,0) * 70ms)}
+.mg-ts-menu>*{animation:mg-ts-up .45s both;animation-delay:calc(var(--d,0s) + var(--i,0) * 70ms)}
 .mg-ts-menu .mg-btn{min-height:56px;font-size:17px;letter-spacing:.22em;text-indent:.22em;border-radius:16px;justify-content:flex-start;padding:0 18px}
 .mg-ts-menu .mg-btn .lb{flex:1;text-align:center;margin-right:20px}
 .mg-ts-menu .mg-btn.glass{background:rgba(12,15,28,.62)}
@@ -84,13 +79,10 @@ const CSS = `
   .mg-ts-menu{gap:8px}
   .mg-ts-menu .mg-btn{min-height:50px;font-size:16px}
   .mg-ts-foot{margin-top:10px}
-  .mg-ts-press{margin-bottom:9vh}
 }
 @keyframes mg-ts-in{from{transform:translateY(18px) scale(1.12);opacity:0;filter:blur(6px)}to{transform:none;opacity:1}}
 @keyframes mg-ts-spread{from{letter-spacing:0;opacity:0}to{opacity:1}}
 @keyframes mg-ts-up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
-@keyframes mg-ts-pulse{0%,100%{opacity:1}50%{opacity:.35}}
-@keyframes mg-ts-ring{0%{transform:scale(.6);opacity:1}100%{transform:scale(1.5);opacity:0}}
 .mg-ts.out{animation:mg-ts-out .5s both;pointer-events:none}
 @keyframes mg-ts-out{to{opacity:0;transform:scale(1.04)}}
 /* ---------------- loading ---------------- */
@@ -159,7 +151,7 @@ const CSS = `
 
 let titleNode = null;
 let titleMenu = null;
-let titlePress = null;
+let titleAt = 0; // performance.now() when the title was shown (menu waits for the logo intro)
 let loadNode = null;
 let loadBar = null;
 let loadPct = null;
@@ -245,20 +237,18 @@ export const menus = registerSystem({
       '<div class="mg-ts-tag">無限島で、なんでもできる。</div>';
     node.appendChild(logo);
     node.appendChild(el('div', { class: 'mg-ts-sp' }));
-    titlePress = el('div', { class: 'mg-ts-press', html: '<div class="ring"></div><span>タップしてスタート</span>' });
-    node.appendChild(titlePress);
     titleMenu = el('div', { class: 'mg-ts-menu mg-hidden' });
     node.appendChild(titleMenu);
     const foot = el('div', { class: 'mg-ts-foot', html: '<span>v' + esc(G.version || '1.0') + '</span><span>オリジナル作品・登場する名称はすべて架空です</span>' });
     node.appendChild(foot);
-    node.addEventListener('pointerdown', () => {
-      if (!this.titleMenuShown) this.pressStart();
-    });
+    // first touch anywhere on the title unlocks audio (browsers need a gesture)
+    node.addEventListener('pointerdown', unlockAudio);
     ui.layer('title', 35).appendChild(node);
     this.titleMenuShown = false;
-    // returning from the game (audio already running) or tests: straight to the buttons
-    if ((G.audio && G.audio.unlocked) || G.flags.test) this.pressStart(true);
+    // the buttons slide in right away (staggered intro after the logo draws)
+    this.pressStart(true);
     titleRestore = G.input.pushContext('menu');
+    titleAt = performance.now();
     if (G.hud) G.hud.setVisible(false);
     if (G.player && G.player.setControlEnabled) G.player.setControlEnabled(false);
     if (G.cameraRig && G.cameraRig.setMode) {
@@ -278,7 +268,6 @@ export const menus = registerSystem({
     this.titleMenuShown = true;
     unlockAudio();
     if (!silent && G.audio) G.audio.play('ui_open', { volume: 0.7 });
-    if (titlePress) titlePress.classList.add('mg-hidden');
     this._fillTitleMenu();
   },
 
@@ -287,6 +276,7 @@ export const menus = registerSystem({
     if (!m) return;
     m.textContent = '';
     m.classList.remove('mg-hidden');
+    m.style.setProperty('--d', Math.max(0, 1.9 - (performance.now() - titleAt) / 1000).toFixed(2) + 's');
     const has = hasSave();
     let i = 0;
     const add = (node) => {
@@ -321,7 +311,7 @@ export const menus = registerSystem({
         setTimeout(() => n.remove(), 520);
       }
     }
-    titleNode = titleMenu = titlePress = null;
+    titleNode = titleMenu = null;
     if (ui.panelOpen) ui.closePanel();
     if (titleRestore) titleRestore();
     titleRestore = null;
@@ -450,7 +440,7 @@ export const menus = registerSystem({
   _showLoading(show) {
     if (show) {
       if (loadNode) loadNode.remove();
-      const node = (loadNode = el('div', { class: 'mg-ld', attrs: { role: 'progressbar', 'aria-label': 'ロード中' } }));
+      const node = (loadNode = el('div', { class: 'mg-ld mg-load-screen', attrs: { role: 'progressbar', 'aria-label': 'ロード中' } }));
       node.appendChild(el('div', { class: 'sky', html: skylineSVG({ seed: 11 + this.loadCount, height: 150, back: 'rgba(90,50,150,.5)', color: '#070815' }) }));
       node.insertAdjacentHTML('beforeend', emblemSVG({ size: 120, stroke: 8, loader: true }));
       node.appendChild(el('div', { class: 'nm', text: 'MUGEN CITY' }));
@@ -466,7 +456,8 @@ export const menus = registerSystem({
       row.appendChild(loadPct);
       node.appendChild(row);
       const tips = ui.tips && ui.tips.length ? ui.tips : ['無限島へようこそ。'];
-      let ti = (this.loadCount * 5 + Math.floor(Math.random() * tips.length)) % tips.length;
+      // never Math.random here: tests seed it as the gameplay RNG, and the UI must not shift it
+      let ti = (this.loadCount * 5 + (G.flags.test ? 0 : Math.floor(performance.now() / 7))) % tips.length;
       const tip = el('div', { class: 'tip', html: '<span class="k">TIPS</span><span class="t"></span>' });
       tip.lastChild.textContent = tips[ti];
       node.appendChild(tip);

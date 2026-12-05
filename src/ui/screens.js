@@ -50,6 +50,7 @@ const CSS = `
 /* ---- wardrobe ---- */
 .mg-sheet.mg-wd{max-height:min(58%,540px)}
 .mg-sheet.mg-wd.noprev{max-height:calc(100% - var(--sat,0px) - 56px)}
+@media (max-height:720px){.mg-sheet.mg-wd{max-height:66%}}
 .mg-wd .mg-sheet-body{display:flex;flex-direction:column;gap:12px}
 .mg-wd-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:8px}
 .mg-wd-it{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-height:84px;padding:8px 4px;border-radius:15px;
