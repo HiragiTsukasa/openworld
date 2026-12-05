@@ -407,6 +407,12 @@ export const minimap = registerSystem({
     return store.route;
   },
 
+  /** full map view state {open, zoom (css px per meter), cx, cz, filter} (read only) */
+  get view() {
+    const v = mapView.state;
+    return { open: v.open, zoom: v.zoom, cx: v.cx, cz: v.cz, filter: v.filter };
+  },
+
   /** setRange(meters | 0) — fixes the radar range (0 = automatic, speed / altitude based) */
   setRange(m) {
     R.rangeOverride = m > 0 ? m : 0;
