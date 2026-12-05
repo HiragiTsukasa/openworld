@@ -162,8 +162,9 @@ export const cameraRig = registerSystem({
     curDist = -1;
   },
 
-  /** getForward(out) → unit view direction of the camera (world space). */
+  /** getForward(out?) → unit view direction of the camera (world space; new Vector3 without out). */
   getForward(out) {
+    if (!out) out = new THREE.Vector3();
     const cam = G.camera;
     if (cam) return cam.getWorldDirection(out);
     const cp = Math.cos(this.pitch);
@@ -218,6 +219,8 @@ export const cameraRig = registerSystem({
       this.pitch += ldy;
       idleLook = 0;
     } else idleLook += rdt;
+    if (!Number.isFinite(this.yaw)) this.yaw = 0;
+    if (!Number.isFinite(this.pitch)) this.pitch = 0;
     if (this.pitch < PITCH_MIN) this.pitch = PITCH_MIN;
     else if (this.pitch > PITCH_MAX) this.pitch = PITCH_MAX;
     if (this.yaw > Math.PI) this.yaw -= Math.PI * 2;

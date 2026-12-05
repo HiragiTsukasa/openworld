@@ -197,8 +197,10 @@ export const player = registerSystem({
   },
 
   /**
-   * enterVehicle(vehicle, seat=0, {instant, force}) → true when seated. Takes the next free seat
-   * when the requested one is occupied. Switches input context, HUD mode and camera.
+   * enterVehicle(vehicle, seat=0, {instant, force, passenger}) → true when seated. A driver in
+   * seat 0 is pulled out (carjack → `vehicle:stolen {vehicle, from}`) unless `passenger` is set;
+   * other occupied seats fall back to the next free seat. Switches input context, HUD mode and
+   * camera.
    */
   enterVehicle(v, seat, opts) {
     if (!v || this.vehicle || this.state === 'dead' || this.state === 'busted') return false;
@@ -210,7 +212,17 @@ export const player = registerSystem({
       return false;
     }
     if (this.state === 'ragdoll') this._endRagdoll(true);
-    if (!v.enter(this, seat === undefined || seat === null ? 0 : seat, o)) return false;
+    const wantSeat = seat === undefined || seat === null ? 0 : seat;
+    // carjacking: someone else in the driver seat is pulled out (unless asked for a passenger seat)
+    let from = null;
+    if (wantSeat === 0 && !o.passenger && v.driver && v.driver !== this) {
+      from = v.driver;
+      if (from.vehicle === v && typeof from.exitVehicle === 'function') from.exitVehicle({ eject: true });
+      if (v.driver === from) v.exit(from, { eject: true });
+      if (v.driver === from) from = null; // could not be removed: take a free seat instead
+      else if (typeof from.flee === 'function') from.flee(this);
+    }
+    if (!v.enter(this, wantSeat, o)) return false;
     this.vehicle = v;
     this.seat = v.seatOf(this);
     this.crouching = false;
@@ -224,6 +236,7 @@ export const player = registerSystem({
     if (G.cameraRig) G.cameraRig.setMode('vehicle');
     if (!o.instant && G.audio) G.audio.play('door_close', { pos: v.pos });
     G.events.emit('player:enterVehicle', { vehicle: v, seat: this.seat });
+    if (from && this.seat === 0) G.events.emit('vehicle:stolen', { vehicle: v, from });
     return true;
   },
 
@@ -786,6 +799,7 @@ export const player = registerSystem({
         x = lastSafe.x;
         y = lastSafe.y;
         z = lastSafe.z;
+        yaw = lastSafe.yaw;
       } else y = NaN;
     } else if (!((this.state === 'foot' && this.grounded) || this.state === 'swim')) {
       if (lastSafe.valid) {

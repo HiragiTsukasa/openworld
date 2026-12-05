@@ -173,4 +173,44 @@ export default async (page, h) => {
     return { capped, cap, slow };
   });
   h.assert(dyn.capped === 1 && dyn.cap > 30 && dyn.slow < 1, 'dynamic resolution keeps full resolution on a 30 Hz capped display (' + JSON.stringify(dyn) + ')');
+
+  // ---- contract shapes later modules code against (contract-conformance review) ---------------
+  const c = await h.evalG((G) => {
+    const out = {};
+    out.characters = typeof G.characters.createCharacter === 'function' && !!G.characters.CHARACTER_PRESETS && !!G.characters.CHARACTER_PRESETS.business;
+    out.vmodels = typeof G.vehicleModels.createVehicleModel === 'function';
+    const f = G.cameraRig.getForward();
+    out.forward = !!f && Math.abs(f.length() - 1) < 1e-3;
+    // carjack: the player takes an occupied driver seat → the NPC is pulled out, vehicle:stolen
+    const p = G.player;
+    const sp = G.world.spawnPoint;
+    G.vehicles.clear();
+    p.teleport(sp.x, NaN, sp.z, sp.yaw);
+    G.debug.settle();
+    const ln = G.roads.nearestLane(sp.x, sp.z, 200);
+    const v = G.vehicles.spawn('sedan', { pos: { x: ln.x, y: ln.y + 0.3, z: ln.z }, yaw: 0 });
+    G.debug.advance(0.3, { render: false });
+    const npc = G.npcs.spawn({ pos: { x: ln.x + 2, y: ln.y, z: ln.z + 2 } });
+    npc.enterVehicle(v, 0);
+    let stolen = null;
+    const off = G.events.on('vehicle:stolen', (e) => (stolen = { vehicle: e.vehicle === v, from: e.from === npc }));
+    p.enterVehicle(v, 0, { instant: true });
+    off();
+    out.jack = { seat: p.seat, driver: v.driver === p, npcOut: npc.vehicle === null, stolen };
+    p.exitVehicle({ instant: true });
+    G.vehicles.clear();
+    if (G.npcs.despawn) G.npcs.despawn(npc);
+    // listPanel: tabs without their own items show the shared items, onTab fires
+    let tabs = 0;
+    const handle = G.ui.listPanel({ title: 'テスト', items: [{ label: '商品A', price: 100 }], tabs: [{ id: 'a', label: 'タブ1' }, { id: 'b', label: 'タブ2' }], onTab: () => tabs++ });
+    const text = document.querySelector('#ui').innerText;
+    out.list = text.includes('商品A') && text.includes('タブ1') && tabs === 1;
+    handle.close();
+    return out;
+  });
+  h.log('contract: ' + JSON.stringify(c));
+  h.assert(c.characters && c.vmodels, 'createCharacter / CHARACTER_PRESETS / createVehicleModel are on G (' + JSON.stringify(c) + ')');
+  h.assert(c.forward, 'cameraRig.getForward() works without an out vector');
+  h.assert(c.jack.seat === 0 && c.jack.driver && c.jack.npcOut && c.jack.stolen && c.jack.stolen.vehicle && c.jack.stolen.from, 'carjack emits vehicle:stolen {vehicle, from} (' + JSON.stringify(c.jack) + ')');
+  h.assert(c.list, 'listPanel tabs without items show the shared items');
 };

@@ -17,18 +17,39 @@ Everything in the contract is implemented as written unless listed under **Devia
   (an init error is fatal), `stub: true` (never replaces an already registered system; real
   modules registering the same name replace stubs regardless of load order).
 * `G.setPaused(b)` (calls `onPause`, emits `game:pause`), `G.suspend(reason, on)` (loop off while
-  rotated / context lost), `G.frame(realDt, render)` (one loop iteration), `G.perf`
+  rotated / context lost / page hidden — core sets `'hidden'` itself on `visibilitychange` and
+  emits `app:hidden {}` / `app:visible {}`; on touch devices the menus open the pause screen when
+  the page is hidden mid-game), `G.frame(realDt, render)` (one loop iteration), `G.perf`
   `{fps, frameMs, cpuMs, steps}`, `G.flags` (parsed URL params + `dev`), `G.newGame`.
 * `G.time` extras: `realDt`, `tick` (fixed tick counter), `alpha` (interpolation factor between
   fixed ticks). `time.now` advances while paused; `time.game` does not.
+* `G.time.pushScale(v)` → `release()`: temporary time-scale request (slow motion, kill cams,
+  cheats). `G.time.scale` (read) is the minimum of the base value and all active requests;
+  assigning `G.time.scale` only sets the base. `fx.slowmo()` and the slow-motion cheat use it.
+* World limit: `CONFIG.WORLD_LIMIT` (8160) / `CONFIG.WORLD_EDGE_ZONE` (200). The player capsule
+  and `player.teleport` clamp |x|, |z| to the limit; `G.physics.keepInWorld(body)` (called by
+  `G.vehicles` for every physics-mode vehicle) brakes / pushes dynamic bodies back inside the
+  zone. Owners of other far-travelling dynamic bodies call it once per fixed tick.
 * `G.settings.get(key, fallback)` / `.set(key, value)` — user settings persisted separately from
   the save (`mugencity.settings.v1`): `quality`, `dynamicResolution`, `lookSensitivity`,
   `invertY`, `haptics`, `pointerLock`, `volumeMaster|Sfx|Music|Ambient`, `leftHanded`, `showFps`.
-  Emits `settings:change {key, value}`.
+  Emits `settings:change {key, value}`. Built-in keys are validated on load and in `set()`
+  (type of the default, finite numbers clamped: `lookSensitivity` 0.1..5, volumes 0..1, `quality`
+  enum); an invalid `set()` is rejected with a warning, an invalid stored value falls back to the
+  default. Keys added by modules are stored as given.
 * `G.save.collect()` / `.apply(snapshot)` / `.load()` / `.unregister(key)` in addition to §3.7.
   A handler registered after a save was loaded receives its data immediately.
+* Core registers the save key `time` (`{hour, day}`; reset to day 1, `START_HOUR` on `game:new`).
+  The player key stores a *safe* position: the last place the player stood or swam (a save
+  taken while flying / falling / ragdolling uses it), or beside a vehicle resting on the ground
+  / water with `y: null` (snapped on load); out-of-world positions load at the spawn point.
+* Autosave and the page-hide flush only run in a session the player entered (never behind the
+  title or the loading card); `G.save.now()` itself is not gated. `G.save.available` is false
+  when storage is blocked (sandboxed iframe) — `save:unavailable {}` is emitted after boot and a
+  toast tells the player once the game is entered.
 * Additional events: `input:context {context, prev}`, `input:label {name, label, icon, visible,
-  enabled}`, `input:pointerlock {locked}`, `quality:change {level, prev, renderScale, pixelRatio,
+  enabled}`, `input:pointerlock {locked, available}`, `app:hidden {}` / `app:visible {}`,
+  `save:unavailable {}`, `quality:change {level, prev, renderScale, pixelRatio,
   reason}`, `renderer:resize {width, height, pixelRatio}`, `renderer:contextlost`,
   `renderer:contextrestored`, `settings:change`, `ui:hudmode {mode}`, `ui:waypoint {x, z}`,
   `ui:phoneapp {app}`.
@@ -38,6 +59,9 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `G.jobs.add()` returns a handle `{cancel(), done, cancelled, error, promise}`; a new job with
   the same `key` cancels the pending one. Also `G.jobs.cancel(key)`, `.has(key)`, `.pending`,
   `.loading` (larger budget), `.clear()`. A throwing job is reported and dropped.
+* A job that waits must not spin on a bare `yield` (it would be re-stepped all frame long and
+  starve lower priorities): `yield G.jobs.NEXT_FRAME` parks it until the next frame's `run()`
+  (one `flush()` counts as one frame), `yield G.jobs.sleep(seconds)` for that much real time.
 * `G.entities.query()` tests sphere overlap in 3D (`dist ≤ radius + e.radius`); without `out` it
   returns a new array. Extras: `get(id)`, `has(e)`, `count`, `update(e)` (re-hash a static entity
   now), `raycast(origin, dir, maxDist, filter, maxRadius)` (ray vs. bounding spheres). `all` is
@@ -57,7 +81,19 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `btn(name).pressed/released` are valid in `update()` **and** `fixedUpdate()` (each edge is
   delivered to exactly one fixed tick). Quick taps between two frames are never lost.
 * Context `menu` suppresses all gameplay input (only `pause`, `phone`, `map` stay live).
-  `pushContext(ctx)` returns a restore function.
+* Contexts are a **base + overlay stack**: `setContext(ctx)` sets the gameplay base (player,
+  vehicles, missions); `pushContext(ctx)` (UI: panels, dialogs, title, pause, photo mode) pushes
+  an overlay and returns a restore that removes exactly that overlay, in any order, once.
+  `input.context` is the effective context (top overlay, else the base), `input.baseContext` the
+  base; a base change under an overlay takes effect when the overlays are gone.
+  `input:context` fires only when the effective context changes.
+* Fixed-tick button edges never cross a pause or a context switch: presses made while paused
+  (or at time scale 0) are not delivered to the first tick after resuming.
+* Every user gesture (pointer down, touch end, key down) calls `G.audio.unlock()` until
+  `G.audio.unlocked`, and once more after `app:visible`.
+* Desktop without pointer lock (the browser refused it, e.g. a sandboxed iframe):
+  `input.pointerLockAvailable = false`, `input:pointerlock {locked:false, available:false}` and
+  the on-screen buttons are shown (mouse drag still looks around).
 * Device feeds used by `ui/touch.js`: `feedMove`, `feedButton`, `feedAxis`, `feedLook`,
   `press(name)` (one-frame tap), `tap(x, y)` (world tap → `tap:world`, payload also has `normal,
   distance, origin, dir, collider`; `point` is null when nothing was hit; entities without their
@@ -85,7 +121,9 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `onContact(target, cb, {minImpulse})` fires on steps where the pair's contact impulse is at
   least `minImpulse` (default `0.5 × mass`, 40 for non-dynamic) — resting contacts are silent.
   `info = {impulse, force, point, normal, otherCollider, otherBody, collider}` (reused object).
-  Returns an unsubscribe function.
+  Returns an unsubscribe function. Any number of listeners may watch one body (each with its own
+  `minImpulse`); an unsubscribe removes only its own. `onTrigger` listeners stack the same way.
+* `keepInWorld(body)` — soft world boundary for a dynamic body (see Boot, systems, loop).
 * Extras: `onTrigger(target, cb(otherEntity, {entered, ...}))` for sensors, `addCollider(body,
   desc, opts)`, `setMass(body, kg)`, `syncBinding(body)` (after teleporting a bound body),
   `applyExplosion(pos, radius, impulse, cb?)` (returns the number of bodies pushed),
@@ -106,6 +144,11 @@ Everything in the contract is implemented as written unless listed under **Devia
   height, bufferWidth, bufferHeight, pixelRatio, hdr, msaa, frame}` (scene numbers exclude post).
 * After a WebGL context restore, modules owning render targets must rebuild them on
   `renderer:contextrestored`.
+* Dynamic resolution (`quality.auto`, off in test mode): lowers `renderScale` while frames are
+  slower than ~21 ms, raises it after sustained fast frames. If three steps lower made frames no
+  faster, the frame rate is capped by the display / browser (30 Hz power saving, throttled
+  iframe): the scale is restored and the cap (`G.quality.frameCapMs`) becomes the target until
+  frames run clearly faster again.
 * Quality keys beyond §3.8: `minRenderScale, shadowSoft, bloomLevels, fxaa, anisotropy,
   textureSize, lod0Radius, lod1Radius, lod2Radius, physicsRadius, parkedCap, animalCap, decalCap,
   debrisCap, vegetationDensity, propDensity, waterQuality, cloudQuality, dynamicLights,
@@ -142,7 +185,10 @@ Everything in the contract is implemented as written unless listed under **Devia
 * The basic HUD handles the `pause` button while `G.menus` is absent and the `phone` button
   while `G.phone` is absent — the UI module takes over simply by registering those systems.
 * `G.touch.layouts[context]` is editable (`G.touch.rebuild()`), `G.touch.setVisible(b)`,
-  `G.touch.button(id)`.
+  `G.touch.button(id)`. A finger holding the joystick or dragging the view keeps working across
+  context switches (car enter / exit, panel close); buttons are released on a rebuild.
+* `listPanel` tabs: `[{id, label, items?}]` — a tab without its own `items` shows the shared
+  `items`; `onTab(tab, index)` is called on every switch (use `handle.setItems()` there).
 
 ## Debug & tools
 
@@ -155,7 +201,10 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `tools/lib.mjs` helpers passed to scenarios / scripts: `evalG, advance, settle, assert,
   assertNear, shot, stats, errors, simulate, reset, wait, expectProblem(regex), log`.
   `node tools/smoke.mjs [filter] [--q low] [--release]`; scenarios may
-  `export const timeout = seconds`. All scenarios share one page: the harness calls `h.reset()`
+  `export const timeout = seconds`. `40_robustness` covers the engine edge cases (world edge,
+  saves, settings, jobs, time scale, dynamic resolution); `50_production` boots `index.html`
+  without `?test=1` in its own browser context (title → はじめる → real frames → save → reload →
+  つづきから) and `artifact.html` inside `<iframe sandbox="allow-scripts">`. All scenarios share one page: the harness calls `h.reset()`
   and restores the viewport after each one, and reloads the game after a timeout.
 
 ## Integrated foundation build (world slice + gameplay slice)
@@ -186,8 +235,9 @@ foot, drive, night, map, bird, coast and the 360x640 / 430x932 layouts → `shot
   `game:new` and at every real boot (not at boot in test mode). It is the only ambient content
   of the stubbed traffic system; the real traffic module replaces it.
 * **Vehicles outside the physics ring** are held, not dropped: `G.vehicles` disables the body of
-  a `'physics'`-mode vehicle while `G.chunks.at(pos).physics` is false (`vehicle.suspended`) and
-  re-enables it — velocity intact — when the colliders are back. A car left behind is still
+  a `'physics'`-mode vehicle while `G.chunks.at(pos).physics` is false (`vehicle.suspended`;
+  `speed` / `velocity` read 0 meanwhile) and re-enables it — velocity intact — when the colliders
+  are back. Outside the chunk grid nothing is held (the world limit brings the vehicle back). A car left behind is still
   parked where it was when the player returns. Other owners of far dynamic bodies must do the
   same (or remove them); the player capsule has an analytic `groundAt` safety net.
 * **Camera framing** adapts to short portrait frames (aspect below ~2.16, e.g. 360x640): less

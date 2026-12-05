@@ -36,8 +36,10 @@ const SHOE_COLORS = [0x1c1c1f, 0xf0f0f0, 0x4a3524, 0x8a1f1f, 0x2a3550];
  */
 export const CHARACTER_PRESETS = {
   player: { gender: 'm', build: 1, height: 1.76, skin: 0xe8b78f, hair: { style: 'short', color: 0x17130f }, outfit: { top: 0xf2f2f0, bottom: 0x23304a, shoes: 0xc0392b, hat: null, bag: null } },
+  civilian: {},
   civilian_m: { gender: 'm' },
   civilian_f: { gender: 'f' },
+  business: { outfit: { top: 0x2a2d36, bottom: 0x23262e, shoes: 0x16161a } },
   business_m: { gender: 'm', outfit: { top: 0x23262e, bottom: 0x23262e, shoes: 0x16161a } },
   business_f: { gender: 'f', outfit: { top: 0x3a3f52, bottom: 0x2b2e3a, shoes: 0x16161a } },
   tourist: { outfit: { top: 0xe0a030, bottom: 0xd9d2c0, shoes: 0xf0f0f0, hat: 0xf2f2f0, bag: 0x7d5fb2 } },
@@ -938,9 +940,13 @@ export const characters = registerSystem({
 
   /** create(opts) → character (same as the exported createCharacter). */
   create: createCharacter,
-  /** appearance presets by name */
+  /** the module exports, also on G.characters (ARCHITECTURE §9) */
+  createCharacter,
+  CHARACTER_PRESETS,
+  CHARACTER_STATES,
+  /** appearance presets by name (= CHARACTER_PRESETS) */
   presets: CHARACTER_PRESETS,
-  /** every accepted animation state name */
+  /** every accepted animation state name (= CHARACTER_STATES) */
   states: CHARACTER_STATES,
 });
 

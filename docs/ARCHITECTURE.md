@@ -191,12 +191,19 @@ frame:
 ```
 
 `G.time = { now, game, dt, fixedDt: 1/60, scale, paused, hour (0..24 float), day, dayLengthSec,
-setHour(h), frame }`. Default `dayLengthSec = 1440` (1 game hour = 60 real seconds). Game starts
-08:00.
+setHour(h), frame, pushScale(v) }`. Default `dayLengthSec = 1440` (1 game hour = 60 real seconds).
+Game starts 08:00; the clock is saved by core (save key `time`). Temporary slow motion uses
+`const release = G.time.pushScale(0.3)` — `G.time.scale` is the minimum of all active requests
+(and the base value, which plain assignment sets), so owners never undo each other.
+
+Page visibility: core suspends the loop while the page is hidden (`G.suspend('hidden')`) and
+emits `app:hidden` / `app:visible` (audio stops / resumes on them).
 
 ### 3.3 Events (`G.events.on(name, fn)`, `.off`, `.emit(name, payload)`, `.once`)
 
-Canonical events (payload fields). Emit them when relevant; listen freely.
+Canonical events (payload fields). Emit them when relevant; listen freely. Emitters may reuse
+one payload object per event name (no allocations): read payloads synchronously and copy what
+you keep.
 
 | event | payload |
 |---|---|
@@ -247,7 +254,9 @@ Canonical events (payload fields). Emit them when relevant; listen freely.
 
 `G.jobs.add(generatorFn | generator, {priority, key})` → handle `{cancel(), done}`. Generators
 `yield` often (every ~0.5 ms of work); the scheduler runs them within the frame budget, highest
-priority first. `G.jobs.flush(maxMs)` runs everything synchronously (loading screens, tests).
+priority first. A job that *waits* (for another chunk, a flag, a decode) must `yield
+G.jobs.NEXT_FRAME` (or `yield G.jobs.sleep(seconds)`), never a bare `yield`, which would spin
+it for the whole budget and starve lower priorities. `G.jobs.flush(maxMs)` runs everything synchronously (loading screens, tests).
 All chunk generation and any work > 1 ms must go through jobs.
 
 ### 3.6 Entities (`G.entities`)
@@ -279,16 +288,23 @@ rehashed every fixed tick for entities with `dynamic !== false`.
 
 `G.save.register(key, { save: () => plainData, load: (data) => void })`. Core persists to
 `localStorage['mugencity.save.v1']` (try/catch), autosaves every 60 s and on `G.save.now()`.
-`G.save.hasSave()`, `G.save.reset()`. Disabled in test mode.
+`G.save.hasSave()`, `G.save.reset()`. Disabled in test mode. Automatic saves only happen while
+the player is in the game (not behind the title / loading screen). `G.save.available` is false
+when storage is blocked (`save:unavailable` event). Core saves `time`; the player saves a safe
+(never mid-air) position.
 
 ### 3.8 Config & quality
 
 `src/core/config.js` exports `CONFIG`: `WORLD_SIZE=16384`, `WORLD_HALF=8192`, `CHUNK=256`,
 `SEA_LEVEL=0`, `GRAVITY=-14.7`, `DRIVE_SIDE='left'`, streaming radii, population caps, etc.
+**World limit**: `WORLD_LIMIT=8160`, `WORLD_EDGE_ZONE=200` — the player is clamped to
+|x|,|z| ≤ `WORLD_LIMIT`, vehicles are pushed back by `G.physics.keepInWorld(body)` (call it per
+fixed tick for any other dynamic body that can travel far).
 `G.quality.level` ∈ `low|medium|high|ultra`, `G.quality.get(key)` (shadowMapSize, shadowDistance,
 bloom, msaa, maxPixelRatio, lodBias, npcCap, trafficCap, particleCap, grassDensity, viewDistance,
 reflections...). `auto` mode adapts render scale (0.55..1 × min(devicePixelRatio, cap)) to hold
-frame time; emits `quality:change`.
+frame time (a display / browser frame cap such as 30 Hz power saving is detected and not
+"fixed" by lowering the resolution); emits `quality:change`.
 
 Mobile budgets at `high`: ≤ 250 draw calls, ≤ 600k triangles, ≤ 160 active dynamic bodies,
 NPC cap ~32, traffic cap ~24, chunk generation ≤ 3 ms per frame, no GC spikes in steady state.
@@ -305,13 +321,18 @@ G.input.look        // {dx, dy} radians accumulated this frame (consumed by came
 G.input.steer, G.input.throttle, G.input.brake      // -1..1 / 0..1 / 0..1 (vehicle contexts)
 G.input.pitch, G.input.roll, G.input.yaw, G.input.lift   // aircraft contexts
 G.input.btn(name)   // {down, pressed, released, heldTime}
-G.input.setContext(ctx)   // 'foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|'menu'|'photo'
-G.input.context
+G.input.setContext(ctx)   // gameplay base context: 'foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|...
+G.input.pushContext(ctx) → restore()   // UI overlay ('menu'|'photo'|...) on top of the base
+G.input.context           // effective: top overlay, else the base
 G.input.isTouch
 G.input.setActionLabel(buttonName, {label, icon, visible, enabled})   // contextual button text
 G.input.simulate({move, look, buttons:{name:true}, taps:[{x,y}]})     // tests
 G.input.vibrate(ms)                                                   // optional haptics
 ```
+
+Gameplay code (player, vehicles, missions) uses `setContext`; UI (panels, dialogs, title, pause,
+photo mode) uses `pushContext`, so a gameplay change never re-enables controls under an open
+panel. Button edges never cross a pause or a context switch.
 
 Button names: `jump, sprint, crouch, attack, aim, interact, enterExit, reload, weaponNext,
 weaponPrev, weaponWheel, handbrake, horn, lights, radio, camera, phone, map, pause, emote,
@@ -372,7 +393,9 @@ G.physics.raycast(origin, dir, maxDist, {groups, excludeBody, excludeCollider}) 
 G.physics.spherecast(origin, dir, radius, maxDist, opts) → hit | null
 G.physics.overlapSphere(pos, radius, cb(collider, entity), opts)
 G.physics.applyExplosion(pos, radius, impulse)     // impulses on dynamic bodies only
-G.physics.onContact(bodyOrCollider, cb(otherEntity, {impulse, point, normal, otherCollider}))
+G.physics.onContact(bodyOrCollider, cb(otherEntity, {impulse, point, normal, otherCollider}), {minImpulse}) → off()
+                                                   // listeners stack: several modules may watch one body
+G.physics.keepInWorld(body)                        // soft world boundary for dynamic bodies (§3.8)
 G.physics.bind(body, object3d, {interpolate})      // auto transform sync each frame
 G.physics.unbind(body)
 G.physics.setGravityScale(s)                       // sandbox
@@ -694,7 +717,8 @@ NPC speech uses `G.ui.speechBubble(entity, text)` + synthesized voice blips.
 G.player: entity {type:'player', pos, yaw, velocity, health, maxHealth, armor, stamina, oxygen,
   state,            // 'foot'|'vehicle'|'swim'|'climb'|'ragdoll'|'dead'|'busted'|'parachute'|'glide'|'jetpack'|'grapple'|'cutscene'
   character, vehicle, seat, grounded, aiming, carrying,
-  teleport(x, y, z, yaw), setControlEnabled(b), enterVehicle(v, seat?, opts), exitVehicle(opts),
+  teleport(x, y, z, yaw),        // y NaN → ground, or swimming height over deep water; clamped to the world limit
+  setControlEnabled(b), enterVehicle(v, seat?, opts), exitVehicle(opts),   // driver seat taken → carjack, emits vehicle:stolen
   ragdoll({impulse, duration}), heal(n), addArmor(n), takeDamage(n, info), kill(info), respawn(pos?),
   emote(name), setInvincible(b), abilities:{superJump, superSpeed, explosivePunch, ...}, scale }
 G.cameraRig: { mode ('follow'|'aim'|'first'|'vehicle'|'cinematic'|'free'|'photo'), yaw, pitch, distance,
@@ -768,9 +792,13 @@ sand, rain_splash`. Unknown preset/sound names are ignored with one warning — 
 G.audio.play(name, {pos, volume, pitch, loop, bus}) → handle {stop(fade), setPos(v), setPitch(p), setVolume(v)} (always returns a handle)
 G.audio.engine(kind) → {update({rpm, load, speed}), setPos(v), stop()}
 G.audio.setListener(pos, forward), G.audio.setVolumes({master, sfx, music, ambient})
-G.audio.unlocked, G.audio.duck(amount, time)
+G.audio.unlocked, G.audio.unlock(), G.audio.duck(amount, time)
 G.radio.stations, G.radio.setStation(i|null), G.radio.next(), G.radio.current
 ```
+
+`G.audio.unlock()` must be idempotent: core input calls it on every user gesture until
+`unlocked`, and again on the first gesture after `app:visible` (resume an interrupted /
+suspended AudioContext there). Stop or duck sound on `app:hidden`.
 
 Sound names: `ui_tap, ui_open, ui_close, ui_error, ui_buy, ui_notify, footstep_<surface>, jump,
 land, punch, hit_body, hit_metal, hit_wood, hit_glass, gun_pistol, gun_smg, gun_shotgun,
@@ -802,7 +830,7 @@ G.ui.speechBubble(entity, text, duration)
 G.ui.floatText(pos, text, {color})
 G.ui.dialog({title, text, speaker, choices:[{label, action}]}) → Promise
 G.ui.openPanel(name, data), G.ui.closePanel(), G.ui.panelOpen
-G.ui.listPanel({title, items:[{label, sub, price, icon, disabled, action}], tabs, onClose})   // generic shop/menu list
+G.ui.listPanel({title, items:[{label, sub, price, icon, disabled, action}], tabs:[{id, label, items?}], onTab, onClose}) → {close(), setItems(items)}   // generic shop/menu list
 G.ui.registerPhoneApp({id, name, icon, order, render(container), onOpen, onClose, badge})
 G.ui.minimap.addBlip({id, pos|entity, icon, color, label, edge:true}) / removeBlip(id) / setWaypoint(x, z | null) / setSearchArea(...)
 G.ui.marker.add({id, pos|entity, icon, color, label, beam, radius}) / remove(id)

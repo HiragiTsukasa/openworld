@@ -68,6 +68,8 @@ Everything of §8.3. Conventions and extras:
   U-turns only at dead ends). `lane.from` / `lane.to` are node ids. `next` / `prev` hold ids.
 * Lane polylines end at the stop line. `connectorPoint(laneA, laneB, t, out?)` gives a smooth
   path through the intersection; `findPath` already includes these connectors in `points`.
+  Consecutive `findPath().lanes` are joined by `next`, or are neighbours on the same segment
+  (`left` / `right`: a lane change into a turn lane).
 * `signalState(node, segment)` takes objects or ids; `laneSignal(lane)` is the state at the end
   of a lane; `crossingState(node, segment)` → `walk | wait | none` for pedestrians.
   `signalTiming` = `{green: 14, yellow: 3, allRed: 2, cycle: 38}`; `node.signalOffset`.

@@ -584,6 +584,9 @@ export const input = registerSystem({
     this.lift = lift;
 
     const invert = G.settings && G.settings.get('invertY', false) === true;
+    // never hand a non-finite delta to the camera (one NaN would stick in its yaw forever)
+    if (!Number.isFinite(lookAccX)) lookAccX = 0;
+    if (!Number.isFinite(lookAccY)) lookAccY = 0;
     this.look.dx = lookAccX;
     this.look.dy = invert ? -lookAccY : lookAccY;
     lookAccX = 0;

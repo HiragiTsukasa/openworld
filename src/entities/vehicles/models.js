@@ -42,6 +42,8 @@ export const vehicleModels = registerSystem({
 
   /** create(id, opts) → model (same as the exported createVehicleModel). */
   create: createVehicleModel,
+  /** the module export under its contract name (ARCHITECTURE §10.1) */
+  createVehicleModel,
   /** vehicle definitions by id */
   defs: VEHICLE_DEFS,
   /** every vehicle id */

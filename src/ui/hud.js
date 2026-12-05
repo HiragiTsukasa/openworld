@@ -765,9 +765,10 @@ const api = {
   panelOpen: null,
 
   /**
-   * listPanel({title, items, tabs, onClose, closeOnSelect, empty}) → {close(), setItems(items)}.
+   * listPanel({title, items, tabs, onTab, onClose, closeOnSelect, empty}) → {close(), setItems(items)}.
    * Generic shop / menu list. items: [{label, sub, price, icon, disabled, action(item)}];
-   * tabs: [{label, items}] (when given, each tab has its own item list).
+   * tabs: [{id, label, items?}] — a tab with its own `items` shows them, otherwise the shared
+   * `items`; `onTab(tab, index)` is called on every tab switch (and for the first tab).
    * @param {{title?: string, items?: object[], tabs?: {label: string, items: object[]}[], onClose?: Function, closeOnSelect?: boolean, empty?: string}} opts
    * @returns {{close: () => void, setItems: (items: object[]) => void}}
    */
@@ -959,10 +960,20 @@ ui.registerPanel('list', {
     let tabIndex = 0;
     if (o.tabs && o.tabs.length) {
       const tabsNode = el('div', { class: 'mg-tabs' });
+      // a tab without its own `items` shows the shared `items`; onTab(tab, index) lets the caller
+      // swap them with handle.setItems()
       const select = (i) => {
         tabIndex = i;
         for (let k = 0; k < tabsNode.children.length; k++) tabsNode.children[k].classList.toggle('active', k === i);
-        renderRows(listNode, o.tabs[i].items, o);
+        const t = o.tabs[i];
+        renderRows(listNode, Array.isArray(t.items) ? t.items : o.items || [], o);
+        if (typeof o.onTab === 'function') {
+          try {
+            o.onTab(t, i);
+          } catch (err) {
+            reportError(err, 'ui', 'listPanel.onTab');
+          }
+        }
       };
       o.tabs.forEach((t, i) => tabsNode.appendChild(onTap(el('button', { class: 'mg-tab', text: t.label, attrs: { type: 'button' } }), () => select(i))));
       body.appendChild(tabsNode);
@@ -976,7 +987,7 @@ ui.registerPanel('list', {
       if (ui.panelOpen === 'list') ui.closePanel();
     };
     data.handle.setItems = (items) => {
-      if (o.tabs && o.tabs.length) o.tabs[tabIndex].items = items;
+      if (o.tabs && o.tabs.length && Array.isArray(o.tabs[tabIndex].items)) o.tabs[tabIndex].items = items;
       else o.items = items;
       renderRows(listNode, items, o);
     };
