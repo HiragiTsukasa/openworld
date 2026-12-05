@@ -1,443 +1,503 @@
-// MUGEN CITY — minimap + full map (G.minimap, ARCHITECTURE §18).
+// MUGEN CITY — radar + full map (G.minimap, ARCHITECTURE §18).
 //
-// FOUNDATION STUB — to be replaced by the `ui` module (keep the API).
-// * Takes over the HUD radar canvas (`G.hud.minimapCanvas`; hud.js stops drawing its own radar
-//   while `G.minimap.ownsRadar` is true): rotating map from `G.world.mapImage` when the world
-//   provides one, blips / waypoint / search area from the `G.ui.minimap` store, player arrow.
-// * Full map panel ('map', the HUD map button): 3 zoom steps around the player, tap = waypoint.
-// The blip store stays in hud.js — `G.ui.minimap.addBlip / removeBlip / setWaypoint /
-// setSearchArea` are the public entry points (§18); the methods here delegate to them.
+// * Radar: round, heading-up (camera heading), drawn into a canvas mounted in G.hud.radarSlot at
+//   ≤ 20 Hz: G.world.mapImage underlay + crisp vector roads (G.roads.segments), POI icons, GPS
+//   route (G.roads.findPath, re-routed), police search circle + cop vision cones, blips (edge
+//   clamped with height carets), north tick, pursuit rim. Range widens with speed / altitude.
+// * Blip store (G.ui.minimap.addBlip / removeBlip / setWaypoint / setSearchArea) lives in
+//   mapcore.js and is shared with the full map (mapview.js, panel 'map').
+// See docs/api/ui.md.
 
-import * as THREE from 'three';
 import { G, registerSystem } from '../core/game.js';
-import { CONFIG } from '../core/config.js';
-import { ui, el, icon, onTap } from './theme.js';
+import { ui } from './theme.js';
+import { poiStyle } from './poi.js';
+import { store, blipApi, blipPos, focusPos, mapExtent, updateRoute, drawRoads, drawRoute, drawBadge, drawArrow, copsNear, entityYaw } from './mapcore.js';
+import { mapView } from './mapview.js';
 
-const _fwd = new THREE.Vector3();
-const _p = new THREE.Vector3();
-const uv = { u: 0, v: 0 };
-const wp = { x: 0, z: 0 };
-let timer = 0;
-let fullCanvas = null;
-let fullTimer = 0;
+// the blip store is the public §18 entry point
+ui.minimap = blipApi;
 
-function focus(out) {
-  const p = G.player && G.player.pos;
-  if (p) return out.set(p.x, p.y, p.z);
-  if (G.camera) return out.setFromMatrixPosition(G.camera.matrixWorld);
-  return out.set(0, 0, 0);
+const R = {
+  canvas: null,
+  ctx: null,
+  css: 0, // css px
+  dpr: 1,
+  px: 0, // device px
+  range: 140, // meters centre → rim
+  rangeOverride: 0,
+  fx: 0,
+  fz: 1, // camera heading (xz, normalised)
+  timer: 0,
+  vignette: null,
+  mounted: false,
+  needSize: true,
+};
+
+const P = { x: 0, y: 0, z: 0 };
+const B = { x: 0, y: 0, z: 0 };
+const S = { x: 0, y: 0, edge: false, d: 0 };
+
+function dprNow() {
+  const d = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  return Math.max(1, Math.min(2.5, d));
 }
 
-function itemPos(item, out) {
-  const e = item.entity;
-  if (e && e.pos) {
-    out.set(e.pos.x, e.pos.y, e.pos.z);
-    return e.alive !== false;
+function mount() {
+  const hud = G.hud;
+  const slot = hud && hud.radarSlot;
+  if (!slot) return false;
+  if (!R.canvas) {
+    R.canvas = document.createElement('canvas');
+    R.canvas.className = 'mg-radar-canvas';
+    R.ctx = R.canvas.getContext('2d');
   }
-  if (item.pos) {
-    out.set(item.pos.x, item.pos.y || 0, item.pos.z);
-    return true;
-  }
-  return false;
+  if (R.canvas.parentNode !== slot) slot.insertBefore(R.canvas, slot.firstChild);
+  R.mounted = true;
+  resize();
+  return true;
 }
 
-/** world extent covered by the map image: {x0, z0, x1, z1, image} (image null without a world) */
-const ext = { x0: -CONFIG.WORLD_HALF, z0: -CONFIG.WORLD_HALF, x1: CONFIG.WORLD_HALF, z1: CONFIG.WORLD_HALF, image: null };
-function mapExtent() {
-  const w = G.world;
-  let img = null;
-  try {
-    img = w && w.mapImage ? w.mapImage : null;
-  } catch (_) {
-    img = null;
-  }
-  ext.image = img && img.width > 0 ? img : null;
-  if (ext.image && w.mapToWorld) {
-    const a = w.mapToWorld(0, 0, wp);
-    const x0 = a.x;
-    const z0 = a.z;
-    const b = w.mapToWorld(1, 1, wp);
-    if (Number.isFinite(x0 + z0 + b.x + b.z) && b.x > x0 && b.z > z0) {
-      ext.x0 = x0;
-      ext.z0 = z0;
-      ext.x1 = b.x;
-      ext.z1 = b.z;
-    }
-  } else if (!ext.image) {
-    // no world map: a 1 km square around the origin (flat test scenes)
-    ext.x0 = ext.z0 = -500;
-    ext.x1 = ext.z1 = 500;
-  }
-  return ext;
+function resize() {
+  if (!R.canvas || !R.canvas.parentNode) return;
+  const cw = R.canvas.parentNode.clientWidth;
+  R.needSize = !cw;
+  const w = cw || 112;
+  const dpr = dprNow();
+  const px = Math.round(w * dpr);
+  if (px === R.px && R.css === w) return;
+  R.css = w;
+  R.dpr = dpr;
+  R.px = px;
+  R.canvas.width = px;
+  R.canvas.height = px;
+  const g = R.ctx.createRadialGradient(px / 2, px / 2, px * 0.3, px / 2, px / 2, px / 2);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(0.82, 'rgba(4,6,14,.18)');
+  g.addColorStop(1, 'rgba(4,6,14,.62)');
+  R.vignette = g;
 }
 
-/** full-map window: side length in meters per zoom step (0 = the whole map) */
-const SPANS = [3000, 8000, 0];
-const SPAN_LABELS = ['周辺', '広域', '全体'];
-let zoom = 0;
-const win = { x0: 0, z0: 0, x1: 1, z1: 1 };
-/** world rectangle shown by the full map: a square around the player, clamped to the map */
-function fullWindow() {
-  mapExtent();
-  const span = SPANS[zoom];
-  const w = ext.x1 - ext.x0;
-  const d = ext.z1 - ext.z0;
-  if (!(span > 0) || span >= Math.min(w, d)) {
-    win.x0 = ext.x0;
-    win.z0 = ext.z0;
-    win.x1 = ext.x1;
-    win.z1 = ext.z1;
-    return win;
+/** camera heading on the xz plane (keeps the last value when looking straight down) */
+function updateHeading() {
+  const cam = G.camera;
+  if (!cam || !cam.matrixWorld) return;
+  const e = cam.matrixWorld.elements;
+  const fx = -e[8];
+  const fz = -e[10];
+  const l = Math.hypot(fx, fz);
+  if (l < 0.05) return;
+  R.fx = fx / l;
+  R.fz = fz / l;
+}
+
+/** radar range target (meters) from the player's speed / altitude */
+function rangeTarget() {
+  if (R.rangeOverride > 0) return R.rangeOverride;
+  const p = G.player;
+  const v = p && p.vehicle;
+  if (!v) return p && (p.state === 'parachute' || p.state === 'glide') ? 260 : 140;
+  let kmh = 0;
+  let alt = 0;
+  const t = v.telemetry;
+  if (t) {
+    kmh = Math.abs(t.kmh || 0);
+    alt = t.agl || t.altitude || 0;
+  } else if (v.velocity) kmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
+  const ctx = v.inputContext || (G.input && G.input.context) || 'car';
+  if (ctx === 'heli' || ctx === 'plane') return Math.min(1400, 320 + alt * 1.6 + kmh * 1.2);
+  if (ctx === 'boat') return Math.min(600, 220 + kmh * 2.4);
+  return Math.min(420, 160 + kmh * 1.6);
+}
+
+/** world (x, z) → radar screen px (S.x/S.y, device px), S.d = distance in px from the centre */
+function project(x, z) {
+  const k = (R.px / 2) / R.range;
+  const dx = x - P.x;
+  const dz = z - P.z;
+  S.x = R.px / 2 + k * (-R.fz * dx + R.fx * dz);
+  S.y = R.px / 2 - k * (R.fx * dx + R.fz * dz);
+  S.d = Math.hypot(S.x - R.px / 2, S.y - R.px / 2);
+  return S;
+}
+
+function clampToRim(margin) {
+  const c = R.px / 2;
+  const rr = c - margin;
+  if (S.d <= rr) {
+    S.edge = false;
+    return;
   }
-  focus(_p);
-  const cx = Math.max(ext.x0 + span / 2, Math.min(ext.x1 - span / 2, _p.x));
-  const cz = Math.max(ext.z0 + span / 2, Math.min(ext.z1 - span / 2, _p.z));
-  win.x0 = cx - span / 2;
-  win.z0 = cz - span / 2;
-  win.x1 = cx + span / 2;
-  win.z1 = cz + span / 2;
-  return win;
+  S.edge = true;
+  const f = rr / (S.d || 1);
+  S.x = c + (S.x - c) * f;
+  S.y = c + (S.y - c) * f;
 }
 
-function toMap(x, z) {
-  uv.u = (x - win.x0) / (win.x1 - win.x0);
-  uv.v = (z - win.z0) / (win.z1 - win.z0);
-  return uv;
-}
+function drawRadar() {
+  const ctx = R.ctx;
+  const px = R.px;
+  const c = px / 2;
+  const dpr = R.dpr;
+  const now = G.time ? G.time.now : 0;
+  focusPos(P);
+  updateHeading();
+  const k = c / R.range; // device px per meter
+  const mPerPx = 1 / k;
 
-function arrow(ctx, x, y, angle, s) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, px, px);
   ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.fillStyle = '#fff';
-  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  ctx.lineWidth = Math.max(1, s * 0.18);
   ctx.beginPath();
-  ctx.moveTo(0, -7 * s);
-  ctx.lineTo(5 * s, 6 * s);
-  ctx.lineTo(0, 3 * s);
-  ctx.lineTo(-5 * s, 6 * s);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+  ctx.arc(c, c, c - 0.5, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = '#0b1622';
+  ctx.fillRect(0, 0, px, px);
+
+  // world-space transform
+  const a = -k * R.fz;
+  const cc = k * R.fx;
+  const b = -k * R.fx;
+  const d = -k * R.fz;
+  ctx.setTransform(a, b, cc, d, c - a * P.x - cc * P.z, c - b * P.x - d * P.z);
+  const span = R.range * 1.45;
+  const vx0 = P.x - span;
+  const vz0 = P.z - span;
+  const vx1 = P.x + span;
+  const vz1 = P.z + span;
+  const ext = mapExtent();
+  if (ext.image) {
+    const img = ext.image;
+    const sx = img.width / (ext.x1 - ext.x0);
+    const sz = img.height / (ext.z1 - ext.z0);
+    let u0 = Math.floor((vx0 - ext.x0) * sx);
+    let v0 = Math.floor((vz0 - ext.z0) * sz);
+    let u1 = Math.ceil((vx1 - ext.x0) * sx);
+    let v1 = Math.ceil((vz1 - ext.z0) * sz);
+    u0 = Math.max(0, u0);
+    v0 = Math.max(0, v0);
+    u1 = Math.min(img.width, u1);
+    v1 = Math.min(img.height, v1);
+    if (u1 > u0 && v1 > v0) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(img, u0, v0, u1 - u0, v1 - v0, ext.x0 + u0 / sx, ext.z0 + v0 / sz, (u1 - u0) / sx, (v1 - v0) / sz);
+    }
+    // dim the map for the dark glass look
+    ctx.fillStyle = 'rgba(8,12,24,.38)';
+    ctx.fillRect(vx0, vz0, vx1 - vx0, vz1 - vz0);
+  } else {
+    // flat test scenes: subtle 50 m grid
+    ctx.strokeStyle = 'rgba(120,150,200,.12)';
+    ctx.lineWidth = mPerPx;
+    ctx.beginPath();
+    const g0x = Math.floor(vx0 / 50) * 50;
+    const g0z = Math.floor(vz0 / 50) * 50;
+    for (let x = g0x; x < vx1; x += 50) {
+      ctx.moveTo(x, vz0);
+      ctx.lineTo(x, vz1);
+    }
+    for (let z = g0z; z < vz1; z += 50) {
+      ctx.moveTo(vx0, z);
+      ctx.lineTo(vx1, z);
+    }
+    ctx.stroke();
+  }
+  drawRoads(ctx, vx0, vz0, vx1, vz1, mPerPx, null);
+
+  // police search area + cop vision cones
+  const sa = store.search;
+  if (sa) {
+    const pulse = 0.5 + 0.5 * Math.sin(now * 4);
+    ctx.beginPath();
+    ctx.arc(sa.x, sa.z, sa.r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,61,113,' + (0.1 + pulse * 0.08).toFixed(3) + ')';
+    ctx.fill();
+    ctx.lineWidth = mPerPx * 1.5;
+    ctx.strokeStyle = 'rgba(255,61,113,.55)';
+    ctx.stroke();
+  }
+  const cops = copsNear(P.x, P.z, R.range * 1.2);
+  if (cops.length) {
+    const flash = Math.floor(now * 4) % 2 === 0;
+    for (let i = 0; i < cops.length; i++) {
+      const e = cops[i];
+      const yaw = entityYaw(e);
+      const ang = Math.atan2(Math.cos(yaw), Math.sin(yaw));
+      const cr = e.vehicle ? 46 : 32;
+      ctx.beginPath();
+      ctx.moveTo(e.pos.x, e.pos.z);
+      ctx.arc(e.pos.x, e.pos.z, cr, ang - 0.55, ang + 0.55);
+      ctx.closePath();
+      ctx.fillStyle = flash ? 'rgba(92,141,255,.22)' : 'rgba(255,61,113,.2)';
+      ctx.fill();
+    }
+  }
+
+  // GPS route
+  drawRoute(ctx, mPerPx, Math.max(3, 3.2 * dpr), P);
+
+  // ---- screen space ----
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // POIs (in range only)
+  const pois = G.world && G.world.pois;
+  if (pois && pois.length) {
+    const sz = 15 * dpr;
+    const lim = c - sz * 0.6;
+    for (let i = 0; i < pois.length; i++) {
+      const q = pois[i];
+      const st = poiStyle(q.type);
+      if (st.prio < 1) continue;
+      const dx = q.x - P.x;
+      const dz = q.z - P.z;
+      if (dx * dx + dz * dz > R.range * R.range * 1.1) continue;
+      project(q.x, q.z);
+      if (S.d > lim) continue;
+      drawBadge(ctx, S.x, S.y, sz, st.icon, st.color, null);
+    }
+  }
+  // cop dots
+  if (cops.length) {
+    const flash = Math.floor(now * 4) % 2 === 0;
+    for (let i = 0; i < cops.length; i++) {
+      const e = cops[i];
+      project(e.pos.x, e.pos.z);
+      if (S.d > c - 4 * dpr) continue;
+      ctx.beginPath();
+      ctx.arc(S.x, S.y, 3.6 * dpr, 0, Math.PI * 2);
+      ctx.fillStyle = (i + (flash ? 1 : 0)) % 2 ? '#5C8DFF' : '#FF3D71';
+      ctx.fill();
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.strokeStyle = 'rgba(0,0,0,.6)';
+      ctx.stroke();
+    }
+  }
+  // blips
+  for (const bl of store.blips.values()) {
+    if (bl.mapOnly || !blipPos(bl, B)) continue;
+    const size = (bl.big ? 20 : 16) * bl.scale * dpr;
+    project(B.x, B.z);
+    clampToRim(size * 0.55);
+    if (S.edge && !bl.edge) continue;
+    let alpha = 1;
+    if (bl.blink) alpha = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now * 7));
+    ctx.globalAlpha = alpha;
+    const sc = S.edge ? 0.82 : 1;
+    if (bl.icon) drawBadge(ctx, S.x, S.y, size * sc, bl.icon, bl.color, null);
+    else {
+      ctx.beginPath();
+      ctx.arc(S.x, S.y, size * 0.32 * sc, 0, Math.PI * 2);
+      ctx.fillStyle = bl.color;
+      ctx.fill();
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.strokeStyle = 'rgba(0,0,0,.65)';
+      ctx.stroke();
+    }
+    // height caret
+    const dy = B.y - P.y;
+    if (!S.edge && Math.abs(dy) > 6) {
+      const hx = S.x + size * 0.5;
+      const hy = S.y - size * 0.42;
+      ctx.beginPath();
+      if (dy > 0) {
+        ctx.moveTo(hx - 3 * dpr, hy + 2 * dpr);
+        ctx.lineTo(hx, hy - 2 * dpr);
+        ctx.lineTo(hx + 3 * dpr, hy + 2 * dpr);
+      } else {
+        ctx.moveTo(hx - 3 * dpr, hy - 2 * dpr);
+        ctx.lineTo(hx, hy + 2 * dpr);
+        ctx.lineTo(hx + 3 * dpr, hy - 2 * dpr);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  // waypoint flag (edge clamped)
+  const wp = store.waypoint;
+  if (wp) {
+    project(wp.x, wp.z);
+    clampToRim(10 * dpr);
+    drawBadge(ctx, S.x, S.y, 18 * dpr, 'pin', '#FF3D71', null);
+  }
+
+  // player arrow
+  const pl = G.player;
+  let yaw = 0;
+  if (pl) {
+    if (pl.vehicle && Number.isFinite(pl.vehicle.yaw)) yaw = pl.vehicle.yaw;
+    else if (Number.isFinite(pl.yaw)) yaw = pl.yaw;
+  }
+  const head = Math.atan2(R.fx, R.fz);
+  drawArrow(ctx, c, c, head - yaw, 7.5 * dpr, '#ffffff', 'rgba(6,8,16,.9)');
+
+  // vignette + rim
+  ctx.fillStyle = R.vignette;
+  ctx.fillRect(0, 0, px, px);
   ctx.restore();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const pol = G.police;
+  let rim = 'rgba(255,255,255,.26)';
+  let rimW = 1.6 * dpr;
+  if (pol && pol.level > 0) {
+    if (pol.state === 'search') rim = 'rgba(255,210,63,.75)';
+    else rim = Math.floor(now * 3) % 2 ? 'rgba(255,61,113,.95)' : 'rgba(92,141,255,.95)';
+    rimW = 2.4 * dpr;
+  }
+  ctx.beginPath();
+  ctx.arc(c, c, c - rimW / 2, 0, Math.PI * 2);
+  ctx.lineWidth = rimW;
+  ctx.strokeStyle = rim;
+  ctx.stroke();
+  // north tick
+  const na = Math.atan2(-R.fx, -R.fz);
+  const nr = c - 8.5 * dpr;
+  const nx = c + Math.sin(na) * nr;
+  const ny = c - Math.cos(na) * nr;
+  ctx.beginPath();
+  ctx.arc(nx, ny, 6.5 * dpr, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(10,12,22,.9)';
+  ctx.fill();
+  ctx.lineWidth = 1.2 * dpr;
+  ctx.strokeStyle = 'rgba(255,255,255,.5)';
+  ctx.stroke();
+  ctx.fillStyle = '#FF3D71';
+  ctx.font = '800 ' + Math.round(8.5 * dpr) + 'px system-ui,sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('N', nx, ny + 0.5 * dpr);
+  return true;
 }
 
 export const minimap = registerSystem({
   name: 'minimap',
   order: 27,
-  stub: true,
   runWhenPaused: true,
 
-  /** true → hud.js leaves the radar canvas to this system */
+  /** the radar is drawn here (hud.js only provides the slot) */
   ownsRadar: true,
-  /** meters from the radar centre to its rim */
-  range: 140,
-  /** 'camera' (view direction up) | 'north' */
-  rotation: 'camera',
 
-  addBlip(blip) {
-    return ui.minimap.addBlip(blip);
+  /** the radar canvas (null before the HUD exists) */
+  get canvas() {
+    if (!R.mounted) mount();
+    return R.canvas;
+  },
+
+  /** current radar range in meters (centre → rim) */
+  get range() {
+    return R.range;
+  },
+
+  addBlip(b) {
+    return blipApi.addBlip(b);
   },
   removeBlip(id) {
-    ui.minimap.removeBlip(id);
+    blipApi.removeBlip(id);
   },
   setWaypoint(x, z) {
-    ui.minimap.setWaypoint(x, z);
+    blipApi.setWaypoint(x, z);
   },
-  setSearchArea(x, z, radius) {
-    ui.minimap.setSearchArea(x, z, radius);
+  setSearchArea(x, z, r) {
+    blipApi.setSearchArea(x, z, r);
+  },
+  get waypoint() {
+    return store.waypoint;
+  },
+  get route() {
+    return store.route;
   },
 
-  /** setRange(meters) — radar zoom (40 .. 600 m). */
+  /** setRange(meters | 0) — fixes the radar range (0 = automatic, speed / altitude based) */
   setRange(m) {
-    this.range = Math.max(40, Math.min(600, Number(m) || 140));
-    timer = 0;
+    R.rangeOverride = m > 0 ? m : 0;
+    if (R.rangeOverride) R.range = R.rangeOverride;
   },
 
-  /** setZoom(step) — full map zoom: 0 = around the player (3 km), 1 = wide (8 km), 2 = whole map. */
-  setZoom(step) {
-    zoom = (((step | 0) % SPANS.length) + SPANS.length) % SPANS.length;
-    this.zoom = zoom;
-  },
-  /** current full-map zoom step */
-  zoom: 0,
-
-  /** open() — opens the full map panel. */
-  open() {
-    return ui.openPanel('map');
+  /** setZoom(level) — full map zoom (0 = whole island … 1 = street level) */
+  setZoom(z) {
+    mapView.setZoom(z);
   },
 
-  /** close() — closes the full map panel. */
+  /** open(opts?) → true; opens the full map panel ({focus: {x, z}, zoom}) */
+  open(opts) {
+    if (ui.panelOpen === 'map') return true;
+    return ui.openPanel('map', opts || null);
+  },
+
   close() {
     if (ui.panelOpen === 'map') ui.closePanel();
   },
 
-  /** true while the full map is open */
+  toggle() {
+    if (ui.panelOpen === 'map') this.close();
+    else this.open();
+  },
+
   get isOpen() {
     return ui.panelOpen === 'map';
   },
 
-  /** draw() — redraws the radar now. */
+  /** draw() → true when the radar was redrawn (forces a redraw now) */
   draw() {
-    const canvas = G.hud && G.hud.minimapCanvas;
-    if (!canvas) return false;
-    const ctx = canvas.getContext('2d');
-    const size = canvas.width;
-    const s = size / 108;
-    const c = size / 2;
-    const k = (c - 6 * s) / this.range;
-    const e = mapExtent();
-    ctx.clearRect(0, 0, size, size);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(c, c, c - 1, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.fillStyle = e.image ? '#17324a' : 'rgba(12,18,30,0.55)';
-    ctx.fillRect(0, 0, size, size);
-
-    // orientation: view direction up (or north up)
-    let fx = 0;
-    let fz = -1;
-    if (this.rotation === 'camera' && G.camera) {
-      G.camera.getWorldDirection(_fwd);
-      const l = Math.hypot(_fwd.x, _fwd.z);
-      if (l > 1e-4) {
-        fx = _fwd.x / l;
-        fz = _fwd.z / l;
-      }
+    if (!R.mounted && !mount()) return false;
+    if (!R.px) resize();
+    if (!R.px) return false;
+    try {
+      return drawRadar();
+    } catch (err) {
+      if (G.debug && G.debug.log) G.debug.log('minimap', err && err.message);
+      return false;
     }
-    focus(_p);
-    const px = _p.x;
-    const pz = _p.z;
-
-    if (e.image) {
-      // world (dx, dz) → screen: x' = −fz·dx + fx·dz, y' = −fx·dx − fz·dz (meters, then × k)
-      ctx.save();
-      ctx.translate(c, c);
-      ctx.transform(-fz * k, -fx * k, fx * k, -fz * k, 0, 0);
-      const img = e.image;
-      const mppX = (e.x1 - e.x0) / img.width;
-      const mppZ = (e.z1 - e.z0) / img.height;
-      const r = this.range * 1.45; // covers the rotated square
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(img, (px - r - e.x0) / mppX, (pz - r - e.z0) / mppZ, (2 * r) / mppX, (2 * r) / mppZ, -r, -r, 2 * r, 2 * r);
-      ctx.restore();
-      ctx.fillStyle = 'rgba(8,12,22,0.18)';
-      ctx.fillRect(0, 0, size, size);
-    } else {
-      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-      ctx.lineWidth = s;
-      for (let r = 1; r <= 2; r++) {
-        ctx.beginPath();
-        ctx.arc(c, c, ((c - 6 * s) * r) / 2, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-
-    const max = c - 8 * s;
-    const screen = (wx, wz, clampEdge) => {
-      const dx = wx - px;
-      const dz = wz - pz;
-      let sx = (dx * -fz + dz * fx) * k;
-      let sy = (dx * -fx - dz * fz) * k;
-      const d = Math.hypot(sx, sy);
-      let edge = false;
-      if (d > max) {
-        if (!clampEdge) return null;
-        sx = (sx / d) * max;
-        sy = (sy / d) * max;
-        edge = true;
-      }
-      scr.x = c + sx;
-      scr.y = c + sy;
-      scr.edge = edge;
-      return scr;
-    };
-
-    const store = ui.minimap;
-    const area = store && store.searchArea;
-    if (area) {
-      const p = screen(area.x, area.z, true);
-      if (p) {
-        ctx.fillStyle = 'rgba(255,84,104,0.22)';
-        ctx.strokeStyle = 'rgba(255,84,104,0.7)';
-        ctx.lineWidth = s;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(4, area.radius * k), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-    // north mark
-    ctx.fillStyle = 'rgba(255,255,255,0.9)';
-    ctx.font = '700 ' + 10 * s + 'px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('N', c - fx * (c - 9 * s), c + fz * (c - 9 * s)); // north = world (0, −1)
-
-    if (store && store.blips) {
-      for (const b of store.blips.values()) {
-        if (!itemPos(b, _p)) continue;
-        const p = screen(_p.x, _p.z, b.edge === true);
-        if (!p) continue;
-        ctx.fillStyle = typeof b.color === 'number' ? '#' + b.color.toString(16).padStart(6, '0') : b.color || '#36e0ff';
-        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-        ctx.lineWidth = s;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, (p.edge ? 3 : 4) * s, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-    const w = store && store.waypoint;
-    if (w) {
-      const p = screen(w.x, w.z, true);
-      ctx.fillStyle = '#ff4fa3';
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = s;
-      ctx.beginPath();
-      ctx.rect(p.x - 4 * s, p.y - 4 * s, 8 * s, 8 * s);
-      ctx.fill();
-      ctx.stroke();
-    }
-    // player arrow: heading relative to the map rotation
-    const player = G.player;
-    let ang = 0;
-    if (player && typeof player.yaw === 'number') {
-      const hx = Math.sin(player.yaw);
-      const hz = Math.cos(player.yaw);
-      ang = Math.atan2(hx * -fz + hz * fx, -(hx * -fx - hz * fz));
-    }
-    arrow(ctx, c, c, ang, s);
-    ctx.restore();
-    return true;
-  },
-
-  /** drawFull(canvas) — draws the full map (panel 'map') for the current zoom step. */
-  drawFull(canvas) {
-    const ctx = canvas.getContext('2d');
-    const size = canvas.width;
-    fullWindow();
-    const e = ext;
-    ctx.clearRect(0, 0, size, size);
-    if (e.image) {
-      const img = e.image;
-      const kx = img.width / (e.x1 - e.x0);
-      const kz = img.height / (e.z1 - e.z0);
-      ctx.drawImage(img, (win.x0 - e.x0) * kx, (win.z0 - e.z0) * kz, (win.x1 - win.x0) * kx, (win.z1 - win.z0) * kz, 0, 0, size, size);
-    } else {
-      ctx.fillStyle = '#101826';
-      ctx.fillRect(0, 0, size, size);
-      ctx.strokeStyle = 'rgba(255,255,255,0.1)';
-      ctx.lineWidth = 1;
-      for (let i = 0; i <= 10; i++) {
-        const p = (i / 10) * size;
-        ctx.beginPath();
-        ctx.moveTo(p, 0);
-        ctx.lineTo(p, size);
-        ctx.moveTo(0, p);
-        ctx.lineTo(size, p);
-        ctx.stroke();
-      }
-    }
-    const s = size / 320;
-    const store = ui.minimap;
-    if (store && store.blips) {
-      for (const b of store.blips.values()) {
-        if (!itemPos(b, _p)) continue;
-        const m = toMap(_p.x, _p.z);
-        ctx.fillStyle = typeof b.color === 'number' ? '#' + b.color.toString(16).padStart(6, '0') : b.color || '#36e0ff';
-        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-        ctx.lineWidth = s;
-        ctx.beginPath();
-        ctx.arc(m.u * size, m.v * size, 4 * s, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-    const w = store && store.waypoint;
-    if (w) {
-      const m = toMap(w.x, w.z);
-      ctx.fillStyle = '#ff4fa3';
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = 1.5 * s;
-      ctx.beginPath();
-      ctx.rect(m.u * size - 5 * s, m.v * size - 5 * s, 10 * s, 10 * s);
-      ctx.fill();
-      ctx.stroke();
-    }
-    focus(_p);
-    const m = toMap(_p.x, _p.z);
-    const yaw = G.player && typeof G.player.yaw === 'number' ? G.player.yaw : 0;
-    // north-up map: heading (sin yaw, cos yaw) → screen (x east, y south)
-    arrow(ctx, m.u * size, m.v * size, Math.atan2(Math.sin(yaw), -Math.cos(yaw)), 1.1 * s);
   },
 
   init() {
-    ui.registerPanel('map', {
-      open: (body) => {
-        const head = el('div', { class: 'mg-sheet-head' });
-        head.appendChild(el('div', { class: 'mg-title', text: 'マップ' }));
-        head.appendChild(onTap(el('div', { class: 'mg-icon-btn', html: icon('close', 22) }), () => ui.closePanel()));
-        body.appendChild(head);
-        const px = Math.max(240, Math.min(480, Math.round((G.renderer ? G.renderer.width : 360) - 48)));
-        const canvas = el('canvas', { style: 'display:block;width:100%;aspect-ratio:1/1;border-radius:12px;pointer-events:auto;touch-action:none;background:#101826' });
-        canvas.width = canvas.height = px * 2;
-        fullCanvas = canvas;
-        canvas.addEventListener('click', (ev) => {
-          const r = canvas.getBoundingClientRect();
-          if (!(r.width > 0)) return;
-          const u = (ev.clientX - r.left) / r.width;
-          const v = (ev.clientY - r.top) / r.height;
-          fullWindow();
-          ui.minimap.setWaypoint(win.x0 + u * (win.x1 - win.x0), win.z0 + v * (win.z1 - win.z0));
-          if (G.audio) G.audio.play('ui_tap');
-          this.drawFull(canvas);
-        });
-        body.appendChild(canvas);
-        body.appendChild(el('div', { class: 'mg-sub', text: 'マップをタップして目的地を設定', style: 'margin-top:8px;text-align:center' }));
-        const row = el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px' });
-        const zoomBtn = onTap(el('button', { class: 'mg-btn', text: '表示: ' + SPAN_LABELS[zoom], style: 'flex:1', attrs: { type: 'button' } }), () => {
-          this.setZoom(zoom + 1);
-          zoomBtn.textContent = '表示: ' + SPAN_LABELS[zoom];
-          this.drawFull(canvas);
-        });
-        row.appendChild(zoomBtn);
-        row.appendChild(onTap(el('button', { class: 'mg-btn', text: '目的地を消す', style: 'flex:1', attrs: { type: 'button' } }), () => {
-          ui.minimap.setWaypoint(null);
-          this.drawFull(canvas);
-        }));
-        body.appendChild(row);
-        this.drawFull(canvas);
-      },
-      close: () => {
-        fullCanvas = null;
-      },
+    mapView.init();
+    G.events.on('renderer:resize', () => {
+      resize();
+      R.timer = 0;
+    });
+    G.events.on('ui:hudmode', () => {
+      resize();
+      R.timer = 0;
+    });
+    G.events.on('game:new', () => {
+      store.blips.clear();
+      blipApi.setWaypoint(null);
+      blipApi.setSearchArea(null);
     });
   },
 
+  start() {
+    mount();
+  },
+
   update(dt) {
-    const rdt = G.time.realDt || dt;
-    if (G.input.btn('map').pressed && !(G.menus && G.menus.titleShown)) {
+    const rdt = (G.time && G.time.realDt) || dt;
+    const now = G.time ? G.time.now : 0;
+    const inp = G.input;
+    if (inp && inp.btn && inp.btn('map').pressed && !(G.menus && G.menus.titleShown)) {
       if (ui.panelOpen === 'map') ui.closePanel();
       else if (!ui.panelOpen && !G.time.paused) this.open();
     }
-    timer -= rdt;
-    if (timer <= 0 && G.hud && G.hud.visible) {
-      timer = 0.1;
-      this.draw();
-    }
-    if (fullCanvas) {
-      fullTimer -= rdt;
-      if (fullTimer <= 0) {
-        fullTimer = 0.5;
-        this.drawFull(fullCanvas);
+    if (!G.time.paused) updateRoute(now);
+    // smooth range
+    const tgt = rangeTarget();
+    R.range += (tgt - R.range) * (1 - Math.exp(-rdt * 1.4));
+    if (store.search) store.search.t += rdt;
+    // radar redraw ≤ 20 Hz while visible
+    R.timer -= rdt;
+    if (R.timer <= 0) {
+      R.timer = 0.05;
+      const hud = G.hud;
+      const mode = ui.hudMode;
+      const vis = hud && hud.visible !== false && mode !== 'cinematic' && mode !== 'photo' && mode !== 'hidden' && ui.panelOpen !== 'map';
+      if (vis) {
+        if (!R.mounted) mount();
+        else if (R.needSize) resize();
+        this.draw();
       }
     }
+    mapView.tick(rdt);
   },
 });
-
-const scr = { x: 0, y: 0, edge: false };
 
 export default minimap;

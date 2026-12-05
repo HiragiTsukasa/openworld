@@ -1,101 +1,223 @@
-// MUGEN CITY — basic HUD (G.hud) + the complete G.ui API of ARCHITECTURE §18.
+// MUGEN CITY — HUD (G.hud, order 25) and the G.ui gameplay-facing API of ARCHITECTURE §18.
 //
-// Foundation version: functional and tidy; the `ui` module redesigns it later (keeping the API).
-// HUD: minimap radar, health / armor, money, wanted stars, clock, objective, prompt, toasts,
-// banner, phone / map / pause buttons. G.ui: notify, banner, objective, prompt, speechBubble,
-// floatText, dialog, openPanel / closePanel / registerPanel, listPanel, registerPhoneApp,
-// minimap.*, marker.*, hud.setVisible, setHudMode, fade.
+// HUD (portrait): top-left radar slot (G.minimap draws into it) + health / armour bars, stamina /
+// oxygen arcs around the radar, vehicle block (km/h, gear, damage, nitro; aircraft altitude +
+// attitude + stall; boat); top-right clock + weather, phone / pause buttons, money with animated
+// counting + delta chips, six wanted stars (pursuit flash / search blink), weapon chip; objective
+// card + notification feed under the top clusters; radio station popup; big animated banners;
+// crosshair with spread + hit / kill marker, damage-direction arcs, low-health vignette; prompt +
+// subtitles above the touch controls; desktop key-hint strip; loading overlay with rotating tips;
+// fade. DOM is written only when a shown value changes; motion uses transforms.
+//
+// G.ui: notify, banner, objective, prompt, subtitle, hint, loading, fade, setHudMode, hud (this
+// system). Panels / dialog / confirm / wheel / listPanel live in panels.js; speechBubble /
+// floatText / marker.* in markers.js; minimap.* in minimap.js. See docs/api/ui.md.
 
-import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { CONFIG } from '../core/config.js';
 import { formatYen } from '../core/mathx.js';
-import { ui, icon, el, injectCSS, onTap } from './theme.js';
+import { ui, icon, el, esc, injectCSS, onTap, weaponIcon, ICONS } from './theme.js';
+import { initPanels, tickPanels } from './panels.js';
 
 const CSS = `
-.mg-hud{position:absolute;inset:0;pointer-events:none;transition:opacity .25s}
+.mg-hud{position:absolute;inset:0;pointer-events:none;transition:opacity .25s;--mg-radar:clamp(100px,29vw,128px);--mg-flow-top:190px}
 .mg-hud.mg-off{opacity:0;visibility:hidden}
-.mg-hud-tl{position:absolute;left:calc(var(--sal,0px) + 10px);top:calc(var(--sat,0px) + 10px);width:108px}
-.mg-minimap{display:block;width:108px;height:108px;border-radius:50%;border:2px solid rgba(255,255,255,.28);
-  background:rgba(10,14,24,.6);box-shadow:0 4px 14px rgba(0,0,0,.4)}
-.mg-vitals{margin-top:8px;display:flex;flex-direction:column;gap:5px}
-.mg-vital{display:flex;align-items:center;gap:5px;height:12px}
-.mg-vital .mg-bar{flex:1;height:7px;background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.18)}
-.mg-vital.hp{color:#ff6b7c}.mg-vital.hp .mg-bar>i{background:linear-gradient(90deg,#ff5468,#ff8a6b)}
-.mg-vital.ar{color:#6bc5ff}.mg-vital.ar .mg-bar>i{background:linear-gradient(90deg,#3aa4ff,#7fe0ff)}
-.mg-hud-tr{position:absolute;right:calc(var(--sar,0px) + 10px);top:calc(var(--sat,0px) + 10px);
-  display:flex;flex-direction:column;align-items:flex-end;gap:6px}
-.mg-hud-btns{display:flex;gap:8px}
-.mg-money{font:800 20px/1.1 var(--mg-font);color:var(--mg-money);font-variant-numeric:tabular-nums;letter-spacing:.02em}
-.mg-money.up{animation:mg-pop .25s}
-.mg-wanted{display:flex;gap:1px;color:rgba(255,255,255,.22)}
-.mg-wanted.mg-off{display:none}
-.mg-wanted span{display:flex}
-.mg-wanted span.on{color:var(--mg-warn);filter:drop-shadow(0 0 4px rgba(255,210,74,.8))}
-.mg-wanted svg{fill:currentColor;stroke-width:1}
-.mg-clock{font:700 14px/1 var(--mg-font);color:var(--mg-text);font-variant-numeric:tabular-nums;opacity:.92}
-.mg-objective{position:absolute;left:calc(var(--sal,0px) + 10px);top:calc(var(--sat,0px) + 170px);max-width:62%;
-  display:flex;align-items:flex-start;gap:6px;padding:7px 10px;font-weight:700;font-size:13px;color:var(--mg-text);
-  border-left:3px solid var(--mg-accent);animation:mg-slide-down .25s}
-.mg-objective svg{color:var(--mg-accent);margin-top:1px}
-.mg-toasts{position:absolute;left:50%;top:calc(var(--sat,0px) + 132px);transform:translateX(-50%);
-  display:flex;flex-direction:column;align-items:center;gap:6px;width:min(78%,300px)}
-.mg-toast{display:flex;align-items:center;gap:8px;max-width:100%;padding:8px 12px;border-radius:12px;font-weight:700;
-  font-size:13px;background:var(--mg-panel);border:1px solid var(--mg-line);box-shadow:var(--mg-shadow);
-  animation:mg-slide-down .2s}
-.mg-toast svg{color:var(--mg-accent)}
-.mg-toast.good{border-color:rgba(75,224,138,.55)}.mg-toast.good svg{color:var(--mg-good)}
-.mg-toast.bad{border-color:rgba(255,84,104,.55)}.mg-toast.bad svg{color:var(--mg-bad)}
-.mg-toast.money{border-color:rgba(134,247,164,.55)}.mg-toast.money svg{color:var(--mg-money)}
-.mg-banner{position:absolute;left:0;right:0;top:27%;text-align:center;padding:0 16px;animation:mg-pop .35s}
-.mg-banner .t{font:900 34px/1.15 var(--mg-font);letter-spacing:.08em;color:#fff;
-  text-shadow:0 2px 0 rgba(0,0,0,.6),0 0 5px rgba(0,0,0,.85),0 4px 14px rgba(0,0,0,.6),0 0 24px var(--bn,rgba(54,224,255,.8))}
-.mg-banner .s{margin-top:6px;font:700 15px/1.3 var(--mg-font);color:var(--mg-text);
-  text-shadow:0 1px 3px rgba(0,0,0,.95),0 0 10px rgba(0,0,0,.7)}
-.mg-banner.area .t{font-size:26px}
-.mg-banner.mission{--bn:rgba(255,210,74,.85)}.mg-banner.pass{--bn:rgba(75,224,138,.9)}
-.mg-banner.fail,.mg-banner.down{--bn:rgba(255,84,104,.95)}.mg-banner.down .t,.mg-banner.busted .t{font-size:46px}
-.mg-banner.busted{--bn:rgba(80,140,255,.95)}
-.mg-prompt{position:absolute;left:50%;top:41%;transform:translateX(-50%);max-width:80%;
-  display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:20px;font-weight:700;font-size:14px;
-  background:var(--mg-panel);border:1px solid rgba(54,224,255,.5);box-shadow:var(--mg-glow);white-space:nowrap}
-.mg-prompt svg{color:var(--mg-accent)}
-#ui.mg-desktop .mg-prompt{top:auto;bottom:calc(var(--sab,0px) + 90px)}
-.mg-world-item{position:absolute;left:0;top:0;will-change:transform;pointer-events:none}
-.mg-bubble{transform-origin:50% 100%;max-width:190px;padding:6px 10px;border-radius:12px;background:rgba(250,250,252,.95);
-  color:#14161c;font:700 12px/1.3 var(--mg-font);box-shadow:0 3px 10px rgba(0,0,0,.35);white-space:normal;text-align:center}
-.mg-bubble:after{content:"";position:absolute;left:50%;bottom:-6px;margin-left:-6px;border:6px solid transparent;
-  border-top-color:rgba(250,250,252,.95);border-bottom:0}
-.mg-float{font:900 16px/1 var(--mg-font);color:#fff;text-shadow:0 1px 2px #000,0 0 6px rgba(0,0,0,.7);white-space:nowrap}
-.mg-marker{display:flex;flex-direction:column;align-items:center;gap:2px;color:var(--mk,#36e0ff);
-  filter:drop-shadow(0 1px 3px rgba(0,0,0,.8))}
-.mg-marker .ic{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;
-  background:rgba(10,12,20,.72);border:2px solid currentColor}
-.mg-marker .tx{font:800 10px/1.1 var(--mg-font);color:#fff;text-shadow:0 1px 2px #000;white-space:nowrap}
-.mg-marker.edge{opacity:.7}
+.mg-hud[data-mode=cinematic] .mg-hide-cine,.mg-hud[data-mode=photo] .mg-hide-cine,.mg-hud[data-mode=hidden] .mg-hide-cine{display:none!important}
+#ui.mg-panel-open .mg-hud .mg-hide-panel{opacity:0;visibility:hidden}
+/* ---- top-left ---- */
+.mg-tl{position:absolute;left:calc(var(--sal,0px) + 12px);top:calc(var(--sat,0px) + 10px);width:var(--mg-radar);display:flex;flex-direction:column;gap:7px}
+.mg-radar-slot{position:relative;width:var(--mg-radar);height:var(--mg-radar);pointer-events:auto;cursor:pointer;touch-action:manipulation}
+.mg-radar-slot>canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:50%}
+.mg-ring{position:absolute;inset:-7px;width:calc(100% + 14px);height:calc(100% + 14px);overflow:visible;pointer-events:none}
+.mg-ring circle{fill:none;stroke-width:4;stroke-linecap:round;transition:opacity .3s}
+.mg-ring .st{stroke:#d7f55a}.mg-ring .ox{stroke:#5fd2ff}.mg-ring .bg{stroke:rgba(0,0,0,.35)}
+.mg-vitals{display:flex;flex-direction:column;gap:5px;padding:0 2px}
+.mg-vrow{display:flex;align-items:center;gap:6px;height:12px}
+.mg-vrow .mg-icon{filter:drop-shadow(0 1px 2px rgba(0,0,0,.8))}
+.mg-vrow.hp{color:#5ef0a6}.mg-vrow.ar{color:var(--mg-cyan)}
+.mg-vrow.hp.low{color:var(--mg-coral)}
+.mg-vbar{flex:1;height:7px;border-radius:4px;background:rgba(8,10,18,.62);box-shadow:0 0 0 1px rgba(255,255,255,.12),0 2px 6px rgba(0,0,0,.4);overflow:hidden;position:relative}
+.mg-vbar>i{position:absolute;inset:0;transform-origin:left center;border-radius:inherit;transition:transform .25s}
+.mg-vbar>b{position:absolute;inset:0;transform-origin:left center;border-radius:inherit;background:rgba(255,255,255,.55);transition:transform .7s .25s}
+.mg-vrow.hp .mg-vbar>i{background:linear-gradient(90deg,#2fcf86,#7bf7b6)}
+.mg-vrow.hp.low .mg-vbar>i{background:linear-gradient(90deg,#ff3d71,#ff7a9b);animation:mg-blink 1s infinite}
+.mg-vrow.ar .mg-vbar>i{background:linear-gradient(90deg,#1fb8d6,#6ff3f5)}
+.mg-vrow.ar.empty{visibility:hidden}
+/* vehicle block */
+.mg-veh{display:none;flex-direction:column;gap:5px;padding:7px 9px 8px;border-radius:14px;
+  background:linear-gradient(180deg,rgba(20,24,40,.72),rgba(8,10,20,.62));border:1px solid rgba(255,255,255,.1);box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.mg-hud[data-mode=vehicle] .mg-veh,.mg-hud[data-mode=boat] .mg-veh,.mg-hud[data-mode=aircraft] .mg-veh{display:flex}
+.mg-spd{display:flex;align-items:baseline;gap:5px;line-height:1}
+.mg-spd b{font:800 30px/1 var(--mg-num);font-variant-numeric:tabular-nums;letter-spacing:-.01em;text-shadow:0 2px 10px rgba(0,0,0,.5)}
+.mg-spd small{font:700 10.5px var(--mg-num);color:var(--mg-dim);letter-spacing:.06em}
+.mg-gear{margin-left:auto;min-width:24px;height:24px;border-radius:7px;display:flex;align-items:center;justify-content:center;
+  font:800 14px var(--mg-num);color:#04181b;background:var(--mg-cyan);box-shadow:0 0 10px rgba(45,226,230,.45)}
+.mg-gear.r{background:var(--mg-coral);color:#fff;box-shadow:0 0 10px rgba(255,61,113,.5)}
+.mg-vrow.vh{color:#ffb547}.mg-vrow.vh .mg-vbar>i{background:linear-gradient(90deg,#ff8a3d,#ffd23f)}
+.mg-vrow.vh.low .mg-vbar>i{background:linear-gradient(90deg,#ff3d71,#ff6a4d);animation:mg-blink .8s infinite}
+.mg-vrow.nz{color:#b48cff}.mg-vrow.nz .mg-vbar>i{background:linear-gradient(90deg,#7a5cff,#2de2e6)}
+.mg-vrow.nz.on .mg-vbar>i{background:linear-gradient(90deg,#ff3d71,#ffd23f);box-shadow:0 0 8px #ff3d71}
+.mg-air{display:none;align-items:center;gap:8px}
+.mg-hud[data-mode=aircraft] .mg-air{display:flex}
+.mg-hud[data-mode=aircraft] .mg-gear,.mg-hud[data-mode=aircraft] .mg-vrow.nz,.mg-hud[data-mode=boat] .mg-gear{display:none}
+.mg-hz{position:relative;width:40px;height:40px;border-radius:50%;overflow:hidden;flex:none;box-shadow:0 0 0 1.5px rgba(255,255,255,.35),inset 0 0 8px rgba(0,0,0,.5)}
+.mg-hz i{position:absolute;left:-50%;top:-50%;width:200%;height:200%;
+  background:linear-gradient(180deg,#3a8fd8 0,#79c1f2 49.5%,#fff 49.5%,#fff 50.5%,#8a6a42 50.5%,#5a4128 100%)}
+.mg-hz b{position:absolute;left:8px;right:8px;top:50%;height:2px;margin-top:-1px;background:#ffd23f;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
+.mg-alt{flex:1;display:flex;flex-direction:column;gap:2px;font:700 11px var(--mg-num);color:var(--mg-dim)}
+.mg-alt b{font:800 15px var(--mg-num);color:#fff;font-variant-numeric:tabular-nums}
+.mg-stall{display:none;padding:2px 7px;border-radius:6px;background:var(--mg-coral);color:#fff;font:800 11px var(--mg-font);animation:mg-blink .5s infinite}
+.mg-stall.on{display:inline-block}
+/* ---- top-right ---- */
+.mg-tr{position:absolute;right:calc(var(--sar,0px) + 12px);top:calc(var(--sat,0px) + 10px);display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.mg-topbar{display:flex;align-items:center;gap:8px}
+.mg-topbar .mg-icon-btn{width:40px;height:40px;border-radius:13px}
+#ui.mg-touch .mg-topbar .mg-icon-btn{width:44px;height:44px}
+.mg-clock{display:flex;align-items:center;gap:5px;height:28px;padding:0 9px 0 7px;border-radius:14px;font:700 13px var(--mg-num);
+  font-variant-numeric:tabular-nums;color:#fff;background:rgba(8,10,20,.45);border:1px solid rgba(255,255,255,.1)}
+.mg-clock .mg-icon{color:var(--mg-yellow)}
+.mg-money{position:relative;font:800 25px/1.05 var(--mg-num);font-variant-numeric:tabular-nums;color:var(--mg-yellow);letter-spacing:.01em;
+  text-shadow:0 2px 0 rgba(90,60,0,.55),0 0 14px rgba(255,210,63,.28),0 1px 3px rgba(0,0,0,.9)}
+.mg-money.tick{color:#fff3b8}
+.mg-deltas{position:relative;height:0;width:100%}
+.mg-delta{position:absolute;right:0;top:-2px;padding:2px 8px;border-radius:9px;font:800 13px var(--mg-num);white-space:nowrap;opacity:0;
+  font-variant-numeric:tabular-nums;background:rgba(20,40,28,.82);color:#7cf5ae;border:1px solid rgba(61,220,151,.5)}
+.mg-delta.neg{background:rgba(48,12,22,.85);color:#ff8aa6;border-color:rgba(255,61,113,.55)}
+.mg-wanted{display:flex;gap:2px;height:22px;align-items:center}
+.mg-wanted.none{visibility:hidden}
+.mg-wanted span{color:rgba(255,255,255,.25);filter:drop-shadow(0 1px 2px rgba(0,0,0,.8))}
+.mg-wanted span svg{fill:rgba(0,0,0,.25)}
+.mg-wanted span.on{color:#fff}
+.mg-wanted span.on svg{fill:#fff}
+.mg-wanted.pursuit span.on svg{animation:mg-star 0.9s infinite}
+.mg-wanted.search span.on{animation:mg-blink 1.4s infinite}
+.mg-wanted.search span.on svg{fill:rgba(160,170,190,.85)}
+.mg-wanted.bump{animation:mg-bump .5s}
+@keyframes mg-star{0%,100%{fill:#fff;color:#fff}50%{fill:#ff3d71;color:#ff3d71}}
+@keyframes mg-bump{0%{transform:scale(1)}35%{transform:scale(1.25)}100%{transform:scale(1)}}
+.mg-weapon{display:flex;align-items:center;gap:7px;height:34px;padding:0 10px 0 8px;border-radius:12px;visibility:hidden;opacity:0;
+  background:linear-gradient(180deg,rgba(22,26,42,.72),rgba(8,10,20,.6));border:1px solid rgba(255,255,255,.1);transition:opacity .3s,visibility .3s}
+.mg-weapon.on{visibility:visible;opacity:1}
+.mg-weapon .wn{font:700 11px var(--mg-font);color:var(--mg-dim);max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mg-weapon .wa{font:800 15px var(--mg-num);font-variant-numeric:tabular-nums;color:#fff}
+.mg-weapon .wa.empty{color:var(--mg-coral)}
+.mg-hud[data-mode=vehicle] .mg-weapon,.mg-hud[data-mode=aircraft] .mg-weapon,.mg-hud[data-mode=boat] .mg-weapon{display:none}
+/* ---- flow: objective + feed ---- */
+.mg-flow{position:absolute;left:calc(var(--sal,0px) + 10px);right:calc(var(--sar,0px) + 10px);top:var(--mg-flow-top);display:flex;flex-direction:column;align-items:center;gap:6px}
+.mg-objective{display:flex;align-items:flex-start;gap:9px;width:min(100%,400px);padding:8px 12px 9px 10px;border-radius:13px;
+  background:linear-gradient(90deg,rgba(255,61,113,.22),rgba(12,14,26,.68) 38%);border:1px solid rgba(255,61,113,.35);
+  box-shadow:0 6px 18px rgba(0,0,0,.35);animation:mg-slide-down .3s}
+.mg-objective .oi{flex:none;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--mg-coral);color:#fff;margin-top:1px}
+.mg-objective .ol{font:800 10px var(--mg-font);letter-spacing:.2em;color:#ff8fae}
+.mg-objective .ot{font-weight:700;font-size:14px;line-height:1.35;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.mg-objective .os{font-size:12px;color:var(--mg-dim)}
+.mg-objective.flash{animation:mg-obj-flash .9s}
+@keyframes mg-obj-flash{0%{box-shadow:0 0 0 0 rgba(255,61,113,.8)}100%{box-shadow:0 0 0 14px rgba(255,61,113,0)}}
+.mg-feed{display:flex;flex-direction:column;align-items:center;gap:6px;width:min(100%,400px)}
+.mg-toast{display:flex;align-items:center;gap:10px;width:100%;min-height:42px;padding:6px 12px 6px 7px;border-radius:13px;
+  background:linear-gradient(180deg,rgba(22,26,44,.86),rgba(10,12,22,.84));border:1px solid rgba(255,255,255,.1);
+  box-shadow:0 8px 20px rgba(0,0,0,.35);font-weight:700;font-size:13.5px;line-height:1.35;animation:mg-toast-in .32s cubic-bezier(.2,.9,.3,1.15)}
+.mg-toast .ti{flex:none;width:30px;height:30px;border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--mg-cyan);background:rgba(45,226,230,.14)}
+.mg-toast .tt{flex:1;min-width:0}
+.mg-toast .ts{font-size:11.5px;font-weight:500;color:var(--mg-dim)}
+.mg-toast.good .ti{color:#5ef0a6;background:rgba(61,220,151,.15)}
+.mg-toast.bad .ti{color:#fff;background:var(--mg-coral)}
+.mg-toast.bad{border-color:rgba(255,61,113,.45)}
+.mg-toast.money .ti{color:#2a1d00;background:var(--mg-yellow)}
+.mg-toast.money .tt{color:#ffe79a}
+.mg-toast.hint{border-color:rgba(45,226,230,.45);background:linear-gradient(180deg,rgba(14,40,48,.88),rgba(8,16,24,.86))}
+.mg-toast.out{animation:mg-toast-out .3s forwards}
+@keyframes mg-toast-in{from{transform:translateY(-12px) scale(.96);opacity:0}to{transform:none;opacity:1}}
+@keyframes mg-toast-out{to{transform:translateY(-8px);opacity:0}}
+.mg-radio{position:absolute;left:50%;top:var(--mg-flow-top);transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:8px 16px 8px 8px;
+  border-radius:16px;background:linear-gradient(120deg,rgba(122,92,255,.5),rgba(255,61,113,.42));border:1px solid rgba(255,255,255,.2);
+  box-shadow:0 10px 26px rgba(0,0,0,.4);opacity:0;visibility:hidden;transition:opacity .3s,visibility .3s,transform .3s;white-space:nowrap}
+.mg-radio.on{opacity:1;visibility:visible;transform:translateX(-50%) translateY(4px)}
+.mg-radio .ri{width:34px;height:34px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.3)}
+.mg-radio .rn{font-weight:800;font-size:15px}
+.mg-radio .rg{font-size:11.5px;color:rgba(255,255,255,.75)}
+/* ---- banners ---- */
+.mg-banner{position:absolute;left:0;right:0;top:34%;display:flex;flex-direction:column;align-items:center;text-align:center;
+  --dur:3s;animation:mg-ban-in .55s cubic-bezier(.2,.9,.3,1.1) both}
+.mg-banner.out{animation:mg-ban-out .45s forwards}
+.mg-banner .bt{font-weight:900;letter-spacing:.12em;text-indent:.12em;line-height:1.1;text-shadow:0 2px 0 rgba(0,0,0,.35),0 4px 24px rgba(0,0,0,.6)}
+.mg-banner .bs{margin-top:8px;font-weight:700;font-size:14px;letter-spacing:.1em;text-indent:.1em;color:#e6e9f2;text-shadow:var(--mg-ts)}
+.mg-banner .bk{font:800 11px var(--mg-font);letter-spacing:.32em;text-indent:.32em;padding:3px 12px;border-radius:6px;margin-bottom:8px}
+.mg-banner.area{top:21%}
+.mg-banner.area .bt{font-size:30px;color:#fff}
+.mg-banner.area .bl{width:min(70%,300px);height:2px;background:linear-gradient(90deg,transparent,var(--mg-cyan),transparent);margin:8px 0;
+  animation:mg-ban-line .7s .1s cubic-bezier(.2,.9,.3,1) both}
+.mg-banner.area .bs{margin-top:0;color:var(--mg-cyan);font-size:13px}
+.mg-banner.mission .bk{background:var(--mg-coral);color:#fff}
+.mg-banner.mission .bt{font-size:32px;color:#fff}
+.mg-banner.mission .band,.mg-banner.fail .band,.mg-banner.pass .band,.mg-banner.down .band,.mg-banner.busted .band{position:absolute;left:0;right:0;top:50%;height:120px;margin-top:-60px;z-index:-1;
+  transform:skewY(-4deg);background:linear-gradient(90deg,transparent,rgba(10,12,22,.78) 18%,rgba(10,12,22,.78) 82%,transparent)}
+.mg-banner.pass .bk{background:var(--mg-yellow);color:#241900}
+.mg-banner.pass .bt{font-size:34px;background:linear-gradient(180deg,#fff6cf,#ffd23f 60%,#f0a400);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 3px 10px rgba(255,190,40,.45))}
+.mg-banner.pass .bs{color:var(--mg-yellow);font:800 18px var(--mg-num)}
+.mg-banner.fail .bk{background:#7a1430;color:#ffb3c6}
+.mg-banner.fail .bt{font-size:34px;color:var(--mg-coral)}
+.mg-banner.down,.mg-banner.busted{top:40%}
+.mg-banner.down .bt{font-size:58px;color:#ff2d55;letter-spacing:.3em;text-indent:.3em;text-shadow:3px 0 rgba(45,226,230,.5),-3px 0 rgba(255,0,60,.6),0 6px 30px rgba(0,0,0,.7)}
+.mg-banner.busted .bt{font-size:58px;color:#fff;letter-spacing:.3em;text-indent:.3em;text-shadow:-4px 0 rgba(255,40,80,.85),4px 0 rgba(40,120,255,.9),0 6px 30px rgba(0,0,0,.7)}
+.mg-banner.busted .band{animation:mg-police .5s steps(2) infinite}
+@keyframes mg-police{0%{box-shadow:inset 40px 0 60px -20px rgba(255,40,80,.5)}100%{box-shadow:inset -40px 0 60px -20px rgba(40,120,255,.5)}}
+@keyframes mg-ban-in{0%{opacity:0;transform:scale(1.18);filter:blur(6px)}100%{opacity:1;transform:none;filter:none}}
+@keyframes mg-ban-out{to{opacity:0;transform:scale(.96)}}
+@keyframes mg-ban-line{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+/* ---- centre: crosshair, hit marker, damage arcs ---- */
+.mg-xhair{position:absolute;left:50%;top:50%;width:0;height:0;--g:7px;opacity:0;transition:opacity .15s}
+.mg-xhair.on{opacity:1}
+.mg-xhair i{position:absolute;left:-1px;top:-1px;width:2px;height:2px;background:#fff;border-radius:1px;box-shadow:0 0 0 1px rgba(0,0,0,.45)}
+.mg-xhair i.u,.mg-xhair i.d{height:8px;left:-1px}.mg-xhair i.l,.mg-xhair i.r{width:8px;top:-1px}
+.mg-xhair i.u{top:auto;bottom:var(--g)}.mg-xhair i.d{top:var(--g)}.mg-xhair i.l{left:auto;right:var(--g)}.mg-xhair i.r{left:var(--g)}
+.mg-xhair.lock i{background:var(--mg-coral)}
+.mg-xhair.melee i.u,.mg-xhair.melee i.d,.mg-xhair.melee i.l,.mg-xhair.melee i.r{display:none}
+.mg-hitm{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;opacity:0;color:#fff}
+.mg-hitm.kill{color:var(--mg-coral)}
+.mg-dmgs{position:absolute;left:50%;top:50%;width:0;height:0}
+.mg-dmg{position:absolute;left:-90px;top:-90px;width:180px;height:180px;opacity:0}
+.mg-vig{position:absolute;inset:0;opacity:0;transition:opacity .4s;
+  background:radial-gradient(ellipse at 50% 50%,transparent 45%,rgba(160,0,30,.35) 75%,rgba(120,0,20,.75) 100%)}
+.mg-vig.on{animation:mg-pulse 1.1s infinite}
+@keyframes mg-pulse{0%,100%{filter:brightness(1)}40%{filter:brightness(1.6)}}
+/* ---- bottom: prompt, subtitles, keys ---- */
+#ui.mg-touch.mg-act-on .mg-prompt{display:none}
+.mg-prompt{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 10px);transform:translateX(-50%);
+  display:flex;align-items:center;gap:9px;max-width:calc(100% - 32px);padding:6px 16px 6px 6px;border-radius:22px;font-weight:700;font-size:14.5px;
+  background:linear-gradient(180deg,rgba(22,26,44,.88),rgba(10,12,22,.86));border:1px solid rgba(45,226,230,.5);box-shadow:var(--mg-glow);
+  white-space:nowrap;animation:mg-pop .2s}
+.mg-prompt .pi{flex:none;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--mg-cyan);color:#04181b}
+.mg-prompt .pk{flex:none;min-width:28px;height:28px;padding:0 6px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  background:#fff;color:#0b0d16;font:800 13px var(--mg-num);box-shadow:0 2px 0 #9aa3b8}
+.mg-prompt span{overflow:hidden;text-overflow:ellipsis}
+.mg-sub-line{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 62px);transform:translateX(-50%);
+  width:max-content;max-width:calc(100% - 40px);text-align:center;padding:6px 14px;border-radius:10px;background:rgba(0,0,0,.55);
+  font-size:15px;line-height:1.5;font-weight:600;animation:mg-fade-in .2s}
+.mg-sub-line b{color:var(--mg-yellow);margin-right:6px}
+.mg-keys{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 10px);transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;
+  gap:4px 10px;max-width:calc(100% - 24px);padding:6px 12px;border-radius:12px;background:rgba(6,8,16,.5);font-size:11.5px;color:#dfe3ee;
+  transition:opacity .6s;white-space:nowrap}
+.mg-keys.dim{opacity:.0}
+.mg-keys kbd{display:inline-block;min-width:18px;padding:0 4px;margin-right:4px;border-radius:4px;background:rgba(255,255,255,.88);color:#0b0d16;
+  font:800 10.5px/16px var(--mg-num);text-align:center}
+#ui.mg-touch .mg-keys{display:none}
+/* ---- overlays ---- */
 .mg-fade{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .5s linear}
 .mg-fade.on{pointer-events:auto}
-.mg-sheet-host{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;pointer-events:auto;
-  background:rgba(4,6,12,.5);animation:mg-fade-in .15s}
-.mg-sheet{margin:0 8px calc(var(--sab,0px) + 8px);max-height:82%;display:flex;flex-direction:column;padding:12px;
-  animation:mg-slide-up .2s}
-.mg-sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-.mg-sheet-head .mg-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mg-sheet-body{flex:1;min-height:0}
-.mg-sheet .mg-tabs{margin-bottom:10px}
-.mg-dialog .sp{font-weight:800;color:var(--mg-accent);margin-bottom:4px}
-.mg-dialog .tx{font-size:15px;line-height:1.55;margin-bottom:12px;white-space:pre-wrap}
-.mg-dialog .ch{display:flex;flex-direction:column;gap:8px}
-.mg-apps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px 6px;padding:4px 0}
-.mg-app{position:relative;display:flex;flex-direction:column;align-items:center;gap:5px;padding:6px 2px;border-radius:12px;
-  pointer-events:auto;cursor:pointer;font:700 11px/1.2 var(--mg-font);color:var(--mg-text);text-align:center}
-.mg-app .ic{width:52px;height:52px;border-radius:15px;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(160deg,rgba(54,224,255,.28),rgba(255,79,163,.2));border:1px solid var(--mg-line);color:#fff}
-.mg-app .mg-badge{position:absolute;top:2px;right:10px}
-.mg-app:active .ic{transform:scale(.93)}
-.mg-pause{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
-  background:rgba(4,6,12,.72);pointer-events:auto;animation:mg-fade-in .15s}
-.mg-pause .t{font:900 30px/1 var(--mg-font);letter-spacing:.2em}
+.mg-loading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;pointer-events:auto;
+  background:radial-gradient(ellipse at 50% 30%,#1b1440 0,#0a0c18 55%,#05060c 100%);animation:mg-fade-in .3s}
+.mg-loading.out{opacity:0;transition:opacity .4s;pointer-events:none}
+.mg-loading .lg{font:900 34px/1 var(--mg-font);letter-spacing:.12em;text-indent:.12em;
+  background:linear-gradient(100deg,var(--mg-cyan) 5%,#fff 45%,var(--mg-coral) 95%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.mg-loading .lt{font-size:13px;letter-spacing:.22em;text-indent:.22em;color:var(--mg-dim)}
+.mg-loading .lb{width:min(240px,62%);height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden}
+.mg-loading .lb i{display:block;height:100%;transform-origin:left center;border-radius:3px;background:linear-gradient(90deg,var(--mg-cyan),var(--mg-coral));transition:transform .3s}
+.mg-loading .tip{position:absolute;left:24px;right:24px;bottom:calc(var(--sab,0px) + 36px);display:flex;gap:10px;align-items:flex-start;
+  padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);font-size:13px;line-height:1.6;color:#d9deea;
+  transition:opacity .35s}
+.mg-loading .tip .mg-icon{color:var(--mg-yellow);margin-top:2px}
+.mg-loading .tip.swap{opacity:0}
 `;
 
 // ------------------------------------------------------------------------------------------------
@@ -103,816 +225,895 @@ const CSS = `
 // ------------------------------------------------------------------------------------------------
 
 let root = null;
-let nodes = null;
-let minimapCtx = null;
-let minimapScale = 2;
+let N = null;
 let refreshTimer = 0;
-let minimapTimer = 0;
-const shown = { hp: -1, ar: -1, money: NaN, wanted: -1, clock: '', mode: 'foot', prompt: '' };
-/** @type {{node: HTMLElement, expire: number}[]} */
+let fastTimer = 0;
+const S = {
+  hp: -1, hpLow: null, ar: -1, arEmpty: null, st: -1, ox: -1, stOn: null, oxOn: null,
+  moneyTarget: NaN, moneyShown: NaN, moneyText: '', moneyTick: false,
+  wanted: -1, wantedState: '', clock: '', weather: '', mode: 'foot', prompt: '', subtitle: '',
+  weapon: '', ammo: '', weaponOn: null, weaponUntil: 0,
+  spd: '', gear: '', vh: -1, vhLow: null, nz: -1, nzOn: null, alt: '', vs: '', hz: '', stall: null,
+  xOn: null, xGap: -1, xLock: null, xMelee: null, vig: -1, vigOn: null, bloom: 0,
+};
 const toasts = [];
+const toastQueue = [];
 let bannerExpire = 0;
-let fadeNode = null;
+let bannerOutAt = 0;
+let objectiveText = null;
+let subtitleExpire = 0;
+let radioExpire = 0;
 let pauseNode = null;
+let fadeNode = null;
+let loadingNode = null;
+let loadingTimer = null;
+let keysTimer = 0;
+const deltas = { nodes: [], i: 0, sum: 0, at: -10, node: null };
+const dmgPool = [];
+let dmgIndex = 0;
+const hintsSeen = new Set();
+const _fwd = { x: 0, y: 0, z: 0 };
 
-const blips = new Map();
-let waypoint = null;
-let searchArea = null;
+/** Loading-screen tips (modules may push their own). */
+export const TIPS = [
+  '画面のどこでもドラッグするとカメラを動かせる。タップで人や物を調べられる。',
+  'ミニマップをタップすると全体マップが開く。地図をタップして目的地を設定しよう。',
+  '武器ボタンを長押しすると武器ホイールが開く。スライドして選択。',
+  '指名手配中は警察の視界から外れると、マップに捜索範囲が表示される。',
+  'セーフハウスでは全体マップからファストトラベルできる。',
+  '車のニトロは使い切っても数秒で回復する。ここぞという時に使おう。',
+  '夜のネオン街は雨の日が一番きれいだ。濡れたアスファルトに注目。',
+  'コンビニやパン屋の前で困っている人に話しかけると、何か起きるかもしれない。',
+  'ラジオボタン長押しで局を選べる。ムゲンFMはいつでもシティポップ。',
+  '高い所から飛び降りる前にパラシュートを用意しておこう。',
+  '設定から左利きモード、ボタンの大きさ、透明度を変えられる。',
+  '温泉町の露天風呂は、山の上から見下ろすと湯気がよく見える。',
+];
 
-const markers = new Map();
-const bubbles = new Map();
-const floats = [];
-const _proj = { x: 0, y: 0, z: 0, visible: false };
-const _pos = new THREE.Vector3();
-const _fwd = new THREE.Vector3();
-let beamGeo = null;
-
-const panels = new Map();
-let panelHost = null;
-let panelBody = null;
-let panelDef = null;
-let panelRestore = null;
-let activeDialog = null;
-const phoneApps = [];
-const warnedPanels = new Set();
-
-function esc(s) {
-  return String(s === undefined || s === null ? '' : s).replace(/[&<>"]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&quot;'));
+/** Weather kind → icon by day / night. */
+function weatherIcon(kind, night) {
+  switch (kind) {
+    case 'cloudy':
+      return night ? 'cloud_moon' : 'cloud_sun';
+    case 'rain':
+      return 'rain';
+    case 'storm':
+      return 'storm';
+    case 'fog':
+      return 'fog';
+    case 'snow':
+      return 'snow';
+    default:
+      return night ? 'moon' : 'sun';
+  }
 }
 
-function targetPos(item, out) {
-  const e = item.entity;
-  if (e && e.pos) {
-    out.set(e.pos.x, e.pos.y, e.pos.z);
-    return e.alive !== false || item.keepDead === true;
-  }
-  const p = item.pos;
-  if (p) {
-    out.set(p.x, p.y || 0, p.z);
-    return true;
-  }
-  return false;
-}
-
-function focusPos(out) {
-  const p = G.player && G.player.pos;
-  if (p) return out.set(p.x, p.y, p.z);
-  if (G.camera) return out.setFromMatrixPosition(G.camera.matrixWorld);
-  return out.set(0, 0, 0);
+function setVar(node, name, value) {
+  node.style.setProperty(name, value);
 }
 
 // ------------------------------------------------------------------------------------------------
-// HUD refresh
+// Build
 // ------------------------------------------------------------------------------------------------
+
+function bar(cls, ic) {
+  const r = el('div', { class: 'mg-vrow ' + cls, html: icon(ic, 12) + '<div class="mg-vbar"><b></b><i></i></div>' });
+  return { row: r, fill: r.querySelector('i'), lag: r.querySelector('b') };
+}
+
+function ringArc(cls, cx, r) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const c = document.createElementNS(NS, 'circle');
+  c.setAttribute('class', cls);
+  c.setAttribute('cx', String(cx));
+  c.setAttribute('cy', String(cx));
+  c.setAttribute('r', String(r));
+  return c;
+}
+
+function buildHud() {
+  root = el('div', { class: 'mg-hud' });
+  root.dataset.mode = S.mode;
+
+  // top-left
+  const tl = el('div', { class: 'mg-tl mg-hide-cine' });
+  const radarSlot = el('div', { class: 'mg-radar-slot', attrs: { role: 'button', 'aria-label': 'マップを開く' } });
+  radarSlot.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+  });
+  onTap(radarSlot, () => {
+    G.input.press('map');
+    G.input.vibrate(8);
+  });
+  // stamina (right) / oxygen (left) arcs hugging the lower rim of the radar
+  const NS = 'http://www.w3.org/2000/svg';
+  const ring = document.createElementNS(NS, 'svg');
+  ring.setAttribute('class', 'mg-ring');
+  ring.setAttribute('viewBox', '0 0 100 100');
+  const R = 47;
+  const C = 2 * Math.PI * R;
+  const arcLen = C * 0.2;
+  const mkArc = (cls, rot) => {
+    const bg = ringArc('bg', 50, R);
+    const fg = ringArc(cls, 50, R);
+    for (const c of [bg, fg]) {
+      c.setAttribute('transform', 'rotate(' + rot + ' 50 50)');
+      c.setAttribute('stroke-dasharray', arcLen.toFixed(2) + ' ' + C.toFixed(2));
+      c.style.opacity = '0';
+      ring.appendChild(c);
+    }
+    return { bg, fg };
+  };
+  const stArc = mkArc('st', 30);
+  const oxArc = mkArc('ox', 78);
+  radarSlot.appendChild(ring);
+  tl.appendChild(radarSlot);
+  const vitals = el('div', { class: 'mg-vitals' });
+  const hp = bar('hp', 'heart');
+  const ar = bar('ar', 'shield');
+  vitals.appendChild(hp.row);
+  vitals.appendChild(ar.row);
+  tl.appendChild(vitals);
+  // vehicle block
+  const veh = el('div', { class: 'mg-veh' });
+  const spd = el('div', { class: 'mg-spd' });
+  const spdNum = el('b', { text: '0' });
+  spd.appendChild(spdNum);
+  spd.appendChild(el('small', { text: 'km/h' }));
+  const gear = el('div', { class: 'mg-gear', text: 'N' });
+  spd.appendChild(gear);
+  veh.appendChild(spd);
+  const air = el('div', { class: 'mg-air' });
+  const hz = el('div', { class: 'mg-hz', html: '<i></i><b></b>' });
+  const altBox = el('div', { class: 'mg-alt' });
+  const altNum = el('b', { text: '0 m' });
+  const vsNum = el('div', { text: '' });
+  const stall = el('span', { class: 'mg-stall', text: '失速' });
+  altBox.appendChild(el('div', { text: '高度' }));
+  altBox.appendChild(altNum);
+  altBox.appendChild(vsNum);
+  air.appendChild(hz);
+  air.appendChild(altBox);
+  air.appendChild(stall);
+  veh.appendChild(air);
+  const vh = bar('vh', 'wrench');
+  const nz = bar('nz', 'nitro');
+  veh.appendChild(vh.row);
+  veh.appendChild(nz.row);
+  tl.appendChild(veh);
+  root.appendChild(tl);
+
+  // top-right
+  const tr = el('div', { class: 'mg-tr mg-hide-cine' });
+  const topbar = el('div', { class: 'mg-topbar' });
+  const clock = el('div', { class: 'mg-clock', html: icon('sun', 15) + '<span>08:00</span>' });
+  topbar.appendChild(clock);
+  const mkBtn = (name, ic, label) => {
+    const b = el('button', { class: 'mg-icon-btn', html: icon(ic, 21), attrs: { type: 'button', 'aria-label': label, 'data-btn': name } });
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      G.input.press(name);
+      G.input.vibrate(8);
+    });
+    topbar.appendChild(b);
+    return b;
+  };
+  mkBtn('phone', 'phone', 'スマホ');
+  mkBtn('pause', 'pause', 'ポーズ');
+  tr.appendChild(topbar);
+  const money = el('div', { class: 'mg-money', text: '¥0' });
+  tr.appendChild(money);
+  const deltaHost = el('div', { class: 'mg-deltas' });
+  for (let i = 0; i < 3; i++) {
+    const d = el('div', { class: 'mg-delta' });
+    deltaHost.appendChild(d);
+    deltas.nodes.push(d);
+  }
+  tr.appendChild(deltaHost);
+  const wanted = el('div', { class: 'mg-wanted none' });
+  for (let i = 0; i < 6; i++) wanted.appendChild(el('span', { html: icon('star', 19) }));
+  tr.appendChild(wanted);
+  const weapon = el('div', { class: 'mg-weapon', html: icon('w_fist', 22) + '<div><div class="wn"></div><div class="wa"></div></div>' });
+  tr.appendChild(weapon);
+  root.appendChild(tr);
+
+  // flow
+  const flow = el('div', { class: 'mg-flow mg-hide-cine' });
+  const objective = el('div', { class: 'mg-objective mg-hidden' });
+  const feed = el('div', { class: 'mg-feed' });
+  flow.appendChild(objective);
+  flow.appendChild(feed);
+  root.appendChild(flow);
+  const radio = el('div', { class: 'mg-radio mg-hide-cine', html: '<div class="ri">' + icon('radio', 20) + '</div><div><div class="rn"></div><div class="rg"></div></div>' });
+  root.appendChild(radio);
+
+  // centre
+  const vig = el('div', { class: 'mg-vig mg-hide-cine' });
+  root.appendChild(vig);
+  const xhair = el('div', { class: 'mg-xhair mg-hide-cine mg-hide-panel', html: '<i class="c"></i><i class="u"></i><i class="d"></i><i class="l"></i><i class="r"></i>' });
+  root.appendChild(xhair);
+  const hitm = el('div', { class: 'mg-hitm', html: '<svg viewBox="0 0 26 26" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 4l6 6M22 4l-6 6M4 22l6-6M22 22l-6-6"/></svg>' });
+  root.appendChild(hitm);
+  const dmgs = el('div', { class: 'mg-dmgs mg-hide-cine' });
+  for (let i = 0; i < 6; i++) {
+    const d = el('div', {
+      class: 'mg-dmg',
+      html: '<svg viewBox="0 0 180 180" width="180" height="180"><defs><linearGradient id="mgdg' + i + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff2d55" stop-opacity=".95"/><stop offset="1" stop-color="#ff2d55" stop-opacity="0"/></linearGradient></defs>' +
+        '<path d="M48 22 A82 82 0 0 1 132 22 L122 40 A62 62 0 0 0 58 40 Z" fill="url(#mgdg' + i + ')"/></svg>',
+    });
+    dmgs.appendChild(d);
+    dmgPool.push(d);
+  }
+  root.appendChild(dmgs);
+
+  // banner (persistent node, re-triggered)
+  const banner = el('div', { class: 'mg-banner area' });
+  banner.style.display = 'none';
+  root.appendChild(banner);
+
+  // bottom
+  const prompt = el('div', { class: 'mg-prompt mg-hidden mg-hide-panel mg-hide-cine' });
+  root.appendChild(prompt);
+  const subtitle = el('div', { class: 'mg-sub-line mg-hidden' });
+  root.appendChild(subtitle);
+  const keys = el('div', { class: 'mg-keys mg-hide-cine mg-hide-panel' });
+  root.appendChild(keys);
+
+  ui.layer('hud').appendChild(root);
+
+  fadeNode = el('div', { class: 'mg-fade' });
+  ui.layer('overlay').appendChild(fadeNode);
+
+  N = {
+    tl, tr, radarSlot, stArc, oxArc, arcLen, arcC: C,
+    hp, ar, veh, spdNum, gear, air, hzI: hz.querySelector('i'), altNum, vsNum, stall, vh, nz,
+    clock, clockIcon: clock, clockText: clock.querySelector('span'), money, wanted, weapon,
+    weaponName: weapon.querySelector('.wn'), weaponAmmo: weapon.querySelector('.wa'),
+    flow, objective, feed, radio, radioName: radio.querySelector('.rn'), radioGenre: radio.querySelector('.rg'),
+    vig, xhair, hitm, banner, prompt, subtitle, keys,
+  };
+}
+
+// ------------------------------------------------------------------------------------------------
+// Layout
+// ------------------------------------------------------------------------------------------------
+
+/** recomputes --mg-flow-top below the taller top cluster (on resize / mode change only) */
+function layoutFlow() {
+  if (!root || !N) return;
+  try {
+    const r = root.getBoundingClientRect();
+    const a = N.tl.getBoundingClientRect();
+    const b = N.tr.getBoundingClientRect();
+    const bottom = Math.max(a.bottom, b.bottom) - r.top;
+    if (bottom > 0 && Number.isFinite(bottom)) setVar(root, '--mg-flow-top', Math.round(bottom + 10) + 'px');
+    // short screens: fewer stacked toasts
+    S.maxToasts = r.height < 700 ? 2 : r.height < 820 ? 3 : 4;
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Refresh (8 Hz) and fast (per frame) updates
+// ------------------------------------------------------------------------------------------------
+
+function setBar(b, v, key) {
+  if (Math.abs(v - S[key]) < 0.004) return false;
+  const up = v > S[key];
+  S[key] = v;
+  b.fill.style.transform = 'scaleX(' + v.toFixed(3) + ')';
+  // damage "lag" bar: drops slowly after a hit, follows instantly when healing
+  b.lag.style.transitionDuration = up ? '0s' : '';
+  b.lag.style.transform = 'scaleX(' + v.toFixed(3) + ')';
+  return true;
+}
+
+function setArc(arc, v, onKey, valKey, show) {
+  if (show !== S[onKey]) {
+    S[onKey] = show;
+    arc.bg.style.opacity = show ? '1' : '0';
+    arc.fg.style.opacity = show ? '1' : '0';
+  }
+  if (!show) return;
+  if (Math.abs(v - S[valKey]) < 0.01) return;
+  S[valKey] = v;
+  const len = N.arcLen * Math.max(0, Math.min(1, v));
+  arc.fg.setAttribute('stroke-dasharray', len.toFixed(2) + ' ' + N.arcC.toFixed(2));
+}
 
 function refreshHud() {
-  const player = G.player;
-  const maxHp = player && player.maxHealth > 0 ? player.maxHealth : 100;
-  const hp = player && typeof player.health === 'number' ? Math.max(0, Math.min(1, player.health / maxHp)) : 1;
-  const ar = player && typeof player.armor === 'number' ? Math.max(0, Math.min(1, player.armor / 100)) : 0;
-  if (Math.abs(hp - shown.hp) > 0.004) {
-    shown.hp = hp;
-    nodes.hpBar.style.transform = 'scaleX(' + hp.toFixed(3) + ')';
+  const p = G.player;
+  const maxHp = p && p.maxHealth > 0 ? p.maxHealth : 100;
+  const hp = p && typeof p.health === 'number' ? Math.max(0, Math.min(1, p.health / maxHp)) : 1;
+  setBar(N.hp, hp, 'hp');
+  const low = hp < 0.3 && hp > 0;
+  if (low !== S.hpLow) {
+    S.hpLow = low;
+    N.hp.row.classList.toggle('low', low);
   }
-  if (Math.abs(ar - shown.ar) > 0.004) {
-    shown.ar = ar;
-    nodes.arBar.style.transform = 'scaleX(' + ar.toFixed(3) + ')';
-    nodes.arRow.style.visibility = ar > 0 ? 'visible' : 'hidden';
+  const maxAr = p && p.maxArmor > 0 ? p.maxArmor : 100;
+  const ar = p && typeof p.armor === 'number' ? Math.max(0, Math.min(1, p.armor / maxAr)) : 0;
+  setBar(N.ar, ar, 'ar');
+  const arEmpty = ar <= 0.001;
+  if (arEmpty !== S.arEmpty) {
+    S.arEmpty = arEmpty;
+    N.ar.row.classList.toggle('empty', arEmpty);
   }
-  const money = G.economy && typeof G.economy.money === 'number' ? G.economy.money : 0;
-  if (money !== shown.money) {
-    const up = money > shown.money;
-    shown.money = money;
-    nodes.money.textContent = formatYen(money);
-    if (up) {
-      nodes.money.classList.remove('up');
-      void nodes.money.offsetWidth;
-      nodes.money.classList.add('up');
+  const st = p && typeof p.stamina === 'number' ? p.stamina : 1;
+  setArc(N.stArc, st, 'stOn', 'st', st < 0.985 && S.mode === 'foot');
+  const ox = p && typeof p.oxygen === 'number' ? p.oxygen : 1;
+  setArc(N.oxArc, ox, 'oxOn', 'ox', ox < 0.985 || (p && p.underwater === true));
+
+  // low-health vignette
+  const vig = hp > 0 && hp < 0.35 ? Math.round(((0.35 - hp) / 0.35) * 10) / 10 + 0.2 : 0;
+  if (vig !== S.vig) {
+    S.vig = vig;
+    N.vig.style.opacity = String(Math.min(1, vig));
+    const on = vig > 0;
+    if (on !== S.vigOn) {
+      S.vigOn = on;
+      N.vig.classList.toggle('on', on);
     }
   }
-  const wanted = G.police && typeof G.police.level === 'number' ? Math.max(0, Math.min(6, Math.round(G.police.level))) : 0;
-  if (wanted !== shown.wanted) {
-    shown.wanted = wanted;
-    nodes.wanted.classList.toggle('mg-off', wanted <= 0);
-    const stars = nodes.wanted.children;
-    for (let i = 0; i < stars.length; i++) stars[i].classList.toggle('on', i < wanted);
+
+  // money target (the display counts towards it every frame)
+  const money = G.economy && typeof G.economy.money === 'number' ? G.economy.money : 0;
+  if (money !== S.moneyTarget) {
+    S.moneyTarget = money;
+    if (!Number.isFinite(S.moneyShown) || G.flags.test) S.moneyShown = money;
   }
+
+  // wanted
+  const pol = G.police;
+  const wanted = pol && typeof pol.level === 'number' ? Math.max(0, Math.min(6, Math.round(pol.level))) : 0;
+  if (wanted !== S.wanted) {
+    const up = wanted > S.wanted && S.wanted >= 0;
+    S.wanted = wanted;
+    N.wanted.classList.toggle('none', wanted <= 0);
+    const stars = N.wanted.children;
+    for (let i = 0; i < stars.length; i++) stars[i].classList.toggle('on', i < wanted);
+    if (up) restartAnim(N.wanted, 'bump');
+  }
+  const wstate = wanted > 0 && pol ? (pol.state === 'search' ? 'search' : 'pursuit') : '';
+  if (wstate !== S.wantedState) {
+    S.wantedState = wstate;
+    N.wanted.classList.toggle('search', wstate === 'search');
+    N.wanted.classList.toggle('pursuit', wstate === 'pursuit');
+  }
+
+  // clock + weather
   const h = G.time.hour;
   const hh = Math.floor(h) % 24;
   const mm = Math.floor((h - Math.floor(h)) * 60);
   const clock = (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
-  if (clock !== shown.clock) {
-    shown.clock = clock;
-    nodes.clock.textContent = clock;
+  if (clock !== S.clock) {
+    S.clock = clock;
+    N.clockText.textContent = clock;
   }
-}
+  const night = h < 5.5 || h >= 18.75;
+  const wk = weatherIcon(G.weather && G.weather.current, night);
+  if (wk !== S.weather) {
+    S.weather = wk;
+    N.clock.firstChild.outerHTML = icon(wk, 15);
+  }
 
-const mm = { c: 0, k: 1, px: 0, pz: 0, fx: 0, fz: 1, max: 1 };
-const mmOut = { x: 0, y: 0, edge: false };
-/** world (x, z) → minimap canvas coordinates; null when out of range and not clamped. */
-function mapToScreen(wx, wz, clampEdge) {
-  const dx = wx - mm.px;
-  const dz = wz - mm.pz;
-  let sx = (dx * -mm.fz + dz * mm.fx) * mm.k;
-  let sy = -(dx * mm.fx + dz * mm.fz) * mm.k;
-  const d = Math.hypot(sx, sy);
-  let edge = false;
-  if (d > mm.max) {
-    if (!clampEdge) return null;
-    sx = (sx / d) * mm.max;
-    sy = (sy / d) * mm.max;
-    edge = true;
+  // weapon chip
+  const inv = G.inventory;
+  const wid = inv && inv.current ? inv.current : 'fist';
+  const def = G.weapons && G.weapons.get ? G.weapons.get(wid) : null;
+  let ammo = '';
+  if (inv && typeof inv.ammo === 'function') {
+    const a = inv.ammo(wid);
+    const clip = typeof inv.clip === 'function' ? inv.clip(wid) : null;
+    ammo = a === Infinity || !(def && def.ammo > 0) ? '' : Number.isFinite(clip) && clip !== null ? clip + ' / ' + Math.max(0, a - clip) : String(a);
   }
-  mmOut.x = mm.c + sx;
-  mmOut.y = mm.c + sy;
-  mmOut.edge = edge;
-  return mmOut;
-}
-
-function drawMinimap() {
-  const ctx = minimapCtx;
-  if (!ctx) return;
-  const size = 108 * minimapScale;
-  const c = size / 2;
-  const range = 140; // meters from centre to rim
-  const k = (c - 6 * minimapScale) / range;
-  ctx.clearRect(0, 0, size, size);
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(c, c, c - 1, 0, Math.PI * 2);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(12,18,30,0.55)';
-  ctx.fillRect(0, 0, size, size);
-  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-  ctx.lineWidth = minimapScale;
-  for (let r = 1; r <= 2; r++) {
-    ctx.beginPath();
-    ctx.arc(c, c, ((c - 6 * minimapScale) * r) / 2, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  // orientation: camera forward is up
-  let fx = 0;
-  let fz = 1;
-  if (G.camera) {
-    G.camera.getWorldDirection(_fwd);
-    const l = Math.hypot(_fwd.x, _fwd.z);
-    if (l > 1e-4) {
-      fx = _fwd.x / l;
-      fz = _fwd.z / l;
+  const wkey = wid + '|' + ammo;
+  if (wkey !== S.weapon) {
+    const changedWeapon = S.weapon.split('|')[0] !== wid;
+    S.weapon = wkey;
+    if (changedWeapon) {
+      N.weapon.firstChild.outerHTML = icon(weaponIcon(wid, def && def.icon), 22);
+      N.weaponName.textContent = def && def.name ? def.name : '素手';
+      S.weaponUntil = G.time.now + 3;
     }
+    N.weaponAmmo.textContent = ammo;
+    N.weaponAmmo.classList.toggle('empty', ammo === '0');
   }
-  focusPos(_pos);
-  mm.c = c;
-  mm.k = k;
-  mm.px = _pos.x;
-  mm.pz = _pos.z;
-  mm.fx = fx;
-  mm.fz = fz;
-  mm.max = c - 8 * minimapScale;
-  const toScreen = mapToScreen;
-  if (searchArea) {
-    const s = toScreen(searchArea.x, searchArea.z, true);
-    if (s) {
-      ctx.fillStyle = 'rgba(255,84,104,0.22)';
-      ctx.strokeStyle = 'rgba(255,84,104,0.7)';
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, Math.max(4, searchArea.radius * k), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
+  const wOn = S.mode === 'foot' && (wid !== 'fist' || G.time.now < S.weaponUntil);
+  if (wOn !== S.weaponOn) {
+    S.weaponOn = wOn;
+    N.weapon.classList.toggle('on', wOn);
   }
-  // north tick
-  {
-    const nx = (0 * -fz + -1 * fx) * (c - 9 * minimapScale);
-    const ny = -(0 * fx + -1 * fz) * (c - 9 * minimapScale);
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.font = '700 ' + 10 * minimapScale + 'px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('N', c + nx, c + ny);
-  }
-  for (const b of blips.values()) {
-    if (!targetPos(b, _pos)) continue;
-    const s = toScreen(_pos.x, _pos.z, b.edge === true);
-    if (!s) continue;
-    ctx.fillStyle = b.color || '#36e0ff';
-    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = minimapScale;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, (s.edge ? 3 : 4) * minimapScale, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-  if (waypoint) {
-    const s = toScreen(waypoint.x, waypoint.z, true);
-    ctx.fillStyle = '#ff4fa3';
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = minimapScale;
-    ctx.beginPath();
-    ctx.rect(s.x - 4 * minimapScale, s.y - 4 * minimapScale, 8 * minimapScale, 8 * minimapScale);
-    ctx.fill();
-    ctx.stroke();
-  }
-  // player arrow (always pointing up = camera forward)
-  ctx.fillStyle = '#fff';
-  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-  ctx.lineWidth = minimapScale;
-  ctx.beginPath();
-  ctx.moveTo(c, c - 7 * minimapScale);
-  ctx.lineTo(c + 5 * minimapScale, c + 6 * minimapScale);
-  ctx.lineTo(c, c + 3 * minimapScale);
-  ctx.lineTo(c - 5 * minimapScale, c + 6 * minimapScale);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-}
 
-// ------------------------------------------------------------------------------------------------
-// World-anchored DOM (markers, speech bubbles, floating text) — projected right before rendering
-// ------------------------------------------------------------------------------------------------
-
-function place(node, x, y, scale) {
-  node.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0) translate(-50%,-100%)' + (scale !== 1 ? ' scale(' + scale.toFixed(2) + ')' : '');
-}
-
-function projectWorldUI() {
-  const renderer = G.renderer;
-  const cam = G.camera;
-  if (!renderer || !cam) return;
-  if (markers.size === 0 && bubbles.size === 0 && floats.length === 0) return;
-  cam.updateMatrixWorld();
+  // timed elements
   const now = G.time.now;
-  const w = renderer.width;
-  const h = renderer.height;
-  const camPos = _fwd.setFromMatrixPosition(cam.matrixWorld);
+  if (radioExpire > 0 && now >= radioExpire) {
+    radioExpire = 0;
+    N.radio.classList.remove('on');
+  }
+  if (subtitleExpire > 0 && now >= subtitleExpire) {
+    subtitleExpire = 0;
+    ui.subtitle(null);
+  }
+  if (keysTimer > 0 && now >= keysTimer) {
+    keysTimer = 0;
+    N.keys.classList.add('dim');
+  }
+}
 
-  markers.forEach((m) => {
-    if (!targetPos(m, _pos)) {
-      m.node.style.display = 'none';
-      if (m.beam) m.beam.visible = false;
-      return;
+function restartAnim(node, cls) {
+  node.classList.remove(cls);
+  void node.offsetWidth;
+  node.classList.add(cls);
+}
+
+/** quaternion → (pitch, roll) of a +Z-forward model */
+function attitude(q, out) {
+  const qx = q.x;
+  const qy = q.y;
+  const qz = q.z;
+  const qw = q.w;
+  // forward (0,0,1)
+  let tx = 2 * qy;
+  let ty = -2 * qx;
+  let tz = 0;
+  const fy = qw * ty + qz * tx - qx * tz;
+  // right (1,0,0) — the model's +X is its left side (facing +Z), so the right wing is −X
+  tx = 0;
+  ty = 2 * qz;
+  tz = -2 * qy;
+  const ly = qw * ty + qz * tx - qx * tz;
+  out.pitch = Math.asin(Math.max(-1, Math.min(1, fy)));
+  out.roll = Math.asin(Math.max(-1, Math.min(1, ly)));
+  return out;
+}
+const _att = { pitch: 0, roll: 0 };
+
+function vehicleHud() {
+  const p = G.player;
+  const v = p && p.vehicle;
+  if (!v) return;
+  const t = v.telemetry || null;
+  const kmh = t && Number.isFinite(t.kmh) ? Math.abs(t.kmh) : Math.abs(v.speed || 0) * 3.6;
+  const sp = String(Math.round(kmh));
+  if (sp !== S.spd) {
+    S.spd = sp;
+    N.spdNum.textContent = sp;
+  }
+  let gear = t && t.gear !== undefined && t.gear !== null ? String(t.gear) : (v.speed || 0) < -0.5 ? 'R' : kmh < 1 ? 'N' : 'D';
+  if (gear === '-1') gear = 'R';
+  else if (gear === '0') gear = 'N';
+  if (gear !== S.gear) {
+    S.gear = gear;
+    N.gear.textContent = gear;
+    N.gear.classList.toggle('r', gear === 'R');
+  }
+  const maxH = v.maxHealth > 0 ? v.maxHealth : 1000;
+  const vh = Math.max(0, Math.min(1, (typeof v.health === 'number' ? v.health : maxH) / maxH));
+  setBar(N.vh, vh, 'vh');
+  const vlow = vh < 0.3;
+  if (vlow !== S.vhLow) {
+    S.vhLow = vlow;
+    N.vh.row.classList.toggle('low', vlow);
+  }
+  const boost = t && Number.isFinite(t.boost) ? t.boost : 0;
+  setBar(N.nz, boost, 'nz');
+  const bOn = !!(t && t.boosting);
+  if (bOn !== S.nzOn) {
+    S.nzOn = bOn;
+    N.nz.row.classList.toggle('on', bOn);
+  }
+  if (S.mode === 'aircraft') {
+    const alt = t && Number.isFinite(t.altitude) ? t.altitude : v.pos ? v.pos.y : 0;
+    const altS = Math.round(alt) + ' m';
+    if (altS !== S.alt) {
+      S.alt = altS;
+      N.altNum.textContent = altS;
     }
-    if (m.beam) {
-      m.beam.visible = true;
-      m.beam.position.set(_pos.x, _pos.y, _pos.z);
+    const vy = v.velocity ? v.velocity.y : 0;
+    const vs = (vy >= 0 ? '↑ ' : '↓ ') + Math.abs(vy).toFixed(1) + ' m/s';
+    if (vs !== S.vs) {
+      S.vs = vs;
+      N.vsNum.textContent = vs;
     }
-    const dist = _pos.distanceTo(camPos);
-    _pos.y += m.height;
-    renderer.worldToScreen(_pos, _proj);
-    let x = _proj.x;
-    let y = _proj.y;
-    let edge = false;
-    if (!_proj.visible) {
-      // clamp to the frame edge, pointing towards the target
-      const behind = _proj.z > 1;
-      let dx = x - w / 2;
-      let dy = y - h / 2;
-      if (behind) {
-        dx = -dx;
-        dy = Math.abs(dy) + h;
+    if (v.quat) {
+      attitude(v.quat, _att);
+      const pitchPx = Math.max(-18, Math.min(18, _att.pitch * 40));
+      const hz = 'translateY(' + pitchPx.toFixed(1) + 'px) rotate(' + ((-_att.roll * 180) / Math.PI).toFixed(1) + 'deg)';
+      if (hz !== S.hz) {
+        S.hz = hz;
+        N.hzI.style.transform = hz;
       }
-      const sx = (w / 2 - 26) / Math.max(1e-3, Math.abs(dx));
-      const sy = (h / 2 - 60) / Math.max(1e-3, Math.abs(dy));
-      const s = Math.min(sx, sy, 1);
-      x = w / 2 + dx * s;
-      y = h / 2 + dy * s + 20;
-      edge = true;
     }
-    m.node.style.display = '';
-    m.node.classList.toggle('edge', edge);
-    place(m.node, x, y, 1);
-    const dtxt = dist >= 1000 ? (dist / 1000).toFixed(1) + 'km' : Math.round(dist) + 'm';
-    if (dtxt !== m.dtxt) {
-      m.dtxt = dtxt;
-      m.distNode.textContent = dtxt;
+    const airborne = t ? t.airborne !== false && !(t.agl < 1) : !v.grounded;
+    const stallKmh = v.def && v.def.stallSpeed > 0 ? v.def.stallSpeed * 3.6 : 110;
+    const stall = v.inputContext === 'plane' && airborne && kmh < stallKmh && kmh > 3;
+    if (stall !== S.stall) {
+      S.stall = stall;
+      N.stall.classList.toggle('on', stall);
     }
-  });
+  }
+}
 
-  bubbles.forEach((b, entity) => {
-    // gone when expired, dead, or despawned (only entities that were registered carry an id)
-    if (now >= b.expire || !entity.pos || entity.alive === false || (entity.id !== undefined && !G.entities.has(entity))) {
-      b.node.remove();
-      bubbles.delete(entity);
-      return;
-    }
-    _pos.set(entity.pos.x, entity.pos.y + (entity.height || 1.85) + 0.25, entity.pos.z);
-    const dist = _pos.distanceTo(camPos);
-    renderer.worldToScreen(_pos, _proj);
-    if (!_proj.visible || dist > 45) {
-      b.node.style.display = 'none';
-      return;
-    }
-    b.node.style.display = '';
-    place(b.node, _proj.x, _proj.y, Math.max(0.6, Math.min(1, 9 / dist)));
-  });
+function crosshair() {
+  const p = G.player;
+  const aiming = !!(p && p.aiming && S.mode === 'foot' && !ui.panelOpen);
+  if (aiming !== S.xOn) {
+    S.xOn = aiming;
+    N.xhair.classList.toggle('on', aiming);
+  }
+  if (!aiming) {
+    S.bloom = 0;
+    return;
+  }
+  const wid = G.inventory && G.inventory.current;
+  const def = wid && G.weapons && G.weapons.get ? G.weapons.get(wid) : null;
+  const melee = !def || def.type === 'melee';
+  if (melee !== S.xMelee) {
+    S.xMelee = melee;
+    N.xhair.classList.toggle('melee', melee);
+  }
+  const vel = p.velocity;
+  const moving = vel ? Math.min(1, Math.hypot(vel.x, vel.z) / 6) : 0;
+  const base = def && def.spread > 0 ? def.spread * 260 : 2;
+  const gap = Math.round((5 + base + moving * 7 + S.bloom * 10) * 2) / 2;
+  if (gap !== S.xGap) {
+    S.xGap = gap;
+    setVar(N.xhair, '--g', gap + 'px');
+  }
+  const lock = !!(p.aimTarget && p.aimTarget.alive !== false);
+  if (lock !== S.xLock) {
+    S.xLock = lock;
+    N.xhair.classList.toggle('lock', lock);
+  }
+}
 
-  for (let i = floats.length - 1; i >= 0; i--) {
-    const f = floats[i];
-    const t = (now - f.t0) / f.duration;
-    if (t >= 1) {
-      f.node.remove();
-      floats[i] = floats[floats.length - 1];
-      floats.pop();
-      continue;
-    }
-    _pos.set(f.x, f.y + t * 1.4, f.z);
-    renderer.worldToScreen(_pos, _proj);
-    if (!_proj.visible) {
-      f.node.style.display = 'none';
-      continue;
-    }
-    f.node.style.display = '';
-    f.node.style.opacity = String(t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
-    place(f.node, _proj.x, _proj.y, 1);
+function tickMoney(rdt) {
+  const target = S.moneyTarget;
+  if (!Number.isFinite(target)) return;
+  let shown = S.moneyShown;
+  if (!Number.isFinite(shown)) shown = target;
+  if (shown !== target) {
+    const d = target - shown;
+    const step = d * Math.min(1, rdt * 7);
+    shown = Math.abs(d) < 1 || Math.abs(step) < 0.5 ? target : shown + step;
+    S.moneyShown = shown;
+  }
+  const txt = formatYen(Math.round(shown));
+  if (txt !== S.moneyText) {
+    S.moneyText = txt;
+    N.money.textContent = txt;
+  }
+  const ticking = shown !== target;
+  if (ticking !== S.moneyTick) {
+    S.moneyTick = ticking;
+    N.money.classList.toggle('tick', ticking);
   }
 }
 
 // ------------------------------------------------------------------------------------------------
-// Panels
+// Feed
 // ------------------------------------------------------------------------------------------------
 
-function ensurePanelHost() {
-  if (panelHost) return;
-  panelHost = el('div', { class: 'mg-sheet-host mg-hidden' });
-  panelBody = el('div', { class: 'mg-sheet mg-panel' });
-  panelHost.appendChild(panelBody);
-  panelHost.addEventListener('pointerdown', (e) => {
-    if (e.target === panelHost && panelDef && panelDef.modal !== true) ui.closePanel();
-  });
-  ui.layer('panel').appendChild(panelHost);
+function showToast(t) {
+  const node = el('div', { class: 'mg-toast ' + t.type });
+  node.innerHTML = '<div class="ti">' + icon(t.icon, 18) + '</div><div class="tt">' + esc(t.text) + (t.sub ? '<div class="ts">' + esc(t.sub) + '</div>' : '') + '</div>';
+  N.feed.appendChild(node);
+  toasts.push({ node, expire: G.time.now + t.duration, out: 0, text: t.text });
 }
 
-function sheetHeader(title, onBack) {
-  const head = el('div', { class: 'mg-sheet-head' });
-  if (onBack) head.appendChild(onTap(el('div', { class: 'mg-icon-btn', html: icon('back', 22) }), onBack));
-  head.appendChild(el('div', { class: 'mg-title', text: title || '' }));
-  head.appendChild(onTap(el('div', { class: 'mg-icon-btn', html: icon('close', 22) }), () => ui.closePanel()));
-  return head;
-}
-
-function renderRows(listNode, items, opts) {
-  listNode.textContent = '';
-  const list = items || [];
-  for (let i = 0; i < list.length; i++) {
-    const it = list[i];
-    const row = el('div', { class: 'mg-row' + (it.disabled ? ' disabled' : '') });
-    if (it.icon) row.appendChild(el('div', { class: 'mg-row-icon', html: icon(it.icon, 22) }));
-    const main = el('div', { class: 'mg-row-main' });
-    main.appendChild(el('div', { class: 'mg-row-label', text: it.label || '' }));
-    if (it.sub) main.appendChild(el('div', { class: 'mg-row-sub', text: it.sub }));
-    row.appendChild(main);
-    if (it.price !== undefined && it.price !== null) {
-      row.appendChild(el('div', { class: 'mg-row-price', text: typeof it.price === 'number' ? formatYen(it.price) : String(it.price) }));
-    }
-    onTap(row, () => {
-      if (it.disabled) return;
-      try {
-        if (typeof it.action === 'function') it.action(it);
-      } catch (err) {
-        reportError(err, 'ui', 'listPanel.action');
+function pumpToasts() {
+  const now = G.time.now;
+  for (let i = toasts.length - 1; i >= 0; i--) {
+    const t = toasts[i];
+    if (t.out > 0) {
+      if (now >= t.out || G.flags.test) {
+        t.node.remove();
+        toasts.splice(i, 1);
       }
-      if (opts && opts.closeOnSelect) ui.closePanel();
-    });
-    listNode.appendChild(row);
-  }
-  if (list.length === 0) listNode.appendChild(el('div', { class: 'mg-sub', text: opts && opts.empty ? opts.empty : '項目がありません', style: 'padding:14px;text-align:center' }));
-}
-
-function openPhoneHome(body) {
-  body.textContent = '';
-  body.appendChild(sheetHeader('スマホ'));
-  const grid = el('div', { class: 'mg-apps mg-scroll mg-sheet-body' });
-  if (phoneApps.length === 0) grid.appendChild(el('div', { class: 'mg-sub', text: 'アプリがありません', style: 'grid-column:1/-1;padding:14px;text-align:center' }));
-  for (let i = 0; i < phoneApps.length; i++) {
-    const app = phoneApps[i];
-    const node = el('div', { class: 'mg-app' });
-    node.appendChild(el('div', { class: 'ic', html: icon(app.icon || 'dot', 26) }));
-    node.appendChild(el('div', { text: app.name || app.id }));
-    let badge = 0;
-    try {
-      badge = typeof app.badge === 'function' ? app.badge() : app.badge;
-    } catch (err) {
-      reportError(err, 'ui', 'phone.badge');
+    } else if (now >= t.expire) {
+      t.out = now + 0.3;
+      t.node.classList.add('out');
     }
-    if (badge) node.appendChild(el('div', { class: 'mg-badge', text: String(badge) }));
-    onTap(node, () => openPhoneApp(body, app));
-    grid.appendChild(node);
   }
-  body.appendChild(grid);
-}
-
-let currentApp = null;
-function closePhoneApp() {
-  if (!currentApp) return;
-  const app = currentApp;
-  currentApp = null;
-  try {
-    if (typeof app.onClose === 'function') app.onClose();
-  } catch (err) {
-    reportError(err, 'ui', 'phone.onClose');
+  let live = 0;
+  for (let i = 0; i < toasts.length; i++) if (!toasts[i].out) live++;
+  const max = S.maxToasts || 3;
+  while (toastQueue.length && live < max) {
+    showToast(toastQueue.shift());
+    live++;
   }
 }
 
-function openPhoneApp(body, app) {
-  closePhoneApp();
-  body.textContent = '';
-  body.appendChild(
-    sheetHeader(app.name || app.id, () => {
-      closePhoneApp();
-      openPhoneHome(body);
-    })
-  );
-  const content = el('div', { class: 'mg-scroll mg-sheet-body' });
-  body.appendChild(content);
-  currentApp = app;
-  try {
-    if (typeof app.onOpen === 'function') app.onOpen();
-    if (typeof app.render === 'function') app.render(content);
-  } catch (err) {
-    reportError(err, 'ui', 'phone.render:' + app.id);
+function moneyDelta(delta) {
+  if (!N || !Number.isFinite(delta) || Math.abs(delta) < 1) return;
+  const now = G.time.now;
+  let node = deltas.node;
+  if (node && now - deltas.at < 0.7 && Math.sign(delta) === Math.sign(deltas.sum)) deltas.sum += delta;
+  else {
+    node = deltas.nodes[deltas.i++ % deltas.nodes.length];
+    deltas.node = node;
+    deltas.sum = delta;
   }
+  deltas.at = now;
+  node.textContent = (deltas.sum > 0 ? '+' : '−') + formatYen(Math.abs(Math.round(deltas.sum)));
+  node.classList.toggle('neg', deltas.sum < 0);
+  if (node.animate && !G.flags.test) {
+    node.animate(
+      [
+        { opacity: 0, transform: 'translateY(4px) scale(.9)' },
+        { opacity: 1, transform: 'translateY(0) scale(1)', offset: 0.12 },
+        { opacity: 1, transform: 'translateY(8px)', offset: 0.75 },
+        { opacity: 0, transform: 'translateY(14px)' },
+      ],
+      { duration: 1800, easing: 'ease-out' }
+    );
+  } else node.style.opacity = '1';
+}
+
+function damageArc(dir) {
+  // dir: direction the damage travelled (source → player); the source lies at −dir
+  if (!N || !dir) return;
+  const cam = G.cameraRig;
+  if (cam && cam.getForward) cam.getForward(_fwd);
+  else if (G.player) {
+    _fwd.x = Math.sin(G.player.yaw || 0);
+    _fwd.z = Math.cos(G.player.yaw || 0);
+  }
+  const fl = Math.hypot(_fwd.x, _fwd.z) || 1;
+  const fx = _fwd.x / fl;
+  const fz = _fwd.z / fl;
+  const sx = -dir.x;
+  const sz = -dir.z;
+  if (sx * sx + sz * sz < 1e-6) return;
+  // screen right of a camera looking along f is (−fz, fx)
+  const ang = Math.atan2(sx * -fz + sz * fx, sx * fx + sz * fz);
+  const node = dmgPool[dmgIndex++ % dmgPool.length];
+  node.style.transform = 'rotate(' + ((ang * 180) / Math.PI).toFixed(1) + 'deg)';
+  if (node.animate && !G.flags.test) node.animate([{ opacity: 1 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: 1300, easing: 'ease-out' });
+  else node.style.opacity = '0.9';
+}
+
+function hitMarker(kill) {
+  if (!N) return;
+  N.hitm.classList.toggle('kill', !!kill);
+  if (N.hitm.animate && !G.flags.test) {
+    N.hitm.animate(
+      [
+        { opacity: 1, transform: 'scale(' + (kill ? 1.5 : 1.2) + ') rotate(0deg)' },
+        { opacity: 1, transform: 'scale(1)', offset: 0.35 },
+        { opacity: 0, transform: 'scale(.9)' },
+      ],
+      { duration: kill ? 520 : 300, easing: 'ease-out' }
+    );
+  }
+  S.bloom = Math.min(1, S.bloom + 0.2);
 }
 
 // ------------------------------------------------------------------------------------------------
-// G.ui API (ARCHITECTURE §18)
+// Key hints (desktop)
+// ------------------------------------------------------------------------------------------------
+
+const KEYS = {
+  foot: [['WASD', '移動'], ['Space', 'ジャンプ'], ['Shift', 'ダッシュ'], ['E', '調べる'], ['F', '乗る'], ['右クリック', '構える'], ['Q', '武器'], ['M', 'マップ'], ['Tab', 'スマホ'], ['Esc', 'ポーズ']],
+  ground: [['W / S', 'アクセル / ブレーキ'], ['A / D', 'ハンドル'], ['Space', 'ドリフト'], ['Shift', 'ニトロ'], ['H', 'ホーン'], ['N', 'ラジオ'], ['V', '視点'], ['F', '降りる']],
+  air: [['W / S', 'ピッチ'], ['A / D', 'ロール'], ['Q / E', 'ヨー'], ['Shift', '上昇 / 加速'], ['Ctrl', '下降 / 減速'], ['F', '降りる']],
+};
+
+function keyHints(ctx) {
+  if (!N || G.input.isTouch) return;
+  const set = ctx === 'heli' || ctx === 'plane' ? KEYS.air : ctx === 'car' || ctx === 'bike' || ctx === 'boat' || ctx === 'tank' ? KEYS.ground : ctx === 'foot' ? KEYS.foot : null;
+  if (!set) {
+    N.keys.classList.add('mg-hidden');
+    return;
+  }
+  N.keys.classList.remove('mg-hidden');
+  N.keys.innerHTML = set.map((k) => '<span><kbd>' + esc(k[0]) + '</kbd>' + esc(k[1]) + '</span>').join('');
+  N.keys.classList.remove('dim');
+  keysTimer = G.time.now + 14;
+}
+
+// ------------------------------------------------------------------------------------------------
+// G.ui API (§18 + addenda)
 // ------------------------------------------------------------------------------------------------
 
 const api = {
   /**
-   * notify(text, {icon, type='info', duration=3}) — toast message at the top of the screen.
-   * type: 'info' | 'good' | 'bad' | 'money'.
+   * notify(text, {icon, type='info', duration=3.5, sub}) — toast in the notification feed under the
+   * top HUD clusters. type: 'info' | 'good' | 'bad' | 'money' | 'hint'. Up to 2–4 are shown at
+   * once (by screen height), the rest queue. A notification with `icon: 'radio'` is shown in the
+   * radio popup instead.
    * @param {string} text
-   * @param {{icon?: string, type?: string, duration?: number}} [opts]
+   * @param {{icon?: string, type?: string, duration?: number, sub?: string}} [opts]
    */
   notify(text, opts) {
-    if (!nodes) return;
+    if (!N || text === undefined || text === null || text === '') return;
     const o = opts || {};
+    if (o.icon === 'radio') {
+      showRadio(String(text).replace(/^ラジオ[:：]\s*/, ''), o.sub || '');
+      return;
+    }
     const type = o.type || 'info';
-    const ic = o.icon || (type === 'good' ? 'check' : type === 'bad' ? 'warning' : type === 'money' ? 'yen' : 'info');
-    const node = el('div', { class: 'mg-toast ' + type, html: icon(ic, 18) + '<span>' + esc(text) + '</span>' });
-    nodes.toasts.appendChild(node);
-    toasts.push({ node, expire: G.time.now + (o.duration > 0 ? o.duration : 3) });
-    while (toasts.length > 4) toasts.shift().node.remove();
+    const t = {
+      text: String(text),
+      sub: o.sub || '',
+      type,
+      icon: o.icon && ICONS[o.icon] ? o.icon : type === 'good' ? 'check' : type === 'bad' ? 'warning' : type === 'money' ? 'yen' : type === 'hint' ? 'help' : 'info',
+      duration: o.duration > 0 ? o.duration : type === 'hint' ? 6 : 3.5,
+    };
+    // drop exact duplicates that are still on screen
+    for (let i = 0; i < toasts.length; i++) if (!toasts[i].out && toasts[i].text === t.text) {
+      toasts[i].expire = G.time.now + t.duration;
+      return;
+    }
+    toastQueue.push(t);
+    while (toastQueue.length > 8) toastQueue.shift();
+    pumpToasts();
+    if (G.audio && o.sound !== false) G.audio.play(type === 'bad' ? 'ui_error' : 'ui_notify', { volume: 0.4 });
   },
 
   /**
-   * banner(title, subtitle?, {style='area', duration=3}) — big centred announcement.
-   * style: 'area' | 'mission' | 'pass' | 'fail' | 'down' | 'busted'.
-   * @param {string} title
-   * @param {string} [subtitle]
-   * @param {{style?: string, duration?: number}} [opts]
+   * banner(title, subtitle?, {style='area', duration=3, kicker}) — big animated announcement.
+   * style: 'area' (district entry) | 'mission' | 'pass' | 'fail' | 'down' | 'busted'. `kicker` is
+   * the small label above the title (defaults: ミッション開始 / ミッション完了 / ミッション失敗).
    */
   banner(title, subtitle, opts) {
-    if (!nodes) return;
+    if (!N) return;
     const o = opts || {};
-    const b = nodes.banner;
-    b.className = 'mg-banner ' + (o.style || 'area');
-    b.innerHTML = '<div class="t">' + esc(title) + '</div>' + (subtitle ? '<div class="s">' + esc(subtitle) + '</div>' : '');
+    const style = o.style || 'area';
+    const b = N.banner;
+    const kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'pass' ? 'ミッション完了' : style === 'fail' ? 'ミッション失敗' : '';
+    let html = '';
+    if (style === 'mission' || style === 'pass' || style === 'fail' || style === 'down' || style === 'busted') html += '<div class="band"></div>';
+    if (kick) html += '<div class="bk">' + esc(kick) + '</div>';
+    html += '<div class="bt">' + esc(title) + '</div>';
+    if (style === 'area') html += '<div class="bl"></div>';
+    if (subtitle) html += '<div class="bs">' + esc(subtitle) + '</div>';
+    b.className = 'mg-banner ' + style + ' mg-hide-cine';
+    if (style === 'down' || style === 'busted' || style === 'pass' || style === 'fail') b.classList.remove('mg-hide-cine');
+    b.innerHTML = html;
     b.style.display = '';
-    // restart the entrance animation
     b.style.animation = 'none';
     void b.offsetWidth;
     b.style.animation = '';
-    bannerExpire = G.time.now + (o.duration > 0 ? o.duration : 3);
+    const dur = o.duration > 0 ? o.duration : 3;
+    bannerExpire = G.time.now + dur;
+    bannerOutAt = 0;
   },
 
   /**
-   * objective(text | null) — sets / clears the current objective line.
-   * @param {string|null} text
+   * objective(text | null, {sub}) — sets / clears the current objective card.
    */
-  objective(text) {
-    if (!nodes) return;
+  objective(text, opts) {
+    if (!N) return;
     if (!text) {
-      nodes.objective.classList.add('mg-hidden');
+      objectiveText = null;
+      N.objective.classList.add('mg-hidden');
       return;
     }
-    nodes.objective.innerHTML = icon('flag', 16) + '<span>' + esc(text) + '</span>';
-    nodes.objective.classList.remove('mg-hidden');
+    const sub = opts && opts.sub ? opts.sub : '';
+    const key = text + '|' + sub;
+    if (key === objectiveText) return;
+    const fresh = objectiveText === null;
+    objectiveText = key;
+    N.objective.innerHTML = '<div class="oi">' + icon('flag', 15) + '</div><div><div class="ol">目標</div><div class="ot">' + esc(text) + '</div>' + (sub ? '<div class="os">' + esc(sub) + '</div>' : '') + '</div>';
+    N.objective.classList.remove('mg-hidden');
+    if (!fresh) restartAnim(N.objective, 'flash');
   },
 
   /**
-   * prompt(text | null, {icon}) — sets / clears the contextual interaction prompt.
-   * @param {string|null} text
-   * @param {{icon?: string}} [opts]
+   * prompt(text | null, {icon, key}) — contextual interaction prompt above the controls (desktop
+   * shows the key cap, default 'E').
    */
   prompt(text, opts) {
-    if (!nodes) return;
+    if (!N) return;
     if (!text) {
-      if (shown.prompt) {
-        shown.prompt = '';
-        nodes.prompt.classList.add('mg-hidden');
+      if (S.prompt) {
+        S.prompt = '';
+        N.prompt.classList.add('mg-hidden');
       }
       return;
     }
-    const key = text + '|' + (opts && opts.icon ? opts.icon : '');
-    if (shown.prompt === key) return;
-    shown.prompt = key;
-    nodes.prompt.innerHTML = icon((opts && opts.icon) || 'interact', 18) + '<span>' + esc(text) + '</span>';
-    nodes.prompt.classList.remove('mg-hidden');
+    const ic = opts && opts.icon ? opts.icon : 'interact';
+    const key = text + '|' + ic + '|' + (opts && opts.key ? opts.key : '');
+    if (S.prompt === key) return;
+    S.prompt = key;
+    const cap = G.input.isTouch ? '<div class="pi">' + icon(ic, 17) + '</div>' : '<div class="pk">' + esc((opts && opts.key) || 'E') + '</div>';
+    N.prompt.innerHTML = cap + '<span>' + esc(text) + '</span>';
+    N.prompt.classList.remove('mg-hidden');
   },
 
   /**
-   * speechBubble(entity, text, duration=3) — speech bubble above an entity (one per entity).
-   * @param {{pos: THREE.Vector3, height?: number}} entity
-   * @param {string} text
-   * @param {number} [duration]
+   * subtitle(text | null, {speaker, duration=4}) — dialogue subtitle line above the prompt.
    */
-  speechBubble(entity, text, duration = 3) {
-    if (!entity || !entity.pos || !root) return;
-    let b = bubbles.get(entity);
-    if (!b) {
-      if (bubbles.size >= 12) return;
-      b = { node: el('div', { class: 'mg-world-item mg-bubble' }), expire: 0 };
-      b.node.style.display = 'none';
-      ui.layer('world').appendChild(b.node);
-      bubbles.set(entity, b);
-    }
-    b.node.textContent = String(text);
-    b.expire = G.time.now + (duration > 0 ? duration : 3);
-  },
-
-  /**
-   * floatText(pos, text, {color, duration=1.2, size}) — text that rises from a world position
-   * and fades (damage numbers, money pickups).
-   * @param {{x:number,y:number,z:number}} pos
-   * @param {string} text
-   * @param {{color?: string, duration?: number, size?: number}} [opts]
-   */
-  floatText(pos, text, opts) {
-    if (!pos || !root) return;
-    if (floats.length >= 24) {
-      const old = floats.shift();
-      old.node.remove();
+  subtitle(text, opts) {
+    if (!N) return;
+    if (!text) {
+      S.subtitle = '';
+      subtitleExpire = 0;
+      N.subtitle.classList.add('mg-hidden');
+      return;
     }
     const o = opts || {};
-    const node = el('div', { class: 'mg-world-item mg-float', text: String(text) });
-    if (o.color) node.style.color = typeof o.color === 'number' ? '#' + o.color.toString(16).padStart(6, '0') : o.color;
-    if (o.size) node.style.fontSize = o.size + 'px';
-    node.style.display = 'none';
-    ui.layer('world').appendChild(node);
-    floats.push({ node, x: pos.x, y: pos.y, z: pos.z, t0: G.time.now, duration: o.duration > 0 ? o.duration : 1.2 });
-  },
-
-  /**
-   * dialog({title, text, speaker, choices:[{label, action, style}]}) → Promise<number>.
-   * Modal dialog; resolves with the index of the chosen choice after running its `action`
-   * (-1 when closed programmatically). Without choices a single 「OK」 button is shown.
-   * `G.ui.activeDialog.choose(i)` selects programmatically (tests).
-   * @param {{title?: string, text?: string, speaker?: string, choices?: {label: string, action?: Function, style?: string}[]}} opts
-   * @returns {Promise<number>}
-   */
-  dialog(opts) {
-    const o = opts || {};
-    const choices = o.choices && o.choices.length ? o.choices : [{ label: 'OK' }];
-    if (activeDialog) activeDialog.choose(-1);
-    return new Promise((resolve) => {
-      let done = false;
-      const choose = (i) => {
-        if (done) return;
-        done = true;
-        ui.activeDialog = activeDialog = null;
-        if (ui.panelOpen === 'dialog') ui.closePanel();
-        const c = choices[i];
-        if (c && typeof c.action === 'function') {
-          try {
-            c.action(c);
-          } catch (err) {
-            reportError(err, 'ui', 'dialog.action');
-          }
-        }
-        resolve(i);
-      };
-      ui.activeDialog = activeDialog = { choose, options: o };
-      ui.openPanel('dialog', { o, choices, choose });
-    });
-  },
-
-  /** the open dialog's controller {choose(index)} or null */
-  activeDialog: null,
-
-  /**
-   * registerPanel(name, {open(container, data, ctl), close(), modal}) — registers a panel that
-   * `openPanel(name, data)` can show inside the bottom sheet. `ctl = {close()}`.
-   * @param {string} name
-   * @param {{open: Function, close?: Function, modal?: boolean}} def
-   */
-  registerPanel(name, def) {
-    if (def && typeof def.open === 'function') panels.set(name, def);
-  },
-
-  /**
-   * openPanel(name, data?) → true when the panel was opened. Closes any other open panel,
-   * switches input to the 'menu' context and emits `ui:open {panel}`.
-   * @param {string} name
-   * @param {any} [data]
-   * @returns {boolean}
-   */
-  openPanel(name, data) {
-    const d = panels.get(name);
-    if (!d) {
-      if (!warnedPanels.has(name)) {
-        warnedPanels.add(name);
-        console.warn('[MUGEN] ui.openPanel: unknown panel "' + name + '"');
-      }
-      return false;
+    const html = (o.speaker ? '<b>' + esc(o.speaker) + '</b>' : '') + esc(text);
+    if (html !== S.subtitle) {
+      S.subtitle = html;
+      N.subtitle.innerHTML = html;
     }
-    if (ui.panelOpen) ui.closePanel();
-    ensurePanelHost();
-    panelDef = d;
-    ui.panelOpen = name;
-    ui.panelOpen = name;
-    panelBody.textContent = '';
-    panelBody.className = 'mg-sheet mg-panel';
-    panelHost.classList.remove('mg-hidden');
-    panelRestore = G.input.pushContext('menu');
-    G.input.exitPointerLock();
-    try {
-      d.open(panelBody, data, { close: () => ui.closePanel() });
-    } catch (err) {
-      reportError(err, 'ui', 'panel.open:' + name);
-    }
-    G.events.emit('ui:open', { panel: name });
+    N.subtitle.classList.remove('mg-hidden');
+    subtitleExpire = G.time.now + (o.duration > 0 ? o.duration : Math.max(2.5, String(text).length * 0.12));
+  },
+
+  /**
+   * hint(id, text, opts) → true when shown. One-time tutorial hint (remembered in the save).
+   */
+  hint(id, text, opts) {
+    if (!id || hintsSeen.has(id)) return false;
+    hintsSeen.add(id);
+    ui.notify(text, Object.assign({ type: 'hint', icon: 'help', duration: 6 }, opts || {}));
     return true;
   },
 
   /**
-   * closePanel() — closes the open panel (no-op when none), restores the input context and
-   * emits `ui:close {panel}`.
+   * loading({title, text, progress} | false) → {set(progress, text), hide()}. Full-screen loading
+   * overlay with logo, progress bar and rotating tips (`TIPS`, extend via G.ui.tips.push()).
    */
-  closePanel() {
-    const name = ui.panelOpen;
-    if (!name) return;
-    const d = panelDef;
-    ui.panelOpen = null;
-    ui.panelOpen = null;
-    panelDef = null;
-    if (panelHost) panelHost.classList.add('mg-hidden');
-    if (panelBody) panelBody.textContent = '';
-    if (panelRestore) {
-      panelRestore();
-      panelRestore = null;
+  loading(opts) {
+    if (opts === false || opts === null) {
+      hideLoading();
+      return { set() {}, hide() {} };
     }
-    try {
-      if (d && typeof d.close === 'function') d.close();
-    } catch (err) {
-      reportError(err, 'ui', 'panel.close:' + name);
+    const o = opts || {};
+    if (!loadingNode) {
+      loadingNode = el('div', { class: 'mg-loading' });
+      loadingNode.innerHTML = '<div class="lg">' + esc(o.title || 'MUGEN CITY') + '</div><div class="lt"></div><div class="lb"><i></i></div>' +
+        '<div class="tip">' + icon('info', 18) + '<div class="tx"></div></div>';
+      ui.layer('overlay').appendChild(loadingNode);
+      const tipNode = loadingNode.querySelector('.tip');
+      const tx = loadingNode.querySelector('.tip .tx');
+      let ti = Math.floor(Math.random() * TIPS.length);
+      tx.textContent = TIPS[ti % TIPS.length];
+      if (!G.flags.test) {
+        loadingTimer = setInterval(() => {
+          tipNode.classList.add('swap');
+          setTimeout(() => {
+            ti++;
+            tx.textContent = TIPS[ti % TIPS.length];
+            tipNode.classList.remove('swap');
+          }, 350);
+        }, 4800);
+      }
     }
-    G.events.emit('ui:close', { panel: name });
+    const lt = loadingNode.querySelector('.lt');
+    const fill = loadingNode.querySelector('.lb i');
+    const h = {
+      set(p, text) {
+        if (!loadingNode) return;
+        if (Number.isFinite(p)) fill.style.transform = 'scaleX(' + Math.max(0, Math.min(1, p)).toFixed(3) + ')';
+        if (text !== undefined) lt.textContent = text;
+      },
+      hide: hideLoading,
+    };
+    h.set(Number.isFinite(o.progress) ? o.progress : 0, o.text !== undefined ? o.text : '読み込み中');
+    return h;
   },
 
-  /** name of the open panel or null */
-  panelOpen: null,
+  /** loading-screen tips (append your own) */
+  tips: TIPS,
 
   /**
-   * listPanel({title, items, tabs, onTab, onClose, closeOnSelect, empty}) → {close(), setItems(items)}.
-   * Generic shop / menu list. items: [{label, sub, price, icon, disabled, action(item)}];
-   * tabs: [{id, label, items?}] — a tab with its own `items` shows them, otherwise the shared
-   * `items`; `onTab(tab, index)` is called on every tab switch (and for the first tab).
-   * @param {{title?: string, items?: object[], tabs?: {label: string, items: object[]}[], onClose?: Function, closeOnSelect?: boolean, empty?: string}} opts
-   * @returns {{close: () => void, setItems: (items: object[]) => void}}
-   */
-  listPanel(opts) {
-    const handle = { close: () => {}, setItems: () => {} };
-    ui.openPanel('list', { opts: opts || {}, handle });
-    return handle;
-  },
-
-  /**
-   * registerPhoneApp({id, name, icon, order, render(container), onOpen, onClose, badge}) —
-   * adds an app to the in-game phone (replaces an app with the same id).
-   * @param {{id: string, name: string, icon?: string, order?: number, render?: Function, onOpen?: Function, onClose?: Function, badge?: number|Function}} app
-   */
-  registerPhoneApp(app) {
-    if (!app || !app.id) return;
-    const i = phoneApps.findIndex((a) => a.id === app.id);
-    if (i >= 0) phoneApps.splice(i, 1);
-    phoneApps.push(app);
-    phoneApps.sort((a, b) => (a.order || 0) - (b.order || 0));
-    G.events.emit('ui:phoneapp', { app });
-  },
-
-  /** registered phone apps, sorted by order */
-  phoneApps,
-
-  /** Minimap controls. */
-  minimap: {
-    /** live blip table (id → blip) */
-    blips,
-    /**
-     * addBlip({id, pos | entity, icon, color, label, edge}) → id. `edge: true` keeps the blip
-     * on the rim when out of range. Replaces a blip with the same id.
-     * @param {{id?: string, pos?: object, entity?: object, icon?: string, color?: string, label?: string, edge?: boolean}} blip
-     * @returns {string}
-     */
-    addBlip(blip) {
-      if (!blip) return '';
-      if (blip.id === undefined || blip.id === null) blip.id = 'blip' + ++autoId;
-      blips.set(blip.id, blip);
-      return blip.id;
-    },
-    /**
-     * removeBlip(id) — removes a blip (no-op for unknown ids).
-     * @param {string} id
-     */
-    removeBlip(id) {
-      blips.delete(id);
-    },
-    /**
-     * setWaypoint(x, z) / setWaypoint(null) — sets or clears the player's waypoint.
-     * Emits `ui:waypoint {x, z} | {x:null}`.
-     * @param {number|null} x
-     * @param {number} [z]
-     */
-    setWaypoint(x, z) {
-      waypoint = x === null || x === undefined ? null : { x, z };
-      ui.minimap.waypoint = waypoint;
-      G.events.emit('ui:waypoint', waypoint || { x: null, z: null });
-    },
-    /** current waypoint {x, z} or null */
-    waypoint: null,
-    /**
-     * setSearchArea(x, z, radius) / setSearchArea(null) — police search circle.
-     * @param {number|null} x
-     * @param {number} [z]
-     * @param {number} [radius]
-     */
-    setSearchArea(x, z, radius) {
-      searchArea = x === null || x === undefined ? null : { x, z, radius: radius || 60 };
-      ui.minimap.searchArea = searchArea;
-    },
-    searchArea: null,
-  },
-
-  /** 3D world markers. */
-  marker: {
-    /** live marker table (id → marker) */
-    markers,
-    /**
-     * add({id, pos | entity, icon, color, label, beam, radius, height}) → id. Screen-space
-     * marker with distance read-out (clamped to the screen edge when off-screen); `beam: true`
-     * adds a light column of `radius` meters. Replaces a marker with the same id.
-     * @param {{id?: string, pos?: object, entity?: object, icon?: string, color?: string|number, label?: string, beam?: boolean, radius?: number, height?: number}} marker
-     * @returns {string}
-     */
-    add(marker) {
-      if (!marker || !root) return '';
-      if (marker.id === undefined || marker.id === null) marker.id = 'marker' + ++autoId;
-      ui.marker.remove(marker.id);
-      const color = typeof marker.color === 'number' ? '#' + marker.color.toString(16).padStart(6, '0') : marker.color || '#36e0ff';
-      const node = el('div', { class: 'mg-world-item mg-marker' });
-      node.style.setProperty('--mk', color);
-      node.appendChild(el('div', { class: 'ic', html: icon(marker.icon || 'pin', 18) }));
-      if (marker.label) node.appendChild(el('div', { class: 'tx', text: marker.label }));
-      const distNode = el('div', { class: 'tx' });
-      node.appendChild(distNode);
-      node.style.display = 'none';
-      ui.layer('world').appendChild(node);
-      const rec = { id: marker.id, pos: marker.pos, entity: marker.entity, node, distNode, dtxt: '', beam: null, height: marker.height !== undefined ? marker.height : 2.4, keepDead: true };
-      if (marker.beam && G.scene) {
-        if (!beamGeo) {
-          beamGeo = new THREE.CylinderGeometry(1, 1, 1, 20, 1, true);
-          beamGeo.translate(0, 0.5, 0);
-        }
-        const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
-        const mesh = new THREE.Mesh(beamGeo, mat);
-        const r = marker.radius > 0 ? marker.radius : 1.2;
-        mesh.scale.set(r, 40, r);
-        mesh.layers.set(CONFIG.LAYER_UI3D);
-        mesh.renderOrder = 10;
-        mesh.frustumCulled = false;
-        G.scene.add(mesh);
-        rec.beam = mesh;
-      }
-      markers.set(marker.id, rec);
-      return marker.id;
-    },
-    /**
-     * remove(id) — removes a marker (no-op for unknown ids).
-     * @param {string} id
-     */
-    remove(id) {
-      const rec = markers.get(id);
-      if (!rec) return;
-      rec.node.remove();
-      if (rec.beam) {
-        if (rec.beam.parent) rec.beam.parent.remove(rec.beam);
-        rec.beam.material.dispose();
-      }
-      markers.delete(id);
-    },
-  },
-
-  /**
-   * setHudMode(mode) — 'foot' | 'vehicle' | 'aircraft' | 'boat' | 'cinematic' ...; exposed as
-   * `data-mode` on the HUD root (CSS hooks) and emitted as `ui:hudmode {mode}`.
-   * @param {string} mode
+   * setHudMode(mode) — 'foot' | 'vehicle' | 'aircraft' | 'boat' | 'cinematic' | 'photo' | 'hidden';
+   * exposed as `data-mode` on the HUD root and emitted as `ui:hudmode {mode}`.
    */
   setHudMode(mode) {
-    if (shown.mode === mode) return;
-    shown.mode = mode;
+    if (S.mode === mode) return;
+    S.mode = mode;
     ui.hudMode = mode;
     if (root) root.dataset.mode = mode;
+    S.xOn = null;
+    layoutFlow();
     G.events.emit('ui:hudmode', { mode });
   },
 
@@ -920,18 +1121,13 @@ const api = {
   hudMode: 'foot',
 
   /**
-   * fade(toBlack, seconds=0.5) → Promise resolved when the fade finished. Fades the whole frame
-   * (world + HUD) to / from black. Instant in test mode.
-   * @param {boolean} toBlack
-   * @param {number} [seconds]
-   * @returns {Promise<void>}
+   * fade(toBlack, seconds=0.5) → Promise resolved when the fade finished. Instant in test mode.
    */
   fade(toBlack, seconds = 0.5) {
     if (!fadeNode) return Promise.resolve();
     const secs = G.flags.test ? 0 : Math.max(0, seconds);
     fadeNode.style.transitionDuration = secs + 's';
     fadeNode.classList.toggle('on', !!toBlack);
-    // force style flush so the transition always starts from the current value
     void fadeNode.offsetWidth;
     fadeNode.style.opacity = toBlack ? '1' : '0';
     ui.faded = !!toBlack;
@@ -941,176 +1137,36 @@ const api = {
 
   /** true while the screen is (fading to) black */
   faded: false,
+
+  /** HUD helpers for other UI code: hit marker, damage arc, money delta (normally event driven) */
+  fx: { hitMarker, damageArc, moneyDelta },
 };
 
-let autoId = 0;
-// G.ui is the object registered by ui/theme.js: the API (and its state fields) live on it.
-Object.assign(ui, api);
-
-// ------------------------------------------------------------------------------------------------
-// Built-in panels
-// ------------------------------------------------------------------------------------------------
-
-ui.registerPanel('list', {
-  open(body, data) {
-    const o = data.opts;
-    this._onClose = o.onClose;
-    body.appendChild(sheetHeader(o.title || ''));
-    const listNode = el('div', { class: 'mg-list mg-scroll mg-sheet-body' });
-    let tabIndex = 0;
-    if (o.tabs && o.tabs.length) {
-      const tabsNode = el('div', { class: 'mg-tabs' });
-      // a tab without its own `items` shows the shared `items`; onTab(tab, index) lets the caller
-      // swap them with handle.setItems()
-      const select = (i) => {
-        tabIndex = i;
-        for (let k = 0; k < tabsNode.children.length; k++) tabsNode.children[k].classList.toggle('active', k === i);
-        const t = o.tabs[i];
-        renderRows(listNode, Array.isArray(t.items) ? t.items : o.items || [], o);
-        if (typeof o.onTab === 'function') {
-          try {
-            o.onTab(t, i);
-          } catch (err) {
-            reportError(err, 'ui', 'listPanel.onTab');
-          }
-        }
-      };
-      o.tabs.forEach((t, i) => tabsNode.appendChild(onTap(el('button', { class: 'mg-tab', text: t.label, attrs: { type: 'button' } }), () => select(i))));
-      body.appendChild(tabsNode);
-      body.appendChild(listNode);
-      select(0);
-    } else {
-      body.appendChild(listNode);
-      renderRows(listNode, o.items, o);
-    }
-    data.handle.close = () => {
-      if (ui.panelOpen === 'list') ui.closePanel();
-    };
-    data.handle.setItems = (items) => {
-      if (o.tabs && o.tabs.length && Array.isArray(o.tabs[tabIndex].items)) o.tabs[tabIndex].items = items;
-      else o.items = items;
-      renderRows(listNode, items, o);
-    };
-  },
-  close() {
-    const cb = this._onClose;
-    this._onClose = null;
-    if (typeof cb === 'function') {
-      try {
-        cb();
-      } catch (err) {
-        reportError(err, 'ui', 'listPanel.onClose');
-      }
-    }
-  },
-});
-
-ui.registerPanel('dialog', {
-  modal: true,
-  open(body, data) {
-    const o = data.o;
-    body.classList.add('mg-dialog');
-    if (o.title) body.appendChild(el('div', { class: 'mg-title', text: o.title, style: 'margin-bottom:8px' }));
-    if (o.speaker) body.appendChild(el('div', { class: 'sp', text: o.speaker }));
-    if (o.text) body.appendChild(el('div', { class: 'tx', text: o.text }));
-    const ch = el('div', { class: 'ch' });
-    data.choices.forEach((c, i) => {
-      ch.appendChild(onTap(el('button', { class: 'mg-btn' + (i === 0 ? ' primary' : '') + (c.style ? ' ' + c.style : ''), text: c.label, attrs: { type: 'button' } }), () => data.choose(i)));
-    });
-    body.appendChild(ch);
-    this._choose = data.choose;
-  },
-  close() {
-    const choose = this._choose;
-    this._choose = null;
-    if (choose) choose(-1);
-  },
-});
-
-ui.registerPanel('phone', {
-  open(body) {
-    openPhoneHome(body);
-  },
-  close() {
-    closePhoneApp();
-  },
-});
-
-// ------------------------------------------------------------------------------------------------
-// HUD system
-// ------------------------------------------------------------------------------------------------
-
-function buildHud() {
-  root = el('div', { class: 'mg-hud' });
-  root.dataset.mode = shown.mode;
-  const tl = el('div', { class: 'mg-hud-tl' });
-  const mm = el('canvas', { class: 'mg-minimap' });
-  minimapScale = Math.min(3, Math.max(1, Math.round(G.flags.test ? 2 : window.devicePixelRatio || 1)));
-  mm.width = mm.height = 108 * minimapScale;
-  minimapCtx = mm.getContext('2d');
-  tl.appendChild(mm);
-  const vitals = el('div', { class: 'mg-vitals' });
-  const hpRow = el('div', { class: 'mg-vital hp', html: icon('heart', 12) + '<div class="mg-bar"><i></i></div>' });
-  const arRow = el('div', { class: 'mg-vital ar', html: icon('shield', 12) + '<div class="mg-bar"><i></i></div>' });
-  vitals.appendChild(hpRow);
-  vitals.appendChild(arRow);
-  tl.appendChild(vitals);
-  root.appendChild(tl);
-
-  const tr = el('div', { class: 'mg-hud-tr' });
-  const btns = el('div', { class: 'mg-hud-btns' });
-  const mkBtn = (name, ic, label) => {
-    const b = el('div', { class: 'mg-icon-btn', html: icon(ic, 22), attrs: { role: 'button', 'aria-label': label, 'data-btn': name } });
-    b.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      G.input.press(name);
-      G.input.vibrate(8);
-    });
-    btns.appendChild(b);
-    return b;
-  };
-  mkBtn('map', 'map', 'マップ');
-  mkBtn('phone', 'phone', 'スマホ');
-  mkBtn('pause', 'pause', 'ポーズ');
-  tr.appendChild(btns);
-  const money = el('div', { class: 'mg-money mg-text-shadow', text: '¥0' });
-  const wanted = el('div', { class: 'mg-wanted mg-off' });
-  for (let i = 0; i < 6; i++) wanted.appendChild(el('span', { html: icon('star', 17) }));
-  const clock = el('div', { class: 'mg-clock mg-text-shadow', text: '08:00' });
-  tr.appendChild(money);
-  tr.appendChild(wanted);
-  tr.appendChild(clock);
-  root.appendChild(tr);
-
-  const objective = el('div', { class: 'mg-objective mg-glass mg-hidden' });
-  const toastsNode = el('div', { class: 'mg-toasts' });
-  const banner = el('div', { class: 'mg-banner' });
-  banner.style.display = 'none';
-  const prompt = el('div', { class: 'mg-prompt mg-hidden' });
-  root.appendChild(objective);
-  root.appendChild(toastsNode);
-  root.appendChild(banner);
-  root.appendChild(prompt);
-  ui.layer('hud').appendChild(root);
-
-  fadeNode = el('div', { class: 'mg-fade' });
-  ui.layer('overlay').appendChild(fadeNode);
-
-  nodes = {
-    hpBar: hpRow.querySelector('i'),
-    arBar: arRow.querySelector('i'),
-    arRow,
-    money,
-    wanted,
-    clock,
-    objective,
-    toasts: toastsNode,
-    banner,
-    prompt,
-    minimap: mm,
-  };
+function showRadio(name, genre) {
+  if (!N) return;
+  N.radioName.textContent = name || 'ラジオ オフ';
+  N.radioGenre.textContent = genre || '';
+  N.radio.classList.add('on');
+  radioExpire = G.time.now + 2.6;
 }
+
+function hideLoading() {
+  if (loadingTimer) {
+    clearInterval(loadingTimer);
+    loadingTimer = null;
+  }
+  if (!loadingNode) return;
+  const n = loadingNode;
+  loadingNode = null;
+  if (G.flags.test) n.remove();
+  else {
+    n.classList.add('out');
+    setTimeout(() => n.remove(), 450);
+  }
+}
+
+Object.assign(ui, api);
+initPanels();
 
 function showBasicPause(show) {
   if (show) {
@@ -1125,6 +1181,10 @@ function showBasicPause(show) {
   }
 }
 
+// ------------------------------------------------------------------------------------------------
+// System
+// ------------------------------------------------------------------------------------------------
+
 export const hud = registerSystem({
   name: 'hud',
   order: 25,
@@ -1135,13 +1195,18 @@ export const hud = registerSystem({
     return root;
   },
 
+  /** the radar container (top-left); G.minimap mounts its canvas here */
+  get radarSlot() {
+    return N ? N.radarSlot : null;
+  },
+
+  /** the radar canvas (drawn by G.minimap) */
+  get minimapCanvas() {
+    return G.minimap && G.minimap.canvas ? G.minimap.canvas : null;
+  },
+
   /** visible → true while the HUD is shown. */
   visible: true,
-
-  /** the radar canvas (108 css px, square); `G.minimap` draws into it when it sets `ownsRadar` */
-  get minimapCanvas() {
-    return nodes ? nodes.minimap : null;
-  },
 
   /**
    * setVisible(show) — shows / hides the whole HUD (cutscenes, photo mode).
@@ -1152,23 +1217,27 @@ export const hud = registerSystem({
     if (root) root.classList.toggle('mg-off', !this.visible);
   },
 
-  /**
-   * refresh() — forces an immediate HUD + minimap redraw (normally ~8 Hz).
-   */
+  /** refresh() — forces an immediate HUD + radar redraw. */
   refresh() {
-    if (!nodes) return;
+    if (!N) return;
     refreshHud();
-    if (G.minimap && G.minimap.ownsRadar && typeof G.minimap.draw === 'function') G.minimap.draw();
-    else drawMinimap();
+    tickMoney(1);
+    if (G.player && G.player.vehicle) vehicleHud();
+    if (G.minimap && typeof G.minimap.draw === 'function') G.minimap.draw();
+  },
+
+  /** relayout() — re-measures the top clusters (call after changing HUD content height). */
+  relayout() {
+    layoutFlow();
   },
 
   init() {
     injectCSS('hud', CSS);
     buildHud();
     refreshHud();
-    if (G.renderer && G.renderer.addPassHook) G.renderer.addPassHook(projectWorldUI, 'beforeScene');
-    G.events.on('money:change', () => {
+    G.events.on('money:change', (e) => {
       refreshTimer = 0;
+      if (e && Number.isFinite(e.delta) && G.ready) moneyDelta(e.delta);
     });
     G.events.on('wanted:change', () => {
       refreshTimer = 0;
@@ -1176,49 +1245,98 @@ export const hud = registerSystem({
     G.events.on('time:hour', () => {
       refreshTimer = 0;
     });
+    G.events.on('weather:change', () => {
+      refreshTimer = 0;
+    });
+    G.events.on('weapon:change', () => {
+      refreshTimer = 0;
+      S.weaponUntil = G.time.now + 3;
+    });
+    G.events.on('weapon:fire', (e) => {
+      if (e && e.shooter === G.player) S.bloom = Math.min(1, S.bloom + 0.35);
+    });
+    G.events.on('player:hurt', (e) => {
+      if (e && e.dir) damageArc(e.dir);
+      refreshTimer = 0;
+    });
+    G.events.on('damage', (e) => {
+      const p = G.player;
+      if (!e || !p || e.target === p) return;
+      const info = e.info;
+      if (info && (info.instigator === p || info.source === p) && e.amount > 0) hitMarker(false);
+    });
+    G.events.on('death', (e) => {
+      const p = G.player;
+      if (!e || !p || e.entity === p) return;
+      const info = e.info;
+      if (info && (info.instigator === p || info.source === p)) hitMarker(true);
+    });
+    G.events.on('radio:change', (e) => {
+      const s = e && e.station;
+      showRadio(s ? s.name : 'ラジオ オフ', s ? s.genre || '' : '');
+    });
+    G.events.on('input:context', (e) => keyHints(e && e.context));
+    G.events.on('renderer:resize', () => layoutFlow());
     G.events.on('game:pause', (e) => {
       // basic pause screen until the menus module provides its own
       if (!G.menus) showBasicPause(e.paused);
     });
+    G.events.on('game:new', () => {
+      hintsSeen.clear();
+      ui.objective(null);
+    });
+    if (G.save && G.save.register) {
+      G.save.register('uiHints', {
+        save: () => ({ seen: Array.from(hintsSeen) }),
+        load: (d) => {
+          if (d && Array.isArray(d.seen)) for (const id of d.seen) hintsSeen.add(id);
+        },
+      });
+    }
+    layoutFlow();
+    keyHints(G.input.context);
+  },
+
+  start() {
+    layoutFlow();
   },
 
   update(dt) {
-    if (!nodes) return;
+    if (!N) return;
     const rdt = G.time.realDt || dt;
-    const now = G.time.now;
-
-    // buttons handled by the basic UI until dedicated modules exist
     const input = G.input;
+    // buttons handled by the basic UI until dedicated modules exist
     if (input.btn('pause').pressed && !G.menus) {
       if (ui.panelOpen) ui.closePanel();
       else G.setPaused(!G.time.paused);
     }
-    if (input.btn('phone').pressed && !G.phone && !G.time.paused) {
-      if (ui.panelOpen === 'phone') ui.closePanel();
-      else if (!ui.panelOpen) ui.openPanel('phone');
-    }
 
-    for (let i = toasts.length - 1; i >= 0; i--) {
-      if (now >= toasts[i].expire) {
-        toasts[i].node.remove();
-        toasts.splice(i, 1);
-      }
-    }
+    tickPanels(rdt);
+    tickMoney(rdt);
+    pumpToasts();
+    const now = G.time.now;
     if (bannerExpire > 0 && now >= bannerExpire) {
       bannerExpire = 0;
-      nodes.banner.style.display = 'none';
+      bannerOutAt = now + 0.45;
+      N.banner.classList.add('out');
     }
+    if (bannerOutAt > 0 && (now >= bannerOutAt || G.flags.test)) {
+      bannerOutAt = 0;
+      N.banner.style.display = 'none';
+    }
+    if (S.bloom > 0) S.bloom = Math.max(0, S.bloom - rdt * 3);
+    if (!this.visible) return;
 
     refreshTimer -= rdt;
     if (refreshTimer <= 0) {
       refreshTimer = 0.125;
       refreshHud();
     }
-    minimapTimer -= rdt;
-    if (minimapTimer <= 0 && this.visible) {
-      minimapTimer = 0.1;
-      // the basic radar, until a minimap module takes the canvas over
-      if (!(G.minimap && G.minimap.ownsRadar)) drawMinimap();
+    fastTimer -= rdt;
+    if (fastTimer <= 0) {
+      fastTimer = 1 / 20;
+      if (S.mode !== 'foot' && G.player && G.player.vehicle) vehicleHud();
+      crosshair();
     }
   },
 });
