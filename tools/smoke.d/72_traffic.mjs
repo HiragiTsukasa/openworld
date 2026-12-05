@@ -31,6 +31,7 @@ export default async (page, h) => {
     p.teleport(best.x + 22, NaN, best.z + 22, 0);
     G.debug.settle(20000);
     G.aiDrivers.resetTelemetry();
+    G.aiDrivers.debugLog = [];
     // other scenarios share the page: full density, late morning
     G.traffic.setDensity(1);
     if (G.debug.setTime) G.debug.setTime(10.5);
@@ -106,12 +107,15 @@ export default async (page, h) => {
           still.set(v, rec);
         }
         const near = Math.hypot(v.pos.x - n.x, v.pos.z - n.z) < 70;
-        if (near && t - rec.t > 75 && d.mode === 'cruise' && !d.react && !v.parked && out.deadlocked.length < 6) out.deadlocked.push(v.def.id + ' ' + d.describe());
+        if (d.hopeless) out.hopeless = (out.hopeless || 0) + 1;
+        if (near && t - rec.t > 75 && d.mode === 'cruise' && !d.react && !d.hopeless && !(d.recTries > 0) && !(d.lead && d.lead.ai && (d.lead.ai.hopeless || d.lead.ai.recTries > 0)) && !v.parked && out.deadlocked.length < 6) out.deadlocked.push(v.def.id + ' ' + d.describe() + ' ctl=' + [v.controls.throttle, v.controls.brake, v.controls.steer].map((x) => (+x).toFixed(2)).join(',') + ' sp=' + v.speed.toFixed(2) + ' st=' + d.stuckT.toFixed(1) + ' rec=' + d.recTries + ' hl=' + d.hopeless + ' conn=' + c.onConn + ' s=' + (c.valid ? c.s.toFixed(1) + '/' + c.el.length.toFixed(1) : '-') + ' lat=' + d.latOff.toFixed(1) + '/' + d.latErr.toFixed(1) + ' off=' + d.offPath.toFixed(1) + ' blk=' + d.blockKind + ' drv=' + v.isDrivable() + ' up=' + !!v.upsideDown + ' y=' + v.pos.y.toFixed(1) + ' age=' + d.age.toFixed(0));
       }
     }
     const T = G.aiDrivers.telemetry;
     out.tel = { vmin: T.vehicleSeconds / 60, col: T.collisions, red: T.redRuns - T.redRunsIntended, crossings: T.signalCrossings, peak: T.peakMs, lat: T.latErrSum / Math.max(1, T.latErrN) };
     out.capNow = G.traffic.stats().cap;
+    out.redLog = (G.aiDrivers.debugLog || []).filter((l) => l.startsWith('red')).slice(0, 4);
+    G.aiDrivers.debugLog = null;
     out.errors = G.debug.errors.length;
     return out;
   });

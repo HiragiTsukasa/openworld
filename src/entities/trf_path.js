@@ -110,7 +110,19 @@ function connBad(a, b, pts) {
   let net = prev - h0;
   while (net > Math.PI) net -= Math.PI * 2;
   while (net < -Math.PI) net += Math.PI * 2;
-  return maxD > 1.25 || sum > Math.abs(net) + 0.9;
+  if (maxD > 1.25 || sum > Math.abs(net) + 0.9) return true;
+  // tighter than a car can turn (circumradius of consecutive samples)
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const c = pts[i + 1];
+    const ab = Math.hypot(b.x - a.x, b.z - a.z);
+    const bc = Math.hypot(c.x - b.x, c.z - b.z);
+    const ca = Math.hypot(a.x - c.x, a.z - c.z);
+    const cross = Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+    if (cross > 1e-4 && (ab * bc * ca) / (2 * cross) < 3.8) return true;
+  }
+  return false;
 }
 
 export function clearConnectorCache() {

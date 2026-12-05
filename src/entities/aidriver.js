@@ -206,6 +206,9 @@ class Driver {
     this._telConn = false;
     this._telLane = -1;
     this.sirenLat = false;
+    this.stillT = 0;
+    this.pushT = 0;
+    this.hopeT = 0;
     this.blockT = 0;
     this.blockEnt = null;
     this.blockPos = null;
@@ -846,7 +849,10 @@ class Driver {
     const myDz = myConn.points[1].z - myConn.points[0].z;
     for (let i = 0; i < drivers.length; i++) {
       const o = drivers[i];
-      if (o === this || !o.cur.valid || !o.vehicle || o.react === 'abandoned') continue;
+      if (o === this || !o.cur.valid || !o.vehicle || o.react === 'abandoned' || o.hopeless) continue;
+      // a car standing still for a while is no threat (queued / waiting itself); after a very
+      // long wait only moving traffic counts (never a deadlock)
+      if (o.stillT > 3 && (this.waitT > 40 || !o.cur.onConn)) continue;
       const oc = o.cur;
       if (oc.onConn) {
         // inside the junction now
@@ -1210,6 +1216,14 @@ class Driver {
       const dx = bp.x - v.pos.x;
       const dz = bp.z - v.pos.z;
       this.blockT += dt;
+      // no progress while passing: back up a little and try again later
+      if (this.blockT > 6 && this.stillT > 5 && this.recT <= 0) {
+        this.stillT = 0;
+        if (this._rearClear()) {
+          this.recT = 1.2;
+          this.recSteer = -this.blockKind * 0.6;
+        }
+      }
       if (dx * fx + dz * fz < -(this.halfLen + 4) || this.blockT > 25 || dx * dx + dz * dz > 45 * 45) {
         this.blockKind = 0;
         this.blockEnt = null;
@@ -1225,7 +1239,7 @@ class Driver {
       if (this.leadKind === 1) {
         const la = L && L.ai && L.ai.active !== false ? L.ai : null;
         // queued behind a driver that will move on: not blocked
-        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stopPoint && la.stopHeld > 0) || ((this.mode === 'flee' || (this.emergency && v.sirenOn)) && this.blockedT > 2));
+        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || la.stillT > 10 || (la.stopPoint && la.stopHeld > 0) || ((this.mode === 'flee' || (this.emergency && v.sirenOn)) && this.blockedT > 2));
       } else blocked = this.leadKind === 2 || this.leadKind === 3;
     }
     if (!blocked || this.react) {
@@ -1261,7 +1275,8 @@ class Driver {
       if (!this.blockPos) this.blockPos = { x: 0, z: 0 };
       this.blockPos.x = v.pos.x + fx * (this.leadGap + this.frontOff);
       this.blockPos.z = v.pos.z + fz * (this.leadGap + this.frontOff);
-      this.latGoal = side * (this.halfW * 2 + 1.0);
+      const ow = L && L.halfWidth ? Math.max(L.halfWidth, Math.min(L.halfLength || 2, 1.6)) : 1;
+      this.latGoal = side * (this.halfW + ow + 1.15);
       this.latRate = 2.5;
       if (this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {
         this.recT = 1.1;
@@ -1717,9 +1732,11 @@ class Driver {
       this._disabled(dt);
       return;
     }
+    if (this.hopeless && this.mode !== 'race' && this._hopelessTick(dt)) return;
     if (this.honkT > 0) this.honkT -= dt;
     if (this.lcT > 0) this.lcT -= dt;
     if (this.rayT > 0) this.rayT -= dt;
+    this.stillT = Math.abs(v.speed) < 0.3 ? this.stillT + dt : 0;
     if (this.recWindow > 0) {
       this.recWindow -= dt;
       if (this.recWindow <= 0) this.recTries = 0;
@@ -1964,6 +1981,14 @@ class Driver {
       this.stuckT += dt;
       if (this.stuckT > 2.8) this._recover();
     } else this.stuckT = Math.max(0, this.stuckT - dt * 0.5);
+    // pushing against something unseen (wedged on a kerb / pole / another car): back out too
+    if (want > 1 && thr > 0.3 && Math.abs(v.speed) < 0.3) {
+      this.pushT += dt;
+      if (this.pushT > 4.5) {
+        this.pushT = 0;
+        this._recover();
+      }
+    } else this.pushT = Math.max(0, this.pushT - dt);
     ctl.throttle = thr;
     ctl.brake = brk;
     ctl.steer = steer;
@@ -1988,7 +2013,7 @@ class Driver {
     }
     // never reverse into someone
     if (!this._rearClear()) {
-      this.recTries--;
+      // boxed in from behind: wait (a few tries, then give up with hazards so others pass)
       this.stuckT = -2;
       if (this.honkT <= 0) {
         v.honk(0.4);
@@ -2009,6 +2034,7 @@ class Driver {
     if (this.hopeless) return;
     this.hopeless = true;
     this.hopelessWhy = why;
+    this.hopeT = 0;
     G.events.emit('traffic:hopeless', { driver: this, vehicle: this.vehicle, why });
     if (this.onHopeless) {
       try {
@@ -2017,6 +2043,35 @@ class Driver {
         reportError(err, 'aiDrivers', 'onHopeless');
       }
     }
+  }
+
+  /** given up (stuck / flipped): stop pushing, hazards on; a stuck car retries now and then */
+  _hopelessTick(dt) {
+    const v = this.vehicle;
+    this.hopeT += dt;
+    if (this.hopelessWhy === 'stuck' && this.hopeT > 14 && !v.upsideDown && this._rearClear()) {
+      // one more go: back out with the other steering lock, then drive on
+      this.hopeless = false;
+      this.hopeT = 0;
+      this.recTries = 2;
+      this.recWindow = 30;
+      this.recT = 1.8;
+      this.recSteer = this.recSteer > 0 ? -0.9 : 0.9;
+      return false;
+    }
+    if (v.mode === 'rail' && v.body) v.setMode('physics');
+    this.lod = 'physics';
+    ctl.throttle = 0;
+    ctl.brake = 1;
+    ctl.steer = 0;
+    ctl.handbrake = true;
+    ctl.boost = false;
+    v.setControls(ctl);
+    if (this.indicator !== 2 && v.setIndicator) {
+      this.indicator = 2;
+      v.setIndicator(2);
+    }
+    return true;
   }
 
   _disabled(dt) {
