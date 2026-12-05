@@ -1,12 +1,16 @@
-# vspecial — boats, helicopters, aeroplanes
+# vspecial — boats, helicopters, aeroplanes, tanks, hover car, UFO, vehicle weapons
 
 Class controllers registered with `G.vehicles.registerClass(name, Class)`:
 
 | file | class | systems (order) | vehicles |
 |---|---|---|---|
 | `src/entities/vehicles/boat.js` | `boat` | `vehicleBoat` | speedboat, jetski, fishing_boat, yacht, `flags.controller = 'boat'`, amphibious craft in the water |
-| `src/entities/vehicles/heli.js` | `heli` | `vehicleHeli` (62.4) | helicopter, police_heli, news_heli, `flags.controller = 'heli'` (hover_car → style `hover`, ufo → style `ufo`) |
-| `src/entities/vehicles/plane.js` | `plane` | `vehiclePlane` (62.5) | prop_plane, seaplane (floats), jet (retractable gear, afterburner) |
+| `src/entities/vehicles/heli.js` | `heli` | `vehicleHeli` (62.4) | helicopter, police_heli, news_heli (armed: attack helicopter); fallback styles `hover` / `ufo` for other `flags.controller = 'heli'` defs |
+| `src/entities/vehicles/plane.js` | `plane` | `vehiclePlane` (62.5) | prop_plane, seaplane (floats), jet (retractable gear, afterburner; armed: missiles + cannon) |
+| `src/entities/vehicles/tank.js` | `tank` | `vehicleTank` (62.6) | tank, apc (also registers `hover_car` and `ufo`) |
+| `src/entities/vehicles/hover.js` | `hover_car` | (vehicleTank) | hover_car |
+| `src/entities/vehicles/ufo.js` | `ufo` | (vehicleTank; secret tick) | ufo |
+| `src/entities/vehicles/vs_weapons.js` | — | `vehicleWeapons` (62.7) | projectiles, `Weapon` / `WeaponSet`, gunner sight (`vs_sight.js`), armed kits (`vs_armed.js`) |
 
 Helpers: `vs_common.js` (body frame, impulses, hud, button labels, `edgeHeading`), `vs_hydro.js`
 (hull-point buoyancy / water drag), `vs_wake.js` (pooled wake ribbons), `vs_fx.js` (spray, rotor /
@@ -26,6 +30,11 @@ stick back (nose up), `lift` > 0 is collective up.
 | boat | thrust | reverse | rudder | – | – | – | – | – |
 | heli | – | – | cyclic bank (sideways speed) | cyclic (forward speed) | nose | collective (climb rate) | magnet / tractor beam (マグネット / 切り離す) | – |
 | plane | throttle | wheel brakes, lift dumpers | bank angle command | pitch rate, release holds the flight path | rudder / nose wheel | – | gear (jet: ギア格納 / ギア展開) | afterburner (アフターバーナー) |
+| tank / apc | track speed | brake, held when slow = reverse | skid steer (neutral turn at 0 throttle) | – | – | – | coax MG (機銃) | – |
+| hover_car | thrust | brake | yaw rate (handbrake = strafe) | – | – | AI jump (> 0.5) | jump (ジャンプ) | boost |
+| ufo | – | – | sideways speed | forward speed (−1 = forward) | turn | climb / sink | tractor beam | cloak |
+
+Armed vehicles fire with `attack` (primary) and `aim` / `special1` (secondary); see *Vehicle weapons*.
 
 ## Shared vehicle fields
 
@@ -218,10 +227,206 @@ Positions are `{x, z}` and altitudes are metres above the surface (ground or wat
 - Planes need a clear approach. Land from the east on the main runway (`runwayYaw = -π/2`): a
   tall structure blocks the west approach.
 
+## Tank / APC (`tank.js`, class `tank`)
+
+Tracked skid-steer on a free dynamic body (tank 48 t, apc 18 t from the defs). The hull collider is
+raised so only the suspension carries it: five rays per side (tank) or one per road wheel (apc),
+spring `k = m·g / n / sag`, critical-ish damping, bump stops.
+
+- **Drive.** A speed controller per track pair with a power curve and a µN cap. Lateral grip
+  scrubs sideways speed. Steering is a yaw-rate controller, so with `throttle 0` and `steer ±1`
+  the tank turns on the spot (neutral steer, ≈ 0.65 rad/s, < 0.1 m drift). Brake held when
+  slow means reverse.
+- **Crushing.** While moving, vehicles lighter than 30 % of the tank (26 % for the apc) whose
+  footprint overlaps the hull are crushed:
+  - their colliders get a solver group that ignores the tank (no launch), and the tank rides over
+    them on a support height;
+  - they take `dealDamage(o, max(600, 0.7·maxHealth), {type: 'crush'})`, `damageZone('roof', 1)`,
+    `model.setDamage('roof', 1)`, broken glass and a flattened model (`group.scale.y` → 0.58);
+  - occupants take 300 (the player 45);
+  - `vehicle:crush {vehicle, target, instigator}` is emitted.
+
+  The solver groups are restored 0.6 s after the car leaves the footprint. People and animals in
+  the footprint take 420 crush damage once a second.
+- **Pushing / breaking.** Every 0.15 s at speed it calls `G.props.breakAll(pos, r, info)`,
+  `G.vegetation.breakAll(pos, r, info)` (or `knockDown`) and breaks prop entities in front of
+  the hull. All of these hooks are optional.
+- **Armour.** Damage scaling comes from vphys (`armored`): bullets ×0.05, explosions ×0.55,
+  crush ×1. Only explosives and other tanks matter.
+- **Turret.**
+  - `controller.turretYaw` and `barrelPitch` slew toward the solved ballistic aim at 0.62 /
+    0.32 rad/s for the tank, 1.25 / 0.9 for the apc.
+  - Barrel limits are −0.12..0.34 rad (tank) and −0.14..0.95 (apc).
+  - The aim point is the camera ray for the player (`castShot` to 1200 m), else
+    `weaponSet.aimTarget` plus lead.
+  - Guns fire only when `weaponSet.aligned(w)` (yaw error < 0.018, pitch < 0.012).
+- **Weapons.**
+
+  | vehicle | weapon | notes |
+  |---|---|---|
+  | tank | `tank_cannon` 主砲 | shell projectile (250 m/s, gravity, radius 7.5, 420 / 1900 direct); 4.5 s reload; 32 kN·s hull recoil; muzzle flash, blast smoke, flame tongue, ground dust ring, shake / camera kick |
+  | apc | `apc_cannon` 機関砲 | autocannon, 4 rounds/s, 30 rounds, 4 s reload |
+  | both | `coax_mg` 機銃 | hitscan through `G.combat.fire(…, 'minigun', …)` |
+
+  Touch buttons: `attack` fires the main gun; `special1` / `aim` fire the MG.
+- **APC extras.**
+  - 2 extra troop seats are appended to `defs.apc.seats` at init, so 6 seats in all.
+  - The rear ramp opens on enter / exit.
+  - It swims (hydro hull) with water-jets up to 3.2 m/s and a trim vane, and sets
+    `handlesWater` (`flags.amphibious`).
+- **Visuals.**
+  - Track UV scroll comes from the model animator; `setTracks` is used only while slipping.
+  - Dust or snow is thrown behind the tracks by surface, plus a swim wash.
+  - The `_tracks` clatter loop plays.
+  - Hatches open while crewed; the commander hatch opens on exit.
+- **HUD.** `vehicle.hud` adds `speed`, `turret` (deg), `weapon`, `reload` (0..1), `ammo`.
+- **Camera.** `cameraHints = {dist 10, height 3.2, pitch 0.22, lag 0, fov 64, turret: true}`.
+
+## Hover car (`hover.js`, class `hover_car`)
+
+Registered by id, so it wins over `flags.controller = 'heli'`. Input context `car`.
+
+- **Lift.** Four pads ray-cast to `max(ground, water)` and spring-damp to 0.8 m. With the engine
+  off it floats on water (≈ 0.2 m) and settles on land. `handlesWater = true`.
+- **Drive.** Thrust to a target speed with slidey lateral grip; handbrake strafes; yaw-rate
+  steering.
+- **Boost.** `boost` (special2 / sprint) gives 3.5 s of charge, 1.22× top speed and 1.9× thrust;
+  the thrusters switch to flame jets.
+- **Jump.** Player `special1` (ジャンプ), or AI `controls.lift > 0.5`: an m·10.5 impulse with a
+  1.1 s cooldown.
+- **Visuals.**
+  - Bank and pitch via `vehicle.visual`, plus a hover bob.
+  - Over land: pad dust and sparkles. Over water: mist plus a rooster-tail wake of `water_jet`
+    droplets and spray.
+  - Cyan thruster particles.
+
+## UFO (`ufo.js`, class `ufo`)
+
+Anti-gravity flight: gravity is cancelled and the stick is a velocity command in the heading frame.
+
+- **Flight.**
+  - Cruise is 58 m/s; holding the stick past 0.9 for 1.2 s, or `boost`, warps toward
+    `def.maxSpeed`.
+  - `lift` climbs or sinks at ±26 / 22 m/s; altitude and position hold when centred.
+  - Inertia damping `a = (vT − v)·1.8`, capped at 24 + 10·warp m/s².
+  - The craft leans into acceleration; landing gear deploys below 5 m.
+  - The AI flies it through `vehicle.autopilot` like a heli.
+- **Tractor beam** (`controller.beam`, special1 toggles トラクタービーム / ビーム解除).
+  - `engage()`, `release()`, `toggle()`; `captured` (up to 8), `lifted` (total ever captured).
+  - It captures npcs, animals, vehicles ≤ 6 t and dynamic props / pickups inside the cone, never
+    the player or occupants.
+  - Bodies are pulled to a turning column under the hull with anti-gravity and tumble. Living
+    entities are lifted kinematically (ragdolled, screaming / mooing).
+  - On release, bodies get their gravity back. Living entities fall under gravity and take landing
+    damage `(v − 9)·9`.
+  - Visuals and sound: shader cone, ground ring, sparkles, dust / spray, a hum
+    (`G.audio.engine('ufo')`). `vehicle:magnet` is emitted on engage and release.
+- **Death ray** (`death_ray` 怪光線, `attack`).
+  - A hold-to-fire ray with 6 s of energy, a 2.2 s overheat, and recharge after 0.8 s idle.
+  - It burns along its hit line:
+    - `dealDamage` of type `fire` (60 per tick to vehicles, 24 to others, every 0.1 s);
+    - it ignites the entity after 1.2 s, and `G.fire.ignite` runs on the ground track;
+    - it leaves scorch decals, sparks and embers.
+- **Cloak** (special2, `controller.setCloak(on)`). Materials shimmer transparent and
+  `vehicle.cloaked = true` (police sight can read it).
+- **Secret.**
+  - On nights (21–4 h) within 450 m of a farmland field site, a landed UFO waits in a crop circle.
+  - The first boarding shows the notification 未確認飛行物体を手に入れた….
+  - It despawns by day once the player is more than 600 m away.
+  - `G.debug.noSecrets = true` disables it.
+  - Statics: `UfoController.secret`, `secretSite()`.
+
+## Vehicle weapons (`vs_weapons.js`, system `vehicleWeapons` 62.7)
+
+Every special vehicle has **`vehicle.weapons`**, an array that is empty when the vehicle is unarmed.
+Armed ones also have **`vehicle.weaponSet`**. The player and the AI share one path:
+
+```js
+v.weaponSet.setAimTarget(entityOrPoint); // AI: aim (turrets slew, free guns swing, lead applied)
+v.weapons[0].fire();                     // primary  (player: attack)
+v.weapons[1].fire();                     // secondary (player: aim / special1)
+```
+
+**`Weapon`**:
+
+| member | meaning |
+|---|---|
+| `id`, `name`, `kind` (`proj` \| `hitscan` \| `ray`) | identity |
+| `fire(target?)` → bool | true when a shot / salvo / beam tick left; turret guns fire only once aligned |
+| `ready`, `progress` (0..1), `cooldown`, `reloading`, `ammo`, `magazine` | readiness and reload state |
+| `energy`, `overheat`, `firing` | rays only |
+| `stop()` | stops the weapon |
+
+**`WeaponSet`**:
+
+| member | meaning |
+|---|---|
+| `list` | the weapons |
+| `aimPoint`, `aimValid`, `aimTarget`, `lockTarget` | aim state |
+| `setAimTarget(t)` | sets the AI aim target |
+| `instigator()` | driver or gunner |
+| `playerGunner()` | whether the player is the driver or gunner |
+| `stopAll()`, `dispose()` | stop all weapons; dispose the set |
+| `tapHold` | jet: tap = primary, hold = secondary |
+
+Projectiles are a pool of 64 drawn as one additive instanced mesh. Each fixed tick they integrate
+(gravity / thrust / homing), sweep-cast (`castShot`, which skips the owner and its occupants) and
+check for water. On impact they deal direct `dealDamage(type 'explosion')` to the hit entity and
+call `G.combat.explode(point, {radius, damage, force, instigator, source: owner})`.
+
+| kind | speed (m/s) | radius (m) | damage / direct |
+|---|---|---|---|
+| `shell` | 250 | 7.5 | 420 / 1900 |
+| `ac` | 400 | 2.8 | 80 / 170 |
+| `rocket` | 70 → 190 | 5.5 | 260 / 520 |
+| `missile` | 90 → 320, homing | 6.5 | 340 / 900 |
+
+Hitscan guns go through `G.combat.fire(shooter, gun, origin, dir, {spread, range})`.
+Every shot emits `weapon:fire {weapon, shooter, origin, dir}`, a `gunfire` stimulus and, for the
+player, `G.police.reportCrime('gunfire')`. Helpers: `launch(kind, owner, origin, dir, opts)`,
+`castShot(owner, origin, dir, maxDist)`, `ballisticDir(from, to, speed, gravK, out)`,
+`G.vehicleWeapons.count / active() / clear()`.
+
+**Gunner sight** (`vs_sight.js`). A DOM overlay in `G.ui.layer('hud')` while the player crews an
+armed vehicle. It shows:
+- a reticle (`gun` / `ray` / `air`);
+- a reload or energy ring (cyan when ready, coral while reloading);
+- a secondary bar;
+- the barrel impact marker (turrets);
+- an info pill: 装填中 / 発射可能 / 照射中 / オーバーヒート.
+
+## Armed variants (`vs_armed.js`)
+
+Armed variants are created when `def.flags.armed` is set or the spawn opts carry
+`{armed: true}`. `police_heli` and `news_heli` always stay unarmed (searchlight only).
+
+| vehicle | weapons | buttons |
+|---|---|---|
+| attack helicopter (`helicopter` + armed) | stub wings with two rocket pods: `heli_rockets` ロケット, 2-round salvos, 14 rounds, 6 s reload, ±0.28 rad cone; chin gun `heli_gun` 機関砲, swivels ±70° toward the aim; the magnet is disabled | `attack` = rockets, `special1` / `aim` = gun |
+| armed jet (`jet` + armed) | four wing missiles `jet_missile` ミサイル, homing on a locked vehicle in a 20° nose cone (lock after 0.6 s, `hud.lock`), 9 s reload; nose cannon `jet_gun` | `attack`: tap = missile, hold = cannon; `aim` = cannon |
+| armed boat (any boat + armed) | bow gun `boat_gun` | AI, or desktop `aim` |
+
+HUD fields: `weapon`, `weaponName`, `reload`, `ammo`, `weapon2`, `reload2`, `ammo2`.
+
+## Polish shared by all special vehicles
+
+- **CCD.** vphys enables CCD for fast defs. Projectiles sweep-cast.
+- **Water entry.** Aircraft hitting the water fast (`waterEntry` in `vs_fx.js`) throw a splash, spray
+  and sound. Heli and UFO do it here; the plane already handles it with its own hydro floats.
+- **Rail / ambient modes.** `onMode(mode !== 'physics')` parks FX, drops beam captives and
+  releases crushed cars.
+- **Wrecks.** `onWreck` stops weapons, beams and cloak. Smoke and fire come from vphys like
+  road vehicles.
+- **FX emitters.** `FxSet.ensure(key, preset, scale, cull, color)` returns a parked emitter
+  without per-frame allocations.
+
 ## Events
 
-- `vehicle:magnet { vehicle, target, attached }`
+- `vehicle:magnet { vehicle, target, attached }` (heli magnet, UFO beam)
 - `vehicle:rotorBroken { vehicle }`
+- `vehicle:crush { vehicle, target, instigator }` (tank / apc ran over a car)
+- `weapon:fire { weapon, shooter, origin, dir }` (every vehicle weapon shot; hitscan guns also through `G.combat.fire`)
+- `explosion` (from `G.combat.explode`, projectile impacts)
 
 Vehicles still use the generic vehicle events (`vehicle:spawn`, `vehicle:despawn` and the others).
 
@@ -241,4 +446,12 @@ Vehicles still use the generic vehicle events (`vehicle:spawn`, `vehicle:despawn
 | jet autopilot landing | touchdown 203 km/h, roll 169 m |
 | seaplane | water take-off about 31 s / 500 m at 98 km/h; water landing at 139 km/h stops afloat |
 
-Smoke scenario: `tools/smoke.d/66_vspecial.mjs`.
+| tank | 38 km/h after 6 s; neutral turn 1.9 rad / 3 s, 0.01 m drift; cannon shell lands within ≈ 4 m of a ground point 90 m away |
+| tank crush | sedan 1011 → 303 hp, roof 1, flattened to 0.58; the tank drives over it |
+| apc | 42 km/h after 5 s, 6 seats |
+| hover_car | 0.6 m over land and over water, 113 km/h, jump ≈ 3.8 m, floats with the engine off |
+| ufo | holds 14 m; beam lifts a kei car + cow > 10 m in 4 s, drops them; 288 km/h after 3 s, damped to 28 km/h in 3 s |
+| attack heli | rockets (2-round salvo) + chin gun at 30 m hover; police_heli unarmed |
+
+Smoke scenarios: `tools/smoke.d/66_vspecial.mjs` (boats, heli, planes), `tools/smoke.d/67_vspecial2.mjs`
+(tank / apc / ufo / hover car / armed heli / armed jet).

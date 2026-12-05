@@ -28,7 +28,7 @@ import {
   GRAV, GB, BodyFrame, clamp, clamp01, approach, wrapPi, rateImpulse, impulse, inertiaOf, makeHud, compass,
   isPlayerDriver, cameraForward, ButtonLabel, btn, camDist2, waterLevelAt, burst, play, stimulus, live, edgeHeading,
 } from './vs_common.js';
-import { FxSet, RotorWash } from './vs_fx.js';
+import { FxSet, RotorWash, waterEntry } from './vs_fx.js';
 import { Autopilot, Searchlight, Magnet } from './vs_air.js';
 import { HeliArms, wantsArmed, noWeapons } from './vs_armed.js';
 
@@ -227,6 +227,7 @@ export class HeliController {
     const f = this.f.read(body);
     const m = v.def.mass;
     this._probe(f);
+    waterEntry(this, f, 1.4);
     const vy = f.vel.y;
     // ---- rotor speed ---------------------------------------------------------------------------
     if (running) {

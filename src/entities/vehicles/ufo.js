@@ -23,6 +23,7 @@ import {
 } from './vs_common.js';
 import { Autopilot } from './vs_air.js';
 import { WeaponSet, castShot } from './vs_weapons.js';
+import { waterEntry } from './vs_fx.js';
 
 const UFO_COL = new THREE.Color(0x9dffcf);
 const RAY_COL = new THREE.Color(0xff3d71);
@@ -704,6 +705,7 @@ export class UfoController {
     const f = this.f.read(body);
     const m = this.mass;
     this._probe(f);
+    waterEntry(this, f, 1.8);
     const vx = f.vel.x;
     const vy = f.vel.y;
     const vz = f.vel.z;

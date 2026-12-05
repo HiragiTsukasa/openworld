@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 import { G } from '../../core/game.js';
-import { emitter, trail, stopHandle, waterLevelAt, groundAt } from './vs_common.js';
+import { emitter, trail, stopHandle, waterLevelAt, groundAt, burst, play, camDist2 } from './vs_common.js';
 
 export class FxSet {
   constructor() {
@@ -165,4 +165,34 @@ export class RotorWash {
       fx.idle(kw);
     }
   }
+}
+
+const _splashO = { dir: null, count: 20, scale: 1 };
+const _splashP = new THREE.Vector3();
+
+/**
+ * waterEntry(state, f, size) — splash + sound when an aircraft hits the water fast (vertical
+ * speed < −2.5 m/s or a skim > 12 m/s). `state.wet` keeps the previous contact; `f` = BodyFrame.
+ */
+export function waterEntry(state, f, size) {
+  const wl = waterLevelAt(f.pos.x, f.pos.z);
+  const wet = wl > -1e6 && f.pos.y < wl + 0.35;
+  if (wet && !state.wet) {
+    const vy = -f.vel.y;
+    const hs = Math.hypot(f.vel.x, f.vel.z);
+    if ((vy > 2.5 || hs > 12) && camDist2(f.pos) < 300 * 300) {
+      const k = Math.min(3, (Math.max(vy, hs * 0.3) / 8) * (size || 1));
+      _splashP.set(f.pos.x, wl + 0.05, f.pos.z);
+      _splashO.dir = null;
+      _splashO.count = Math.round(16 + 20 * k);
+      _splashO.scale = 0.8 + k;
+      burst('splash', _splashP, _splashO);
+      _splashO.count = Math.round(4 + 6 * k);
+      _splashO.scale = 1.2 + k;
+      burst('spray', _splashP, _splashO);
+      play('splash', _splashP, Math.min(1, 0.4 + 0.25 * k), 0.8);
+    }
+  }
+  state.wet = wet;
+  return wet;
 }

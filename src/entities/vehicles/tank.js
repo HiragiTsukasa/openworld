@@ -48,6 +48,25 @@ const _d = new THREE.Vector3();
 const _inv = new THREE.Matrix4();
 const _rayOpts = { groups: RAY_GROUPS, excludeBody: null };
 const _near = [];
+/** crushed (flattened) cars: their model is restored once they are repaired (health back up) */
+const flattened = new Set();
+let flatT = 0;
+function tickFlattened(dt) {
+  flatT += dt;
+  if (flatT < 1 || !flattened.size) return;
+  flatT = 0;
+  for (const o of flattened) {
+    if (!o.alive || !o.model || !o.model.group) {
+      flattened.delete(o);
+      continue;
+    }
+    const max = o.maxHealth || 1000;
+    if (!o.wrecked && o.health >= max * 0.95) {
+      o.model.group.scale.y = 1;
+      flattened.delete(o);
+    }
+  }
+}
 const _ents = [];
 const _eo = { dir: null, count: 8, scale: 1, velocity: null, color: null, speed: 1, life: 1 };
 const _info = { type: 'crush', source: null, instigator: null, point: null, dir: null, impulse: 0, weapon: '' };
@@ -538,6 +557,7 @@ export class TankController {
       reportError(err, 'vehicleTank', 'crushGroups');
     }
     this.crushed.set(o, rec);
+    flattened.add(o);
     this.crushCount++;
     this.lastCrushed = o;
     if (o.mode && o.mode !== 'physics' && typeof o.setMode === 'function') {
@@ -598,6 +618,11 @@ export class TankController {
     play('glass_break', _p, 0.9, 0.9);
     stimulus('crash', _p, 60, 1, v.driver || v);
     if (G.player && G.player.vehicle === v) fxCall('shake', 0.3, _p);
+    try {
+      G.events.emit('vehicle:crush', { vehicle: v, target: o, instigator: v.driver || null });
+    } catch (err) {
+      reportError(err, 'vehicleTank', 'crushEvent');
+    }
   }
 
   _release(o, rec) {
@@ -1068,6 +1093,16 @@ export const vehicleTank = registerSystem({
     return c;
   },
   init() {
+    // the apc carries 6: two more troop seats on the def (so models, seat counts and AI agree)
+    try {
+      const defs = G.vehicles && G.vehicles.defs;
+      const apc = defs && (defs.apc || (typeof defs.get === 'function' ? defs.get('apc') : null));
+      if (apc && Array.isArray(apc.seats) && apc.seats.length < 6 && !Object.isFrozen(apc.seats)) {
+        apc.seats.push({ x: -0.5, y: 0.75, z: -2.35, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -2.35, role: 'passenger', h: 1.2 });
+      }
+    } catch (err) {
+      reportError(err, 'vehicleTank', 'apcSeats');
+    }
     const reg = G.vehicles && (G.vehicles.registerClass || null);
     if (reg) {
       G.vehicles.registerClass('tank', TankController);
@@ -1077,6 +1112,7 @@ export const vehicleTank = registerSystem({
   },
   update(dt) {
     if (UfoController.secretTick) UfoController.secretTick(dt);
+    tickFlattened(dt);
   },
   lateUpdate(dt) {
     if (UfoController.lateTick) UfoController.lateTick(dt);
