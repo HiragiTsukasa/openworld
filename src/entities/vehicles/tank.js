@@ -49,7 +49,7 @@ const _inv = new THREE.Matrix4();
 const _rayOpts = { groups: RAY_GROUPS, excludeBody: null };
 const _near = [];
 const _ents = [];
-const _eo = { dir: null, count: 8, scale: 1, velocity: null, color: null };
+const _eo = { dir: null, count: 8, scale: 1, velocity: null, color: null, speed: 1, life: 1 };
 const _info = { type: 'crush', source: null, instigator: null, point: null, dir: null, impulse: 0, weapon: '' };
 const _hydroFrame = null;
 
@@ -191,7 +191,7 @@ export class TankController {
     if (this.apc) {
       this.ws.add({ id: 'apc_cannon', name: '機関砲', kind: 'proj', proj: 'ac', rate: 4, magazine: 30, reload: 4, auto: true, aim: 'turret', mount: mountMain, flash: 1.3, sound: 'gun_sniper', pitch: 0.75, smoke: 3, smokeScale: 1, loud: 160, recoil: (w, o, dir) => this._recoil(dir, 1800, 0.08) });
     } else {
-      this.ws.add({ id: 'tank_cannon', name: '主砲', kind: 'proj', proj: 'shell', rate: 1, reload: 4.5, aim: 'turret', mount: mountMain, flash: 3.4, sound: 'tank_fire', smoke: 16, smokeScale: 2.8, loud: 320, recoil: (w, o, dir) => this._cannonFx(o, dir) });
+      this.ws.add({ id: 'tank_cannon', name: '主砲', kind: 'proj', proj: 'shell', rate: 1, reload: 4.5, aim: 'turret', mount: mountMain, flash: 3.4, sound: 'tank_fire', smoke: 14, smokeScale: 2.6, smokeSpeed: 6, loud: 320, recoil: (w, o, dir) => this._cannonFx(o, dir) });
     }
     this.ws.add({ id: 'coax_mg', name: '機銃', kind: 'hitscan', gun: 'minigun', rate: 11, auto: true, aim: 'turret', spread: 0.009, tracer: 3, range: 380, mount: mountCoax, flash: 0.5, loud: 90 });
     this.aimOk = false;
@@ -360,18 +360,30 @@ export class TankController {
     _eo.color = null;
     _w.crossVectors(dir, f.ay).normalize();
     _eo.dir = _w;
-    _eo.count = 6;
-    _eo.scale = 1.8;
+    _eo.count = 7;
+    _eo.scale = 1.9;
+    _eo.speed = 3.5;
     burst('smoke', o, _eo);
     _w.negate();
     burst('smoke', o, _eo);
+    // fire tongue out of the muzzle
+    _eo.dir = dir;
+    _eo.count = 10;
+    _eo.scale = 1.8;
+    _eo.speed = 2.2;
+    _eo.life = 0.6;
+    burst('flame_jet', o, _eo);
+    _eo.life = 1;
+    _eo.speed = 1;
     const gy = G.world && G.world.groundAt ? G.world.groundAt(o.x, o.z) : v.pos.y;
     if (Number.isFinite(gy) && o.y - gy < 4.5) {
       _p.set(o.x, gy + 0.1, o.z);
       _eo.dir = null;
       _eo.count = 18;
       _eo.scale = 2.6;
+      _eo.speed = 2;
       burst('dust', _p, _eo);
+      _eo.speed = 1;
     }
     const player = G.player && G.player.vehicle === v;
     fxCall('shake', player ? 0.55 : 0.35, o);
@@ -903,7 +915,10 @@ export class TankController {
       const rate = this.swimming ? 0 : clamp01((sp - 1.5) / 8) * (dusty ? 26 : wet ? 0 : 7) + (this.slipping ? 10 : 0) + (Math.abs(this.wy) > 0.25 && sp < 2 ? 6 : 0);
       for (let s = 0; s < 2; s++) {
         const key = s ? 'dustR' : 'dustL';
-        const h = this.fx.emitter(key, surf === 'snow' ? 'snow_puff' : 'dust', { rate: 0, scale: dusty ? 1.6 : 1.1, cull: 140 });
+        const snow = surf === 'snow';
+        this.fx.idle(key + (snow ? 'd' : 's'));
+        const h = this.fx.ensure(key + (snow ? 's' : 'd'), snow ? 'snow_puff' : 'dust', dusty ? 1.6 : 1.1, 140);
+        if (h && 'scale' in h) h.scale = dusty ? 1.6 : 1.1;
         if (h) {
           this.f.point((s ? -1 : 1) * this.halfTrack, 0.25, -d.length * 0.45 * Math.sign(this.u || 1), h.pos);
           h.rate = rate;
@@ -911,15 +926,17 @@ export class TankController {
         }
       }
       if (this.swimming) {
-        const h = this.fx.emitter('wash', 'spray', { rate: 0, scale: 1.2, cull: 140 });
+        const h = this.fx.ensure('wash', 'spray', 1.2, 140);
         if (h) {
           this.f.point(0, 0.9, -d.length * 0.5, h.pos);
           h.rate = clamp01(sp / 2.5) * 30 + 6;
         }
       } else this.fx.idle('wash');
     } else {
-      this.fx.idle('dustL');
-      this.fx.idle('dustR');
+      this.fx.idle('dustLd');
+      this.fx.idle('dustRd');
+      this.fx.idle('dustLs');
+      this.fx.idle('dustRs');
       this.fx.idle('wash');
     }
     // track clatter

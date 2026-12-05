@@ -21,7 +21,7 @@ export const HIT_GROUPS = GB.TERRAIN | GB.STATIC | GB.VEHICLE | GB.CHARACTER | G
 
 /** projectile kinds: speed m/s, accel / vmax (rockets), grav multiplier, blast + direct damage */
 export const PROJECTILES = {
-  shell: { speed: 250, grav: 1, life: 5, radius: 7.5, damage: 420, direct: 1900, force: 22000, size: 1.7, len: 1.8, width: 0.15, color: [1, 0.72, 0.4], glow: 9, trail: 'tracer', fuse: 0 },
+  shell: { speed: 250, grav: 1, life: 5, radius: 7.5, damage: 420, direct: 1900, force: 22000, size: 2.4, len: 1.8, width: 0.15, color: [1, 0.72, 0.4], glow: 9, trail: 'tracer', fuse: 0 },
   ac: { speed: 400, grav: 1, life: 2.6, radius: 2.8, damage: 80, direct: 170, force: 3200, size: 0.4, len: 1.3, width: 0.07, color: [1, 0.55, 0.22], glow: 8, trail: '', fuse: 0 },
   rocket: { speed: 70, accel: 230, vmax: 190, grav: 0.1, life: 5, radius: 5.5, damage: 260, direct: 520, force: 11000, size: 1.1, len: 0.7, width: 0.16, color: [1, 0.58, 0.22], glow: 10, trail: 'rocket', wobble: 0.6, fuse: 0 },
   missile: { speed: 90, accel: 260, vmax: 320, grav: 0, life: 8, radius: 6.5, damage: 340, direct: 900, force: 14000, size: 1.3, len: 0.8, width: 0.17, color: [1, 0.66, 0.32], glow: 10, trail: 'rocket', homing: 2.6, fuse: 5 },
@@ -37,7 +37,7 @@ const _m = new THREE.Matrix4();
 const _s = new THREE.Vector3();
 const _z = new THREE.Vector3(0, 0, 1);
 const _rayOpts = { groups: HIT_GROUPS, excludeBody: null };
-const _burst = { dir: null, count: 8, scale: 1, velocity: null, color: null };
+const _burst = { dir: null, count: 8, scale: 1, velocity: null, color: null, speed: 1, life: 1 };
 const _hit = { point: new THREE.Vector3(), normal: new THREE.Vector3(), entity: null, distance: 0, ok: false };
 
 function fxCall(name, a, b, c, d) {
@@ -475,8 +475,12 @@ export class Weapon {
       _burst.dir = _d;
       _burst.count = spec.smoke;
       _burst.scale = spec.smokeScale || 1.4;
+      _burst.speed = spec.smokeSpeed || 1;
+      _burst.life = 1;
       _burst.velocity = v.velocity || null;
       burst('smoke', _o, _burst);
+      _burst.speed = 1;
+      _burst.velocity = null;
     }
     if (spec.recoil) spec.recoil(this, _o, _d);
     stimulus('gunfire', _o, spec.loud || 120, 1, instigator || v);

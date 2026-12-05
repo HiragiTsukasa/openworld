@@ -22,6 +22,7 @@ const _o = new THREE.Vector3();
 const _p = new THREE.Vector3();
 const _pv = new THREE.Vector3();
 const _down = new THREE.Vector3(0, -1, 0);
+const _up = new THREE.Vector3(0, 1, 0);
 const _rayOpts = { groups: GB.TERRAIN | GB.STATIC | GB.VEHICLE, excludeBody: null };
 const _eo = { dir: null, count: 8, scale: 1, velocity: null, color: 0x2de2e6 };
 const CYAN = 0x2de2e6;
@@ -276,16 +277,43 @@ export class HoverController {
       // two emitters: front-left + rear-right pad pair centres
       const key = i ? 'padR' : 'padF';
       if (!near) {
-        this.fx.idle(key);
+        this.fx.idle(key + 'w');
+        this.fx.idle(key + 'g');
         continue;
       }
       const pad = this.pads[i];
       const water = pad.overWater;
-      const h = this.fx.emitter(key + (water ? 'w' : 'g'), water ? 'spray' : 'dust', { rate: 0, scale: water ? 1.1 : 0.9, cull: 120 });
+      const h = this.fx.ensure(key + (water ? 'w' : 'g'), water ? 'spray' : 'dust', water ? 2 : 0.9, 120);
       this.fx.idle(key + (water ? 'g' : 'w'));
       if (h) {
-        f.point(0, -Math.min(pad.h, 1.2), pad.z, h.pos);
+        f.point(0, -Math.min(pad.h, 1.2) + (water ? 0.35 : 0.1), pad.z, h.pos);
         h.rate = water ? 18 + sp * 1.2 : clamp01(sp / 10) * 10 + 2;
+      }
+    }
+    // rooster-tail wake off the rear over water
+    const wakeOn = near && this.pads[2].overWater && sp > 3;
+    if (!wakeOn) {
+      this.fx.idle('wake');
+      this.fx.idle('wakeMist');
+    } else {
+      const L = v.def.dims.length;
+      const y = -Math.min(this.pads[2].h, 1.2) + 0.4;
+      const k = Math.min(1, sp / 30);
+      const h = this.fx.ensure('wake', 'water_jet', 1.1, 140);
+      if (h) {
+        f.point(0, y, -L * 0.45, h.pos);
+        if (h.dir) h.dir.copy(f.az).multiplyScalar(-0.75).add(_up).normalize();
+        if (h.velocity) h.velocity.copy(f.vel).multiplyScalar(0.5);
+        if ('scale' in h) h.scale = 0.9 + 0.7 * k;
+        h.rate = 30 + 90 * k;
+      }
+      const m = this.fx.ensure('wakeMist', 'spray', 2.4, 140);
+      if (m) {
+        f.point(0, y, -L * 0.55, m.pos);
+        if (m.dir) m.dir.copy(f.az).multiplyScalar(-0.4).add(_up).normalize();
+        if (m.velocity) m.velocity.copy(f.vel).multiplyScalar(0.3);
+        if ('scale' in m) m.scale = 1.6 + 1.6 * k;
+        m.rate = 10 + 40 * k;
       }
     }
     const thr = near ? (this.boosting ? 1 : clamp01(v.controls.throttle || 0) * 0.4) : 0;
@@ -293,13 +321,17 @@ export class HoverController {
     for (let i = 0; i < 2; i++) {
       const key = 'thr' + i;
       if (!th || !th[i] || thr <= 0.05) {
-        this.fx.idle(key);
+        this.fx.idle(key + 'b');
+        this.fx.idle(key + 'e');
         continue;
       }
       const t = th[i];
-      const h = this.fx.emitter(key, this.boosting ? 'flame_jet' : 'electric', { rate: 0, scale: this.boosting ? 0.55 : 0.4, color: CYAN, cull: 90 });
+      const b = this.boosting;
+      this.fx.idle(key + (b ? 'e' : 'b'));
+      const h = this.fx.ensure(key + (b ? 'b' : 'e'), b ? 'flame_jet' : 'electric', b ? 0.55 : 0.4, 90, CYAN);
       if (h) {
-        f.point(t[0], t[1], t[2] - 0.1, h.pos);
+        if (t.isVector3) f.point(t.x, t.y, t.z - 0.1, h.pos);
+        else f.point(t[0], t[1], t[2] - 0.1, h.pos);
         if (h.dir) h.dir.copy(f.az).negate();
         if (h.velocity) h.velocity.copy(f.vel);
         h.rate = this.boosting ? 60 : 10 * thr;

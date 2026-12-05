@@ -26,6 +26,20 @@ export class FxSet {
     return h;
   }
 
+  /**
+   * live emitter `key` without a per-frame options object: created parked (rate 0) with its own
+   * dir / velocity vectors on first use or after it died (allocation only then).
+   */
+  ensure(key, preset, scale, cull, color) {
+    let h = this.h[key];
+    if (h && h.alive !== false) return h;
+    const o = { rate: 0, scale: scale || 1, cull: cull || 120, dir: new THREE.Vector3(0, 1, 0), velocity: new THREE.Vector3() };
+    if (color !== undefined && color !== null) o.color = color;
+    h = emitter(preset, o);
+    this.h[key] = h;
+    return h;
+  }
+
   /** live trail `key` */
   trail(key, opts) {
     let h = this.h[key];
