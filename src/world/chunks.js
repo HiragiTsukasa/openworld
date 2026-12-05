@@ -65,6 +65,8 @@ const _probe = { x0: 0, z0: 0, x1: 0, z1: 0 };
 /** the capsule the rings were last measured from: (x, z) → (x + ax, z + az) */
 const ring = { x: 0, z: 0, ax: 0, az: 0, version: 0 };
 let inflight = 0;
+/** streaming source override ({pos, velocity?}) — see follow() */
+let follow = null;
 let alive = 0;
 const counters = { jobs: 0, loads: 0, unloads: 0, promotedUnloads: 0 };
 let root = null;
@@ -258,8 +260,9 @@ function score(chunk) {
   const want = chunk.wantLod;
   const d = chunk.dist;
   if (want < 0) {
-    // unloads: cheap, low priority unless too many chunks are alive (fast travel trail)
-    return alive > capacity() ? 45 - Math.min(9, d / 2000) : 5 - Math.min(4, d / 4000);
+    // unloads: cheap, low priority unless too many chunks are alive (fast travel trail): then
+    // they go first, farthest first, so memory stays bounded at any speed
+    return alive > capacity() ? 75 + Math.min(9, d / 2000) : 5 - Math.min(4, d / 4000);
   }
   let s = want === 0 ? (chunk.wantPhysics ? 70 : 60) : want === 1 ? 40 : 20;
   // refining an already visible chunk matters less than a missing one
@@ -296,7 +299,7 @@ function pump() {
     pending.delete(best);
     if (best.wantLod < 0) {
       counters.unloads++;
-      if (bestScore >= 30) counters.promotedUnloads++;
+      if (bestScore >= 70) counters.promotedUnloads++;
     } else counters.loads++;
     counters.jobs++;
     inflight++;
@@ -378,7 +381,10 @@ function readRadii() {
 
 function readNatural() {
   const player = G.player;
-  if (player && player.pos) {
+  if (follow && follow.pos && Number.isFinite(follow.pos.x) && Number.isFinite(follow.pos.z)) {
+    natural.x = follow.pos.x;
+    natural.z = follow.pos.z;
+  } else if (player && player.pos) {
     natural.x = player.pos.x;
     natural.z = player.pos.z;
   } else if (G.camera) {
@@ -397,7 +403,13 @@ function readMotion() {
   let vx = 0;
   let vz = 0;
   const player = G.player;
-  if (player && !pin) {
+  if (follow && !pin) {
+    const v = follow.velocity;
+    if (v && Number.isFinite(v.x) && Number.isFinite(v.z)) {
+      vx = v.x;
+      vz = v.z;
+    }
+  } else if (player && !pin) {
     const veh = player.vehicle;
     const v = veh && veh.velocity ? veh.velocity : player.velocity;
     if (v && Number.isFinite(v.x) && Number.isFinite(v.z)) {
@@ -689,6 +701,17 @@ export const chunksSystem = registerSystem({
       if (c.physics) phys++;
     });
     return Object.assign({ alive, loaded, pending: this.pendingCount, inflight, physics: phys, lod, capacity: capacity(), ahead: Math.round(Math.hypot(ahead.x, ahead.z)) }, counters);
+  },
+
+  /**
+   * follow(source | null) — streams around `source.pos` (and looks ahead along
+   * `source.velocity`, both {x, z} in metres / m·s⁻¹, read every frame) instead of the player:
+   * free / photo cameras, cutscenes, tests. null returns to the player.
+   */
+  follow(source) {
+    follow = source && source.pos ? source : null;
+    pin = null;
+    dirty = true;
   },
 
   /** travel lookahead {x, z, px, pz} in metres the rings currently use (0 when slow / pinned) */

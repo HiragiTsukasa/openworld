@@ -971,6 +971,11 @@ function showLoading(fraction) {
   }
 }
 
+/** clamps a query coordinate into the world (NaN → 0, ±Infinity → the edge); allocation-free */
+function cl(v) {
+  return v >= -HALF ? (v <= HALF ? v : HALF) : v === v ? -HALF : 0;
+}
+
 function rand(rng) {
   if (!rng) return Math.random();
   if (typeof rng === 'function') return rng();
@@ -1118,6 +1123,8 @@ export const world = registerSystem({
 
   /** baseHeightAt(x, z) → natural terrain height before road / lot flattening (rivers / lake carved). */
   baseHeightAt(x, z) {
+    x = cl(x);
+    z = cl(z);
     return HF.baseHeight(x, z);
   },
 
@@ -1130,6 +1137,11 @@ export const world = registerSystem({
     HF.setFlattener(fn || null);
     biomeCells = null;
     G.events.emit('world:heights', { version: HF.state.version });
+  },
+
+  /** getFlattener() → the installed flattener function or null */
+  getFlattener() {
+    return HF.getFlattener();
   },
 
   /** placeholderFlatten(x, z, h) → the stage-1 flattener (plateau + lot pads + roadnet corridors) */
@@ -1168,6 +1180,8 @@ export const world = registerSystem({
 
   /** normalAt(x, z, out?) → unit ground normal (THREE.Vector3). */
   normalAt(x, z, out) {
+    x = cl(x);
+    z = cl(z);
     const o = out || new Vector3();
     const e = 2;
     const nx = this.heightAt(x - e, z) - this.heightAt(x + e, z);
@@ -1182,6 +1196,8 @@ export const world = registerSystem({
 
   /** groundAt(x, z) → walkable surface height: terrain, road surface, raised sidewalks (no buildings / props). */
   groundAt(x, z) {
+    x = cl(x);
+    z = cl(z);
     if (net) {
       corridorAt(net, x, z, _corr);
       if (_corr.kind === 2) return _corr.y + CURB_H;
@@ -1191,11 +1207,15 @@ export const world = registerSystem({
 
   /** isWater(x, z) → true where the ground is below the water surface (sea, lake, river, pond). */
   isWater(x, z) {
+    x = cl(x);
+    z = cl(z);
     return this.waterLevelAt(x, z) > this.heightAt(x, z);
   },
 
   /** waterLevelAt(x, z) → water surface height (sea = 0, lake / river / pond level), or -Infinity on dry land. */
   waterLevelAt(x, z) {
+    x = cl(x);
+    z = cl(z);
     const h = this.heightAt(x, z);
     waterQuery(x, z, _wq);
     if (_wq.kind && _wq.dist < 8 && h < _wq.level) return _wq.level > CONFIG.SEA_LEVEL || h >= CONFIG.SEA_LEVEL ? _wq.level : CONFIG.SEA_LEVEL;
@@ -1207,11 +1227,15 @@ export const world = registerSystem({
    * 2 lake, 3 pond, 0 none) and the distance to its edge (0 inside).
    */
   waterAt(x, z, out) {
+    x = cl(x);
+    z = cl(z);
     return waterQuery(x, z, out || { level: -Infinity, dist: Infinity, kind: 0, width: 0 });
   },
 
   /** biomeAt(x, z) → 'ocean'|'beach'|'urban'|'suburb'|'industrial'|'farmland'|'forest'|'mountain'|'snow'|'desert'|'wetland'|'park'|'airport'. */
   biomeAt(x, z) {
+    x = cl(x);
+    z = cl(z);
     const h = this.heightAt(x, z);
     if (this.waterLevelAt(x, z) > h) return 'ocean';
     return biomeOf(x, z, h, lotAtPoint(x, z));
@@ -1219,6 +1243,8 @@ export const world = registerSystem({
 
   /** districtAt(x, z) → district object or null (sea). */
   districtAt(x, z) {
+    x = cl(x);
+    z = cl(z);
     return districtObj(x, z);
   },
 
@@ -1230,6 +1256,8 @@ export const world = registerSystem({
 
   /** surfaceAt(x, z) → 'road'|'sidewalk'|'grass'|'dirt'|'sand'|'rock'|'snow'|'mud'|'water'|'concrete'. */
   surfaceAt(x, z) {
+    x = cl(x);
+    z = cl(z);
     if (net) {
       corridorAt(net, x, z, _corr);
       if (_corr.kind === 1) return _corr.segment.type === 'dirt' ? 'dirt' : 'road';
@@ -1251,6 +1279,8 @@ export const world = registerSystem({
    * (G.world.groundLayers order), rgb macro tint (12..14) and ground wetness (15).
    */
   groundCover(x, z, h, out) {
+    x = cl(x);
+    z = cl(z);
     const o = out || new Float32Array(16);
     const y = h === undefined || h === null ? this.heightAt(x, z) : h;
     const e = 2;

@@ -261,10 +261,13 @@ function* buildChunkGeometry(chunk, lod) {
 
   const index = new Uint16Array(indexCount(lod));
   let k = 0;
+  const deep = minY < FAR_DEEP;
   for (let iz = 0; iz < n; iz++) {
     for (let ix = 0; ix < n; ix++) {
       const a = iz * nv + ix;
       const b = a + nv;
+      // deep sea bed: dropped exactly like the far mesh drops it (no bed / bed seams in the ocean)
+      if (deep && pos[a * 3 + 1] < FAR_DEEP && pos[a * 3 + 4] < FAR_DEEP && pos[b * 3 + 1] < FAR_DEEP && pos[b * 3 + 4] < FAR_DEEP) continue;
       // split along the (x1, z0) – (x0, z1) diagonal, like G.world.heightAt and Rapier
       index[k++] = a;
       index[k++] = b;
@@ -309,6 +312,7 @@ function* buildChunkGeometry(chunk, lod) {
     const b = ring[(i + 1) % border];
     const c = base + i;
     const d = base + ((i + 1) % border);
+    if (deep && pos[a * 3 + 1] < FAR_DEEP && pos[b * 3 + 1] < FAR_DEEP) continue;
     // both windings: visible from either side
     index[k++] = a; index[k++] = b; index[k++] = c;
     index[k++] = b; index[k++] = d; index[k++] = c;
@@ -316,7 +320,7 @@ function* buildChunkGeometry(chunk, lod) {
     index[k++] = b; index[k++] = c; index[k++] = d;
   }
   const box = new THREE.Box3(new THREE.Vector3(x0, minY - depth, z0), new THREE.Vector3(x0 + CHUNK, maxY, z0 + CHUNK));
-  return makeGeometry(pos, nor, sa, sb, sc, tw, index, box, mo);
+  return makeGeometry(pos, nor, sa, sb, sc, tw, k < index.length ? index.subarray(0, k) : index, box, mo);
 }
 
 /** height of the next coarser level at a lattice vertex (same diagonal split as the meshes) */
@@ -593,6 +597,14 @@ const provider = {
       return;
     }
     const geo = yield* buildChunkGeometry(chunk, lod);
+    if (geo.index.count === 0) {
+      // nothing but deep sea bed: the ocean covers it (and the far mesh skips it too)
+      geo.dispose();
+      releaseSlot(chunk, d);
+      d.lod = lod;
+      d.version = HF.state.version;
+      return;
+    }
     const pool = lod === 0 ? pool0 : pool1;
     if (d.slot && d.pool === pool) pool.write(d.slot, geo);
     else {

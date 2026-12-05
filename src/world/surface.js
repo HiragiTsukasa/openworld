@@ -89,8 +89,8 @@ export function splatAt(x, z, h, ny, out) {
   const flat = reg[CH.FLATW];
 
   // ---- base vegetation: grass ↔ dry grass by moisture
-  const moist = 0.55 + 0.35 * n2 + 0.3 * forest + 0.5 * wetland - 0.9 * desert - 0.25 * smooth(30, 0, coast);
-  const dry = smooth(0.75, 0.25, moist + 0.25 * n1);
+  const moist = 0.6 + 0.24 * n2 + 0.3 * forest + 0.5 * wetland - 0.9 * desert - 0.25 * smooth(30, 0, coast) - 0.25 * smooth(200, 420, h);
+  const dry = smooth(0.7, 0.2, moist + 0.16 * n1);
   out[L.GRASS] = 1 - dry;
   out[L.DRY] = dry;
 

@@ -1,0 +1,222 @@
+// MUGEN CITY smoke — 無限島 (world stage 1): island layout, queries, height / collider
+// consistency across biomes, district table, water bodies, streaming stress (teleports + a
+// 150 m/s straight-line flight with bounded memory).
+
+export default async (page, h) => {
+  // ---- layout, queries, district table -------------------------------------------------------
+  const lay = await h.evalG((G) => {
+    const W = G.world;
+    const res = {};
+    let s = 77177;
+    const rnd = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    // queries never NaN / throw, anywhere (incl. outside the world and NaN input)
+    let bad = 0;
+    const nrm = { x: 0, y: 0, z: 0 };
+    const pts = [[NaN, 0], [0, NaN], [1e9, -1e9], [-8192, -8192], [8191.9, 8191.9], [Infinity, 3]];
+    for (let i = 0; i < 1500; i++) pts.push([(rnd() * 2 - 1) * 8400, (rnd() * 2 - 1) * 8400]);
+    for (const [x, z] of pts) {
+      const vals = [W.heightAt(x, z), W.baseHeightAt(x, z), W.groundAt(x, z), W.waterLevelAt(x, z)];
+      W.normalAt(x, z, nrm);
+      vals.push(nrm.x, nrm.y, nrm.z);
+      for (const v of vals) if (Number.isNaN(v)) bad++;
+      if (typeof W.biomeAt(x, z) !== 'string' || typeof W.surfaceAt(x, z) !== 'string' || typeof W.isWater(x, z) !== 'boolean') bad++;
+      const d = W.districtAt(x, z);
+      if (d !== null && (typeof d.id !== 'string' || typeof d.name !== 'string')) bad++;
+    }
+    res.badQueries = bad;
+    // biome / surface variety over the island
+    const biomes = {};
+    const surfaces = {};
+    for (let z = -6800; z <= 7000; z += 64) {
+      for (let x = -6300; x <= 7600; x += 64) {
+        biomes[W.biomeAt(x, z)] = 1;
+        surfaces[W.surfaceAt(x, z)] = 1;
+      }
+    }
+    res.biomes = Object.keys(biomes).sort();
+    res.surfaces = Object.keys(surfaces).sort();
+    // district table
+    const need = ['central', 'neon', 'hills', 'oldtown', 'industrial', 'port', 'beach', 'university', 'stadium', 'airport',
+      'fishing_town', 'onsen_town', 'desert_town', 'farm_village'];
+    res.missingDistricts = need.filter((id) => !W.district(id));
+    res.residential = W.districts.filter((d) => d.type === 'residential').length;
+    res.badDistricts = W.districts.filter((d) => !(typeof d.id === 'string' && d.name && d.type && d.style && d.wealth >= 0 && d.wealth <= 1 &&
+      d.density >= 0 && d.density <= 1 && Number.isFinite(d.baseY) && d.flatness >= 0 && d.flatness <= 1 && d.area > 0)).map((d) => d.id);
+    res.cityArea = W.districts.filter((d) => d.kind === 'city').reduce((a, d) => a + d.area, 0);
+    // every district style gets lots (buildings shows each typology somewhere)
+    const styles = {};
+    for (const l of W.lots) {
+      const d = W.district(l.district);
+      if (d) styles[d.style] = (styles[d.style] || 0) + 1;
+    }
+    res.lotStyles = styles;
+    // flat buildable ground: downtown 2 × 2 km mostly gentle; the runway (1.6 km) level
+    let gentle = 0;
+    let n = 0;
+    for (let z = -900; z <= 900; z += 60) {
+      for (let x = -900; x <= 900; x += 60) {
+        if (W.isWater(x, z)) continue;
+        n++;
+        W.normalAt(x, z, nrm);
+        if (nrm.y > 0.985) gentle++;
+      }
+    }
+    res.downtownGentle = gentle / Math.max(1, n);
+    const rw = W.sites.runway;
+    let rmin = Infinity;
+    let rmax = -Infinity;
+    for (let t = -800; t <= 800; t += 20) {
+      const x = rw.x + Math.sin(rw.yaw) * t;
+      const z = rw.z + Math.cos(rw.yaw) * t;
+      const y = W.baseHeightAt(x, z);
+      rmin = Math.min(rmin, y);
+      rmax = Math.max(rmax, y);
+    }
+    res.runway = [rmin, rmax];
+    // relief: peak, snow, volcano crater, land area
+    res.stats = { land: W.stats.land, maxH: W.stats.maxH };
+    res.peak = W.baseHeightAt(W.sites.peak.x, W.sites.peak.z);
+    res.peakSurface = W.surfaceAt(W.sites.peak.x + 60, W.sites.peak.z + 60);
+    const cr = W.sites.crater;
+    res.crater = [W.baseHeightAt(cr.x, cr.z), W.baseHeightAt(cr.x + 240, cr.z)];
+    // water bodies: lake (+ dam), rivers, ponds; inland water queries
+    const wb = W.waterBodies || [];
+    res.water = { lakes: wb.filter((b) => b.type === 'lake').length, rivers: wb.filter((b) => b.type === 'river').length, ponds: wb.filter((b) => b.type === 'pond').length };
+    const lake = wb.find((b) => b.type === 'lake');
+    if (lake) {
+      res.lake = { level: lake.level, isWater: W.isWater(lake.x, lake.z), wl: W.waterLevelAt(lake.x, lake.z), bed: W.heightAt(lake.x, lake.z) };
+    }
+    const river = wb.find((b) => b.type === 'river');
+    if (river && river.points && river.points.length > 2) {
+      const p = river.points[Math.floor(river.points.length / 2)];
+      res.river = { isWater: W.isWater(p.x, p.z), bedBelow: W.heightAt(p.x, p.z) < W.waterLevelAt(p.x, p.z) };
+    }
+    // map image + redraw hook
+    res.map = W.mapImage && W.mapImage.width >= 2048;
+    let drawn = 0;
+    W.addMapLayer('smoke', () => drawn++, 95);
+    W.redrawMap();
+    W.mapImage;
+    W.removeMapLayer('smoke');
+    res.mapLayer = drawn >= 1;
+    // flattener hook: heightAt follows it, baseHeightAt does not; removing it restores
+    const x0 = -1500;
+    const z0 = -4800;
+    const before = W.heightAt(x0, z0);
+    const base = W.baseHeightAt(x0, z0);
+    const prev = W.getFlattener ? W.getFlattener() : null;
+    W.setFlattener((x, z, hh) => (Math.abs(x - x0) < 40 && Math.abs(z - z0) < 40 ? 123 : prev ? prev(x, z, hh) : hh));
+    res.flat = [W.heightAt(x0, z0), W.baseHeightAt(x0, z0), base];
+    W.setFlattener(prev);
+    res.flatRestored = Math.abs(W.heightAt(x0, z0) - before) < 1e-6;
+    return res;
+  });
+  h.assert(lay.badQueries === 0, 'world queries never return NaN / throw (' + lay.badQueries + ' bad)');
+  const wantBiomes = ['airport', 'beach', 'desert', 'farmland', 'forest', 'industrial', 'mountain', 'ocean', 'snow', 'suburb', 'urban', 'wetland'];
+  h.assert(wantBiomes.every((b) => lay.biomes.includes(b)), 'all biomes occur (' + lay.biomes.join(',') + ')');
+  h.assert(['grass', 'dirt', 'sand', 'rock', 'snow', 'water', 'mud'].every((k) => lay.surfaces.includes(k)), 'surface variety (' + lay.surfaces.join(',') + ')');
+  h.assert(lay.missingDistricts.length === 0 && lay.residential >= 3, 'district table complete (missing ' + lay.missingDistricts + ', residential ' + lay.residential + ')');
+  h.assert(lay.badDistricts.length === 0, 'districts carry id/name/type/style/wealth/density/baseY/flatness/area (' + lay.badDistricts + ')');
+  h.assert(lay.cityArea >= 9e6, 'ムゲンシティ covers ≥ 9 km² (' + (lay.cityArea / 1e6).toFixed(1) + ')');
+  const styles = ['downtown', 'neon', 'residential', 'hills', 'oldtown', 'industrial', 'port', 'beach', 'campus', 'fishing', 'onsen', 'desert', 'village'];
+  h.assert(styles.every((k) => lay.lotStyles[k] > 0), 'lots exist for every district style (' + JSON.stringify(lay.lotStyles) + ')');
+  h.assert(lay.downtownGentle > 0.85, 'downtown is buildable flat ground (' + (lay.downtownGentle * 100).toFixed(0) + '% gentle)');
+  h.assert(lay.runway[1] - lay.runway[0] < 1.5 && lay.runway[0] > 2, 'the airport plateau holds a level 1.6 km runway (' + lay.runway.map((v) => v.toFixed(2)) + ')');
+  h.assert(lay.stats.land >= 90e6, 'land ≥ 90 km² (' + (lay.stats.land / 1e6).toFixed(1) + ')');
+  h.assert(lay.peak >= 650 && lay.peakSurface === 'snow', '無限岳 ≥ 650 m with a snow cap (' + lay.peak.toFixed(0) + ' m, ' + lay.peakSurface + ')');
+  h.assert(lay.crater[1] - lay.crater[0] > 40, '焔島 has a crater (' + lay.crater.map((v) => v.toFixed(0)) + ')');
+  h.assert(lay.water.lakes >= 1 && lay.water.rivers >= 2 && lay.water.ponds >= 3, 'water bodies ' + JSON.stringify(lay.water));
+  h.assert(lay.lake && lay.lake.isWater && lay.lake.wl === lay.lake.level && lay.lake.bed < lay.lake.level - 3, 'lake: isWater / waterLevelAt / carved bed (' + JSON.stringify(lay.lake) + ')');
+  h.assert(lay.river && lay.river.isWater && lay.river.bedBelow, 'river bed carved below its water level (' + JSON.stringify(lay.river) + ')');
+  h.assert(lay.map && lay.mapLayer, 'mapImage 2048² + redrawMap / addMapLayer hook');
+  h.assert(lay.flat[0] === 123 && Math.abs(lay.flat[1] - lay.flat[2]) < 1e-6 && lay.flatRestored, 'setFlattener drives heightAt, baseHeightAt stays natural (' + lay.flat + ')');
+  h.log('island: land ' + (lay.stats.land / 1e6).toFixed(1) + ' km², peak ' + lay.peak.toFixed(0) + ' m, city ' + (lay.cityArea / 1e6).toFixed(1) + ' km², lots by style ' + JSON.stringify(lay.lotStyles));
+
+  // ---- colliders vs heightAt at 100 land points across biomes --------------------------------
+  const col = await h.evalG((G) => {
+    const W = G.world;
+    const P = G.physics;
+    const down = { x: 0, y: -1, z: 0 };
+    let s = 99991;
+    const rnd = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    const places = [[-700, -2900], [-2300, -1500], [-4400, -250], [-4500, -1450], [3200, -3100], [3100, -5000],
+      [-1600, -4800], [1500, 5900], [-1480, -5780], [1500, -2640]];
+    const out = { n: 0, misses: 0, worst: 0, biomes: {}, steep: 0 };
+    for (const [cx, cz] of places) {
+      G.debug.teleport(cx, cz);
+      let k = 0;
+      for (let tries = 0; k < 10 && tries < 400; tries++) {
+        const x = cx + (rnd() * 2 - 1) * 110;
+        const z = cz + (rnd() * 2 - 1) * 110;
+        if (W.isWater(x, z) || (G.roads.corridorAt && G.roads.corridorAt(x, z).kind !== 0)) continue;
+        const want = W.heightAt(x, z);
+        k++;
+        out.n++;
+        out.biomes[W.biomeAt(x, z)] = 1;
+        const n = W.normalAt(x, z);
+        if (n.y < 0.8) out.steep++;
+        const hit = P.raycast({ x, y: want + 60, z }, down, 300, { groups: P.GROUPS.TERRAIN });
+        if (!hit) out.misses++;
+        else out.worst = Math.max(out.worst, Math.abs(hit.point.y - want));
+      }
+    }
+    out.biomes = Object.keys(out.biomes);
+    return out;
+  });
+  h.assert(col.n === 100 && col.misses === 0, '100 land points hit the terrain colliders (' + JSON.stringify(col) + ')');
+  h.assert(col.worst < 0.03, 'collider surface equals heightAt within 3 cm (worst ' + col.worst.toFixed(4) + ' m)');
+  h.assert(col.biomes.length >= 6 && col.steep >= 3, 'the probe covers ≥ 6 biomes and steep ground (' + col.biomes.join(',') + ', steep ' + col.steep + ')');
+
+  // ---- streaming stress: 12 teleports + a 150 m/s straight flight --------------------------------
+  const st = await h.evalG((G) => {
+    const C = G.chunks;
+    const res = { tele: [], flight: [] };
+    const tour = [[0, 0], [-700, -2970], [-4400, -250], [3400, -2400], [-1480, -5780], [1500, 6000],
+      [6700, -2700], [4000, 1420], [-6000, 3000], [5550, -820], [-2300, -2150], [0, 0]];
+    for (const [x, z] of tour) {
+      G.debug.teleport(x, z);
+      const s = C.stats();
+      res.tele.push({ x, z, ready: C.isReady(x, z), alive: s.alive, cap: s.capacity, pending: s.pending, geos: G.renderer.info().geometries });
+    }
+    // fly east → west across the island at 150 m/s, 0.1 s steps (real-time job budget)
+    const src = { pos: { x: 3600, z: -1000 }, velocity: { x: -150, z: 0 } };
+    C.follow(src);
+    let under = 0;
+    let ahead = 0;
+    let maxAlive = 0;
+    let steps = 0;
+    for (let t = 0; t < 40; t++) {
+      src.pos.x += src.velocity.x * 0.1;
+      G.debug.advance(0.1, { render: (t & 7) === 0 });
+      const c = C.at(src.pos.x, src.pos.z);
+      if (c && c.lod >= 0 && c.lod <= 1) under++;
+      const a = C.at(src.pos.x - 300, src.pos.z);
+      if (a && a.wantLod >= 0 && a.wantLod <= 1) ahead++;
+      maxAlive = Math.max(maxAlive, C.stats().alive);
+      steps++;
+    }
+    const s = C.stats();
+    res.flight = { steps, under, ahead, maxAlive, cap: s.capacity, lookahead: s.ahead, promoted: s.promotedUnloads, geos: G.renderer.info().geometries };
+    C.follow(null);
+    G.debug.teleport(0, 0);
+    res.back = { alive: C.stats().alive, geos: G.renderer.info().geometries, ready: C.isReady(0, 0) };
+    return res;
+  });
+  for (const v of st.tele) {
+    h.assert(v.ready && v.pending === 0 && v.alive <= v.cap, 'teleport ' + v.x + ',' + v.z + ': ready, settled, bounded (' + JSON.stringify(v) + ')');
+  }
+  const f = st.flight;
+  h.assert(f.lookahead > 250, 'fast travel looks ahead (' + f.lookahead + ' m)');
+  h.assert(f.ahead === f.steps, 'chunks 300 m ahead are targeted for near LODs during the flight (' + f.ahead + '/' + f.steps + ')');
+  h.assert(f.under >= f.steps * 0.9, 'the ground under a 150 m/s flight has near terrain (' + f.under + '/' + f.steps + ')');
+  h.assert(f.maxAlive <= f.cap * 1.15, 'chunk memory stays bounded during the flight (' + f.maxAlive + ' ≤ ' + f.cap + ')');
+  const t0 = st.tele[0];
+  h.assert(st.back.ready && Math.abs(st.back.alive - t0.alive) <= 2 && st.back.geos <= t0.geos + 6, 'back at the start: same chunk count / no geometry leak (' + JSON.stringify(st.back) + ' vs ' + JSON.stringify(t0) + ')');
+  h.log('streaming: flight ' + JSON.stringify(f) + ', tour alive ' + st.tele.map((v) => v.alive).join('/'));
+};
