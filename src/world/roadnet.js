@@ -117,8 +117,60 @@ function isStraight(pts) {
   return true;
 }
 
+/** smallest turning radius per class (the outer lane must not fold over on the inside of a bend) */
+const R_MIN = { expressway: 60, expressway3: 60, ramp: 16, arterial: 14, rural: 10, mountain: 9, street: 7, narrow: 6, alley: 5, alley1: 5, dirt: 6, runway: 15, taxiway: 15 };
+
+/**
+ * relaxCurves(pts, rmin) → pts with kinks tighter than rmin eased out (end points fixed): each
+ * vertex whose circumradius with its neighbours is below rmin moves halfway to their midpoint,
+ * repeated until the bend has spread over enough vertices.
+ */
+function relaxCurves(pts, rmin) {
+  const n = pts.length;
+  if (n < 3) return pts;
+  const p = pts.map((q) => ({ x: q.x, z: q.z }));
+  // spikes (the polyline turning back by > 100° at one vertex) are cut off first
+  for (let k = 1; k < p.length - 1 && p.length > 2; ) {
+    const a = p[k - 1];
+    const b = p[k];
+    const c = p[k + 1];
+    const ux = b.x - a.x;
+    const uz = b.z - a.z;
+    const vx = c.x - b.x;
+    const vz = c.z - b.z;
+    const cos = (ux * vx + uz * vz) / (Math.hypot(ux, uz) * Math.hypot(vx, vz) || 1);
+    if (cos < -0.17) {
+      p.splice(k, 1);
+      if (k > 1) k--;
+    } else k++;
+  }
+  const n2 = p.length;
+  for (let it = 0; it < 400 && n2 >= 3; it++) {
+    let moved = false;
+    for (let k = 1; k < n2 - 1; k++) {
+      const a = p[k - 1];
+      const b = p[k];
+      const c = p[k + 1];
+      const area2 = Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+      if (area2 < 1e-6) continue;
+      const R = (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(c.x - b.x, c.z - b.z) * Math.hypot(a.x - c.x, a.z - c.z)) / (2 * area2);
+      if (R >= rmin) continue;
+      b.x += ((a.x + c.x) * 0.5 - b.x) * 0.5;
+      b.z += ((a.z + c.z) * 0.5 - b.z) * 0.5;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  return p;
+}
+
 function mkSeg(net, a, b, at, pts2d) {
-  const pts = (isStraight(pts2d) ? densify([pts2d[0], pts2d[pts2d.length - 1]], 16) : resample(pts2d, 7.5)).map((p) => ({ x: p.x, y: 0, z: p.z }));
+  let src = pts2d;
+  if (!isStraight(pts2d)) {
+    const rmin = Math.max(R_MIN[at.ramp ? 'ramp' : at.cls] || 8, (at.width || 8) * 0.65);
+    src = relaxCurves(resample(pts2d, 7.5), rmin);
+  }
+  const pts = (isStraight(src) ? densify([src[0], src[src.length - 1]], 16) : resample(src, 7.5)).map((p) => ({ x: p.x, y: 0, z: p.z }));
   pts[0].x = a.x;
   pts[0].z = a.z;
   pts[pts.length - 1].x = b.x;
@@ -234,8 +286,11 @@ function cornerPoint(n, A, B, ha, hb, out) {
   const wx = -rbx * hb - rax * ha;
   const wz = -rbz * hb - raz * ha;
   let t = (wx * B.dz - wz * B.dx) / c;
-  if (t > 40) t = 40;
-  else if (t < -40) t = -40;
+  // nearly straight continuations between roads of different widths: the offset edges meet far
+  // away; keep the junction compact (the width change happens within the junction polygon)
+  const lim = dot < -0.5 ? Math.max(ha, hb) * 1.2 : 40;
+  if (t > lim) t = lim;
+  else if (t < -lim) t = -lim;
   out.x = n.x + rax * ha + A.dx * t;
   out.z = n.z + raz * ha + A.dz * t;
   out.straight = false;
@@ -316,7 +371,9 @@ function computeNodeArms(net, list) {
       let cut = Math.max(pmax, proj(c1.qx, c1.qz), proj(c0.qx, c0.qz), 0);
       if (m === 2 && c1.straight && c0.straight) cut = 0;
       if (cut > 30) cut = 30;
-      if (cut > A.segment.length * 0.45) cut = A.segment.length * 0.45;
+      // leave at least 6 m of lane between the two junctions of a short segment
+      const capCut = Math.min(A.segment.length * 0.45, Math.max(0, (A.segment.length - 6) * 0.5));
+      if (cut > capCut) cut = capCut;
       A.cut = cut;
       A.pmax = Math.min(pmax, cut);
       if (A.atA) A.segment.cutA = cut;
@@ -918,7 +975,8 @@ function buildIndices(net) {
  * kind 0 = not on a road, 1 = roadway, 2 = sidewalk. `lateral` is the signed offset from the
  * centre line (positive = right of the segment direction a → b); `y` is the road surface height
  * (sidewalk tops are CURB_H above it). Where roads overlap in plan (overpasses), the ground
- * level road wins unless `refY` is given: then the surface closest below refY + 1.5 wins.
+ * level road wins unless `refY` is given: then the surface nearest to refY wins (surfaces more
+ * than 1.5 m above refY only when nothing else is there).
  */
 export function corridorAt(net, x, z, out, refY) {
   out.kind = 0;
@@ -967,11 +1025,12 @@ export function corridorAt(net, x, z, out, refY) {
       const len2 = ex * ex + ez * ez;
       if (len2 < 1e-9) continue;
       let t = ((x - a.x) * ex + (z - a.z) * ez) / len2;
+      // the strip ends meet the junction polygons: a 0.5 m tolerance closes seams
       if (t < 0) {
-        if (k === 0) continue;
+        if (k === 0 && t * t * len2 > 0.25) continue;
         t = 0;
       } else if (t > 1) {
-        if (k === strip.length - 2) continue;
+        if (k === strip.length - 2 && (t - 1) * (t - 1) * len2 > 0.25) continue;
         t = 1;
       }
       const qx = a.x + ex * t;
@@ -989,7 +1048,9 @@ export function corridorAt(net, x, z, out, refY) {
     }
     const top = kind === 2 ? y + CURB_H : y;
     let score;
-    if (useRef) score = top <= refY + 1.5 ? 1000 + top : -Math.abs(top - refY);
+    // with refY: the surface nearest to refY among those not more than 1.5 m above it (a deck
+    // overhead never wins; the roadway beats its own sidewalk / neighbouring pieces at equal height)
+    if (useRef) score = (top <= refY + 1.5 ? 1000 : 0) - Math.abs(top - refY) + (kind === 1 ? 0.01 : 0);
     else score = (bridge ? 0 : 1000) + (kind === 1 ? 10 : 0);
     if (score > bestScore) {
       bestScore = score;
@@ -1315,6 +1376,41 @@ export function* buildRoadNet(opts) {
   for (const n of net.nodes) net.nodeHash.insert(n.x, n.z, n.x, n.z, n);
   buildIndices(net);
   yield 0.95;
+  // roads not connected to the main network (isolated dirt tracks, islets) carry no ambient
+  // traffic and are not routed through (still drivable)
+  {
+    const comp = new Int32Array(net.nodes.length).fill(-1);
+    const size = [];
+    for (const n0 of net.nodes) {
+      if (comp[n0.id] >= 0 || !n0.segments.length) continue;
+      const c = size.length;
+      let len = 0;
+      const stack = [n0];
+      comp[n0.id] = c;
+      while (stack.length) {
+        const n = stack.pop();
+        for (const s of n.segments) {
+          if (s.exclusive) continue;
+          const o = s.a === n ? s.b : s.a;
+          if (comp[o.id] < 0) {
+            comp[o.id] = c;
+            len += s.length;
+            stack.push(o);
+          }
+        }
+      }
+      size.push(len);
+    }
+    let main = 0;
+    for (let c = 1; c < size.length; c++) if (size[c] > size[main]) main = c;
+    let isolated = 0;
+    for (const s of net.segments) {
+      if (s.exclusive || comp[s.a.id] === main) continue;
+      s.traffic = false;
+      isolated++;
+    }
+    net.meta.isolated = isolated;
+  }
   let km = 0;
   const byType = {};
   for (const s of net.segments) {

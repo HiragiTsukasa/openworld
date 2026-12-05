@@ -428,7 +428,7 @@ export const BAY_BRIDGE = { ax: 4470, az: -1640, bx: 4370, bz: 720, name: 'ム�
 export const HOMURA_BRIDGE = { ax: 1430, az: 2560, bx: 1330, bz: 5080, name: '焔島大橋', kind: 'suspension' };
 
 const RING = [
-  wp(-1200, 1960), wp(-2350, 2000), wp(-3300, 2080), wp(-4300, 1880), wp(-4980, 1050), wp(-5020, 0),
+  wp(-1200, 1960), wp(-2350, 2000), wp(-3300, 2080), wp(-4300, 1880), wp(-4520, 1300), wp(-5020, 0),
   wp(-5100, -1150), wp(-5300, -2300), wp(-5450, -3500), wp(-5100, -4700), wp(-4000, -5450), wp(-2700, -5420),
   wp(-1500, -5180), wp(-300, -5450), wp(900, -5600), wp(2200, -5250), wp(3300, -4650), wp(4250, -3750),
   wp(4650, -2600), wp(BAY_BRIDGE.ax, BAY_BRIDGE.az), wp(BAY_BRIDGE.bx, BAY_BRIDGE.bz, true), wp(3700, 800),
@@ -446,7 +446,7 @@ const ARTERIALS = [
   { name: '中央通り', pts: [[-20, -1560], [-30, -900], [0, 0], [30, 700], [0, 1400], [-60, 2250], [-80, 2700]] },
   { name: '環状通り', loop: true, pts: [[-1250, -350], [-900, -980], [-150, -1080], [700, -950], [1250, -450], [1350, 300], [1000, 950], [250, 1150], [-600, 1050], [-1200, 600]] },
   { name: '港通り', pts: [[1250, -450], [1800, -620], [2350, -680], [2950, -620], [3150, -300]] },
-  { name: '空港通り', pts: [[1350, 300], [2000, 620], [2700, 1080], [3200, 1500], [3500, 1830], [4000, 1840], [4500, 1820]] },
+  { name: '空港通り', pts: [[1350, 300], [2000, 620], [2700, 1080], [2920, 1450], [3020, 1790], [3500, 1835], [4000, 1840], [4500, 1820]] },
   { name: '学園通り', pts: [[-900, -980], [-1500, -820], [-2050, -600], [-2350, -350]] },
   { name: '南通り', pts: [[-1200, 600], [-1650, 1200], [-1950, 1900], [-2150, 2620]] },
   { name: '東通り', pts: [[1000, 950], [1700, 1300], [2300, 1700], [2800, 2350]] },
@@ -489,9 +489,9 @@ const STREETS = {
 
 /** big structures that need whole blocks: streets are not generated inside [x, z, hw, hd, rot] */
 export const RESERVED = [
-  { id: 'stadium', x: 1500, z: 250, hw: 125, hd: 105, rot: 0 },
-  { id: 'station', x: 0, z: -560, hw: 90, hd: 34, rot: 0 },
-  { id: 'prison', x: 2600, z: 2050, hw: 120, hd: 110, rot: 0.55 },
+  { id: 'stadium', x: 1570, z: 290, hw: 105, hd: 70, rot: 0.29 },
+  { id: 'station', x: -92, z: -522, hw: 90, hd: 34, rot: 0 },
+  { id: 'prison', x: 2700, z: 1950, hw: 120, hd: 110, rot: 0.55 },
   { id: 'ferris', x: 450, z: 2470, hw: 70, hd: 60, rot: 0.02 },
   { id: 'hospital', x: 360, z: -320, hw: 55, hd: 45, rot: 0 },
   { id: 'terminal', x: 4000, z: 1715, hw: 190, hd: 60, rot: 0 },
@@ -503,6 +503,8 @@ const RURAL = [
   // west: city → desert town → west beach (passes under the ring: interchange)
   { cls: 'rural', name: '砂漠街道', via: [[-2300, -60], [-3200, 380], [-4000, 900]] },
   { cls: 'rural', name: '西浜線', via: [[-4000, 900], [-4700, 1150], [-5280, 1150]], ic: true },
+  // the bridge to 鉄島 (military base): straight over the strait
+  { cls: 'rural', name: '鉄島線', via: [[4950, -2350], [5120, -2650], [5720, -2650, true], [6000, -2700]] },
   { cls: 'rural', name: '峡谷線', via: [[-4000, 900], [-4150, 0], [-4250, -1450]] },
   // north of the city: hills → dam → lake shore
   { cls: 'rural', name: '湖畔線', via: [[-330, -1520], [-500, -1880], [-1300, -1850], [-1960, -1760]], P: P_MOUNTAIN },
@@ -520,12 +522,11 @@ const RURAL = [
   { cls: 'rural', name: '北の森線', via: [[-1700, -4500], [-2300, -3700], [-2700, -3050], [-2900, -2700]] },
   { cls: 'mountain', name: '山寺線', via: [[-2300, -3700], [-1800, -3050]], P: P_MOUNTAIN },
   { cls: 'rural', name: '北海岸線', via: [[-1480, -5780], [-700, -6000], [100, -6050], [900, -5600]] },
-  { cls: 'rural', name: '湿原線', via: [[2350, -5150], [2800, -5300], [3200, -5000]] },
-  { cls: 'rural', name: '西高原線', via: [[-5100, -4700], [-4500, -4300], [-3700, -4300]] },
+  { cls: 'rural', name: '西高原線', via: [[-5100, -4700], [-4500, -4300], [-3700, -4300], [-3000, -3950]] },
   // 焔島: from the bridge landing up to the crater rim
   { cls: 'mountain', name: '焔島スカイライン', joinable: true, via: [[1250, 5200], [1000, 5500], [1150, 5800], [1500, 5650]], P: P_MOUNTAIN },
   // east cape / airport side
-  { cls: 'rural', name: '岬線', via: [[4650, -2600], [5000, -3150]] },
+  { cls: 'rural', name: '岬線', via: [[5010, -2460], [5000, -3150]] },
 ];
 
 const DIRT = [
@@ -943,7 +944,10 @@ export function* planRoads(opts) {
   {
     // 焔島線: from the ring south of the city over the beach and the suspension bridge
     const hb = HOMURA_BRIDGE;
-    const pts = densify([{ x: 1480, z: 1970 }, { x: hb.ax, z: hb.az }, { x: hb.bx, z: hb.bz }, { x: 1250, z: 5200 }], 12);
+    // start exactly on the ring (a junction with it), not merely near it
+    const on = G.nearestEdge(1480, 1970, 400, (e) => e.attrs === EX);
+    const start = on ? { x: on.x, z: on.z } : { x: 1480, z: 1970 };
+    const pts = densify([start, { x: 1480, z: Math.max(start.z + 60, 2030) }, { x: hb.ax, z: hb.az }, { x: hb.bx, z: hb.bz }, { x: 1250, z: 5200 }], 12);
     G.insert(resample(chaikin(pts, 4), 12), EXH, { force: true, snap: 60 });
     meta.forcedBridges.push({ ax: hb.ax, az: hb.az, bx: hb.bx, bz: hb.bz, kind: 'suspension', name: hb.name, deck: 52 });
   }
@@ -984,7 +988,7 @@ export function* planRoads(opts) {
   for (const r of RURAL) {
     const P = r.P || P_RURAL;
     const smooth = r.cls === 'mountain' || r.P === P_MOUNTAIN ? { tol: 16, iters: 3, step: 7 } : { tol: 38, iters: 4, step: 8 };
-    const pts = routeVia(r.via.map(([x, z]) => wp(x, z)), P, smooth);
+    const pts = routeVia(r.via.map(([x, z, direct]) => wp(x, z, direct)), P, smooth);
     G.insert(pts, attrs(r.cls, { name: r.name, joinable: !!r.joinable }), { snap: 30, sep: 10, minAngle: 0.35, minRun: 30, endFree: 40 });
     if (r.ic) meta.icRoads = (meta.icRoads || []).concat([r.name]);
     if (++ri % 3 === 0) yield 0.3 + (0.15 * ri) / RURAL.length;
@@ -1065,6 +1069,8 @@ export function* planRoads(opts) {
       G.insert([{ x: n.x, z: n.z }, { x: hit.x, z: hit.z }], at, { force: true, snap: 6 });
     }
   }
+  meta.acute = dropAcute(G, 0.94);
+  meta.overlaps = dropOverlaps(G);
   G.pruneStubs(26, (e) => !!e.attrs.cul || e.attrs.type === 'rural' || e.attrs.type === 'dirt' || !!e.attrs.exclusive);
   // connected components: keep the main network; join or drop small islands of streets
   {
@@ -1074,25 +1080,181 @@ export function* planRoads(opts) {
     for (let ci = 0; ci < comp.sizes.length; ci++) {
       if (ci === main) continue;
       const members = G.nodes.filter((n) => n.alive && n.edges.length && comp.label[n.id] === ci);
-      const special = members.some((n) => n.edges.some((id) => G.edges[id].attrs.exclusive || G.edges[id].attrs.district === 'military_base'));
+      const special = members.some((n) => n.edges.some((id) => G.edges[id].attrs.exclusive));
       if (special) continue;
-      // nearest main-network edge from any member node
-      let best = null;
+      // links to the main network from member nodes, nearest first: the first one that is not
+      // too steep and crosses no grade-separated road joins the island; else it is dropped
+      const cands = [];
       for (const n of members) {
-        const h = G.nearestEdge(n.x, n.z, 160, (e) => comp.label[e.a.id] === main && !e.attrs.gradeSep && !e.attrs.exclusive);
-        if (h && (!best || h.d < best.d)) best = { n, x: h.x, z: h.z, d: h.d };
+        const h = G.nearestEdge(n.x, n.z, 220, (e) => comp.label[e.a.id] === main && !e.attrs.gradeSep && !e.attrs.exclusive);
+        if (h && h.d > 2) cands.push({ n, x: h.x, z: h.z, d: h.d });
       }
-      if (best && best.d > 2 && !steep([{ x: best.n.x, z: best.n.z }, { x: best.x, z: best.z }], 0.18, 0.12) && !crossesSep(G, best.n, best)) {
+      cands.sort((a, b) => a.d - b.d);
+      let joined = false;
+      for (let k = 0; k < cands.length && k < 24 && !joined; k++) {
+        const best = cands[k];
+        if (steep([{ x: best.n.x, z: best.n.z }, { x: best.x, z: best.z }], 0.18, 0.12) || crossesSep(G, best.n, best)) continue;
         const at = G.edges[best.n.edges[0]].attrs;
-        G.insert([{ x: best.n.x, z: best.n.z }, { x: best.x, z: best.z }], at.gradeSep ? attrs('street') : at, { force: true, snap: 4 });
-      } else if (!best && comp.sizes[ci] < 1500) {
-        for (const n of members) for (const id of n.edges.slice()) G.removeEdge(G.edges[id]);
+        G.insert([{ x: best.n.x, z: best.n.z }, { x: best.x, z: best.z }], at.gradeSep || at.oneWay ? attrs('street') : at, { force: true, snap: 4 });
+        joined = true;
+      }
+      if (!joined) {
+        // only small islands of town streets go; rural / mountain / dirt roads stay (reachable on foot)
+        const streetsOnly = members.every((n) => n.edges.every((id) => { const c = G.edges[id].attrs.cls; return c === 'street' || c === 'narrow' || c === 'alley' || c === 'alley1'; }));
+        meta.dropped = (meta.dropped || []).concat([[members[0].edges.length ? G.edges[members[0].edges[0]].attrs.district : null, comp.sizes[ci], streetsOnly, Math.round(members[0].x), Math.round(members[0].z), cands.length]]);
+        if (streetsOnly) for (const n of members) for (const id of n.edges.slice()) G.removeEdge(G.edges[id]);
       }
     }
   }
+  const atGrade = (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp && e.attrs.traffic !== false;
+  meta.collapsed = G.collapseShort(14, atGrade);
+  meta.twoWayed = repairOneWays(G);
   G.mergeChains();
   yield 0.95;
   return { graph: G, meta };
+}
+
+const DROP_RANK = { arterial: 6, rural: 5, mountain: 5, street: 4, narrow: 3, alley: 2, alley1: 2, dirt: 1 };
+
+/**
+ * dropAcute(G, cosMax) → count: two at-grade roads leaving a node within acos(cosMax) of each
+ * other run on top of each other for a while (and make huge junctions): the lower-ranked one
+ * (then the shorter) is removed. Grade-separated / exclusive roads are never touched.
+ */
+function dropAcute(G, cosMax) {
+  const dirOf = (e, n, out) => {
+    const pts = e.pts;
+    const fwd = e.a === n;
+    const L = pts.length;
+    let s = 0;
+    let k = 1;
+    let p = fwd ? pts[0] : pts[L - 1];
+    let q = p;
+    for (; k < L; k++) {
+      const nq = fwd ? pts[k] : pts[L - 1 - k];
+      s += Math.hypot(nq.x - q.x, nq.z - q.z);
+      q = nq;
+      if (s >= 12) break;
+    }
+    const l = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+    out.x = (q.x - p.x) / l;
+    out.z = (q.z - p.z) / l;
+    return out;
+  };
+  const da = { x: 0, z: 0 };
+  const db = { x: 0, z: 0 };
+  let count = 0;
+  for (const n of G.nodes) {
+    if (!n.alive || n.edges.length < 2) continue;
+    let again = true;
+    while (again && n.edges.length >= 2) {
+      again = false;
+      for (let i = 0; i < n.edges.length && !again; i++) {
+        const e = G.edges[n.edges[i]];
+        if (e.attrs.gradeSep || e.attrs.exclusive || e.attrs.ramp) continue;
+        dirOf(e, n, da);
+        for (let j = i + 1; j < n.edges.length; j++) {
+          const f = G.edges[n.edges[j]];
+          if (f.attrs.gradeSep || f.attrs.exclusive || f.attrs.ramp || f === e) continue;
+          dirOf(f, n, db);
+          if (da.x * db.x + da.z * db.z < cosMax) continue;
+          const re = DROP_RANK[e.attrs.cls] || 0;
+          const rf = DROP_RANK[f.attrs.cls] || 0;
+          const victim = re < rf || (re === rf && e.len < f.len) ? e : f;
+          if (DROP_RANK[victim.attrs.cls] === undefined || victim.attrs.cls === 'arterial' || victim.attrs.cls === 'rural') break;
+          G.removeEdge(victim);
+          count++;
+          again = true;
+          break;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * dropOverlaps(G) → count: an at-grade road that runs on top of another at-grade road for more
+ * than ~12 m (forced links laid along an existing street) is removed — the lower-ranked one,
+ * else the shorter one.
+ */
+function dropOverlaps(G) {
+  const flat = (e) => e.alive && !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp;
+  let count = 0;
+  for (let i = 0; i < G.edges.length; i++) {
+    const e = G.edges[i];
+    if (!flat(e) || e.len < 30) continue;
+    const pts = resample(e.pts, 6);
+    let hits = 0;
+    let other = null;
+    for (let k = 2; k < pts.length - 2; k++) {
+      const hw = e.attrs.width * 0.5;
+      const h = G.nearestEdge(pts[k].x, pts[k].z, hw + 12, (f) => f !== e && flat(f));
+      if (!h || h.d > (hw + h.edge.attrs.width * 0.5) * 0.6) continue;
+      // touching at a shared node is a junction, not an overlap
+      const f = h.edge;
+      const near = (n) => Math.hypot(n.x - pts[k].x, n.z - pts[k].z) < 14;
+      if ((f.a === e.a || f.b === e.a) && near(e.a)) continue;
+      if ((f.a === e.b || f.b === e.b) && near(e.b)) continue;
+      hits++;
+      other = f;
+    }
+    if (hits < 2 || !other) continue;
+    const re = DROP_RANK[e.attrs.cls] || 0;
+    const ro = DROP_RANK[other.attrs.cls] || 0;
+    if (e.attrs === other.attrs && (e.attrs.cls === 'mountain' || e.attrs.cls === 'rural' || e.attrs.cls === 'dirt')) continue; // switchback legs of one road
+    const victim = re < ro || (re === ro && e.len <= other.len) ? e : other;
+    if (victim.attrs.cls === 'arterial' || victim.attrs.cls === 'rural' || victim.attrs.cls === 'mountain') continue;
+    G.removeEdge(victim);
+    count++;
+  }
+  return count;
+}
+
+/**
+ * repairOneWays(G) → count: one-way alleys must not create sources / sinks — at every node each
+ * carriageway leaving must be fed by another arriving one and vice versa (no U-turns), and a
+ * one-way alley must not dead-end. Offending one-way alleys become two-way alleys (repeat until
+ * stable; ramps are left to the interchange design).
+ */
+function repairOneWays(G) {
+  const twoWay = new Map();
+  let count = 0;
+  for (let pass = 0; pass < 12; pass++) {
+    let changed = 0;
+    for (const n of G.nodes) {
+      if (!n.alive || n.edges.length === 0) continue;
+      let ones = 0;
+      let ins = 0;
+      let outs = 0;
+      for (const id of n.edges) {
+        const e = G.edges[id];
+        if (e.attrs.oneWay && !e.attrs.ramp) ones++;
+        if (!e.attrs.oneWay || e.b === n) ins++;
+        if (!e.attrs.oneWay || e.a === n) outs++;
+      }
+      if (ones === 0) continue;
+      let bad = n.edges.length === 1;
+      for (const id of n.edges) {
+        const e = G.edges[id];
+        const myIn = !e.attrs.oneWay || e.b === n ? 1 : 0;
+        const myOut = !e.attrs.oneWay || e.a === n ? 1 : 0;
+        if ((myOut && ins - myIn < 1) || (myIn && outs - myOut < 1)) bad = true;
+      }
+      if (!bad) continue;
+      for (const id of n.edges.slice()) {
+        const e = G.edges[id];
+        if (!e.attrs.oneWay || e.attrs.ramp) continue;
+        const key = e.attrs.district || '';
+        if (!twoWay.has(key)) twoWay.set(key, attrs('alley', { district: e.attrs.district, name: e.attrs.name }));
+        e.attrs = twoWay.get(key);
+        changed++;
+      }
+    }
+    count += changed;
+    if (!changed) break;
+  }
+  return count;
 }
 
 export const PLAN = { RING, CENTRAL_EXPRESS, NORTH_EXPRESS, ARTERIALS, RURAL, DIRT, STREETS };

@@ -387,11 +387,14 @@ export function nearestRoadPoint(net, x, z, r, filter) {
  * LotPads(lots): terrain flattening of lots. apply(x, z, h, out) → out {y, inside}: exactly
  * lot.y inside a lot rectangle; outside, the nearest lot blends back to h over 3–10 m.
  */
+/** level margin around every lot pad (m) */
+export const PAD_APRON = 4.5;
+
 export class LotPads {
   constructor(lots) {
     this.hash = new GridHash(32);
     for (const l of lots) {
-      const r = Math.hypot(l.w, l.d) / 2 + 11;
+      const r = Math.hypot(l.w, l.d) / 2 + PAD_APRON + 11;
       l._c = Math.cos(l.yaw);
       l._s = Math.sin(l.yaw);
       this.hash.insert(l.cx - r, l.cz - r, l.cx + r, l.cz + r, l);
@@ -423,10 +426,17 @@ export class LotPads {
       }
     }
     if (bd === Infinity) return out;
+    // a level apron around the pad (the terrain lattice is 4 m: lot edges stay level), then the
+    // blend back to the natural ground
+    if (bd <= PAD_APRON) {
+      out.y = by;
+      return out;
+    }
     let bw = 3 + Math.abs(by - h) * 0.9;
     if (bw > 10) bw = 10;
-    if (bd >= bw) return out;
-    const u = bd / bw;
+    const e = bd - PAD_APRON;
+    if (e >= bw) return out;
+    const u = e / bw;
     out.y = h + (by - h) * (1 - u * u * (3 - 2 * u));
     return out;
   }

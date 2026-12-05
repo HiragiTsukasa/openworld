@@ -314,6 +314,26 @@ function connectLanes() {
         link(lane, pick.out[Math.min(k, pick.out.length - 1)], pick.turn);
       }
     }
+    // every lane must be entered from somewhere: a lane of an exit nobody turns into shares the
+    // feeders of its nearest fed neighbour (e.g. the second lane after a merge)
+    for (let i = 0; i < arms.length; i++) {
+      const B = arms[i];
+      const out = B.atA ? B.segment.lanesFwd : B.segment.lanesBack;
+      for (let q = 0; q < out.length; q++) {
+        if (out[q].prev.length) continue;
+        let src = -1;
+        for (let d = 1; d < out.length && src < 0; d++) {
+          if (q - d >= 0 && out[q - d].prev.length) src = q - d;
+          else if (q + d < out.length && out[q + d].prev.length) src = q + d;
+        }
+        if (src < 0) continue;
+        const feeders = out[src].prev.slice();
+        for (let f = 0; f < feeders.length; f++) {
+          const from = lanes[feeders[f]];
+          link(from, out[q], from.turns[from.next.indexOf(out[src].id)] || 'straight');
+        }
+      }
+    }
   }
 }
 
@@ -384,7 +404,11 @@ function buildSidewalks() {
       const pts = [];
       for (let q = 0; q < strip.length; q++) {
         const p = strip[q];
-        pts.push({ x: p.x + p.nx * off * side, y: p.y + CURB_H, z: p.z + p.nz * off * side });
+        // mitred normals: unit length at the strip ends, at most 1.12 inside (the walking line
+        // stays in the middle of the sidewalk)
+        const l = Math.hypot(p.nx, p.nz) || 1;
+        const k = (q === 0 || q === strip.length - 1 ? 1 / l : Math.min(1, 1.12 / l)) * off * side;
+        pts.push({ x: p.x + p.nx * k, y: p.y + CURB_H, z: p.z + p.nz * k });
       }
       if (!na) na = mkNode(pts[0].x, pts[0].y, pts[0].z);
       else pts.unshift({ x: na.x, y: na.y, z: na.z });
@@ -408,6 +432,20 @@ function buildSidewalks() {
         { x: c1.x, y: c1.y, z: c1.z },
       ];
       cw.edge = mkEdge(c0, c1, pts, 'crosswalk', cw.segment, n).id;
+    }
+    // arms without a painted crosswalk (alley mouths, tight corners) are still crossed on foot
+    if (m >= 3) {
+      for (let i = 0; i < m; i++) {
+        const A = n.arms[i];
+        if (A.segment.gradeSep || A.segment.exclusive) continue;
+        let has = false;
+        for (let k = 0; k < n.crosswalks.length; k++) if (n.crosswalks[k].arm === i) has = true;
+        if (has) continue;
+        const c0 = n.corners[(i + m - 1) % m].swNode;
+        const c1 = n.corners[i].swNode;
+        if (!c0 || !c1 || c0 === c1) continue;
+        mkEdge(c0, c1, [{ x: c0.x, y: c0.y, z: c0.z }, { x: c1.x, y: c1.y, z: c1.z }], 'crossing', A.segment, n);
+      }
     }
   }
   swHash = new GridHash(32);
@@ -674,25 +712,27 @@ export const roads = registerSystem({
   },
 
   /**
-   * corridorAt(x, z, out?) → {kind, segment, node, lateral, y}. kind: 0 = off road, 1 = roadway,
-   * 2 = sidewalk. `y` is the road surface height (sidewalk tops are `curbHeight` higher).
+   * corridorAt(x, z, out?, y?) → {kind, segment, node, lateral, y, bridge}. kind: 0 = off road,
+   * 1 = roadway, 2 = sidewalk. `y` is the road surface height (sidewalk tops are `curbHeight`
+   * higher). Without `y` the ground-level road wins where a bridge passes over another road;
+   * with `y` (e.g. a vehicle's height) the deck at most 1.5 m above it wins.
    */
-  corridorAt(x, z, out) {
-    return corridorAt(net, x, z, out || { kind: 0, segment: null, node: null, lateral: 0, y: 0 });
+  corridorAt(x, z, out, y) {
+    return corridorAt(net, x, z, out || { kind: 0, segment: null, node: null, lateral: 0, y: 0, bridge: false }, y);
   },
 
-  /** isOnRoad(x, z) → true on a roadway (lanes / intersections; sidewalks do not count). */
-  isOnRoad(x, z) {
-    return corridorAt(net, x, z, _corr).kind === 1;
+  /** isOnRoad(x, z, y?) → true on a roadway (lanes / intersections; sidewalks do not count). */
+  isOnRoad(x, z, y) {
+    return corridorAt(net, x, z, _corr, y).kind === 1;
   },
 
   /**
-   * roadInfoAt(x, z) → {segment, type, lateral, node} | null. `lateral` is the signed distance
-   * from the centre line (positive = right of the segment direction a → b); `node` is set
-   * inside an intersection.
+   * roadInfoAt(x, z, y?) → {segment, type, lateral, node} | null. `lateral` is the signed
+   * distance from the centre line (positive = right of the segment direction a → b); `node` is
+   * set inside an intersection. `y` picks the deck on bridges (see corridorAt).
    */
-  roadInfoAt(x, z) {
-    corridorAt(net, x, z, _corr);
+  roadInfoAt(x, z, y) {
+    corridorAt(net, x, z, _corr, y);
     if (_corr.kind !== 1) return null;
     return { segment: _corr.segment, type: _corr.segment.type, lateral: _corr.lateral, node: _corr.node };
   },

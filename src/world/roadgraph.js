@@ -570,6 +570,57 @@ export class RoadGraph {
     return { label, sizes };
   }
 
+  /**
+   * collapseShort(minLen, ok) → count: an edge shorter than minLen between two junctions
+   * (staggered T-junctions a few metres apart) becomes one junction at its midpoint. Only edges
+   * and neighbours passing ok(edge); kept nodes, parallel edges and > 4 arms are left alone.
+   */
+  collapseShort(minLen, ok) {
+    let count = 0;
+    for (let i = 0; i < this.edges.length; i++) {
+      const e = this.edges[i];
+      if (!e.alive || e.len >= minLen || (ok && !ok(e))) continue;
+      const A = e.a;
+      const B = e.b;
+      if (A === B || A.keep || B.keep || A.edges.length < 3 || B.edges.length < 3 || A.edges.length + B.edges.length - 2 > 4) continue;
+      const others = [];
+      const far = new Set();
+      let fine = true;
+      for (const N of [A, B]) {
+        for (const id of N.edges) {
+          const f = this.edges[id];
+          if (f === e) continue;
+          const o = f.a === N ? f.b : f.a;
+          if ((ok && !ok(f)) || o === A || o === B || far.has(o)) {
+            fine = false;
+            break;
+          }
+          far.add(o);
+          others.push({ f, N });
+        }
+        if (!fine) break;
+      }
+      if (!fine) continue;
+      const m = this.node((A.x + B.x) * 0.5, (A.z + B.z) * 0.5);
+      this.removeEdge(e);
+      for (const { f, N } of others) {
+        this.removeEdge(f);
+        const pts = f.pts.map((p) => ({ x: p.x, z: p.z }));
+        if (f.a === N) {
+          if (pts.length > 2 && Math.hypot(pts[1].x - m.x, pts[1].z - m.z) < 2) pts.splice(1, 1);
+          this.addEdge(m, f.b, pts, f.attrs);
+        } else {
+          if (pts.length > 2 && Math.hypot(pts[pts.length - 2].x - m.x, pts[pts.length - 2].z - m.z) < 2) pts.splice(pts.length - 2, 1);
+          this.addEdge(f.a, m, pts, f.attrs);
+        }
+      }
+      A.alive = false;
+      B.alive = false;
+      count++;
+    }
+    return count;
+  }
+
   /** merge degree-2 chains of compatible edges with a smooth joint into single edges */
   mergeChains(compatible) {
     let merged = 0;
