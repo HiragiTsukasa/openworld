@@ -201,8 +201,9 @@ function buildLayout(seed) {
   const y0 = ruralStart.z;
   const ctrl = [
     { x: RH, z: y0 }, { x: RH + 40, z: y0 }, { x: RH + 120, z: y0 - 1 }, { x: RH + 260, z: y0 - 12 },
-    { x: 1040, z: -300 }, { x: 1280, z: -470 }, { x: 1500, z: -700 }, { x: 1680, z: -980 },
-    { x: 1790, z: -1300 }, { x: 1930, z: -1620 },
+    // (world stage 1: the placeholder rural road now runs east to the ムゲン湾 port bay)
+    { x: 1040, z: -300 }, { x: 1300, z: -420 }, { x: 1600, z: -560 }, { x: 1900, z: -700 },
+    { x: 2200, z: -830 }, { x: 2500, z: -950 },
   ];
   const junctionIndex = 6;
   {

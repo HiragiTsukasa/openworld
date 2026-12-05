@@ -1,0 +1,408 @@
+// MUGEN CITY — the 2048² map image of 無限島 (helper of worldmap.js, no system).
+//
+// Base layer (1024², 16 m / px, rendered once while loading): depth-shaded sea (turquoise
+// shallows → deep blue), hill-shaded land coloured from the same splat rules as the terrain
+// shader (surface.js), a light district tint in the city / towns, crisp rivers and the lake.
+// Overlays are layers painted in order on every redraw: 'lots' 20, 'roads' 30 (the placeholder
+// network; the road stage replaces it under the same name), 'labels' 90, plus anything other
+// modules add with G.world.addMapLayer.
+
+import { CONFIG } from '../core/config.js';
+import * as HF from './heightfield.js';
+import * as I from './island.js';
+import * as S from './surface.js';
+
+const SIZE = CONFIG.WORLD_SIZE;
+const HALF = CONFIG.WORLD_HALF;
+const MAP = 2048;
+const BASE = 1024;
+const COLOR_N = 512;
+const FONT = '"Hiragino Sans","Noto Sans JP","Yu Gothic","IPAGothic",system-ui,sans-serif';
+
+/** map palette per terrain layer (sRGB 0..255; a little richer than the texture averages) */
+const PAL = [
+  [92, 138, 62], [168, 152, 92], [58, 92, 52], [150, 128, 80], [150, 118, 82], [96, 84, 62],
+  [228, 212, 168], [160, 156, 148], [128, 124, 118], [118, 108, 98], [246, 248, 252], [176, 174, 168],
+];
+
+function hexRGB(hex) {
+  const v = parseInt(String(hex || '#888888').slice(1), 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+
+function smooth(a, b, x) {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * createMap({lots: () => lots, net: () => roadnet, water(x, z, out)}) → map
+ *   map.build()        generator rendering the base layer (yields every few rows)
+ *   map.canvas()       the 2048² canvas (renders synchronously what is missing)
+ *   map.redraw()       recomposes base + layers
+ *   map.addLayer(name, draw(ctx, m), order) / map.removeLayer(name)
+ */
+export function createMap(opts) {
+  const hasDom = typeof document !== 'undefined' && typeof document.createElement === 'function';
+  let canvas = null;
+  let base = null;
+  let built = false;
+  let iter = null;
+  const layers = [];
+  const m = {
+    size: MAP,
+    scale: MAP / SIZE,
+    px: (x) => (x + HALF) * (MAP / SIZE),
+    py: (z) => (z + HALF) * (MAP / SIZE),
+  };
+
+  function* build() {
+    if (!hasDom) return;
+    base = document.createElement('canvas');
+    base.width = base.height = BASE;
+    const bctx = base.getContext('2d');
+    const img = bctx.createImageData(BASE, BASE);
+    const data = img.data;
+    const H = HF.state.H;
+    const GN = HF.GN;
+    const GS = HF.GS;
+    // ---- colour grid (512², 32 m) from the splat rules
+    const col = new Float32Array(COLOR_N * COLOR_N * 3);
+    const sp = new Float32Array(16);
+    const cs = SIZE / COLOR_N;
+    const tints = I.DISTRICT_DEFS.map((d) => hexRGB(d.color));
+    for (let cz = 0; cz < COLOR_N; cz++) {
+      const z = (cz + 0.5) * cs - HALF;
+      for (let cx = 0; cx < COLOR_N; cx++) {
+        const x = (cx + 0.5) * cs - HALF;
+        const o = (cz * COLOR_N + cx) * 3;
+        if (HF.coastRaw(x, z) < -200) {
+          col[o] = col[o + 1] = col[o + 2] = 0;
+          continue;
+        }
+        const h = HF.gridHeight(x, z);
+        const hx = HF.gridHeight(x + 8, z) - HF.gridHeight(x - 8, z);
+        const hz = HF.gridHeight(x, z + 8) - HF.gridHeight(x, z - 8);
+        const ny = 16 / Math.sqrt(hx * hx + hz * hz + 256);
+        S.splatAt(x, z, h, ny, sp);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let k = 0; k < 12; k++) {
+          const w = sp[k];
+          if (w <= 0) continue;
+          r += PAL[k][0] * w;
+          g += PAL[k][1] * w;
+          b += PAL[k][2] * w;
+        }
+        r *= sp[12];
+        g *= sp[13];
+        b *= sp[14];
+        const di = HF.districtIndex(x, z);
+        if (di < 255) {
+          const d = I.DISTRICT_DEFS[di];
+          if (d.kind === 'city' || d.kind === 'town') {
+            const t = tints[di];
+            const k = d.kind === 'city' ? 0.42 : 0.3;
+            r += (t[0] - r) * k;
+            g += (t[1] - g) * k;
+            b += (t[2] - b) * k;
+          }
+        }
+        col[o] = r;
+        col[o + 1] = g;
+        col[o + 2] = b;
+      }
+      if ((cz & 15) === 15) yield;
+    }
+    // ---- 1024² shading pass
+    const ps = SIZE / BASE; // 16 m
+    const wq = { level: -Infinity, dist: Infinity, kind: 0, width: 0 };
+    // light from the north-west, 40° above the horizon
+    const lx = -0.54;
+    const ly = 0.64;
+    const lz = -0.54;
+    for (let py = 0; py < BASE; py++) {
+      const z = (py + 0.5) * ps - HALF;
+      const iz = Math.min(GN - 3, Math.max(2, py * 2 + 1));
+      for (let px = 0; px < BASE; px++) {
+        const x = (px + 0.5) * ps - HALF;
+        const ix = Math.min(GN - 3, Math.max(2, px * 2 + 1));
+        const h = H[iz * GN + ix];
+        const dhx = (H[iz * GN + ix + 2] - H[iz * GN + ix - 2]) / (4 * GS);
+        const dhz = (H[(iz + 2) * GN + ix] - H[(iz - 2) * GN + ix]) / (4 * GS);
+        const il = 1 / Math.sqrt(dhx * dhx * 2.2 + dhz * dhz * 2.2 + 1);
+        // exaggerated normal (×1.5) for readable relief
+        const nx = -dhx * 1.5 * il;
+        const nz = -dhz * 1.5 * il;
+        const ny = il;
+        const lit = Math.max(0, nx * lx + ny * ly + nz * lz) / 0.64;
+        const o = (py * BASE + px) * 4;
+        let r;
+        let g;
+        let b;
+        let water = h < 0;
+        let level = 0;
+        if (!water && h < 400) {
+          opts.water(x, z, wq);
+          if (wq.kind && wq.dist <= 0 && h < wq.level - 0.2) {
+            water = true;
+            level = wq.level;
+          }
+        }
+        if (water) {
+          const depth = level - h;
+          if (level > 0) {
+            // lakes / rivers / ponds: green-blue, darker with depth
+            const k = smooth(0, 14, depth);
+            r = 54 - 30 * k;
+            g = 128 - 40 * k;
+            b = 150 - 22 * k;
+          } else {
+            // the sea: turquoise shallows → deep ocean blue
+            const k1 = smooth(0, 6, depth);
+            const k2 = smooth(4, 30, depth);
+            const k3 = smooth(25, 90, depth);
+            r = 96 - 52 * k1 - 22 * k2 - 10 * k3;
+            g = 214 - 46 * k1 - 68 * k2 - 46 * k3;
+            b = 208 - 6 * k1 - 26 * k2 - 50 * k3;
+            // faint relief of the sea bed
+            const s = 0.94 + 0.08 * lit;
+            r *= s;
+            g *= s;
+            b *= s;
+          }
+        } else {
+          // bilinear colour lookup in the 32 m grid
+          const fx = Math.min(COLOR_N - 1.001, Math.max(0, (x + HALF) / cs - 0.5));
+          const fz = Math.min(COLOR_N - 1.001, Math.max(0, (z + HALF) / cs - 0.5));
+          const x0 = fx | 0;
+          const z0 = fz | 0;
+          const tx = fx - x0;
+          const tz = fz - z0;
+          const o00 = (z0 * COLOR_N + x0) * 3;
+          const o10 = o00 + 3;
+          const o01 = o00 + COLOR_N * 3;
+          const o11 = o01 + 3;
+          const w00 = (1 - tx) * (1 - tz);
+          const w10 = tx * (1 - tz);
+          const w01 = (1 - tx) * tz;
+          const w11 = tx * tz;
+          r = col[o00] * w00 + col[o10] * w10 + col[o01] * w01 + col[o11] * w11;
+          g = col[o00 + 1] * w00 + col[o10 + 1] * w10 + col[o01 + 1] * w01 + col[o11 + 1] * w11;
+          b = col[o00 + 2] * w00 + col[o10 + 2] * w10 + col[o01 + 2] * w01 + col[o11 + 2] * w11;
+          if (r + g + b < 1) {
+            r = 228;
+            g = 212;
+            b = 168;
+          }
+          // hillshade + a touch of elevation tint
+          const s = 0.62 + 0.5 * lit;
+          const e = 1 + Math.min(0.12, h / 4000);
+          r *= s * e;
+          g *= s * e;
+          b *= s * e;
+          // wet shoreline
+          if (h < 0.6) {
+            r *= 0.9;
+            g *= 0.9;
+            b *= 0.92;
+          }
+        }
+        data[o] = r > 255 ? 255 : r;
+        data[o + 1] = g > 255 ? 255 : g;
+        data[o + 2] = b > 255 ? 255 : b;
+        data[o + 3] = 255;
+      }
+      if ((py & 31) === 31) yield;
+    }
+    bctx.putImageData(img, 0, 0);
+    built = true;
+    yield;
+    redraw();
+  }
+
+  function ensure() {
+    if (!hasDom) return;
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.width = canvas.height = MAP;
+    }
+    if (!built) {
+      if (!iter) iter = build();
+      for (let n = 0; n < 100000 && !built; n++) {
+        if (iter.next().done) break;
+      }
+      if (built) redraw();
+    }
+  }
+
+  function drawWater(ctx) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgb(52,124,150)';
+    for (const r of HF.state.rivers) {
+      const pts = r.pts;
+      for (let i = 0; i < pts.length - 1; i += 2) {
+        const a = pts[i];
+        const b = pts[Math.min(pts.length - 1, i + 2)];
+        ctx.lineWidth = Math.max(1.4, a.w * m.scale * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(m.px(a.x), m.py(a.z));
+        ctx.lineTo(m.px(b.x), m.py(b.z));
+        ctx.stroke();
+      }
+    }
+    const lo = HF.state.lakeOutline;
+    if (lo && lo.length > 4) {
+      ctx.beginPath();
+      ctx.moveTo(m.px(lo[0]), m.py(lo[1]));
+      for (let i = 2; i < lo.length; i += 2) ctx.lineTo(m.px(lo[i]), m.py(lo[i + 1]));
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(40,110,140,0.55)';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = 'rgba(210,235,240,0.5)';
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function redraw() {
+    if (!hasDom) return;
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.width = canvas.height = MAP;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    if (base) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(base, 0, 0, MAP, MAP);
+      drawWater(ctx);
+    } else {
+      ctx.fillStyle = '#1b4e7a';
+      ctx.fillRect(0, 0, MAP, MAP);
+    }
+    for (let i = 0; i < layers.length; i++) {
+      ctx.save();
+      try {
+        layers[i].draw(ctx, m);
+      } catch (err) {
+        if (typeof console !== 'undefined') console.warn('map layer ' + layers[i].name + ' failed', err);
+      }
+      ctx.restore();
+    }
+  }
+
+  function addLayer(name, draw, order) {
+    removeLayer(name);
+    if (typeof draw !== 'function') return;
+    layers.push({ name, draw, order: Number.isFinite(order) ? order : 50 });
+    layers.sort((a, b) => a.order - b.order);
+    if (built) redraw();
+  }
+
+  function removeLayer(name) {
+    for (let i = layers.length - 1; i >= 0; i--) if (layers[i].name === name) layers.splice(i, 1);
+  }
+
+  // ---- built-in layers ---------------------------------------------------------------------------
+
+  addLayer('lots', (ctx) => {
+    const lots = opts.lots();
+    for (let i = 0; i < lots.length; i++) {
+      const lot = lots[i];
+      ctx.save();
+      ctx.translate(m.px(lot.cx), m.py(lot.cz));
+      ctx.rotate(-lot.yaw);
+      ctx.fillStyle =
+        lot.zone === 'park' ? '#6fb565' : lot.zone === 'plaza' ? '#d9d2c2' : lot.zone === 'parking' ? '#8f949c'
+          : lot.zone === 'farm' ? '#b7a56a' : lot.zone === 'industrial' ? '#8b8580' : lot.zone === 'house' ? '#cdbf9c' : '#8d91a6';
+      ctx.fillRect(-lot.w * 0.5 * m.scale, -lot.d * 0.5 * m.scale, lot.w * m.scale, lot.d * m.scale);
+      ctx.restore();
+    }
+  }, 20);
+
+  addLayer('roads', (ctx) => {
+    const net = opts.net();
+    if (!net) return;
+    const stroke = (seg, width, color, dash) => {
+      const pts = seg.points;
+      ctx.beginPath();
+      ctx.moveTo(m.px(pts[0].x), m.py(pts[0].z));
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(m.px(pts[k].x), m.py(pts[k].z));
+      ctx.lineWidth = width;
+      ctx.strokeStyle = color;
+      ctx.setLineDash(dash || []);
+      ctx.stroke();
+    };
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const widthOf = (seg) => (seg.type === 'arterial' ? 3.4 : seg.type === 'dirt' ? 1.5 : 2.2);
+    for (const seg of net.segments) if (seg.type !== 'dirt') stroke(seg, widthOf(seg) + 1.6, 'rgba(40,44,56,0.85)');
+    for (const seg of net.segments) {
+      if (seg.type === 'dirt') stroke(seg, widthOf(seg), '#9a7b52', [4, 3]);
+      else stroke(seg, widthOf(seg), seg.type === 'arterial' ? '#ffe39a' : seg.type === 'rural' ? '#efe6cf' : '#ffffff');
+    }
+    ctx.setLineDash([]);
+  }, 30);
+
+  addLayer('labels', (ctx) => {
+    const label = (text, x, z, size, color, weight) => {
+      ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Math.max(2, size * 0.22);
+      ctx.strokeStyle = 'rgba(10,14,24,0.72)';
+      ctx.strokeText(text, m.px(x), m.py(z));
+      ctx.fillStyle = color;
+      ctx.fillText(text, m.px(x), m.py(z));
+    };
+    const D = I.DISTRICT_DEFS;
+    for (let i = 0; i < D.length; i++) {
+      const d = D[i];
+      const at = d.label || (d.circle ? [d.circle[0], d.circle[1] - d.circle[2] - 60] : d.seed);
+      if (!at || d.noLabel) continue;
+      if (d.kind === 'city') label(d.name, at[0], at[1], 15, 'rgba(255,255,255,0.92)', 700);
+      else if (d.kind === 'town') label(d.name, at[0], at[1], 16, '#FFD23F', 700);
+      else if (d.kind === 'island') label(d.name, at[0], at[1], 17, 'rgba(225,245,255,0.92)', 600);
+      else label(d.name, at[0], at[1], 18, 'rgba(236,240,226,0.78)', 500);
+    }
+    // 無限岳
+    const P = I.PEAK;
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = 'rgba(10,14,24,0.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(m.px(P.x), m.py(P.z) - 7);
+    ctx.lineTo(m.px(P.x) + 6, m.py(P.z) + 4);
+    ctx.lineTo(m.px(P.x) - 6, m.py(P.z) + 4);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fill();
+    label(P.name + ' ' + Math.round(HF.state.stats.peak || P.y) + 'm', P.x, P.z + 130, 15, '#ffffff', 700);
+    label('ムゲンシティ', 350, 1000, 26, '#2DE2E6', 800);
+    label(I.LAKE.name, -2300, -2200, 14, 'rgba(225,245,255,0.95)', 600);
+  }, 90);
+
+  return {
+    build,
+    canvas() {
+      ensure();
+      return canvas;
+    },
+    get built() {
+      return built;
+    },
+    redraw() {
+      if (built) redraw();
+    },
+    addLayer,
+    removeLayer,
+  };
+}
