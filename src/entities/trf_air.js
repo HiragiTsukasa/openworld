@@ -856,7 +856,7 @@ export const Air = {
       tx = c.wp.x;
       tz = c.wp.z;
       // police helicopter keeps clear while the police module chases the player
-      if (c.modelId === 'police_heli' && G.player && (G.player.wanted || 0) >= 2) {
+      if (c.modelId === 'police_heli' && G.player && ((G.police && G.police.level) || 0) >= 2) {
         tx = c.x + (c.x - G.player.pos.x);
         tz = c.z + (c.z - G.player.pos.z);
       }

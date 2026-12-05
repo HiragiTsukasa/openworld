@@ -1084,6 +1084,7 @@ export const Rail = {
         return false;
       }
     }
+    if (!t.bodies) this._bodies(t, true); // colliders before the teleport (no frame since)
     const fx = Math.sin(c.yaw);
     const fz = Math.cos(c.yaw);
     const y = roof ? c.y + CAR.ROOF + 0.18 : c.y + CAR.FLOOR + 0.05;
