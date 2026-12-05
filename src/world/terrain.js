@@ -67,7 +67,15 @@ class SlotPool {
   }
 
   alloc(geo) {
-    let slot = this.free.pop();
+    // reuse a free slot of the fullest page so that lightly used pages drain and get dropped
+    let best = -1;
+    for (let i = 0; i < this.free.length; i++) if (best < 0 || this.free[i].page.live > this.free[best].page.live) best = i;
+    let slot = null;
+    if (best >= 0) {
+      slot = this.free[best];
+      this.free[best] = this.free[this.free.length - 1];
+      this.free.length--;
+    }
     if (slot) {
       slot.page.mesh.setGeometryAt(slot.geo, geo);
       slot.page.mesh.setVisibleAt(slot.inst, true);
@@ -84,7 +92,7 @@ class SlotPool {
         mesh.castShadow = false;
         mesh.matrixAutoUpdate = false;
         root.add(mesh);
-        page = { mesh, count: 0 };
+        page = { mesh, count: 0, live: 0 };
         this.pages.push(page);
       }
       const gid = page.mesh.addGeometry(geo, this.verts, this.indices);
@@ -92,6 +100,7 @@ class SlotPool {
       page.count++;
       slot = { page, geo: gid, inst };
     }
+    slot.page.live++;
     this.used++;
     return slot;
   }
@@ -101,9 +110,21 @@ class SlotPool {
   }
 
   release(slot) {
-    slot.page.mesh.setVisibleAt(slot.inst, false);
+    const page = slot.page;
+    page.mesh.setVisibleAt(slot.inst, false);
     this.free.push(slot);
     this.used--;
+    page.live--;
+    // bounded memory: a page whose slots are all free again is dropped (the last one is kept)
+    if (page.live <= 0 && this.pages.length > 1) {
+      const at = this.pages.indexOf(page);
+      if (at >= 0) this.pages.splice(at, 1);
+      let w = 0;
+      for (let i = 0; i < this.free.length; i++) if (this.free[i].page !== page) this.free[w++] = this.free[i];
+      this.free.length = w;
+      if (page.mesh.parent) page.mesh.parent.remove(page.mesh);
+      page.mesh.dispose();
+    }
   }
 
   dispose() {

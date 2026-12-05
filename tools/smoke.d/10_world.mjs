@@ -405,7 +405,11 @@ export default async (page, h) => {
     res.lateLoaded = probe.live === C.loadedCount;
     res.latePhysics = probe.phys === C.physicsCount;
 
-    const places = [[6000, 6000], [0, 0], [1500, -700], [-2600, 400], [150, -2950], [6000, 6000], [0, 0]];
+    // 12 places across the island, toured twice: the first tour warms caches / lazy GPU uploads
+    // of persistent objects, the second must end in exactly the state the first ended in
+    const tour = [[6000, 6000], [0, 0], [1500, -700], [-2600, 400], [150, -2950], [-4400, -250], [3200, -3100],
+      [-1480, -5780], [4000, 1420], [1500, 6000], [-2300, -2150], [5550, -820], [6000, 6000], [0, 0]];
+    const places = tour.concat(tour);
     for (const [x, z] of places) {
       G.debug.teleport(x, z);
       G.debug.advance(0.2, { render: true });
@@ -433,7 +437,7 @@ export default async (page, h) => {
     res.outside = C.at(99999, 0);
     return res;
   });
-  const first = stream.visits[1];
+  const first = stream.visits[13];
   const last = stream.visits[stream.visits.length - 1];
   const ring = (r) => Math.ceil((Math.PI * (r + 310) * (r + 310)) / 65536 * 1.1);
   for (const v of stream.visits) {
@@ -446,7 +450,7 @@ export default async (page, h) => {
   h.assert(stream.probeBad === 0, 'provider calls are consistent (prevLod matches, physics only at LOD 0)');
   h.assert(stream.unregistered && stream.probeAfter[0] === 0 && stream.probeAfter[1] === 0, 'unregisterProvider unloads the provider content');
   // both visits to the origin arrive from the same far corner: identical unless the rings overlap
-  const tol = stream.radii.lod2 <= 2500 ? 0 : 0.06;
+  const tol = stream.radii.lod2 <= 2500 ? 0 : 0.03;
   const same = (a, b) => Math.abs(a - b) <= tol * Math.max(a, b);
   h.assert(same(last.loaded, first.loaded) && same(last.geometries, first.geometries) && last.colliders === first.colliders && same(last.meshes, first.meshes),
     'returning to the start restores the same state: no leaks (' + JSON.stringify(first) + ' vs ' + JSON.stringify(last) + ')');
