@@ -734,7 +734,7 @@ export const world = registerSystem({
       // raised pieces stand on the (flattened) terrain exactly as roadmesh drapes them
       if (_corr.kind === 2) return this.heightAt(x, z) + CURB_H;
       const sg = _corr.segment;
-      if (_corr.kind === 1 && sg && sg.type === 'arterial' && sg.median > 0.8 && Math.abs(_corr.lateral) < sg.median * 0.5) return this.heightAt(x, z) + CURB_H;
+      if (_corr.kind === 1 && !_corr.node && sg && sg.type === 'arterial' && sg.median > 0.8 && Math.abs(_corr.lateral) < sg.median * 0.5) return this.heightAt(x, z) + CURB_H;
     }
     return this.heightAt(x, z);
   },

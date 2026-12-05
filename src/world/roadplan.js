@@ -336,61 +336,7 @@ function hairpins(pts, R) {
 function smoothPath(pts, tol, iters, step) {
   let p = hairpins(despike(simplify(despike(pts), tol)), 11);
   p = chaikin(p, iters);
-  return untangle(resample(p, step));
-}
-
-const segCross = (a, b, c, d) => {
-  const d1 = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
-  const d2 = (b.x - a.x) * (d.z - a.z) - (b.z - a.z) * (d.x - a.x);
-  const d3 = (d.x - c.x) * (a.z - c.z) - (d.z - c.z) * (a.x - c.x);
-  const d4 = (d.x - c.x) * (b.z - c.z) - (d.z - c.z) * (b.x - c.x);
-  return d1 * d2 < 0 && d3 * d4 < 0;
-};
-
-/**
- * remove self-crossings of a centreline (a simplified switchback can fold over itself): the
- * part between two crossing pieces is traversed the other way round (2-opt), which turns the
- * figure-of-eight into a plain hairpin loop without changing any point
- */
-function untangle(p) {
-  const C = 24;
-  for (let pass = 0; pass < 12; pass++) {
-    const grid = new Map();
-    for (let i = 0; i + 1 < p.length; i++) {
-      const x0 = Math.min(p[i].x, p[i + 1].x);
-      const x1 = Math.max(p[i].x, p[i + 1].x);
-      const z0 = Math.min(p[i].z, p[i + 1].z);
-      const z1 = Math.max(p[i].z, p[i + 1].z);
-      for (let gx = Math.floor(x0 / C); gx <= Math.floor(x1 / C); gx++) {
-        for (let gz = Math.floor(z0 / C); gz <= Math.floor(z1 / C); gz++) {
-          const k = gx * 100003 + gz;
-          let l = grid.get(k);
-          if (!l) grid.set(k, (l = []));
-          l.push(i);
-        }
-      }
-    }
-    let hit = null;
-    for (const l of grid.values()) {
-      for (let u = 0; u < l.length && !hit; u++) {
-        for (let v = 0; v < l.length; v++) {
-          const i = l[u];
-          const j = l[v];
-          if (j <= i + 1) continue;
-          if (segCross(p[i], p[i + 1], p[j], p[j + 1])) {
-            hit = [i, j];
-            break;
-          }
-        }
-      }
-      if (hit) break;
-    }
-    if (!hit) return p;
-    const [i, j] = hit;
-    const mid = p.slice(i + 1, j + 1).reverse();
-    p = p.slice(0, i + 1).concat(mid, p.slice(j + 1));
-  }
-  return p;
+  return resample(p, step);
 }
 
 /** route through waypoints (legs may be {direct: true}) → smoothed polyline */
