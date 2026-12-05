@@ -62,9 +62,12 @@ function nodeById(id) {
 
 /** IDM acceleration for speed v, desired v0, gap (m, Infinity = free), closing speed dv */
 function idm(v, v0, gap, dv, P, aMax, bComf) {
-  const r = v0 > 0.2 ? v / v0 : v > 0.2 ? 4 : 0;
-  const r2 = r * r;
-  let acc = aMax * (1 - r2 * r2);
+  let acc;
+  if (v0 > 0.2) {
+    const r = v / v0;
+    const r2 = r * r;
+    acc = aMax * (1 - r2 * r2);
+  } else acc = v > 0.05 ? -bComf : -0.5; // asked to stand still: comfortable stop, then hold
   if (gap < 400) {
     const sStar = P.s0 + Math.max(0, v * P.T + (v * dv) / (2 * Math.sqrt(aMax * bComf)));
     const g = gap > 0.1 ? gap : 0.1;
@@ -202,6 +205,7 @@ class Driver {
     this.redGo = false;
     this._telConn = false;
     this._telLane = -1;
+    this.sirenLat = false;
     this.blockT = 0;
     this.blockEnt = null;
     this.blockPos = null;
@@ -644,6 +648,19 @@ class Driver {
         stopGap = g;
         stopKind = 'lc';
       }
+    }
+    // an emergency vehicle under siren runs along the centre line, past the cars pulled over
+    if (this.emergency && v.sirenOn && !this.blockKind && !this.stopPoint && this.lcT <= 0) {
+      const ln = this.cur.lane;
+      const want = ln && !this.cur.onConn && ln.right === null && !(ln.segment && ln.segment.oneWay) && this.cur.remaining > 20 && this.cur.s > 8 ? -Math.max(0.8, ln.width * 0.5 - this.halfW + 0.35) : 0;
+      if (want !== 0 || this.sirenLat) {
+        this.latGoal = want;
+        this.latRate = 1.3;
+        this.sirenLat = want !== 0;
+      }
+    } else if (this.sirenLat) {
+      this.sirenLat = false;
+      if (!this.blockKind && !this.stopPoint) this.latGoal = 0;
     }
     // never enter a junction half-way between lanes: finish the lateral move at the line first
     if (!this.cur.onConn && this.cur.lane && Math.abs(this.latOff) > 0.8 && !this.blockKind && this.pullT <= 0 && !this.stopPoint && this.cur.remaining < 30) {
@@ -1208,7 +1225,7 @@ class Driver {
       if (this.leadKind === 1) {
         const la = L && L.ai && L.ai.active !== false ? L.ai : null;
         // queued behind a driver that will move on: not blocked
-        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || (la.stopPoint && la.stopHeld > 0));
+        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stopPoint && la.stopHeld > 0) || ((this.mode === 'flee' || (this.emergency && v.sirenOn)) && this.blockedT > 2));
       } else blocked = this.leadKind === 2 || this.leadKind === 3;
     }
     if (!blocked || this.react) {
@@ -1233,7 +1250,8 @@ class Driver {
     }
     // steer around after a while (backing up a little first when too close)
     // (never at a stop line / red light, and pedestrians get longer to clear the road)
-    const wait = 4 + P.patience * 0.35 + (this.leadKind === 2 ? 5 : 0);
+    const hurry = this.mode === 'flee' || (this.emergency && v.sirenOn);
+    const wait = (hurry ? 1.2 : 4 + P.patience * 0.35) + (this.leadKind === 2 ? 5 : 0);
     if (t > wait && this.lod === 'physics' && !this.direct && this.stopGap > this.leadGap + 10) {
       const side = this._freeSide();
       if (side === 0) return;
