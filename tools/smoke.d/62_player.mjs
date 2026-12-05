@@ -778,4 +778,66 @@ export default async (page, h) => {
   h.assert(flows.arrest && flows.busted && flows.free && flows.fine > 0 && flows.station >= 0 && flows.station < 60, 'arrest → police station + fine (' + flows.fine + ', ' + flows.station.toFixed(1) + ' m)');
   h.assert(flows.armor[0] < 50 && flows.armor[1] > 80 && flows.hurt && flows.hurt.dx > 0.9 && flows.invHealth === flows.armor[1], 'armor absorbs damage, player:hurt carries the direction, invincibility ' + JSON.stringify(flows.armor));
   h.assert(flows.regen > 35 && flows.regen <= 60, 'health regenerates slowly up to 60 % (' + flows.regen.toFixed(1) + ')');
+
+  // ---- abilities in combat, emote wheel, teleport with fade, first-person / free camera ------------------------
+  const misc = await h.evalG(async (G) => {
+    const p = G.player;
+    const out = {};
+    const sp = G.world.spawnPoint;
+    p.teleport(sp.x, NaN, sp.z, sp.yaw);
+    G.debug.advance(0.3, { render: false });
+    p.health = 100;
+    p.armor = 0;
+    const npc = G.npcs.spawn({ pos: { x: p.pos.x + Math.sin(p.yaw) * 1.1, z: p.pos.z + Math.cos(p.yaw) * 1.1 }, yaw: p.yaw + Math.PI });
+    G.debug.advance(0.2, { render: false });
+    let booms = 0;
+    const off = G.events.on('explosion', () => booms++);
+    p.setAbility('explosivePunch', true);
+    G.combat.melee(p, { damage: 10 });
+    G.debug.advance(0.5, { render: false });
+    p.setAbility('explosivePunch', false);
+    off();
+    out.punch = { booms, health: p.health, state: p.state };
+    G.npcs.clear();
+    if (p.state !== 'foot') {
+      for (let i = 0; i < 12 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
+    }
+    // emote wheel (wheel or list fallback)
+    out.wheel = p.emoteWheel();
+    out.wheelUi = !!G.ui.panelOpen || typeof G.ui.wheel === 'function';
+    if (G.ui.panelOpen) G.ui.closePanel();
+    // teleport with fade
+    await p.teleport(sp.x + 5, NaN, sp.z + 5, 0, { fade: true });
+    out.fadeTp = Math.hypot(p.pos.x - sp.x - 5, p.pos.z - sp.z - 5) < 0.5;
+    // camera modes
+    G.cameraRig.setMode('first');
+    G.debug.advance(0.3, { render: true });
+    const head = p.character.bone('head');
+    const hp = new G.renderer.THREE.Vector3();
+    if (head) head.getWorldPosition(hp);
+    const headBone = (p.character.skeleton.bones || []).find((b) => b.name === 'head');
+    out.first = { mode: G.cameraRig.mode, d: head ? G.camera.position.distanceTo(hp) : -1, headScale: headBone ? headBone.scale.x : -1 };
+    G.cameraRig.setMode('follow');
+    G.debug.advance(0.3, { render: true });
+    out.headBack = headBone ? headBone.scale.x : -1;
+    const f = G.cameraRig.free;
+    G.cameraRig.setMode('free');
+    f.pos.set(p.pos.x + 10, p.pos.y + 20, p.pos.z);
+    f.yaw = 0.5;
+    f.pitch = 0.4;
+    f.fov = 50;
+    G.debug.advance(0.1, { render: true });
+    out.free = { d: G.camera.position.distanceTo(f.pos), fov: G.camera.fov };
+    G.cameraRig.setMode('follow', { blend: 0 });
+    G.debug.advance(0.3, { render: true });
+    out.follow = { d: G.camera.position.distanceTo(p.pos), above: G.camera.position.y - p.pos.y, far: G.camera.far };
+    return out;
+  });
+  h.log('misc: ' + JSON.stringify(misc));
+  h.assert(misc.punch.booms === 1 && misc.punch.health === 100, 'explosivePunch blows up the hit, the puncher is spared ' + JSON.stringify(misc.punch));
+  h.assert(misc.wheel && misc.wheelUi, 'emote wheel opens');
+  h.assert(misc.fadeTp, 'teleport with fade');
+  h.assert(misc.first.mode === 'first' && misc.first.d < 0.4 && misc.first.headScale < 0.1 && misc.headBack > 0.5, 'first person from the head (head hidden) ' + JSON.stringify(misc.first));
+  h.assert(misc.free.d < 0.05 && Math.abs(misc.free.fov - 50) < 0.5, 'free camera follows cameraRig.free ' + JSON.stringify(misc.free));
+  h.assert(misc.follow.d > 2.5 && misc.follow.d < 7 && misc.follow.above > 0.5 && misc.follow.far >= 9000, 'follow camera behind / above the player ' + JSON.stringify(misc.follow));
 };

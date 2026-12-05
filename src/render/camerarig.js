@@ -372,6 +372,9 @@ export const cameraRig = registerSystem({
   },
 
   lateUpdate(dt) {
+    // first person: the head bone (and hair / hat on it) collapses after the character's own
+    // per-frame pose (which rewrites bone scales); restored when leaving the mode
+    if (R.hiddenHead) R.hiddenHead.scale.setScalar(0.001);
     if (G.debug && G.debug.camActive) return;
     const freeMode = this.mode === 'free' || this.mode === 'photo';
     if (G.time.paused && !freeMode) return;
@@ -623,14 +626,22 @@ export const cameraRig = registerSystem({
       const crouch = p && p.crouching;
       const hs = p && p.velocity ? Math.hypot(p.velocity.x, p.velocity.z) : 0;
       let dWant = (swim ? 4.6 : crouch ? 3.7 : 4.2) + (p && p.sprinting ? 0.45 : 0) + (p && p.carrying ? 0.35 : 0);
-      if (p && (p.state === 'parachute' || p.state === 'glide' || p.state === 'jetpack')) dWant = 6.5;
       let sWant = 0.22;
       let hWant = crouch ? 1.08 : swim ? 1.25 : 1.45;
+      if (p && p.state === 'parachute') {
+        // pilot + canopy in frame
+        dWant = 9.5;
+        hWant = 2.5;
+      } else if (p && (p.state === 'glide' || p.state === 'jetpack')) dWant = 6.5;
       let fWant = BASE_FOV + (p && p.sprinting ? 4 : 0);
       let frWant = FOOT_FRAME;
       if (aim) {
-        dWant = 1.9;
-        sWant = 0.6;
+        dWant = 2.5;
+        // over the right shoulder: the character sits left of centre, never off-screen on
+        // narrow portrait frames (half the visible half-width)
+        const cam = G.camera;
+        const aspect = cam && cam.aspect > 0 ? cam.aspect : 0.46;
+        sWant = clamp(0.5 * dWant * Math.tan((29 * Math.PI) / 180) * aspect, 0.22, 0.6);
         hWant = crouch ? 1.15 : 1.56;
         frWant = 0.055;
         const inv = G.inventory;

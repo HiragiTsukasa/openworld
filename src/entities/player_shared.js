@@ -136,6 +136,7 @@ export const S = {
   hitDir: new THREE.Vector3(),
   slowRelease: null,
   carryBody: null,
+  punchGuard: 0,
 };
 
 /** last position where the player stood (on foot, grounded) or swam: what saves keep */

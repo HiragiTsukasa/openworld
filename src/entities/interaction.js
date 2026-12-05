@@ -31,7 +31,8 @@ const DEFAULT_RANGE = 2.4;
 const TAP_RANGE = 5;
 const HYSTERESIS = 1;
 const HEAVY_KG = 40;
-const ARC_N = 40;
+const ARC_N = 120; // integration steps (25 ms)
+const ARC_DOTS = 40;
 const THROW_MIN = 7.5;
 const THROW_MAX = 19;
 const CHARGE_SEC = 0.9;
@@ -42,6 +43,10 @@ const _v2 = new THREE.Vector3();
 const _t = { x: 0, y: 0, z: 0 };
 const _zero = { x: 0, y: 0, z: 0 };
 const _q = new THREE.Quaternion();
+const _m4 = new THREE.Matrix4();
+const _v3 = new THREE.Vector3();
+const _pv = new THREE.Vector3();
+const arcCast = { groups: 0, excludeBody: null };
 const _qr = { x: 0, y: 0, z: 0, w: 1 };
 const _up = new THREE.Vector3(0, 1, 0);
 const stimulus = { kind: 'throw', pos: null, radius: 12, intensity: 0.4, source: null };
@@ -234,16 +239,14 @@ function hideRing() {
 
 function arcObj() {
   if (arc) return arc;
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC_N * 3), 3));
-  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.85, depthWrite: false }));
-  line.frustumCulled = false;
-  line.renderOrder = 5;
-  line.layers.set(1);
-  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.34, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.8, depthWrite: false }));
+  // dotted arc: small instanced balls read better than 1 px lines on phones
+  const dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.055, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.9, depthWrite: false }), ARC_DOTS);
+  dots.frustumCulled = false;
+  dots.renderOrder = 5;
+  dots.count = 0;
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.34, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
   ringMesh.renderOrder = 5;
-  ringMesh.layers.set(1);
-  arc = { line, ring: ringMesh, geo, shown: false };
+  arc = { dots, ring: ringMesh, shown: false };
   return arc;
 }
 
@@ -253,10 +256,10 @@ function showArc(on) {
   if (on === a.shown) return;
   a.shown = on;
   if (on) {
-    G.scene.add(a.line);
+    G.scene.add(a.dots);
     G.scene.add(a.ring);
   } else {
-    G.scene.remove(a.line);
+    G.scene.remove(a.dots);
     G.scene.remove(a.ring);
   }
 }
@@ -295,8 +298,6 @@ function carryOrigin(player, out) {
 
 function updateArc(player) {
   const a = arcObj();
-  const pos = a.geo.attributes.position;
-  const arr = pos.array;
   carryOrigin(player, _v2);
   throwVelocity(player, chargeSpeed(), _v);
   const g = gravityY();
@@ -306,31 +307,48 @@ function updateArc(player) {
   let z = _v2.z;
   let n = 0;
   let landed = false;
-  const step = 0.045;
-  for (; n < ARC_N; n++) {
-    arr[n * 3] = x;
-    arr[n * 3 + 1] = y;
-    arr[n * 3 + 2] = z;
-    if (landed) continue;
+  const step = 0.025;
+  _pv.set(x, y, z);
+  for (let i = 0; i < ARC_N && !landed; i++) {
     const nx = x + _v.x * step;
     const nz = z + _v.z * step;
     _v.y += g * step;
-    const ny = y + _v.y * step;
+    let ny = y + _v.y * step;
     const gy = world && world.heightAt ? world.heightAt(nx, nz) : -Infinity;
     if (Number.isFinite(gy) && ny <= gy + 0.03) {
-      x = nx;
-      z = nz;
-      y = gy + 0.03;
+      ny = gy + 0.03;
       landed = true;
-      a.ring.position.set(x, y + 0.01, z);
-      continue;
     }
     x = nx;
     y = ny;
     z = nz;
+    if (i % 3 === 2 && n < ARC_DOTS) {
+      // walls / roofs / cars along the last segment end the arc
+      if (!landed) {
+        _v3.set(x - _pv.x, y - _pv.y, z - _pv.z);
+        const len = _v3.length();
+        if (len > 1e-4) {
+          _v3.multiplyScalar(1 / len);
+          arcCast.groups = G.physics.GROUPS.TERRAIN | G.physics.GROUPS.STATIC | G.physics.GROUPS.VEHICLE | G.physics.GROUPS.PROP;
+          arcCast.excludeBody = PS.carryBody || player.body;
+          const hit = G.physics.raycast(_pv, _v3, len, arcCast);
+          if (hit) {
+            x = hit.point.x;
+            y = hit.point.y + 0.03;
+            z = hit.point.z;
+            landed = true;
+          }
+        }
+      }
+      _pv.set(x, y, z);
+      _m4.makeTranslation(x, y, z);
+      a.dots.setMatrixAt(n++, _m4);
+    }
   }
+  a.dots.count = n;
+  a.dots.instanceMatrix.needsUpdate = true;
   a.ring.visible = landed;
-  pos.needsUpdate = true;
+  if (landed) a.ring.position.set(x, y + 0.01, z);
 }
 
 export const interaction = registerSystem({

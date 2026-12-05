@@ -498,6 +498,8 @@ export const player = registerSystem({
   takeDamage(n, info) {
     if (!(n > 0) || this.invincible || !this.alive || this.state === 'dead' || this.state === 'cutscene') return 0;
     const type = info && info.type;
+    // the blast of an explosive punch never hurts the puncher
+    if (type === 'explosion' && S.punchGuard > 0 && info.instigator === this) return 0;
     let dmg = n;
     if (this.armor > 0 && type !== 'fall' && type !== 'drown') {
       const absorbed = Math.min(this.armor, dmg * 0.7);
@@ -671,6 +673,10 @@ export const player = registerSystem({
       } catch (err) {
         reportError(err, 'player', 'emoteWheel');
       }
+    }
+    if (ui && typeof ui.listPanel === 'function') {
+      ui.listPanel({ title: 'エモート', closeOnSelect: true, items: EMOTES.map((e) => ({ label: e.label, icon: e.icon, action: () => this.emote(e.id) })) });
+      return true;
     }
     return this.emote('wave');
   },
@@ -937,6 +943,10 @@ export const player = registerSystem({
     }));
 
     G.events.on('weapon:fire', onWeaponFire);
+    // explosivePunch (G.combat.melee blows up the player's hits): the puncher is spared
+    G.events.on('stimulus', (e) => {
+      if (e && e.kind === 'melee' && e.source === this && this.abilities.explosivePunch) S.punchGuard = 0.3;
+    });
     G.save.register('player', {
       save: () => this._savePosition({ health: this.health, armor: this.armor }),
       load: (d) => {
@@ -1048,6 +1058,7 @@ export const player = registerSystem({
     prevPos.copy(this.pos);
     if (S.exitGrace > 0) S.exitGrace -= dt;
     if (S.hitCooldown > 0) S.hitCooldown -= dt;
+    if (S.punchGuard > 0) S.punchGuard -= dt;
     if (S.inputBlock > 0) S.inputBlock -= dt;
     if (S.fallGrace > 0) S.fallGrace -= dt;
     S.stateTime += dt;
