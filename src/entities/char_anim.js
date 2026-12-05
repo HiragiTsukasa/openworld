@@ -14,6 +14,7 @@
 import { C, C_POS, C_FL, C_FR, C_LIK } from './char_rig.js';
 
 const PI = Math.PI;
+const SIDES = [1, -1];
 const TAU = PI * 2;
 const sin = Math.sin;
 const cos = Math.cos;
@@ -284,7 +285,7 @@ export function gaitPose(p, a, style) {
   const aw = TAU * (ph - 0.04);
   const ampFwd = 0.4 + 0.6 * fwd;
   const armAmp = lerp(0.3 + 0.12 * Math.min(1, v / 1.6), 0.62 + 0.2 * Math.min(1, (v - 3) / 4), run) * (1 + 0.25 * sprint) * act * ampFwd;
-  for (const s of [1, -1]) {
+  for (const s of SIDES) {
     const c = s * cos(aw);
     const swing = armAmp * c;
     const elb = lerp(0.22 + 0.22 * sat(-c) * Math.min(1, v), 1.35 + 0.28 * sat(-c) - 0.18 * sat(c), run) + sprint * 0.1;
@@ -312,7 +313,7 @@ function idleBody(p, t, a, armsK) {
   spine(p, 0.015 + breathe * 0.012 + old * 0.18, -0.04 * noise1(t * 0.13 + k * 5), -0.045 * shift * (1 + fem) * 0.7);
   head(p, -0.02 + 0.04 * noise1(t * 0.31 + k * 3) - old * 0.12, 0.22 * noise1(t * 0.17 + k * 7), 0.03 * noise1(t * 0.23));
   if (armsK !== 0) {
-    for (const s of [1, -1]) {
+    for (const s of SIDES) {
       arm(p, s, 0.04 + 0.02 * breathe + old * 0.08, 0.1 + 0.015 * breathe - fem * 0.02, 0.0, 0.16 + fem * 0.08 + old * 0.15, 0.4, 0, fem * 0.08, 0.1);
       clav(p, s, 0.018 * breathe, 0);
     }
@@ -370,7 +371,7 @@ function seatPose(p, t, a, seatName) {
     stand(p, a, 0.08, 0.06, -0.08, 0, 0);
   } else if (S.ride) {
     // riding: hips on the saddle, feet on pegs or pedals
-    hipPos(p, 0, S.hip - hipBase, -0.05);
+    hipPos(p, 0, S.hip * a.invScale - hipBase, -0.05);
     const lean = S.lean;
     const roll = -st * 0.12;
     hips(p, lean * 0.5, 0, roll * 0.5);
@@ -378,17 +379,17 @@ function seatPose(p, t, a, seatName) {
     head(p, -lean * 0.9, -st * 0.3, -roll * 0.6);
     if (S.pedal) {
       const ang = a.pedalPhase;
-      for (const s of [1, -1]) {
+      for (const s of SIDES) {
         const an = ang + (s > 0 ? 0 : PI);
-        foot(p, s, s * (P.hipX + 0.02), S.crank[1] + sin(an) * S.crankR + P.ankleY * 0.6, S.crank[2] + cos(an) * S.crankR - 0.05, 0.15 + 0.2 * sin(an + 0.6));
+        foot(p, s, s * (P.hipX + 0.02), (S.crank[1] + sin(an) * S.crankR) * a.invScale + P.ankleY * 0.6, (S.crank[2] + cos(an) * S.crankR) * a.invScale - 0.05, 0.15 + 0.2 * sin(an + 0.6));
       }
     } else if (S.kneel) {
-      for (const s of [1, -1]) foot(p, s, s * S.pegs[0], S.pegs[1], S.pegs[2] - 0.1, 0.9);
+      for (const s of SIDES) foot(p, s, s * S.pegs[0] * a.invScale, S.pegs[1] * a.invScale, (S.pegs[2] - 0.1) * a.invScale, 0.9);
     } else {
-      for (const s of [1, -1]) foot(p, s, s * S.pegs[0], S.pegs[1] + P.ankleY * 0.5, S.pegs[2], 0.1);
+      for (const s of SIDES) foot(p, s, s * S.pegs[0] * a.invScale, S.pegs[1] * a.invScale + P.ankleY * 0.5, S.pegs[2] * a.invScale, 0.1);
     }
     p[C_LIK] = 1;
-    for (const s of [1, -1]) arm(p, s, -0.9, 0.25, 0.4, 0.6, 1.25, 0.1, 0, 0.3);
+    for (const s of SIDES) arm(p, s, -0.9, 0.25, 0.4, 0.6, 1.25, 0.1, 0, 0.3);
     a.handTargetOn = 1;
     const bx = S.bars[0];
     const by = S.bars[1];
@@ -403,14 +404,14 @@ function seatPose(p, t, a, seatName) {
     a.handR[2] = bz + sin(rot) * bx;
   } else {
     // sitting
-    hipPos(p, 0, S.hip - hipBase, -0.02);
+    hipPos(p, 0, S.hip * a.invScale - hipBase, -0.02);
     hips(p, 0, 0, 0);
     spine(p, S.lean + 0.02 * sin(t * 1.3), -st * 0.05, 0);
     head(p, -S.lean * 0.5 + 0.04, -st * 0.35, 0);
-    for (const s of [1, -1]) leg(p, s, S.thigh, 0.1, 0.06, S.knee, S.foot, 0);
+    for (const s of SIDES) leg(p, s, S.thigh, 0.1, 0.06, S.knee, S.foot, 0);
     p[C_LIK] = 0;
     if (S.hands === 1 && S.wheel) {
-      for (const s of [1, -1]) arm(p, s, -1.05, 0.2, 0.3, 0.75, 1.2, 0.1, 0, 0.5);
+      for (const s of SIDES) arm(p, s, -1.05, 0.2, 0.3, 0.75, 1.2, 0.1, 0, 0.5);
       const W = S.wheel;
       const r = S.wr;
       const base = 0.75; // ~10 and 2 o'clock
@@ -427,7 +428,7 @@ function seatPose(p, t, a, seatName) {
       arm(p, -1, -0.65, 0.05, 0.3, 1.0, 1.3, 0.1, 0, 0.3);
       arm(p, 1, -0.2, 0.22, 0.2, 0.9, 1.3, 0.1, 0, 0.3);
     } else if (S.hands === 3) {
-      for (const s of [1, -1]) arm(p, s, -1.0, 0.22, 0.3, 0.8, 1.2, 0.1, 0, 0.5);
+      for (const s of SIDES) arm(p, s, -1.0, 0.22, 0.3, 0.8, 1.2, 0.1, 0, 0.5);
       a.handTargetOn = 1;
       const W = S.wheel;
       const rot = st * 0.6;
@@ -439,7 +440,7 @@ function seatPose(p, t, a, seatName) {
       a.handR[2] = W[2];
     } else {
       // passenger / bench: hands resting on the thighs
-      for (const s of [1, -1]) arm(p, s, -0.45, 0.12, 0.25, 0.85, 0.45, -0.2, 0, 0.6);
+      for (const s of SIDES) arm(p, s, -0.45, 0.12, 0.25, 0.85, 0.45, -0.2, 0, 0.6);
     }
   }
 }
@@ -495,12 +496,12 @@ const POSES = {
   },
   crouch(p, t, a) {
     crouchBody(p, a, 1, t);
-    for (const s of [1, -1]) arm(p, s, -0.35, 0.18, 0.2, 0.9, 0.6, 0, 0, 0.3);
+    for (const s of SIDES) arm(p, s, -0.35, 0.18, 0.2, 0.9, 0.6, 0, 0, 0.3);
     p[C.spine] += 0.02 * sin(t * 1.5);
   },
   crouchWalk(p, t, a) {
     gaitPose(p, a, 1);
-    for (const s of [1, -1]) {
+    for (const s of SIDES) {
       const o = s > 0 ? C.upperArmL : C.upperArmR;
       p[o] = p[o] * 0.4 - 0.4;
       p[s > 0 ? C.lowerArmL : C.lowerArmR] = -0.95;
@@ -534,7 +535,7 @@ const POSES = {
     p[C_FR + 2] = -0.02;
     p[C_FR + 3] = 0;
     p[C.toesR] = 0;
-    for (const s of [1, -1]) arm(p, s, -0.35 * k, 0.35 * k + 0.1, 0.2, 0.6 * k + 0.2, 0.6);
+    for (const s of SIDES) arm(p, s, -0.35 * k, 0.35 * k + 0.1, 0.2, 0.6 * k + 0.2, 0.6);
   },
   climb(p, t, a) {
     const c = t * 3.2;
@@ -555,7 +556,7 @@ const POSES = {
     spine(p, -0.12, -0.16 * sin(c), 0);
     const breathe = smoothstep(0.6, 0.9, sin(c * 0.5));
     head(p, -0.8, 0.9 * breathe, 0.2 * breathe);
-    for (const s of [1, -1]) {
+    for (const s of SIDES) {
       const ph = c + (s > 0 ? 0 : PI);
       // front crawl: recovery over the water, pull underneath
       const pitch = -PI + ((ph % TAU) + TAU) % TAU;
@@ -569,7 +570,7 @@ const POSES = {
     hips(p, 0.12, 0, 0);
     spine(p, 0.05, 0, 0);
     head(p, -0.12, 0.25 * noise1(t * 0.3), 0);
-    for (const s of [1, -1]) {
+    for (const s of SIDES) {
       arm(p, s, -0.5 + 0.15 * sin(c), 0.75 + 0.25 * sin(c + s), 0.5, 0.55, 0.15, 0, 0.3 * sin(c));
       leg(p, s, -0.25 + 0.35 * sin(c + (s > 0 ? 0 : PI)), 0.12, 0, 0.6 + 0.35 * sin(c + (s > 0 ? 0.6 : PI + 0.6)), 0.4);
     }
@@ -581,7 +582,7 @@ const POSES = {
     hips(p, 1.65, 0, 0);
     spine(p, -0.05, 0, 0);
     head(p, -0.55, 0, 0);
-    for (const s of [1, -1]) {
+    for (const s of SIDES) {
       arm(p, s, -2.9 + 1.4 * sat(k), 0.15 + 1.2 * sat(k), 0.2, 0.4 * sat(-k), 0.2);
       leg(p, s, 0.1 - 0.5 * sat(-k), 0.35 * sat(-k), 0.4, 1.4 * sat(-k) + 0.1, 0.8);
     }
@@ -625,7 +626,7 @@ const POSES = {
   },
   carry(p, t, a) {
     idleBody(p, t, a, 0);
-    for (const s of [1, -1]) arm(p, s, -0.95, 0.15, 0.85, 1.05, 0.9, -0.2, 0, 0.9);
+    for (const s of SIDES) arm(p, s, -0.95, 0.15, 0.85, 1.05, 0.9, -0.2, 0, 0.9);
     set3(p, C.spine, -0.06, 0, 0);
     set3(p, C.chest, -0.05, 0, 0);
   },
@@ -634,7 +635,7 @@ const POSES = {
     p[C.hips] += 0.2;
     p[C.spine] += 0.15;
     p[C.chest] += 0.1;
-    for (const s of [1, -1]) arm(p, s, -1.35, 0.1, 0.3, 0.35, 0.2, -0.9, 0, 0.6);
+    for (const s of SIDES) arm(p, s, -1.35, 0.1, 0.3, 0.35, 0.2, -0.9, 0, 0.6);
   },
   hit(p, t, a) {
     idleBody(p, t, a, 1);
@@ -648,7 +649,7 @@ const POSES = {
     stand(p, a, 0.08, 0.15 * s1, -0.15 * s1, 0, 0);
     spine(p, 0.18 + 0.1 * sin(c * 1.3), -0.2 * s1, -0.15 * s1);
     head(p, 0.2 * sin(c * 0.7), 0.2 * s1, 0.2 * sin(c * 1.1));
-    for (const s of [1, -1]) arm(p, s, -0.3 + 0.3 * sin(c + s), 0.5 + 0.3 * sin(c * 1.2 + s), 0.3, 0.5, 0.2);
+    for (const s of SIDES) arm(p, s, -0.3 + 0.3 * sin(c + s), 0.5 + 0.3 * sin(c * 1.2 + s), 0.3, 0.5, 0.2);
   },
   die(p, t, a) {
     deathPose(p, t, a);
@@ -662,7 +663,7 @@ const POSES = {
   handsUp(p, t, a) {
     idleBody(p, t, a, 0);
     const tr = 0.03 * sin(t * 13);
-    for (const s of [1, -1]) arm(p, s, -0.15, 2.4 + tr, 0.9, 1.5, 0.05, 0, -0.3);
+    for (const s of SIDES) arm(p, s, -0.15, 2.4 + tr, 0.9, 1.5, 0.05, 0, -0.3);
     head(p, 0.1, 0.25 * noise1(t), 0);
   },
   cower(p, t, a) {
@@ -670,7 +671,7 @@ const POSES = {
     p[C.spine] += 0.3;
     p[C.chest] += 0.25;
     const tr = 0.03 * sin(t * 17);
-    for (const s of [1, -1]) arm(p, s, -2.3, 0.55, 0.5, 2.3 + tr, 1.3, 0.3);
+    for (const s of SIDES) arm(p, s, -2.3, 0.55, 0.5, 2.3 + tr, 1.3, 0.3);
     head(p, 0.55 + tr, 0, 0);
     a.expr = 3;
   },
@@ -679,7 +680,7 @@ const POSES = {
     const look = smoothstep(0.4, 0.9, sin(t * 1.1));
     set3(p, C.neck, -0.1, 0.6 * look, 0);
     set3(p, C.head, -0.1, 0.6 * look, 0);
-    for (const s of [1, -1]) {
+    for (const s of SIDES) {
       const o = s > 0 ? C.upperArmL : C.upperArmR;
       p[o + 2] += s * (0.6 + 0.25 * sin(t * 13 + s));
       p[o] -= 0.6;
@@ -732,7 +733,7 @@ const POSES = {
     p[C_FR + 1] += 0.06 * j;
     spine(p, -0.12, 0, 0);
     head(p, -0.25, 0, 0);
-    for (const s of [1, -1]) arm(p, s, -0.3, 2.55 + 0.25 * sin(c + s), 0.6, 0.35 + 0.35 * sat(-sin(c)), 1.45);
+    for (const s of SIDES) arm(p, s, -0.3, 2.55 + 0.25 * sin(c + s), 0.6, 0.35 + 0.35 * sat(-sin(c)), 1.45);
     a.expr = 1;
     a.mouthOpen = 1;
   },
@@ -809,7 +810,7 @@ const POSES = {
     hips(p, -0.05, 0, sw);
     spine(p, 0.0, 0, -sw * 0.5);
     head(p, -0.15, 0.2 * noise1(t * 0.3), 0);
-    for (const s of [1, -1]) arm(p, s, -0.25 - 0.15 * (a.turn || 0) * s, 2.45 - 0.35 * sat((a.turn || 0) * s), 0.6, 1.0, 1.3);
+    for (const s of SIDES) arm(p, s, -0.25 - 0.15 * (a.turn || 0) * s, 2.45 - 0.35 * sat((a.turn || 0) * s), 0.6, 1.0, 1.3);
     leg(p, 1, -0.35 + sw * 2, 0.08, 0.1, 0.5, 0.45);
     leg(p, -1, -0.2 - sw * 2, 0.08, 0.1, 0.4, 0.45);
   },
@@ -819,8 +820,8 @@ const POSES = {
     hips(p, 1.3, 0, -(a.turn || 0) * 0.3);
     spine(p, -0.22, 0, 0);
     head(p, -0.9, 0, 0);
-    for (const s of [1, -1]) arm(p, s, 0.15, 1.35 + f, -0.3, 0.12, 0.2, 0, 0, 0);
-    for (const s of [1, -1]) leg(p, s, 0.08, 0.28, 0, 0.1, 0.7);
+    for (const s of SIDES) arm(p, s, 0.15, 1.35 + f, -0.3, 0.12, 0.2, 0, 0, 0);
+    for (const s of SIDES) leg(p, s, 0.08, 0.28, 0, 0.1, 0.7);
   },
   skydive(p, t, a) {
     const f = sin(t * 9) * 0.04;
@@ -828,8 +829,8 @@ const POSES = {
     hips(p, 1.35, 0, -(a.turn || 0) * 0.25);
     spine(p, -0.35, 0, 0);
     head(p, -1.05, 0, 0);
-    for (const s of [1, -1]) arm(p, s, -0.15, 1.45 + f * s, 0.9, 1.5, 0.3, 0, 0);
-    for (const s of [1, -1]) leg(p, s, 0.35, 0.3, 0, 1.25 + f, 0.6);
+    for (const s of SIDES) arm(p, s, -0.15, 1.45 + f * s, 0.9, 1.5, 0.3, 0, 0);
+    for (const s of SIDES) leg(p, s, 0.35, 0.3, 0, 1.25 + f, 0.6);
   },
   jetpack(p, t, a) {
     const f = sin(t * 4) * 0.05;
@@ -837,7 +838,7 @@ const POSES = {
     hips(p, 0.08 + 0.1 * (a.lean || 0), 0, -(a.turn || 0) * 0.15);
     spine(p, 0.06, 0, 0);
     head(p, -0.15, 0, 0);
-    for (const s of [1, -1]) arm(p, s, -0.55, 0.25, 0.5, 1.4, 1.4, 0.0, 0, 0.6);
+    for (const s of SIDES) arm(p, s, -0.55, 0.25, 0.5, 1.4, 1.4, 0.0, 0, 0.6);
     leg(p, 1, -0.25 + f, 0.08, 0.1, 0.45 + f, 0.5);
     leg(p, -1, -0.05 - f, 0.08, 0.1, 0.35 - f, 0.5);
   },
@@ -950,7 +951,7 @@ function ragdollPose(p, t, a) {
   hips(p, 0, 0, 0);
   spine(p, 0.25 * n1 * fl + 0.15 * (1 - k), 0.3 * n2 * fl, 0.2 * n3 * fl);
   head(p, 0.35 * n3 * fl + 0.2 * (1 - k), 0.5 * n1 * fl, 0.3 * n4 * fl);
-  for (const s of [1, -1]) {
+  for (const s of SIDES) {
     const m = s > 0 ? n1 : n2;
     const q = s > 0 ? n3 : n4;
     arm(p, s, -0.6 * trailZ + 0.9 * m * fl - 0.3 * (1 - k), 0.9 + 0.7 * q * fl - 0.6 * trailY, 0.3, 0.4 + 0.5 * sat(q) * fl + 0.3 * (1 - k), 0.3);
@@ -1060,7 +1061,7 @@ export const ONESHOTS = {
     dur: 1.6, mask: 'upper', fadeIn: 0.12, fadeOut: 0.25,
     fn(p, t, a) {
       const c = t * 7;
-      for (const s of [1, -1]) arm(p, s, -0.3, 2.5 * smoothstep(0, 0.2, t) + 0.2 * sin(c + s), 0.6, 0.4 + 0.3 * sat(-sin(c)), 1.5);
+      for (const s of SIDES) arm(p, s, -0.3, 2.5 * smoothstep(0, 0.2, t) + 0.2 * sin(c + s), 0.6, 0.4 + 0.3 * sat(-sin(c)), 1.5);
       set3(p, C.head, -0.2, 0, 0);
       a.expr = 1;
       a.mouthOpen = 1;
@@ -1108,10 +1109,10 @@ export const ONESHOTS = {
       const u = smoothstep(0.05, 0.7, t);
       const tuck = bump(t, 0, 0.8);
       hipPos(p, 0, -0.55 * tuck, 0.3 * u - 0.1 * tuck);
-      hips(p, u * TAU + 0.2 * tuck, 0, 0);
+      hips(p, (u < 0.5 ? u : u - 1) * TAU + 0.2 * tuck, 0, 0);
       spine(p, 0.6 * tuck, 0, 0);
       head(p, 0.6 * tuck, 0, 0);
-      for (const s of [1, -1]) {
+      for (const s of SIDES) {
         arm(p, s, -1.2 * tuck, 0.4, 0.3, 1.6 * tuck, 1.3);
         leg(p, s, -1.6 * tuck, 0.1, 0, 2.2 * tuck, 0.4);
       }
@@ -1140,7 +1141,7 @@ export const ONESHOTS = {
       add3(p, C.spine, 0.35 * hz * k, 0.25 * hx * k, -0.3 * hx * k);
       add3(p, C.chest, 0.25 * hz * k, 0.15 * hx * k, -0.25 * hx * k);
       add3(p, C.head, 0.4 * hz * k, 0.3 * hx * k, -0.35 * hx * k);
-      for (const s of [1, -1]) {
+      for (const s of SIDES) {
         const o = s > 0 ? C.upperArmL : C.upperArmR;
         p[o] += -0.35 * k;
         p[o + 2] += s * 0.4 * k;
