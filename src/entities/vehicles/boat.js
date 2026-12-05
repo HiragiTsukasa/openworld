@@ -27,6 +27,7 @@ import {
 } from './vs_common.js';
 import { Hydro } from './vs_hydro.js';
 import { FxSet } from './vs_fx.js';
+import { BoatArms, wantsArmed, noWeapons } from './vs_armed.js';
 import { Wake } from './vs_wake.js';
 
 /** handling per hull kind */
@@ -59,7 +60,7 @@ export class BoatController {
     this.__inited = false;
   }
 
-  init(vehicle) {
+  init(vehicle, opts) {
     if (this.__inited) return;
     this.__inited = true;
     const v = vehicle || this.v;
@@ -174,6 +175,9 @@ export class BoatController {
     };
     // a calm resting start: settle at the waterline
     this.anchored = false;
+    // optional bow gun (def.flags.armed / spawn opts.armed): AI + desktop aim
+    this.arms = wantsArmed(v, opts) ? new BoatArms(this, v) : null;
+    if (!this.arms) noWeapons(v);
     live.add(this);
   }
 
@@ -481,6 +485,7 @@ export class BoatController {
   // ---- per frame --------------------------------------------------------------------------------
 
   update(dt) {
+    if (this.arms) this.arms.update(dt);
     const v = this.v;
     const model = v.model;
     const parts = model.parts || {};
@@ -620,10 +625,15 @@ export class BoatController {
 
   onWreck() {
     this.wreckT = 0;
+    if (this.arms) this.arms.stop();
   }
 
   dispose() {
     this._dropFx();
+    if (this.arms) {
+      this.arms.dispose();
+      this.arms = null;
+    }
     live.delete(this);
     const v = this.v;
     if (v && Object.prototype.hasOwnProperty.call(v, 'getInteractions')) delete v.getInteractions;

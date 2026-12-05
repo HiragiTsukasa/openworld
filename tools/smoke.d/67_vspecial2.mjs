@@ -104,6 +104,152 @@ export default async (page, h) => {
       for (let i = 0; i < 100; i++) { apc.setControls({ throttle: 1 }); st(0.05); }
       out.apc = { ctl: apc.controllerName, seats: apc.seats.length, kmh: Math.round(apc.speed * 3.6), run: r2(apc.pos.z - az0), contacts: apc.controller.contacts, weapons: apc.weapons.map((w) => w.id).join(','), finite: finite(apc) };
       apc.setControls({ throttle: 0, brake: 1 });
+
+      // ---- UFO: hover, tractor beam lifts a car + a cow (+ a prop when the props module spawns one)
+      const ux = X + 70;
+      const uz = Z + 60;
+      const ugy = G.world.groundAt(ux, uz);
+      const ufo = spawn('ufo', ux, ugy + 14, uz, 0);
+      ufo.setEngine(true);
+      const kei = spawn('kei_car', ux + 2, G.world.groundAt(ux + 2, uz) + 0.4, uz, 1.2);
+      const cow = G.animals && G.animals.spawn ? G.animals.spawn('cow', { pos: { x: ux - 2, y: ugy, z: uz + 1 } }) : null;
+      let prop = null;
+      try {
+        prop = G.props && G.props.spawn && G.props.kinds && G.props.kinds.length ? G.props.spawn(G.props.kinds[0], { pos: { x: ux, y: ugy + 0.5, z: uz - 2 }, dynamic: true }) : null;
+      } catch (_) {
+        prop = null;
+      }
+      st(1.5);
+      const uc = ufo.controller;
+      const hoverY = ufo.pos.y - ugy;
+      uc.beam.engage();
+      const kh0 = kei.pos.y;
+      const ch0 = cow ? cow.pos.y : 0;
+      const ph0 = prop && prop.pos ? prop.pos.y : 0;
+      st(4);
+      out.ufo = { ctl: ufo.controllerName, hoverY: r2(hoverY), cap: uc.beam.captured.length, carUp: r2(kei.pos.y - kh0), cowUp: cow ? r2(cow.pos.y - ch0) : null, propUp: prop && prop.pos ? r2(prop.pos.y - ph0) : null };
+      uc.beam.release();
+      st(3);
+      out.ufo.carDown = r2(kei.pos.y - G.world.groundAt(kei.pos.x, kei.pos.z));
+      out.ufo.cowDown = cow ? r2(cow.pos.y - G.world.groundAt(cow.pos.x, cow.pos.z)) : null;
+      // fly forward, then the death ray
+      const up0 = ufo.pos.clone();
+      for (let i = 0; i < 60; i++) { ufo.setControls({ pitch: -1 }); st(0.05); }
+      out.ufo.flew = r2(Math.hypot(ufo.pos.x - up0.x, ufo.pos.z - up0.z));
+      out.ufo.kmh = Math.round(ufo.speed * 3.6);
+      for (let i = 0; i < 60; i++) { ufo.setControls({ pitch: 0 }); st(0.05); }
+      out.ufo.stopKmh = Math.round(ufo.speed * 3.6);
+      const ray = ufo.weapons[0];
+      const rayAim = { x: ufo.pos.x + 20, y: G.world.groundAt(ufo.pos.x + 20, ufo.pos.z), z: ufo.pos.z };
+      let rayOn = 0;
+      for (let i = 0; i < 20; i++) { if (ray.fire(rayAim)) rayOn++; st(0.05); }
+      out.ufo.ray = { id: ray.id, on: rayOn, energy: r2(ray.energy) };
+      uc.setCloak(true);
+      st(1);
+      out.ufo.cloaked = !!ufo.cloaked;
+      uc.setCloak(false);
+      st(0.5);
+      out.ufo.uncloaked = !ufo.cloaked;
+      out.ufo.finite = finite(ufo);
+      if (cow && G.animals.despawn) G.animals.despawn(cow);
+
+      // ---- hover car: hovers on land and over water, jumps ----------------------------------
+      const W = G.world;
+      let coast = null;
+      const ports = W.districts.filter((d) => d.style === 'port' || d.style === 'beach' || d.type === 'coast');
+      for (const d of ports) {
+        for (let k = 0; k < 500 && !coast; k++) {
+          const a = k * 2.399;
+          const rr = d.radius * (0.3 + 1.2 * ((k * 0.618) % 1));
+          const x = d.center.x + Math.cos(a) * rr;
+          const z = d.center.z + Math.sin(a) * rr;
+          if (!W.isWater(x, z)) continue;
+          for (let j = 0; j < 8; j++) {
+            const b = (j * Math.PI) / 4;
+            const lx = x + Math.cos(b) * 45;
+            const lz = z + Math.sin(b) * 45;
+            if (!W.isWater(lx, lz) && !W.isWater(x + Math.cos(b) * 22, z + Math.sin(b) * 22) && W.groundAt(lx, lz) < 6 && W.groundAt(lx, lz) > 0.5) {
+              coast = { x, z, lx, lz };
+              break;
+            }
+          }
+        }
+        if (coast) break;
+      }
+      if (coast) {
+        G.debug.teleport(coast.lx + 20, coast.lz + 20);
+        G.debug.settle();
+        const hyaw = Math.atan2(coast.x - coast.lx, coast.z - coast.lz);
+        const hv = spawn('hover_car', coast.lx, W.groundAt(coast.lx, coast.lz) + 1.2, coast.lz, hyaw);
+        hv.setEngine(true);
+        st(2.5);
+        const hc = hv.controller;
+        const ag = () => hv.pos.y - Math.max(W.groundAt(hv.pos.x, hv.pos.z), W.waterLevelAt(hv.pos.x, hv.pos.z));
+        out.hover = { ctl: hv.controllerName, land: r2(ag()), hovering: hc.hovering, handlesWater: !!hc.handlesWater };
+        let wet = 0;
+        for (let i = 0; i < 400 && wet < 30; i++) {
+          hv.setControls({ throttle: 0.6 });
+          st(0.05);
+          if (W.isWater(hv.pos.x, hv.pos.z)) wet++;
+        }
+        out.hover.overWater = W.isWater(hv.pos.x, hv.pos.z);
+        out.hover.water = r2(ag());
+        out.hover.kmh = Math.round(hv.speed * 3.6);
+        const jy = hv.pos.y;
+        hv.setControls({ throttle: 0.4, lift: 1 });
+        st(0.1);
+        let peak = 0;
+        for (let i = 0; i < 25; i++) { hv.setControls({ throttle: 0.4, lift: 0 }); st(0.05); peak = Math.max(peak, hv.pos.y - jy); }
+        out.hover.jump = r2(peak);
+        for (let i = 0; i < 60; i++) { hv.setControls({ throttle: 0, brake: 1 }); st(0.05); }
+        hv.setEngine(false);
+        st(4);
+        out.hover.floatOff = r2(hv.pos.y - W.waterLevelAt(hv.pos.x, hv.pos.z));
+        out.hover.finite = finite(hv);
+      } else out.hover = { skipped: 'no coast' };
+
+      // ---- armed helicopter: rockets + chin gun; police heli: searchlight only --------------
+      G.debug.teleport(3500, 1450);
+      G.debug.settle();
+      const hgy = G.world.groundAt(3460, 1500);
+      const ah = spawn('helicopter', 3460, hgy + 0.4, 1500, 0, { armed: true });
+      const pol = spawn('police_heli', 3420, G.world.groundAt(3420, 1500) + 0.4, 1500, 0, { armed: true });
+      st(1);
+      ah.setEngine(true);
+      for (let i = 0; i < 90; i++) { ah.setControls({ lift: 0 }); st(0.05); }
+      ah.autopilot.hoverAt({ x: 3460, z: 1500 }, 30);
+      for (let i = 0; i < 300 && !ah.autopilot.done; i++) st(0.05);
+      const tgt = { x: ah.pos.x + Math.sin(ah.yaw) * 120, y: 0, z: ah.pos.z + Math.cos(ah.yaw) * 120 };
+      tgt.y = G.world.groundAt(tgt.x, tgt.z);
+      const nb = booms.length;
+      let fires = 0;
+      const onFire = (e) => { if (e && (e.weapon === 'heli_rockets' || e.weapon === 'heli_gun')) fires++; };
+      G.events.on('weapon:fire', onFire);
+      const rk = ah.weapons[0];
+      const gun = ah.weapons[1];
+      const rFired = rk.fire(tgt);
+      let gShots = 0;
+      for (let i = 0; i < 30; i++) { if (gun.fire(tgt)) gShots++; st(0.05); }
+      for (let i = 0; i < 30 && booms.length === nb; i++) st(0.05);
+      G.events.off('weapon:fire', onFire);
+      const rb = booms.slice(nb);
+      let rMiss = null;
+      for (const b2 of rb) { const m = Math.hypot(b2.x - tgt.x, b2.z - tgt.z); if (rMiss === null || m < rMiss) rMiss = r2(m); }
+      out.heli = { armed: ah.controller.armed, weapons: ah.weapons.map((w) => w.id).join(','), alt: r2(ah.pos.y - hgy), rFired, rockets: rb.length, rMiss, ammo: rk.ammo, gShots, fires, police: pol.weapons ? pol.weapons.length : -1, policeArmed: !!pol.controller.armed, finite: finite(ah) };
+
+      // ---- armed jet: missiles + cannon ----------------------------------------------------------
+      const jgy = G.world.groundAt(3380, 1380);
+      const jet = spawn('jet', 3380, jgy + 1.5, 1380, 0, { armed: true });
+      st(1);
+      const jw = jet.weapons || [];
+      const before = G.vehicleWeapons ? G.vehicleWeapons.count : 0;
+      const mOk = jw[0] ? jw[0].fire({ x: 3380, y: jgy + 2, z: 1600 }) : false;
+      const inFlight = G.vehicleWeapons ? G.vehicleWeapons.count - before : 0;
+      let jg = 0;
+      for (let i = 0; i < 10; i++) { if (jw[1] && jw[1].fire({ x: 3380, y: jgy + 2, z: 1600 })) jg++; st(0.05); }
+      out.jet = { weapons: jw.map((w) => w.id).join(','), missile: mOk, inFlight, ammo: jw[0] ? jw[0].ammo : -1, gun: jg, finite: finite(jet) };
+      st(3);
+      out.projLeft = G.vehicleWeapons ? G.vehicleWeapons.count : -1;
     } catch (err) {
       out.errors.push(String(err && err.stack || err));
     }
@@ -115,10 +261,46 @@ export default async (page, h) => {
         out.errors.push('despawn ' + err);
       }
     }
+    G.debug.advance(0.2, { render: false });
+    let left = 0;
+    for (const v of made) if (G.vehicles.list && G.vehicles.list.indexOf(v) >= 0) left++;
+    out.cleanup = { vehicles: left, weaponSets: made.filter((v) => v.weaponSet).length, proj: G.vehicleWeapons ? G.vehicleWeapons.count : -1 };
     G.vehicles.holdOutsidePhysics = hold0;
     G.debug.teleport(home.x, home.z);
     return out;
   });
   h.log('vspecial2 ' + JSON.stringify(r));
   h.assert(r.errors.length === 0, 'no exceptions (' + r.errors.join(' | ') + ')');
+  const J = (x) => JSON.stringify(x);
+  h.assert(r.tankCtl === 'tank' && r.tankRest && r.tankRest.contacts >= 8 && Math.abs(r.tankRest.pitch) < 0.05 && Math.abs(r.tankRest.bank) < 0.05, 'tank rests level on its suspension (' + J(r.tankRest) + ')');
+  h.assert(r.tankKmh > 25 && r.tankRun > 20, 'tank drives (' + r.tankKmh + ' km/h, ' + r.tankRun + ' m)');
+  h.assert(r.tankTurn && Math.abs(r.tankTurn.dyaw) > 1 && r.tankTurn.drift < 1.5, 'tank neutral-steers on the spot (' + J(r.tankTurn) + ')');
+  h.assert(r.crush && r.crush.count >= 1 && r.crush.roof >= 0.9 && r.crush.flat < 0.8 && r.crush.carFinite, 'tank crushes a car (' + J(r.crush) + ')');
+  h.assert(r.fired && r.shell && r.shell.miss < 8, 'cannon shell explodes at the aim point (' + J(r.shell) + ', t ' + r.fireT + ')');
+  h.assert(r.reloading > 3, 'cannon reloads (' + r.reloading + ' s)');
+  h.assert(r.mg >= 5, 'coax MG fires (' + r.mg + ')');
+  h.assert(r.tankHud && r.tankFinite, 'tank HUD + finite');
+  h.assert(r.apc && r.apc.seats >= 6 && r.apc.kmh > 25 && r.apc.weapons.indexOf('apc_cannon') >= 0 && r.apc.finite, 'apc drives, 6+ seats, autocannon (' + J(r.apc) + ')');
+  const u = r.ufo || {};
+  h.assert(u.ctl === 'ufo' && u.hoverY > 10, 'ufo hovers (' + u.hoverY + ' m)');
+  h.assert(u.cap >= 2 && u.carUp > 3 && (u.cowUp === null || u.cowUp > 3) && (u.propUp === null || u.propUp > 2), 'tractor beam lifts car / cow / prop (' + J(u) + ')');
+  h.assert(u.carDown < 1.5 && (u.cowDown === null || u.cowDown < 1.5), 'beam release drops them (' + u.carDown + ', ' + u.cowDown + ')');
+  h.assert(u.flew > 15 && u.stopKmh < u.kmh, 'ufo flies and damps its inertia (' + u.flew + ' m, ' + u.kmh + ' → ' + u.stopKmh + ' km/h)');
+  h.assert(u.ray && u.ray.on > 10 && u.ray.energy < 6, 'death ray fires (' + J(u.ray) + ')');
+  h.assert(u.cloaked && u.uncloaked && u.finite, 'cloak toggles');
+  const hv = r.hover || {};
+  if (!hv.skipped) {
+    h.assert(hv.ctl === 'hover_car' && hv.hovering && hv.land > 0.3 && hv.land < 1.4, 'hover car hovers on land (' + hv.land + ' m)');
+    h.assert(hv.overWater && hv.water > 0.3 && hv.water < 1.4, 'hover car hovers over water (' + hv.water + ' m, ' + hv.kmh + ' km/h)');
+    h.assert(hv.jump > 1.2, 'hover car jumps (' + hv.jump + ' m)');
+    h.assert(hv.floatOff > -0.6 && hv.finite, 'hover car floats with the engine off (' + hv.floatOff + ')');
+  } else h.log('hover car: ' + hv.skipped);
+  const hl = r.heli || {};
+  h.assert(hl.armed && hl.weapons === 'heli_rockets,heli_gun', 'armed heli has rockets + gun (' + hl.weapons + ')');
+  h.assert(hl.rFired && hl.rockets >= 1 && hl.ammo <= 12, 'armed heli fires rockets (' + J(hl) + ')');
+  h.assert(hl.gShots >= 5 && hl.finite, 'armed heli fires its gun (' + hl.gShots + ')');
+  h.assert(hl.police === 0 && !hl.policeArmed, 'police heli stays unarmed (' + hl.police + ')');
+  const jt = r.jet || {};
+  h.assert(jt.weapons === 'jet_missile,jet_gun' && jt.missile && jt.inFlight >= 1 && jt.gun >= 3 && jt.finite, 'armed jet fires missile + gun (' + J(jt) + ')');
+  h.assert(r.cleanup && r.cleanup.weaponSets === 0 && r.cleanup.vehicles === 0, 'cleanup (' + J(r.cleanup) + ')');
 };

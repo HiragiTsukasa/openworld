@@ -30,6 +30,7 @@ import {
 } from './vs_common.js';
 import { FxSet, RotorWash } from './vs_fx.js';
 import { Autopilot, Searchlight, Magnet } from './vs_air.js';
+import { HeliArms, wantsArmed, noWeapons } from './vs_armed.js';
 
 /** handling per craft style */
 const STYLES = {
@@ -52,7 +53,7 @@ export class HeliController {
     this.__inited = false;
   }
 
-  init(vehicle) {
+  init(vehicle, opts) {
     if (this.__inited) return;
     this.__inited = true;
     const v = vehicle || this.v;
@@ -122,8 +123,13 @@ export class HeliController {
     this.wash = new RotorWash('wash');
     const hasLamp = !!parts.searchlight || !!def.flags.searchlight || !!def.flags.news;
     this.search = hasLamp ? new Searchlight(v, new THREE.Vector3(-0.58, 0.6, Math.min(1.92, d.length * 0.19))) : null;
-    this.magnet = this.style === 'hover' ? null : new Magnet(v, new THREE.Vector3(0, this.style === 'ufo' ? 0.4 : 0.25, 0), { beam: this.style === 'ufo', reach: this.style === 'ufo' ? 22 : 16 });
+    // attack-helicopter mode (def.flags.armed / spawn opts.armed; police / news stay unarmed)
+    this.armed = this.style === 'heli' && wantsArmed(v, opts);
+    this.arms = null;
+    this.magnet = this.style === 'hover' || this.armed ? null : new Magnet(v, new THREE.Vector3(0, this.style === 'ufo' ? 0.4 : 0.25, 0), { beam: this.style === 'ufo', reach: this.style === 'ufo' ? 22 : 16 });
     this.label = new ButtonLabel('special1');
+    if (this.armed) this.arms = new HeliArms(this, v);
+    else noWeapons(v);
     live.add(this);
   }
 
@@ -433,6 +439,7 @@ export class HeliController {
       } else this.label.update(v, '', '');
       this.magnet.update();
     }
+    if (this.arms) this.arms.update(dt);
     // searchlight
     if (this.search) {
       const sky = G.sky;
@@ -491,6 +498,7 @@ export class HeliController {
 
   onWreck() {
     if (this.magnet) this.magnet.release();
+    if (this.arms) this.arms.stop();
     this.searchOn = false;
   }
 
@@ -498,6 +506,10 @@ export class HeliController {
     this.fx.stopAll();
     this.label.clear();
     if (this.magnet) this.magnet.dispose();
+    if (this.arms) {
+      this.arms.dispose();
+      this.arms = null;
+    }
     if (this.search) this.search.dispose();
     this.autopilot.stop();
     live.delete(this);

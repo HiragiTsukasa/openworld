@@ -33,6 +33,7 @@ import { Hydro } from './vs_hydro.js';
 import { FxSet, RotorWash } from './vs_fx.js';
 import { Wake } from './vs_wake.js';
 import { Autopilot, surfaceAt } from './vs_air.js';
+import { JetArms, wantsArmed, noWeapons } from './vs_armed.js';
 
 /** handling per aircraft kind */
 const KINDS = {
@@ -95,7 +96,7 @@ export class PlaneController {
     this.__inited = false;
   }
 
-  init(vehicle) {
+  init(vehicle, opts) {
     if (this.__inited) return;
     this.__inited = true;
     const v = vehicle || this.v;
@@ -207,6 +208,9 @@ export class PlaneController {
       con: { pos: new THREE.Vector3(), style: 'smoke', width: 0.7, grow: 2.2, life: 7, alpha: 0.42 },
       tip: { pos: new THREE.Vector3(), style: 'water', width: 0.16, grow: 0.5, life: 0.7, alpha: 0.5 },
     };
+    // armed jet (def.flags.armed / spawn opts.armed): wing missiles + nose cannon
+    this.arms = this.kind === 'jet' && wantsArmed(v, opts) ? new JetArms(this, v) : null;
+    if (!this.arms) noWeapons(v);
     live.add(this);
   }
 
@@ -745,6 +749,7 @@ export class PlaneController {
     } else this.label.update(v, '', '');
     // jet: afterburner on special2 (the player's boost input)
     if (this.label2) this.label2.update(v, isPlayerDriver(v) && !v.wrecked ? 'アフターバーナー' : '', 'nitro');
+    if (this.arms) this.arms.update(dt);
     this._fx(dt);
     // HUD
     const h = this.hud;
@@ -883,9 +888,14 @@ export class PlaneController {
 
   onWreck() {
     this.thr = 0;
+    if (this.arms) this.arms.stop();
   }
 
   dispose() {
+    if (this.arms) {
+      this.arms.dispose();
+      this.arms = null;
+    }
     this.fx.stopAll();
     this.label.clear();
     if (this.label2) this.label2.clear();

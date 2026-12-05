@@ -557,8 +557,6 @@ export class Weapon {
 /** live weapon sets (ticked by the system) */
 export const sets = new Set();
 
-const _labelState = { label: '', icon: '', visible: true, enabled: true };
-
 /**
  * WeaponSet — the weapons of one vehicle. opts.bind = {primary: ['attack'], secondary:
  * ['aim', 'special1']} (button names), opts.labels = {button: label}, opts.hide = [buttons].
@@ -578,6 +576,8 @@ export class WeaponSet {
     this.aligned = null; // (weapon) → bool, set by turret controllers
     this.playerSeats = o.playerSeats || [0];
     this.sight = o.sight || 'gun';
+    this.tapHold = !!o.tapHold;
+    this._holdT = 0;
     this._labelsOn = false;
     this._aimT = 0;
     vehicle.weapons = this.list;
@@ -662,8 +662,20 @@ export class WeaponSet {
     if (input.context === 'menu') return;
     const b = this.bind;
     const p = this.list[0];
-    if (p && anyButton(input, b.primary, p.auto || p.kind === 'ray')) p.fire();
     const s = this.list[1];
+    if (this.tapHold) {
+      // one button for two weapons: tap → primary (missile), hold → secondary (gun)
+      if (anyButton(input, b.primary, true)) {
+        this._holdT += dt;
+        if (this._holdT >= 0.25 && s) s.fire();
+      } else {
+        if (this._holdT > 0 && this._holdT < 0.25 && p) p.fire();
+        this._holdT = 0;
+      }
+      if (s && anyButton(input, b.secondary, true)) s.fire();
+      return;
+    }
+    if (p && anyButton(input, b.primary, p.auto || p.kind === 'ray')) p.fire();
     if (s && anyButton(input, b.secondary, s.auto || s.kind === 'ray')) s.fire();
   }
 
@@ -676,12 +688,9 @@ export class WeaponSet {
       if (this.labels) {
         for (const k in this.labels) {
           const l = this.labels[k];
-          if (on) {
-            _labelState.label = l.label;
-            _labelState.icon = l.icon || 'aim';
-            _labelState.visible = true;
-            input.setActionLabel(k, _labelState);
-          } else input.setActionLabel(k, null);
+          // a fresh object per call (only on a state change): the input layer may keep it
+          if (on) input.setActionLabel(k, { label: l.label, icon: l.icon || 'aim', visible: true });
+          else input.setActionLabel(k, null);
         }
       }
       if (this.hide) {

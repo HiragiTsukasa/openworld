@@ -17,6 +17,7 @@ import {
   isPlayerDriver, ButtonLabel, btn, camDist2, waterLevelAt, burst, play, live,
 } from './vs_common.js';
 import { FxSet } from './vs_fx.js';
+import { noWeapons } from './vs_armed.js';
 
 const _o = new THREE.Vector3();
 const _p = new THREE.Vector3();
@@ -94,6 +95,7 @@ export class HoverController {
     this.hud.gear = 0;
     v.hud = this.hud;
     v.cameraHints = { dist: d.length * 0.85 + 3.6, height: 1.6, pitch: 0.18, lag: 4.5, fov: 66 };
+    noWeapons(v);
     live.add(this);
   }
 
