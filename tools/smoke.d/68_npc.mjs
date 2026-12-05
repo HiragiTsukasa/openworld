@@ -1,0 +1,540 @@
+// Pedestrians (G.npcs, src/entities/npc*.js): ambient population appears around the player out
+// of view and stays bounded, walks on sidewalks (not roads), waits at signalled crosswalks,
+// reacts visibly to every §13 stimulus kind, damage → ragdoll → get up → death → cash pickup,
+// a witness phones the police, a hired follower rides along, carjacking pulls the driver out,
+// despawn leaves no bodies / entities / scene objects behind, riot mode.
+//
+// Positions are found by query (districts, sidewalk graph), never hard-coded.
+
+export const timeout = 600;
+
+export default async (page, h) => {
+  // ---- setup: downtown at noon, population on ---------------------------------------------------
+  const setup = await h.evalG((G) => {
+    G.vehicles.clear();
+    G.npcs.clear();
+    if (G.animals) G.animals.clear();
+    if (G.traffic && G.traffic.clear) G.traffic.clear();
+    if (G.traffic && G.traffic.setDensity) G.traffic.setDensity(0);
+    const p = G.player;
+    if (p.state !== 'foot') p.respawn();
+    p.setInvincible(true);
+    G.police.clear();
+    G.debug.seedRandom(68);
+    G.debug.setTime(12);
+    G.debug.setWeather('clear');
+    const ds = G.world.districts || [];
+    const d = ds.find((x) => /down/.test(String(x.type))) || ds.find((x) => x.kind === 'city') || null;
+    const c = d ? d.center : null;
+    const cx = c ? (c.x !== undefined ? c.x : c[0]) : 0;
+    const cz = c ? (c.z !== undefined ? c.z : c[1]) : 0;
+    const sw = G.roads.nearestSidewalk(cx, cz, 400);
+    const x = sw ? sw.x : cx;
+    const z = sw ? sw.z : cz;
+    G.debug.teleport(x, z);
+    p.teleport(x, NaN, z, 0);
+    G.debug.settle(20000);
+    G.debug.advance(0.3, { render: false });
+    return { district: d ? d.type : null, x, z, cap: G.quality.get('npcCap'), keys: Object.keys(G.npcs).length };
+  });
+  h.log('downtown: ' + JSON.stringify(setup));
+  h.assert(setup.district, 'a city district exists');
+
+  // ---- API surface --------------------------------------------------------------------------------
+  const api = await h.evalG((G) => {
+    const N = G.npcs;
+    const need = ['spawn', 'despawn', 'clear', 'setDensity', 'riot', 'nearest', 'query', 'hire', 'dismiss', 'stats', 'pickArchetype'];
+    const missing = need.filter((k) => typeof N[k] !== 'function');
+    const lines = N.lines && Object.keys(N.lines).length;
+    const n = N.spawn({ pos: { x: G.player.pos.x + 3, y: NaN, z: G.player.pos.z }, preset: 'business_f', behavior: 'idle' });
+    const methods = ['setBehavior', 'goTo', 'say', 'flee', 'attack', 'follow', 'takeDamage', 'ragdoll', 'enterVehicle', 'exitVehicle', 'getInteractions', 'onTap', 'kill', 'lookAt', 'cower'].filter((k) => typeof n[k] !== 'function');
+    const said = n.say('greet', { force: true });
+    const labels = n.getInteractions(G.player).map((i) => i.label);
+    const near = N.nearest(G.player.pos, 10) === n;
+    N.clear();
+    return { missing, methods, lines, said, labels, near, arch: n.archetype, faction: n.faction };
+  });
+  h.log('api: ' + JSON.stringify(api));
+  h.assert(api.missing.length === 0 && api.methods.length === 0, 'npc API complete (' + api.missing.concat(api.methods) + ')');
+  h.assert(api.lines >= 80, 'line bank has many categories (' + api.lines + ')');
+  h.assert(api.labels[0] === '話しかける' && api.labels.includes('雇う ¥' + '') === false && api.labels.some((l) => /^雇う/.test(l)) && api.labels.includes('押す'), 'interaction menu (' + api.labels + ')');
+  h.assert(api.near, 'nearest() finds the NPC');
+
+  // ---- population ---------------------------------------------------------------------------------
+  const pop = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    const spawns = [];
+    const off = G.events.on('npc:spawn', (e) => {
+      const n = e.npc;
+      if (n.ambient) spawns.push(Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z));
+    });
+    N.ambient = true;
+    N.setDensity(1);
+    const counts = [];
+    for (let i = 0; i < 8; i++) {
+      G.debug.advance(1, { render: false });
+      counts.push(N.stats().ambient);
+    }
+    // walk around: sample sidewalk walkers, they must not be on the carriageway
+    let samples = 0;
+    let onRoad = 0;
+    let graph = 0;
+    let maxTotal = 0;
+    const bad = [];
+    for (let i = 0; i < 40; i++) {
+      G.debug.advance(0.5, { render: false });
+      maxTotal = Math.max(maxTotal, N.list.length);
+      for (const n of N.list) {
+        if (!n.alive || n.vehicle || n.state === 'ragdoll' || n.nav.mode !== 'graph' || !n.nav.edge) continue;
+        graph++;
+        if (n.nav.edge.type !== 'sidewalk' || n.nav.cross) continue;
+        samples++;
+        if (G.roads.isOnRoad(n.pos.x, n.pos.z)) {
+          onRoad++;
+          if (bad.length < 4) bad.push([Math.round(n.pos.x), Math.round(n.pos.z), n.act]);
+        }
+      }
+    }
+    const st = N.stats();
+    off();
+    return { counts, minSpawn: spawns.length ? Math.min(...spawns) : -1, nSpawns: spawns.length, samples, onRoad, graph, bad, maxTotal, st };
+  });
+  h.log('population: ' + JSON.stringify(pop));
+  h.assert(pop.counts[pop.counts.length - 1] >= 4, 'ambient pedestrians appear (' + pop.counts + ')');
+  h.assert(pop.maxTotal <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxTotal + ' / ' + setup.cap + ')');
+  h.assert(pop.minSpawn >= 28, 'ambient NPCs spawn away from the player (min ' + pop.minSpawn + ' m)');
+  h.assert(pop.samples > 50 && pop.onRoad / pop.samples < 0.04, 'sidewalk walkers stay off the road (' + pop.onRoad + ' / ' + pop.samples + ' ' + JSON.stringify(pop.bad) + ')');
+  h.assert(pop.st.ms < 4, 'npc update cost is low (' + pop.st.ms + ' ms)');
+  await h.shot('npc_population');
+
+  // ---- crosswalk ----------------------------------------------------------------------------------
+  const cw = await h.evalG((G) => {
+    const N = G.npcs;
+    const R = G.roads;
+    const P = G.player;
+    N.ambient = false;
+    N.clear();
+    const gr = R.sidewalkGraph;
+    let best = null;
+    let bd = Infinity;
+    for (const e of gr.edges) {
+      if (e.type !== 'crosswalk' || e.node === null || e.node === undefined || !e.cum || e.cum.length < 4) continue;
+      if (R.crossingState(e.node, e.segment) === 'none') continue;
+      const a = gr.nodes[e.a];
+      const dd = Math.hypot(a.x - P.pos.x, a.z - P.pos.z);
+      if (dd < bd) {
+        bd = dd;
+        best = e;
+      }
+    }
+    if (!best) return { found: false };
+    const e = best;
+    const a = gr.nodes[e.a];
+    G.debug.teleport(a.x + 6, a.z + 6);
+    G.debug.advance(0.2, { render: false });
+    // wait for the pedestrian light to turn red
+    let k = 0;
+    while (R.crossingState(e.node, e.segment) !== 'wait' && k++ < 400) G.debug.advance(0.25, { render: false });
+    const n = N.spawn({ pos: { x: a.x, y: NaN, z: a.z }, preset: 'business_m', behavior: 'wander', traits: { lawful: 1, drunk: 0, curious: 0 } });
+    n.actDur = 1e9;
+    n.nav.mode = 'graph';
+    n.nav.edge = e;
+    n.nav.dir = 1;
+    n.nav.s = 0;
+    n.nav.cross = 1;
+    n.nav.crossT = 0;
+    n.nav.latX = 0;
+    n.nav.waitS = Math.max(0, e.cum[1] - 0.55);
+    const kerbS = e.cum[1];
+    const proj = () => {
+      // distance along the crosswalk direction from the start corner
+      const pt = {};
+      R.sidewalkPoint(e, 0, pt);
+      let bestS = 0;
+      let bdd = Infinity;
+      for (let s = 0; s <= e.length; s += 0.25) {
+        R.sidewalkPoint(e, s, pt);
+        const dd = (pt.x - n.pos.x) ** 2 + (pt.z - n.pos.z) ** 2;
+        if (dd < bdd) {
+          bdd = dd;
+          bestS = s;
+        }
+      }
+      return bestS;
+    };
+    let waitedT = 0;
+    let maxSWait = 0;
+    let crossedAt = -1;
+    let walkSeenAt = -1;
+    let done = false;
+    let t = 0;
+    let onRoadWhileWait = 0;
+    for (let i = 0; i < 400 && !done; i++) {
+      G.debug.advance(0.25, { render: false });
+      t += 0.25;
+      const st = R.crossingState(e.node, e.segment);
+      if (st === 'walk' && walkSeenAt < 0) walkSeenAt = t;
+      if (n.nav.edge === e && n.nav.cross === 1) {
+        if (st === 'wait') {
+          waitedT += 0.25;
+          maxSWait = Math.max(maxSWait, proj());
+          if (R.isOnRoad(n.pos.x, n.pos.z) && proj() > kerbS + 0.3) onRoadWhileWait++;
+        }
+      }
+      if (n.nav.edge === e && n.nav.cross === 2 && crossedAt < 0) crossedAt = t;
+      if (n.nav.edge !== e && crossedAt >= 0) done = true;
+    }
+    const out = { found: true, len: e.length, kerbS, waitedT, maxSWait, walkSeenAt, crossedAt, done, onRoadWhileWait, act: n.act, edgeType: n.nav.edge && n.nav.edge.type, dist: bd };
+    N.clear();
+    return out;
+  });
+  h.log('crosswalk: ' + JSON.stringify(cw));
+  h.assert(cw.found, 'a signalled crosswalk exists');
+  h.assert(cw.waitedT >= 1 && cw.maxSWait < cw.kerbS + 0.3, 'pedestrian waits at the kerb while the light is red (' + cw.waitedT + ' s, s ' + cw.maxSWait + ' / kerb ' + cw.kerbS + ')');
+  h.assert(cw.crossedAt >= 0 && cw.walkSeenAt >= 0 && cw.crossedAt >= cw.walkSeenAt - 0.3 && cw.done, 'pedestrian crosses on green and reaches the far side (' + [cw.walkSeenAt, cw.crossedAt, cw.done] + ')');
+
+  // ---- every stimulus kind triggers a visible reaction --------------------------------------------
+  const kinds = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.ambient = false;
+    N.clear();
+    const o = G.debug.findOpenGround(P.pos.x, P.pos.z, { radius: 9 }) || { x: P.pos.x, z: P.pos.z };
+    G.debug.teleport(o.x - 10, o.z);
+    G.debug.advance(0.2, { render: false });
+    const cx = o.x;
+    const cz = o.z;
+    const cy = G.world.groundAt(cx, cz);
+    const center = { x: cx, y: cy, z: cz };
+    const KINDS = ['gunfire', 'explosion', 'aim', 'melee', 'crash', 'honk', 'siren', 'engineRev', 'speeding', 'scream', 'fire', 'corpse', 'theft', 'vandalism', 'alarm', 'dance', 'emote', 'bump', 'jumpOnCar', 'nudge', 'throw', 'flash', 'music', 'money', 'stunt', 'weatherShelter'];
+    const res = {};
+    const acts = {};
+    for (const kind of KINDS) {
+      N.clear();
+      let body = null;
+      if (kind === 'corpse') {
+        // the killing itself makes people scream and run; the corpse is found afterwards
+        body = N.spawn({ pos: { x: cx, y: NaN, z: cz }, preset: 'civilian_m', behavior: 'idle' });
+        G.combat.dealDamage(body, 1000, { type: 'bullet' });
+        G.debug.advance(0.5, { render: false });
+      }
+      const ring = [];
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const r = kind === 'fire' || kind === 'flash' || kind === 'nudge' || kind === 'bump' ? 4 : 6;
+        const x = cx + Math.sin(a) * r;
+        const z = cz + Math.cos(a) * r;
+        const n = N.spawn({ pos: { x, y: NaN, z }, preset: i & 1 ? 'civilian_f' : 'civilian_m', behavior: 'idle', yaw: a + Math.PI, traits: { brave: 0.5, curious: 0.7, lawful: 0.5, aggr: 0.2 } });
+        ring.push(n);
+      }
+      G.debug.advance(0.1, { render: false });
+      let src = P;
+      let target = null;
+      const pos = { x: cx, y: cy, z: cz };
+      if (kind === 'aim' || kind === 'nudge' || kind === 'bump') target = ring[0];
+      if (kind === 'melee') target = N.spawn({ pos: { x: cx, y: NaN, z: cz }, preset: 'civilian_m', behavior: 'idle' });
+      if (kind === 'corpse') src = body;
+      if (kind === 'scream') src = null;
+      if (target && (kind === 'aim' || kind === 'nudge' || kind === 'bump')) {
+        pos.x = target.pos.x;
+        pos.z = target.pos.z;
+      }
+      G.events.emit('stimulus', { kind, pos, radius: kind === 'stunt' ? 50 : 25, intensity: 0.8, source: src, target, emote: kind === 'emote' ? 'wave' : undefined });
+      G.debug.advance(0.25, { render: false });
+      let k = 0;
+      for (const n of ring) if (n.reacted === kind) k++;
+      res[kind] = k;
+      acts[kind] = ring.map((n) => n.act).join(',');
+    }
+    N.clear();
+    return { res, acts };
+  });
+  const noReact = Object.keys(kinds.res).filter((k) => kinds.res[k] < 1);
+  h.log('reactions: ' + JSON.stringify(kinds.res));
+  h.assert(noReact.length === 0, 'every stimulus kind triggers a reaction (none for: ' + noReact.join(',') + ' ' + noReact.map((k) => k + ':' + kinds.acts[k]).join(' ') + ')');
+
+  // ---- damage → ragdoll → get up → death → cash pickup ---------------------------------------------
+  const dmg = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    P.setInvincible(true);
+    const fx = Math.sin(P.yaw);
+    const fz = Math.cos(P.yaw);
+    const n = N.spawn({ pos: { x: P.pos.x + fx * 3, y: NaN, z: P.pos.z + fz * 3 }, archetype: 'office', behavior: 'idle' });
+    G.debug.advance(0.2, { render: false });
+    const out = {};
+    G.combat.dealDamage(n, 30, { type: 'melee', instigator: P, source: P });
+    out.fleeAfterHit = n.behavior;
+    n.ragdoll({ impulse: { x: fx * 3, y: 3, z: fz * 3 }, duration: 0.8 });
+    out.ragState = n.state;
+    out.ragBody = !!n.rag;
+    G.debug.advance(0.5, { render: false });
+    out.flying = n.state === 'ragdoll';
+    G.debug.advance(3.5, { render: false });
+    out.afterRag = n.state;
+    out.aliveAfterRag = n.alive;
+    out.ragGone = !n.rag;
+    const money0 = G.economy.money;
+    let deaths = 0;
+    const off = G.events.on('death', (e) => {
+      if (e && (e.entity === n || e.target === n || e.npc === n)) deaths++;
+    });
+    G.combat.dealDamage(n, 1000, { type: 'bullet', instigator: P, source: P });
+    out.dead = !n.alive && n.state === 'dead';
+    out.deathEvent = deaths;
+    G.debug.advance(2, { render: false });
+    // the cash: a props pickup (or a npc fallback pickup) near the body
+    let cash = null;
+    if (G.props && G.props.free) for (const r of G.props.free) if (r.def && r.def.pickup && r.ent && r.ent.pos.distanceTo(n.pos) < 4) cash = r.ent.pos;
+    if (!cash) {
+      const pk = G.entities.query(n.pos, 4, (e) => e.type === 'pickup');
+      if (pk.length) cash = pk[0].pos;
+    }
+    out.cash = !!cash;
+    if (cash) {
+      P.teleport(cash.x, NaN, cash.z, P.yaw);
+      G.debug.advance(1, { render: false });
+    }
+    out.gained = G.economy.money - money0;
+    out.corpseStays = N.list.includes(n);
+    off();
+    N.clear();
+    return out;
+  });
+  h.log('damage: ' + JSON.stringify(dmg));
+  h.assert(dmg.fleeAfterHit === 'flee', 'a hit civilian flees');
+  h.assert(dmg.ragState === 'ragdoll' && dmg.ragBody && dmg.flying, 'ragdoll uses a dynamic body');
+  h.assert(dmg.afterRag !== 'ragdoll' && dmg.aliveAfterRag && dmg.ragGone, 'ragdoll settles and the NPC gets up (' + dmg.afterRag + ')');
+  h.assert(dmg.dead && dmg.corpseStays, 'lethal damage kills; the corpse persists');
+  h.assert(dmg.cash && dmg.gained > 0, 'the dead NPC drops cash that the player can pick up (' + dmg.gained + ')');
+
+  // ---- witness calls the police -------------------------------------------------------------------
+  const wit = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    G.police.clear();
+    const w = [];
+    for (let i = 0; i < 5; i++) w.push(N.spawn({ pos: { x: P.pos.x + 8 + i, y: NaN, z: P.pos.z + 3 }, preset: 'civilian_m', behavior: 'idle', traits: { lawful: 1, brave: 0.6 } }));
+    G.debug.advance(0.2, { render: false });
+    let calls = 0;
+    let witnessed = 0;
+    const offC = G.events.on('npc:witnessCall', () => calls++);
+    G.police.reportCrime('assault', P.pos.clone(), { severity: 1, instigator: P });
+    const rc = G.police.reportCrime;
+    G.police.reportCrime = function (type, pos, o) {
+      if (o && o.witness && o.witness.type === 'npc') witnessed++;
+      return rc.apply(this, arguments);
+    };
+    let calling = 0;
+    let marker = false;
+    let menu = false;
+    for (let i = 0; i < 60 && calls === 0; i++) {
+      G.debug.advance(0.25, { render: false });
+      for (const n of w) {
+        if (n.act === 'call') {
+          calling++;
+          if (n.handKind === 'phone') marker = true;
+          if (n.getInteractions(P).some((it) => it.label === '通報をやめさせる')) menu = true;
+        }
+      }
+    }
+    offC();
+    G.police.reportCrime = rc;
+    const out = { calls, witnessed, calling, marker, menu, level: G.police.level, stats: N.stats().calls };
+    G.police.clear();
+    N.clear();
+    return out;
+  });
+  h.log('witness: ' + JSON.stringify(wit));
+  h.assert(wit.calling > 0 && wit.marker, 'a witness makes a visible phone call');
+  h.assert(wit.menu, 'the call can be interrupted from the interaction menu');
+  h.assert(wit.calls > 0 && wit.witnessed > 0, 'the witness reports the crime to the police');
+
+  // ---- interrupting a call -----------------------------------------------------------------------
+  const stop = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    G.police.clear();
+    const n = N.spawn({ pos: { x: P.pos.x + 2, y: NaN, z: P.pos.z + 1 }, preset: 'civilian_f', behavior: 'idle', traits: { lawful: 1 } });
+    G.debug.advance(0.2, { render: false });
+    let calls = 0;
+    const off = G.events.on('npc:witnessCall', () => calls++);
+    G.police.reportCrime('assault', P.pos.clone(), { severity: 1, instigator: P });
+    for (let i = 0; i < 40 && n.act !== 'call'; i++) G.debug.advance(0.1, { render: false });
+    const calling = n.act === 'call';
+    const it = n.getInteractions(P).find((x) => x.label === '通報をやめさせる');
+    if (it) it.action();
+    G.debug.advance(9, { render: false });
+    off();
+    const out = { calling, item: !!it, calls, call: !!n.call };
+    G.police.clear();
+    N.clear();
+    return out;
+  });
+  h.log('interrupt: ' + JSON.stringify(stop));
+  h.assert(!stop.calling || (stop.item && stop.calls === 0 && !stop.call), 'an interrupted call never reaches the police (' + JSON.stringify(stop) + ')');
+
+  // ---- hired follower rides in the player's car ---------------------------------------------------
+  const fol = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    G.vehicles.clear();
+    const spot = G.debug.findClearSpot(P.pos.x + 6, P.pos.z, { radius: 3 }) || { x: P.pos.x + 6, z: P.pos.z };
+    const v = G.vehicles.spawn('sedan', { pos: { x: spot.x, y: NaN, z: spot.z }, yaw: 0 });
+    const n = N.spawn({ pos: { x: P.pos.x - 2, y: NaN, z: P.pos.z }, archetype: 'gang', faction: 'gang_a', behavior: 'idle' });
+    G.debug.advance(0.5, { render: false });
+    const out = {};
+    out.hired = N.hire(n) && n.hired && N.followers.includes(n) && n.behavior === 'follow';
+    P.teleport(spot.x + 2.5, NaN, spot.z, 0);
+    G.debug.advance(1, { render: false });
+    out.followDist0 = n.pos.distanceTo(P.pos);
+    P.enterVehicle(v, 0, { instant: true });
+    for (let i = 0; i < 40 && n.vehicle !== v; i++) G.debug.advance(0.25, { render: false });
+    out.inCar = n.vehicle === v && n.seat > 0;
+    out.seat = n.seat;
+    P.exitVehicle({ instant: true });
+    G.debug.advance(1.5, { render: false });
+    out.outAgain = !n.vehicle && n.alive;
+    N.dismiss(n);
+    out.dismissed = !n.hired && !N.followers.includes(n);
+    G.vehicles.clear();
+    N.clear();
+    return out;
+  });
+  h.log('follower: ' + JSON.stringify(fol));
+  h.assert(fol.hired, 'hire() makes a follower');
+  h.assert(fol.inCar, 'the follower gets into the player\'s vehicle (' + fol.seat + ')');
+  h.assert(fol.outAgain && fol.dismissed, 'the follower gets out with the player and can be dismissed');
+
+  // ---- vehicle occupants + carjacking -----------------------------------------------------------
+  const jack = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    G.vehicles.clear();
+    const spot = G.debug.findClearSpot(P.pos.x + 5, P.pos.z, { radius: 3 }) || { x: P.pos.x + 5, z: P.pos.z };
+    const v = G.vehicles.spawn('sedan', { pos: { x: spot.x, y: NaN, z: spot.z }, yaw: 0 });
+    G.debug.advance(0.4, { render: false });
+    const d = N.spawn({ inVehicle: v, seat: 0, preset: 'business_m' });
+    const pas = N.spawn({ inVehicle: v, seat: 1, preset: 'civilian_f' });
+    const out = {};
+    out.seated = v.driver === d && d.vehicle === v && pas.vehicle === v && !d.body;
+    G.debug.advance(0.3, { render: false });
+    let stolen = null;
+    const off = G.events.on('vehicle:stolen', (e) => (stolen = e));
+    P.teleport(spot.x - 2.5, NaN, spot.z, Math.PI / 2);
+    G.debug.advance(0.2, { render: false });
+    P.enterVehicle(v);
+    G.debug.advance(1.5, { render: false });
+    out.playerDrives = v.driver === P;
+    out.driverOut = d.vehicle === null && !!d.body;
+    out.stolen = !!stolen && stolen.from === d;
+    out.passengerOut = pas.vehicle !== v;
+    out.driverState = d.state;
+    G.debug.advance(4, { render: false });
+    out.driverAct = d.act;
+    out.driverAlive = d.alive;
+    out.driverMoved = d.state !== 'ragdoll';
+    off();
+    P.exitVehicle({ instant: true });
+    G.police.clear();
+    G.vehicles.clear();
+    out.afterVehClear = N.list.length;
+    N.clear();
+    return out;
+  });
+  h.log('carjack: ' + JSON.stringify(jack));
+  h.assert(jack.seated, 'G.npcs.spawn({inVehicle, seat}) seats cheap occupants');
+  h.assert(jack.playerDrives && jack.driverOut && jack.stolen, 'carjacking pulls the NPC driver out');
+  h.assert(jack.passengerOut, 'passengers bail out of a carjacked car');
+  h.assert(jack.driverAlive && jack.driverMoved && ['flee', 'fight', 'getup', 'call', 'walk', 'stand', 'look', 'injured'].includes(jack.driverAct), 'the pulled-out driver gets up and reacts (' + jack.driverAct + ')');
+
+  // ---- despawn cleanup: no bodies, entities or scene objects left -------------------------------
+  const leak = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    G.vehicles.clear();
+    G.debug.advance(0.3, { render: false });
+    const snap = () => {
+      const ps = G.physics.stats();
+      // dropped cash is a world prop (G.props, expires on its own): not counted as an NPC leak
+      const cash = G.props && G.props.free ? G.props.free.filter((r) => r.def && r.def.pickup).length : 0;
+      return { bodies: ps.bodies - cash, colliders: ps.colliders - cash, ents: G.entities.count - cash, scene: G.scene.children.length, cash };
+    };
+    const before = snap();
+    for (let round = 0; round < 2; round++) {
+      const made = [];
+      for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * Math.PI * 2;
+        made.push(N.spawn({ pos: { x: P.pos.x + Math.sin(a) * 7, y: NaN, z: P.pos.z + Math.cos(a) * 7 }, behavior: 'wander' }));
+      }
+      made[0].setUmbrella(true);
+      made[1].hold('phone');
+      made[2].ragdoll({ impulse: { x: 1, y: 2, z: 0 }, duration: 3 });
+      G.combat.dealDamage(made[3], 1000, { type: 'bullet' });
+      made[4].ragdoll({ impulse: { x: 0, y: 2, z: 1 }, duration: 3 });
+      G.combat.dealDamage(made[4], 1000, { type: 'bullet' });
+      N.hire(made[5]);
+      G.debug.advance(1, { render: false });
+      N.clear();
+      G.debug.advance(0.3, { render: false });
+    }
+    const after = snap();
+    return { before, after, list: N.list.length, followers: N.followers.length, stats: N.stats() };
+  });
+  h.log('cleanup: ' + JSON.stringify(leak));
+  h.assert(leak.list === 0 && leak.followers === 0, 'clear() empties the list and followers');
+  h.assert(leak.after.bodies === leak.before.bodies && leak.after.colliders === leak.before.colliders, 'no physics bodies leak (' + JSON.stringify([leak.before, leak.after]) + ')');
+  h.assert(leak.after.ents === leak.before.ents && leak.after.scene <= leak.before.scene, 'no entities / scene objects leak');
+
+  // ---- riot ---------------------------------------------------------------------------------------
+  const riot = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    P.setInvincible(true);
+    const crowd = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      crowd.push(N.spawn({ pos: { x: P.pos.x + 6 + Math.sin(a) * 4, y: NaN, z: P.pos.z + Math.cos(a) * 4 }, behavior: 'wander' }));
+    }
+    G.debug.advance(0.3, { render: false });
+    let hits = 0;
+    const off = G.events.on('damage', (e) => {
+      const i = e && e.info && (e.info.instigator || e.info.source);
+      if (i && i.type === 'npc') hits++;
+    });
+    N.riot(true);
+    const rioting = crowd.filter((n) => n.act === 'riot' || n.act === 'fight').length;
+    G.debug.advance(8, { render: false });
+    const fighting = crowd.filter((n) => n.alive && (n.act === 'riot' || n.act === 'fight')).length;
+    N.riot(false);
+    G.debug.advance(3, { render: false });
+    const still = crowd.filter((n) => n.alive && n.act === 'riot').length;
+    off();
+    const out = { rioting, fighting, hits, still, flag: N.rioting };
+    N.clear();
+    return out;
+  });
+  h.log('riot: ' + JSON.stringify(riot));
+  h.assert(riot.rioting >= 6, 'riot(true) turns the crowd violent (' + riot.rioting + ')');
+  h.assert(riot.hits > 0, 'rioters hit each other (' + riot.hits + ')');
+  h.assert(!riot.flag && riot.still === 0, 'riot(false) calms them down');
+
+  // ---- tidy up ------------------------------------------------------------------------------------
+  await h.evalG((G) => {
+    G.npcs.clear();
+    G.npcs.ambient = false;
+    G.npcs.setDensity(1);
+    G.police.clear();
+    G.player.setInvincible(false);
+    if (G.traffic && G.traffic.setDensity) G.traffic.setDensity(1);
+    G.debug.seedRandom(null);
+  });
+};

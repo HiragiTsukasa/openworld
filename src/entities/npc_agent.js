@@ -309,8 +309,8 @@ export class Npc {
   }
 
   /**
-   * enterVehicle(vehicle, seat?, {instant, run}) → true when seated now or walking to the door.
-   * Seat 0 = driver; default the first free passenger seat.
+   * enterVehicle(vehicle, seat?, {instant, walk, run}) → true when seated now (or, with `walk`,
+   * walking / running to the door first). Seat 0 = driver; default the first free passenger seat.
    */
   enterVehicle(v, seat, opts) {
     if (!this.alive || !v || typeof v.enter !== 'function' || v.wrecked || v.alive === false) return false;
@@ -320,7 +320,7 @@ export class Npc {
     let idx = seat;
     if (idx === undefined || idx === null) idx = typeof v.freeSeat === 'function' ? v.freeSeat(true) : 1;
     if (idx === undefined || idx === null || idx < 0) return false;
-    if (o.instant || this.state === 'ragdoll' || this.pos.distanceToSquared(v.pos) < 3.2 * 3.2 || this.far) return this._seat(v, idx, !!o.instant);
+    if (!o.walk || o.instant || this.state === 'ragdoll' || this.pos.distanceToSquared(v.pos) < 3.2 * 3.2 || this.far) return this._seat(v, idx, !!o.instant);
     B.setBehavior(this, 'enterVehicle', { target: v, seat: idx, run: o.run !== false });
     return true;
   }
@@ -907,6 +907,62 @@ export class Npc {
     this.pos.z = nz;
     if (gy >= this.pos.y) this.pos.y = gy;
     else this.pos.y = Math.max(gy, this.pos.y - 7 * dt);
+    this._vehicleClear();
+  }
+
+  /**
+   * keeps the capsule out of vehicle boxes: the kinematic body would otherwise shove parked
+   * cars around (and get "run over" by the car it pushed).
+   */
+  _vehicleClear() {
+    const V = G.vehicles;
+    const list = V && V.list;
+    if (!list || list.length === 0) return;
+    const r = C.RADIUS + 0.06;
+    const vel = this.velocity;
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (!v || !v.pos || !v.def || !v.def.dims) continue;
+      const d = v.def.dims;
+      const hl = d.length * 0.5 + r;
+      const hw = d.width * 0.5 + r;
+      const dx = this.pos.x - v.pos.x;
+      const dz = this.pos.z - v.pos.z;
+      const rr = hl + hw;
+      if (dx * dx + dz * dz > rr * rr) continue;
+      if (this.pos.y > v.pos.y + d.height + 0.1 || this.pos.y + C.HEIGHT < v.pos.y - 0.8) continue;
+      const yaw = Number.isFinite(v.yaw) ? v.yaw : 0;
+      const sn = Math.sin(yaw);
+      const cs = Math.cos(yaw);
+      const lz = dx * sn + dz * cs;
+      const lx = dx * cs - dz * sn;
+      const px = hw - Math.abs(lx);
+      const pz = hl - Math.abs(lz);
+      if (px <= 0 || pz <= 0) continue;
+      let nx;
+      let nz;
+      let k;
+      if (px < pz) {
+        nx = lx >= 0 ? cs : -cs;
+        nz = lx >= 0 ? -sn : sn;
+        k = px;
+      } else {
+        nx = lz >= 0 ? sn : -sn;
+        nz = lz >= 0 ? cs : -cs;
+        k = pz;
+      }
+      this.pos.x += nx * k;
+      this.pos.z += nz * k;
+      const vn = vel.x * nx + vel.z * nz;
+      if (vn < 0) {
+        vel.x -= nx * vn;
+        vel.z -= nz * vn;
+      }
+      if (this.avoidT <= 0 && this.wantSpeed > 0.3) {
+        this.avoidT = 0.6;
+        this.avoidSide = vel.x * nz - vel.z * nx > 0 ? -1 : 1;
+      }
+    }
   }
 
   _groundStick(dt) {

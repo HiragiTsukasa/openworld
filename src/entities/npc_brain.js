@@ -1395,10 +1395,39 @@ const ACTS = {
       }
       if (typeof v.exitPoint === 'function') v.exitPoint(p.n, T.v2);
       else T.v2.copy(v.pos);
-      const dist = n.navTo(T.v2.x, T.v2.z, p.run ? n.runSpeed : n.walkSpeed * 1.4, think, 0.5);
+      const exitX = T.v2.x;
+      const exitZ = T.v2.z;
+      const dist = Math.hypot(exitX - n.pos.x, exitZ - n.pos.z);
+      // door on the far side: walk round the nearer end of the vehicle instead of into it
+      let tx = exitX;
+      let tz = exitZ;
+      const dims = v.def && v.def.dims;
+      if (dims && Number.isFinite(v.yaw)) {
+        const sn = Math.sin(v.yaw);
+        const cs = Math.cos(v.yaw);
+        const ax = n.pos.x - v.pos.x;
+        const az = n.pos.z - v.pos.z;
+        const lx = ax * cs - az * sn;
+        const lz = ax * sn + az * cs;
+        const ex = (exitX - v.pos.x) * cs - (exitZ - v.pos.z) * sn;
+        const hl = dims.length * 0.5;
+        const hw = dims.width * 0.5;
+        if (lx * ex < 0 && Math.abs(lx) > hw * 0.5 && Math.abs(lz) < hl + 0.5) {
+          const cx = (lx > 0 ? 1 : -1) * (hw + 0.85);
+          const cz = (lz > 0 ? 1 : -1) * (hl + 0.85);
+          tx = v.pos.x + cx * cs + cz * sn;
+          tz = v.pos.z - cx * sn + cz * cs;
+        } else if (Math.abs(lz) > hl && lx * ex < 0) {
+          const cx = (ex > 0 ? 1 : -1) * (hw + 0.85);
+          const cz = (lz > 0 ? 1 : -1) * (hl + 0.85);
+          tx = v.pos.x + cx * cs + cz * sn;
+          tz = v.pos.z - cx * sn + cz * cs;
+        }
+      }
+      n.navTo(tx, tz, p.run ? n.runSpeed : n.walkSpeed * 1.4, think, 0.35);
       if (think) n._probe();
       locoAnim(n, false);
-      if (dist < 0.9 || (n.actT > 8 && dist < 4) || n.actT > 20) {
+      if (dist < 1.3 || (n.actT > 6 && dist < 3) || n.actT > 20) {
         if (!n._seat(v, p.n, false)) resume(n);
         else if (n.hired) n.say('followerEnter');
       }
@@ -2136,7 +2165,12 @@ const REACT = {
   },
 
   music(n, s, dist, src) {
-    if (dist > 20 || !prioOk(n, 2) || !chance(0.45)) return false;
+    if (dist > 20 || !prioOk(n, 2)) return false;
+    if (!chance(0.45)) {
+      // not in the mood to dance: a glance at the music
+      startLook(n, src && src.pos ? src : s.pos, rnd(1.5, 3), chance(0.3) ? 'music' : null);
+      return true;
+    }
     const p = begin(n, 'cheer', 2, rnd(4, 8));
     p.target = src && src.pos ? src : null;
     setTargetPos(p, s.pos);

@@ -991,7 +991,7 @@ export const npcs = registerSystem({
       for (const f of S.followers) {
         if (!f.alive || f.vehicle || f.base !== 'follow' || f.pos.distanceToSquared(v.pos) > 45 * 45) continue;
         if (k >= _seats.length) break;
-        f.enterVehicle(v, _seats[k++], { run: true });
+        f.enterVehicle(v, _seats[k++], { walk: true, run: true });
       }
     });
     G.events.on('player:exitVehicle', (e) => {
