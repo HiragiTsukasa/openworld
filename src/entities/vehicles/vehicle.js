@@ -174,9 +174,11 @@ function colliderDescs(def, model) {
   const w = two ? Math.max(1.1, d.width) : d.width;
   const hh = d.height * 0.7;
   const l = d.length;
+  // (mass properties are given in the first collider's local frame)
+  const t0 = descs[0].translation;
   descs[0].setMassProperties(
     mass,
-    { x: 0, y: comY, z: 0 },
+    { x: -(t0 ? t0.x : 0), y: comY - (t0 ? t0.y : 0), z: -(t0 ? t0.z : 0) },
     { x: (mass * (hh * hh + l * l)) / 12, y: (mass * (w * w + l * l)) / 12, z: (mass * (w * w + hh * hh)) / 12 },
     { x: 0, y: 0, z: 0, w: 1 }
   );
@@ -321,7 +323,7 @@ export class Vehicle {
     this._railYawRate = 0;
     this._railSpeed = 0;
     this._railY = 0;
-    this._baseLinDamp = 0.02;
+    this._baseLinDamp = model && model.wheels && model.wheels.length ? 0 : 0.02; // wheeled: drag is modelled by the controller
     this._baseAngDamp = 0.3;
     this._offContact = null;
     this._interactions = null;
@@ -1731,7 +1733,8 @@ export const vehicles = registerSystem({
         v._nearCam = v._camD2 < 110 * 110;
         // engine idles off a while after the last input without a driver
         if (v.engineOn) {
-          if (!v.driver && !v.ai) {
+          const k = v.controls;
+          if (!v.driver && !v.ai && k.throttle === 0 && k.steer === 0 && k.lift === 0) {
             v._engineIdle += dt;
             if (v._engineIdle > 25) v.engineOn = false;
           }

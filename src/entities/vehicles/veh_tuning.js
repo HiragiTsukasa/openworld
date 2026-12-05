@@ -44,7 +44,7 @@ const ENGINES = {
 const KINDS = {
   car: { f: 1.55, zc: 0.32, zr: 0.5, bump: 0.13, mu: 0.86, steer: 0.6, steerRate: 3.2, df: 0.16, roll: 7, air: 2.2, hb: 0.42, fb: 1, rb: 1, pow: 0.05, drift: 0.45, assist: 0.55 },
   sports: { f: 2.0, zc: 0.38, zr: 0.58, bump: 0.09, mu: 0.88, steer: 0.58, steerRate: 3.8, df: 0.38, roll: 10, air: 2.4, hb: 0.36, fb: 1.02, rb: 0.97, pow: 0.22, drift: 0.85, assist: 0.7 },
-  muscle: { f: 1.7, zc: 0.32, zr: 0.5, bump: 0.11, mu: 0.88, steer: 0.58, steerRate: 3.4, df: 0.22, roll: 8, air: 2.2, hb: 0.36, fb: 1, rb: 0.94, pow: 0.32, drift: 0.95, assist: 0.7 },
+  muscle: { f: 1.7, zc: 0.32, zr: 0.5, bump: 0.11, mu: 0.88, steer: 0.58, steerRate: 3.4, df: 0.22, roll: 8, air: 2.2, hb: 0.36, fb: 1, rb: 0.96, pow: 0.24, drift: 0.95, assist: 0.7 },
   suv: { f: 1.35, zc: 0.32, zr: 0.5, bump: 0.16, mu: 0.84, steer: 0.6, steerRate: 3.0, df: 0.1, roll: 9, air: 2.0, hb: 0.48, fb: 0.94, rb: 1, pow: 0, drift: 0.3, assist: 0.5 },
   van: { f: 1.35, zc: 0.32, zr: 0.52, bump: 0.13, mu: 0.8, steer: 0.62, steerRate: 2.8, df: 0.06, roll: 10, air: 1.6, hb: 0.52, fb: 0.86, rb: 1.04, pow: 0, drift: 0.12, assist: 0.45 },
   offroad: { f: 1.15, zc: 0.3, zr: 0.45, bump: 0.24, mu: 0.84, steer: 0.62, steerRate: 3.0, df: 0.06, roll: 7, air: 2.4, hb: 0.45, fb: 0.96, rb: 1, pow: 0.05, drift: 0.5, assist: 0.55 },
@@ -54,8 +54,8 @@ const KINDS = {
   kart: { f: 3.0, zc: 0.4, zr: 0.6, bump: 0.035, mu: 0.98, steer: 0.5, steerRate: 4.5, df: 0.2, roll: 12, air: 2.0, hb: 0.4, fb: 1.02, rb: 0.98, pow: 0.15, drift: 0.8, assist: 0.6 },
   buggy: { f: 1.3, zc: 0.3, zr: 0.46, bump: 0.22, mu: 0.86, steer: 0.6, steerRate: 3.6, df: 0.06, roll: 6, air: 3.0, hb: 0.4, fb: 1, rb: 0.96, pow: 0.2, drift: 0.85, assist: 0.6 },
   utility: { f: 1.4, zc: 0.35, zr: 0.55, bump: 0.1, mu: 0.8, steer: 0.65, steerRate: 2.4, df: 0, roll: 10, air: 1, hb: 0.6, fb: 1, rb: 1, pow: 0, drift: 0.1, assist: 0.4 },
-  bike: { f: 1.8, zc: 0.36, zr: 0.55, bump: 0.12, mu: 0.88, steer: 0.5, steerRate: 4.0, df: 0.08, roll: 0, air: 2.6, hb: 0.5, fb: 1, rb: 1, pow: 0, drift: 0.35, assist: 0.5 },
-  bicycle: { f: 2.0, zc: 0.36, zr: 0.55, bump: 0.08, mu: 0.86, steer: 0.55, steerRate: 4.0, df: 0, roll: 0, air: 2.0, hb: 0.55, fb: 1, rb: 1, pow: 0, drift: 0.3, assist: 0.5 },
+  bike: { f: 1.8, zc: 0.36, zr: 0.55, bump: 0.12, mu: 0.88, steer: 0.5, steerRate: 4.0, df: 0.08, roll: 0, air: 2.6, hb: 0.72, fb: 1, rb: 1, pow: 0, drift: 0.35, assist: 0.5 },
+  bicycle: { f: 2.0, zc: 0.36, zr: 0.55, bump: 0.08, mu: 0.86, steer: 0.55, steerRate: 4.0, df: 0, roll: 0, air: 2.0, hb: 0.75, fb: 1, rb: 1, pow: 0, drift: 0.3, assist: 0.5 },
 };
 
 /** kindOf(def) → key of KINDS */

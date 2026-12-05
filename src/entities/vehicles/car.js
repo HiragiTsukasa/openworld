@@ -181,6 +181,12 @@ export class CarController {
     this.brakeIn = 0;
     this.handbrake = false;
     this.hbGrip = 1;
+    this.drifting = false; // player drift hold active
+    this.driftT = 0; // seconds in the current drift
+    this._driftOff = 0;
+    this._driftPush = 0;
+    this._velAng = 0;
+    this._velYawRate = 0;
     this.burnout = 0;
     this.yawRate = 0;
     this.surface = 'road';
@@ -255,12 +261,25 @@ export class CarController {
     const abs = speed < 0 ? -speed : speed;
     const q = v.quat;
     // yaw rate about the body up axis
-    const av = body.angvel(_av);
+    let av = body.angvel(_av);
     const ux = 2 * (q.x * q.y - q.w * q.z);
     const uy = 1 - 2 * (q.x * q.x + q.z * q.z);
     const uz = 2 * (q.y * q.z + q.w * q.x);
     const yawRate = av.x * ux + av.y * uy + av.z * uz;
     this.yawRate = yawRate;
+    // turn rate of the direction of travel (drift hold works relative to it)
+    {
+      const vx = v.velocity.x;
+      const vz = v.velocity.z;
+      if (vx * vx + vz * vz > 4) {
+        const va = Math.atan2(vx, vz);
+        let d = va - this._velAng;
+        if (d > Math.PI) d -= 2 * Math.PI;
+        else if (d < -Math.PI) d += 2 * Math.PI;
+        this._velAng = va;
+        this._velYawRate += (clamp(d / dt, -4, 4) - this._velYawRate) * 0.5;
+      } else this._velYawRate = 0;
+    }
 
     // ---- pedals → drive / brake ----------------------------------------------------------------
     const dead = v.wrecked || this.wrecked || v.engineHealth <= 0 || v.flooded || !v.engineOn;
@@ -338,8 +357,8 @@ export class CarController {
     const grounded = this.contacts >= 2;
     if (speed > 3 && grounded) {
       const ai = !v.driver || v.driver.type !== 'player';
-      const assist = ai ? 0.9 : T.assist * (1 - 0.45 * Math.abs(c.steer));
-      target += clamp(beta * assist, -0.5, 0.5);
+      const assist = ai ? 0.9 : this.drifting ? 0.85 : T.assist * (1 - 0.45 * Math.abs(c.steer));
+      target += clamp(beta * assist, -0.6, 0.6);
     }
     target = clamp(target, -T.steerLock - 0.12, T.steerLock + 0.12);
     const back = Math.abs(target) < Math.abs(this.steerAngle) || target * this.steerAngle < 0;
@@ -354,9 +373,11 @@ export class CarController {
     const hbTarget = handbrake ? T.handbrakeGrip : 1;
     this.hbGrip = approach(this.hbGrip, hbTarget, (handbrake ? 6 : 2.6) * dt);
     let powerOS = 1;
-    if (T.powerOversteer > 0 && drive > 0.3 && speed > 6 && T.driveType !== 'fwd') {
-      const sliding = clamp01((Math.abs(beta) - 0.06) / 0.25);
-      powerOS = 1 - T.powerOversteer * drive * (0.35 + 0.65 * sliding);
+    if (T.powerOversteer > 0 && drive > 0.3 && speed > 6 && T.driveType !== 'fwd' && (!v.driver || v.driver.type === 'player')) {
+      // loosens the rear while a slide builds up, gives grip back in a big slide so it stays catchable
+      const ab = Math.abs(beta);
+      const sliding = ab < 0.25 ? clamp01((ab - 0.04) / 0.21) : clamp01(1 - (ab - 0.25) / 0.35);
+      powerOS = 1 - T.powerOversteer * (T.driveType === 'awd' ? 0.45 : 1) * drive * (0.3 + 0.7 * sliding);
     }
 
     // ---- per wheel ----------------------------------------------------------------------------------------
@@ -365,10 +386,10 @@ export class CarController {
     const brakeTotal = brake * T.braking * T.mass * dt;
     const frontBrake = (brakeTotal * 0.6) / this.nFront;
     const rearBrake = (brakeTotal * 0.4) / this.nRear;
-    const coast = force === 0 && brake === 0;
+    const coast = drive <= 0.02 && drive >= -0.02 && brake === 0; // engine braking only off-throttle
     const hold = coast && abs < 0.6 && drive === 0;
     const coastImp = ((hold ? 7 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
-    const handImp = (T.braking * 1.1 * T.mass * dt) / this.nRear;
+    const handImp = (T.braking * (this._vt > 0 ? 0.8 : 0.5) * T.mass * dt) / this.nRear;
     for (let i = 0; i < n; i++) {
       const w = L[i];
       const rearLocked = handbrake && !w.front;
@@ -380,7 +401,7 @@ export class CarController {
       let b = 0;
       if (rearLocked) b = handImp;
       else if (brake > 0) b = w.front ? frontBrake : rearBrake;
-      else if (ef === 0) b = coastImp;
+      else if (coast) b = coastImp;
       if (w.popped && ef === 0) b += (0.8 * T.mass * dt) / n;
       vc.setWheelBrake(i, b);
       let mu = T.mu * this.grips[i] * (w.front ? T.frontBias : T.rearBias);
@@ -390,6 +411,9 @@ export class CarController {
       vc.setWheelFrictionSlip(i, mu);
     }
     vc.updateVehicle(dt, this.rayFlags, this.rayGroups);
+    // the wheel impulses changed the body's spin: everything below starts from the fresh value
+    av = body.angvel(_av);
+    const yawRate2 = av.x * ux + av.y * uy + av.z * uz;
 
     // ---- body forces: drag, downforce, anti-roll, yaw limiter, air control -------------------------------
     const lv = body.linvel(_lv);
@@ -411,7 +435,16 @@ export class CarController {
         body.applyImpulse(_imp, true);
       }
       this._antiRoll(dt, q, av);
-      this._yawLimiter(dt, abs, aLat, yawRate, handbrake, ux, uy, uz, av);
+      this._driftPush = 0;
+      this._yawLimiter(dt, abs, aLat, yawRate2, handbrake, ux, uy, uz, av);
+      if (this._driftPush > 0 && hs > 1) {
+        // held drift: push along the direction of travel so the slide does not scrub all speed
+        const k = (this._driftPush * T.mass * dt) / hs;
+        _imp.x = lv.x * k;
+        _imp.y = 0;
+        _imp.z = lv.z * k;
+        body.applyImpulse(_imp, true);
+      }
     } else if (this.contacts === 0) {
       this._airControl(dt, c, av, q);
     }
@@ -552,20 +585,71 @@ export class CarController {
   }
 
   _yawLimiter(dt, abs, aLat, yawRate, handbrake, ux, uy, uz, av) {
-    if (abs < 4) return;
+    if (abs < 4) {
+      this.drifting = false;
+      return;
+    }
     const T = this.tune;
     const v = this.vehicle;
     const player = v.driver && v.driver.type === 'player';
+    const two = this._vt > 0;
+    const beta = this.slip;
+    const ab = beta < 0 ? -beta : beta;
+    const c = v.controls;
+    let dw = 0;
+    // ---- player drift hold: once the tail is out (handbrake / power), the slide angle follows
+    // the steering instead of snapping back or spinning out: steer into the turn = wider angle,
+    // centred = held angle, countersteer or lift off = straighten out. Works on the yaw rate
+    // relative to the turn rate of the direction of travel, so the tyres cannot fight it.
+    if (player && !two && T.driftAllowance >= 0.3) {
+      const thr = c.throttle > 0 ? c.throttle : 0;
+      const into = clamp(c.steer * Math.sign(beta), -1, 1); // + = steering into the turn
+      if (!this.drifting) {
+        if (ab > 0.16 && abs > 8 && (handbrake || thr > 0.5) && beta * yawRate < 0.05) {
+          this.drifting = true;
+          this.driftT = 0;
+          this._driftOff = 0;
+        }
+      } else {
+        this._driftOff = (thr < 0.2 && !handbrake) || into < -0.55 ? this._driftOff + dt : 0;
+        if (ab < 0.06 || abs < 5 || this._driftOff > 0.3 || this.contacts < 2) this.drifting = false;
+      }
+      if (this.drifting) {
+        this.driftT += dt;
+        const amt = 0.55 + 0.45 * T.driftAllowance;
+        let bt = (0.22 + 0.14 * thr + 0.22 * into) * amt;
+        if (handbrake) bt += 0.08;
+        if (this._driftOff > 0) bt *= 0.4;
+        bt = clamp(bt, 0.04, 0.7);
+        const wt = this._velYawRate + 3.5 * (beta - Math.sign(beta) * bt);
+        dw = clamp((wt - yawRate) * Math.min(1, 9 * dt), -0.3, 0.3);
+        // a held drift keeps most of its speed (arcade)
+        if (thr > 0.2) this._driftPush = thr * Math.min(T.accel, 6) * 0.55 * Math.min(1, ab * 3);
+        av.x += ux * dw;
+        av.y += uy * dw;
+        av.z += uz * dw;
+        this.body.setAngvel(av, true);
+        return;
+      }
+    } else this.drifting = false;
     let allow = player ? T.driftAllowance : 0.2;
-    if (handbrake) allow += 0.9;
+    if (handbrake) allow += two ? 0.2 : 0.6;
     const rMax = (aLat / abs) * (1 + allow) + 0.15;
     const a = Math.abs(yawRate);
-    if (a <= rMax) return;
-    const excess = (a - rMax) * Math.sign(yawRate);
-    const k = Math.min(1, (player ? 5 : 9) * dt);
-    av.x -= ux * excess * k;
-    av.y -= uy * excess * k;
-    av.z -= uz * excess * k;
+    if (a > rMax) dw = -(a - rMax) * Math.sign(yawRate) * Math.min(1, (player ? 5 : 9) * dt);
+    // slip-angle limiter: a slide settles at a held angle instead of spinning out
+    // (beta > 0 = rear sliding left = yawing right; pushing the yaw rate up reduces it)
+    let bMax = two ? 0.28 : player ? 0.42 + 0.3 * T.driftAllowance : 0.22;
+    if (handbrake && !two) bMax += 0.12;
+    const soft = bMax * 0.7;
+    if (ab > soft && beta * yawRate < 0) {
+      const ex = ab - soft;
+      dw += Math.sign(beta) * Math.min(ex * (ab > bMax ? 14 : 5), 3) * dt * (1 + Math.min(1, abs / 25));
+    }
+    if (dw === 0) return;
+    av.x += ux * dw;
+    av.y += uy * dw;
+    av.z += uz * dw;
     this.body.setAngvel(av, true);
   }
 
