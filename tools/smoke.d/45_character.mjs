@@ -7,7 +7,7 @@ export const timeout = 300;
 
 const CORE_STATES = ('idle walk run sprint crouch crouchWalk jump fall land climb vault swim swimIdle dive sit drive ride punch kick ' +
   'aim1h aim2h shoot reload throw carry push hit stagger die lie getUp handsUp cower flee talk phone smoke lean cheer wave point ' +
-  'dance1 dance2 dance3 parachute glide skydive ragdoll').split(' ');
+  'dance1 dance2 dance3 parachute glide skydive jetpack grapple ragdoll').split(' ');
 const CORE_PRESETS = ('player civilian_m civilian_f business_m business_f student_m student_f civilian_old tourist beachgoer police swat ' +
   'soldier medic firefighter gang_a gang_b worker chef pilot').split(' ');
 

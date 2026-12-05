@@ -433,7 +433,6 @@ const ARM_M = [
   [0.0, 0.047, 0.051, 0.049, 0],
   [0.16, 0.052, 0.051, 0.048, 0.001],
   [0.32, 0.049, 0.05, 0.045, 0.002],
-  [0.55, 0.045, 0.048, 0.041, 0.003],
   [0.78, 0.041, 0.043, 0.039, 0.001],
   [1.0, 0.037, 0.038, 0.038, 0, 1],
   [1.14, 0.04, 0.041, 0.04, 0],
@@ -445,9 +444,8 @@ const ARM_M = [
 const LEG_M = [
   [-0.2, 0.064, 0.064, 0.064, 0],
   [-0.08, 0.085, 0.088, 0.09, 0],
-  [0.04, 0.091, 0.094, 0.093, 0.004],
+  [0.04, 0.091, 0.094, 0.093, 0.004, 1],
   [0.4, 0.076, 0.08, 0.072, 0.008],
-  [0.62, 0.066, 0.07, 0.062, 0.006],
   [0.84, 0.056, 0.059, 0.053, 0.004],
   [1.0, 0.05, 0.056, 0.05, 0.006, 1],
   [1.12, 0.05, 0.052, 0.055, -0.002],
@@ -994,7 +992,7 @@ function buildArm(b, P, side, lod, top, gear) {
 }
 
 function buildLeg(b, P, side, lod, bottom, shoe) {
-  let rows = lodRows(limbRows(LEG_M, P, false), lod, lod === 1 ? 3 : 5);
+  let rows = lodRows(limbRows(LEG_M, P, false), lod, lod === 1 ? 4 : 5);
   const len = bottom.len > 0.05 ? legS(P, bottom.len) : -1;
   const shaft = shoe.shaft > 0 ? legS(P, P.hipY - P.ankleY - shoe.shaft) : -1;
   const steps = [];
@@ -1134,7 +1132,7 @@ function buildShoe(b, P, side, lod, shoe, type) {
   if (open) rows = rows.map((r) => [r[0], r[1] * 0.94, r[2] * (r[0] > 0.0 ? 0.82 : 0.95), r[3]]);
   if (shoe.pointy) rows = rows.map((r) => [r[0] * (r[0] > 0 ? 1.04 : 1), r[1] * (r[0] > 0.12 ? 0.85 : 0.97), r[2] * (r[0] > 0.1 ? 0.88 : 1), r[3]]);
   rows = lod === 0 ? [rows[0], rows[1], rows[2], rows[3], rows[4], rows[6], rows[7]] : lod === 1 ? [rows[0], rows[2], rows[4], rows[7]] : [rows[2], rows[6]];
-  const sides = [8, 4, 4][lod];
+  const sides = [7, 4, 4][lod];
   const ring = rows.map((r) => {
     const h = (r[2] - r[3]) * 0.5;
     return { c: [x0 + side * (r[0] > 0.1 ? -0.004 : 0), r[3] + h + lift, r[0] * k], a: h * (r[0] < -0.05 ? 0.9 : 1), bF: r[1] * k, bB: r[1] * k, n: 3.0, v: (r[0] + 0.08) / 0.3, z: r[0] };
