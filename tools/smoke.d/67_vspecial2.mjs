@@ -115,7 +115,7 @@ export default async (page, h) => {
       const cow = G.animals && G.animals.spawn ? G.animals.spawn('cow', { pos: { x: ux - 2, y: ugy, z: uz + 1 } }) : null;
       let prop = null;
       try {
-        prop = G.props && G.props.spawn && G.props.kinds && G.props.kinds.length ? G.props.spawn(G.props.kinds[0], { pos: { x: ux, y: ugy + 0.5, z: uz - 2 }, dynamic: true }) : null;
+        prop = G.props && G.props.spawn && G.props.kinds && G.props.kinds.length ? G.props.spawn(G.props.kinds[0], { x: ux, y: ugy + 0.5, z: uz - 2 }, 0, { dynamic: true }) : null;
       } catch (_) {
         prop = null;
       }
