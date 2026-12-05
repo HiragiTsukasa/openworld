@@ -100,6 +100,21 @@ const V_FAR_UV = `
 #endif
 `;
 
+// instance colour r ≥ 8 selects the neighbouring atlas cell (plant variant without a new draw)
+const V_COLOR = `
+#if defined( USE_COLOR_ALPHA )
+  vColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+  vColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+  vColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+  vColor.xyz *= mod( instanceColor.xyz, 8.0 );
+#endif
+`;
+
 function patch(sh, o, fade, thin) {
   sh.uniforms.uVgCam = U_CAM;
   sh.uniforms.uVgFade = fade;
@@ -115,6 +130,10 @@ function patch(sh, o, fade, thin) {
     fs = fs.replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= vVgB;\n');
   } else {
     vs = vs.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + V_FADE);
+  }
+  if (o.vshift) {
+    vs = vs.replace('#include <uv_vertex>', '#include <uv_vertex>\n#if defined(USE_INSTANCING_COLOR) && defined(USE_MAP)\n  if (instanceColor.r >= 8.0 && vMapUv.y < 1.5) vMapUv.x += 0.125;\n#endif\n');
+    vs = vs.replace('#include <color_vertex>', V_COLOR);
   }
   fs = fs.replace('#include <common>', '#include <common>\n' + F_HEAD);
   fs = fs.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + F_FADE);
@@ -132,7 +151,7 @@ function wrap(mat, o, fade, thin) {
   const prev = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey;
   const own = Object.prototype.hasOwnProperty.call(mat, 'onBeforeCompile');
-  const key = '|vg' + (o.atlas ? 'a' : '') + (o.flat ? 'f' : '') + (o.far ? 'b' : '');
+  const key = '|vg' + (o.atlas ? 'a' : '') + (o.flat ? 'f' : '') + (o.far ? 'b' : '') + (o.vshift ? 'v' : '');
   mat.onBeforeCompile = function (sh, r) {
     if (own && prev) prev.call(this, sh, r);
     patch(sh, o, fade, thin);
@@ -179,7 +198,7 @@ export function vegMaterial(o = {}) {
       /* optional */
     }
   }
-  const flags = { atlas: true, flat: o.flat !== false };
+  const flags = { atlas: true, flat: o.flat !== false, vshift: !!o.vshift };
   wrap(mat, flags, mat.userData.vgFade);
   let depth = null;
   if (M && typeof M.windDepth === 'function' && o.wind) {
@@ -436,21 +455,38 @@ export class FarCards {
     this.D = D.array;
     if (this.parent) this.parent.add(m);
   }
+  /** staging writes (the live buffers keep drawing until end() swaps the new set in) */
   begin() {
-    this.n = 0;
+    this.sn = 0;
+    if (!this.SP) {
+      this.SP = new Float32Array(this.cap * 4);
+      this.SD = new Float32Array(this.cap * 4);
+    }
   }
   /** add(x, y, z, size, cell, rank, bright) */
   add(x, y, z, size, cell, rank, bright) {
-    if (this.n >= this.cap) {
-      if (this.cap >= 262144) return;
-      this._grow(this.cap * 2);
+    if (this.sn * 4 >= this.SP.length) {
+      if (this.sn >= 262144) return;
+      const a = new Float32Array(this.SP.length * 2), b = new Float32Array(this.SD.length * 2);
+      a.set(this.SP);
+      b.set(this.SD);
+      this.SP = a;
+      this.SD = b;
     }
-    const o = this.n * 4;
-    this.P[o] = x; this.P[o + 1] = y; this.P[o + 2] = z; this.P[o + 3] = size;
-    this.D[o] = size; this.D[o + 1] = cell; this.D[o + 2] = rank; this.D[o + 3] = bright;
-    this.n++;
+    const o = this.sn * 4, P = this.SP, D = this.SD;
+    P[o] = x; P[o + 1] = y; P[o + 2] = z; P[o + 3] = size;
+    D[o] = size; D[o + 1] = cell; D[o + 2] = rank; D[o + 3] = bright;
+    this.sn++;
   }
   end() {
+    if (this.sn > this.cap) {
+      let c = this.cap;
+      while (c < this.sn) c *= 2;
+      this._grow(c);
+    }
+    this.n = this.sn;
+    this.P.set(this.SP.subarray(0, this.n * 4));
+    this.D.set(this.SD.subarray(0, this.n * 4));
     const g = this.mesh.geometry;
     g.instanceCount = this.n;
     this.mesh.visible = this.n > 0;

@@ -204,7 +204,7 @@ export const vegetation = registerSystem({
       if (sp.kind === 'plant') {
         const h = Math.max(0.45, sp.h);
         const wind = sp.id === 'seaweed' ? { strength: 0.35, speed: 0.45, height: 2, flutter: 0.01 } : sp.id === 'lotus' || sp.id === 'shells' || sp.id === 'drift' || sp.id === 'barrel' ? null : { strength: sp.id === 'hedge' ? 0.04 : 0.12, speed: 1.3, height: h, flutter: 0.03 };
-        this.mPlant.set(sp.index, vegMaterial({ name: sp.id, wind, flat: sp.id !== 'drift' && sp.id !== 'barrel' }));
+        this.mPlant.set(sp.index, vegMaterial({ name: sp.id, wind, flat: sp.id !== 'drift' && sp.id !== 'barrel', vshift: !!sp.vshift }));
       } else if (sp.kind === 'rock') {
         for (let l = 0; l < 2; l++) this.mRock.set(sp.index * 2 + l, this._rockMat());
       }
@@ -247,7 +247,7 @@ export const vegetation = registerSystem({
       geo = geometry(si, 0, 1);
       mat = this.mMid.mat;
       depth = this.mMid.depth;
-      cast = shadows && this.shadowDist > this.D.near + 20;
+      cast = shadows && this.D.k > 1.1 && this.shadowDist > this.D.near + 20;
     } else if (kind === 2) {
       geo = geometry(si, v, 0);
       const m = this.mPlant.get(si);
@@ -271,7 +271,7 @@ export const vegetation = registerSystem({
     for (const p of this.pools.values()) {
       const s = this.shadowDist > 0;
       if (p.kind === 0) p.setCast(s && p.sp.shadow);
-      else if (p.kind === 1) p.setCast(s && this.shadowDist > this.D.near + 20);
+      else if (p.kind === 1) p.setCast(s && this.D.k > 1.1 && this.shadowDist > this.D.near + 20);
       else if (p.kind === 2) p.setCast(s && !!p.sp.shadow);
       else p.setCast(s && p.kind === 3);
     }
@@ -476,12 +476,23 @@ export const vegetation = registerSystem({
       this._rebuildNear(cx, cz);
     }
     const f = this._far;
-    if (this.farCards && (f.t < 0 ? this._t - f.last > 0.25 || !f.last : (Math.hypot(cx - f.x, cz - f.z) > 45 && this._t - f.last > 0.5) || this._t - f.t > 20)) {
+    if (this._farGen) {
+      const ts = performance.now();
+      try {
+        while (performance.now() - ts < 1.2) {
+          if (this._farGen.next().done) {
+            this._farGen = null;
+            break;
+          }
+        }
+      } catch (e) {
+        this._farGen = null;
+      }
+    } else if (this.farCards && (f.t < 0 || (Math.hypot(cx - f.x, cz - f.z) > 40 && this._t - f.t > 0.4) || this._t - f.t > 20)) {
       f.x = cx;
       f.z = cz;
       f.t = this._t;
-      f.last = this._t;
-      this._rebuildFar(cx, cz);
+      this._farGen = this._rebuildFar(cx, cz);
     }
     const a = this._acc;
     a.canopy += dt || 0;
@@ -631,16 +642,19 @@ export const vegetation = registerSystem({
           const sx = s * (0.8 + h1 * 0.45), sy = s * (0.55 + h2 * 0.5), sz = s * (0.8 + (1 - h1) * 0.4);
           if (d2 < rockN2) this._pool(3, si, 0).add(x, A[o + 1], z, A[o + 3], sx, sy, sz, k, k, k);
           if (d2 > rockM2) this._pool(4, si, 0).add(x, A[o + 1], z, A[o + 3], sx, sy, sz, k, k, k);
-        } else this._pool(2, si, code & 7).add(x, A[o + 1], z, A[o + 3], s, s, s, k, k * (0.97 + tint * 0.06), k);
+        } else if (sp.vshift) this._pool(2, si, 0).add(x, A[o + 1], z, A[o + 3], s, s, s, k + (code & 7 ? 8 : 0), k * (0.97 + tint * 0.06), k);
+        else this._pool(2, si, code & 7).add(x, A[o + 1], z, A[o + 3], s, s, s, k, k * (0.97 + tint * 0.06), k);
         this.stat.plants++;
       }
     }
   },
 
-  _rebuildFar(cx, cz) {
+  /** far impostor cards — a generator driven from update() with a ~1 ms budget per frame */
+  *_rebuildFar(cx, cz) {
     const FC = this.farCards;
     if (!FC || !this.imp) return;
-    const t0 = performance.now();
+    let t0 = performance.now();
+    this.stat.farMs = 0;
     const D = this.D;
     const inner = D.mid - D.midBand - MARGIN * 2, outer = D.far + MARGIN * 3;
     const in2 = Math.max(0, inner) * Math.max(0, inner), out2 = outer * outer;
@@ -648,12 +662,20 @@ export const vegetation = registerSystem({
     const cells = this.imp.cells;
     const dens = this.density;
     FC.begin();
-    for (const d of this.datas) {
+    let work = 0;
+    for (const d of Array.from(this.datas)) {
       const t = d.trees;
-      if (!t) continue;
+      if (!t || !d.tflags) continue;
+      if (work > 0) {
+        this.stat.farMs += performance.now() - t0;
+        yield;
+        t0 = performance.now();
+        work = 0;
+      }
       const bx = Math.max(d.x0 - cx, 0, cx - d.x0 - CHUNK), bz = Math.max(d.z0 - cz, 0, cz - d.z0 - CHUNK);
       if (bx * bx + bz * bz > out2) continue;
       const A = t.data, F = d.tflags;
+      work++;
       for (let c = 0; c < 64; c++) {
         const a = t.cell[c], b = t.cell[c + 1];
         if (a === b) continue;
@@ -688,7 +710,7 @@ export const vegetation = registerSystem({
     }
     FC.end();
     this.stat.far = FC.n;
-    this.stat.farMs = performance.now() - t0;
+    this.stat.farMs += performance.now() - t0;
   },
 
   _rebuildCanopy() {
