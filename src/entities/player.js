@@ -1,99 +1,231 @@
-// MUGEN CITY — player controller (G.player, ARCHITECTURE §14).
+// MUGEN CITY — player controller (G.player, ARCHITECTURE §14). Module `player`.
 //
-// FOUNDATION SLICE — owned by the `player` module later (keep the API). The system object is
-// the player ENTITY (type 'player'). On foot: Rapier KinematicCharacterController capsule,
-// camera-relative walk / run / sprint, jump, crouch, slopes / steps, falling, simple swimming.
-// Vehicles: enter / exit with seats, driving by forwarding G.input to `vehicle.setControls`.
-// Health / armor / damage / death / respawn, teleport, emotes → stimulus.
+// The system object IS the player entity (type 'player'). A small state machine drives it:
+//   foot, swim, climb (vault / mantle), vehicle, ragdoll, dead, busted, parachute, sit, cutscene
+//   + custom states registered by other modules (`registerState`, e.g. jetpack / grapple / glider).
+// Helpers (same module): player_shared.js (constants, private state), player_move.js
+// (capsule, locomotion, swimming, ledges, platforms, footsteps), player_vehicle.js (enter / exit /
+// driving / drive-by), player_ragdoll.js (physical knock-downs), player_combat.js (aiming,
+// lock-on, trigger, recoil), player_parachute.js.
 //
 // Conventions:
-// * `pos` is the FEET position (ground level). While in a vehicle `pos` follows the vehicle.
-// * `G.input` context is switched only on transitions (enter / exit / death), never per frame.
-// * The visual position is interpolated between fixed ticks: cameras should follow
-//   `character.group.position` (or the vehicle's `model.group.position`), not `pos`.
+// * `pos` is the FEET position. While in a vehicle `pos` follows the vehicle.
+// * `renderPos` is the interpolated feet position (cameras / attachments follow it).
+// * `G.input` contexts are switched only on transitions, never per frame.
+// * Damage: always through `G.combat.dealDamage(G.player, n, info)` (emits `damage`).
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { CONFIG } from '../core/config.js';
+import { C, S, T, lastSafe, prevPos, knock, emitStimulus, setAnim, spawnHeight, groundHeight, waterAt, clamp, wrap } from './player_shared.js';
+import {
+  applyShape, setCrouch, placeBody, footEnter, footTick, swimEnter, swimExit, swimTick, climbEnter, climbTick, followPlatform, footsteps, sweep,
+} from './player_move.js';
+import { enterVehicle as enterV, exitVehicle as exitV, vehicleTick, enterAnimUpdate, exitBlendUpdate, entering, updateAttackButton } from './player_vehicle.js';
+import { startRagdoll, ragdollTick, ragdollVisual, endRagdoll, removeRagdoll, ragdollActive } from './player_ragdoll.js';
+import { combatTick, combatVisual, onWeaponFire, setLockTarget, getAim, resetCombat } from './player_combat.js';
+import { checkParachute, parachuteState, parachuteVisual, hideParachute, parachuteLabelOff } from './player_parachute.js';
 
-const RADIUS = 0.3;
-const HEIGHT = 1.75;
-const HALF = HEIGHT / 2; // capsule centre above the feet
-const SKIN = 0.02; // character controller gap
-const WALK = 2.0;
-const RUN = 5.4;
-const SPRINT = 8.3;
-const CROUCH = 1.7;
-const SWIM = 2.6;
-const JUMP_HEIGHT = 1.15;
-const GRAVITY = CONFIG.GRAVITY;
-const RESPAWN_SEC = 4.5;
-
-const _move = { x: 0, y: 0, z: 0 };
-const _t = { x: 0, y: 0, z: 0 };
-const _out = { x: 0, y: 0, z: 0 };
-const _v = new THREE.Vector3();
-const _q = new THREE.Quaternion();
-const _prev = new THREE.Vector3();
-const _near = [];
-const DOWN = { x: 0, y: -1, z: 0 };
 const stateEvent = { state: 'foot', prev: 'foot' };
-const stimulus = { kind: '', pos: null, radius: 0, intensity: 0, source: null };
+const hurtEvent = { amount: 0, dir: null, info: null };
+const diedEvent = { info: null };
+const deathEvent = { entity: null, info: null };
+const respawnEvent = { pos: null };
+const districtEvent = { district: null };
+const charParams = { speed: 0, lookAt: null };
+const _near = [];
+const warned = new Set();
 
-let controller = null;
-let collider = null;
-let moveGroups = 0;
-let ragdollGroups = 0;
-let vy = 0;
-// commanded horizontal velocity (kept separately from the measured `velocity`, so a blocked tick
-// of the character controller does not cost the player its speed)
-let wishX = 0;
-let wishZ = 0;
-let airTime = 0;
-let fallSpeed = 0;
-let stateTimer = 0;
-let exitGrace = 0;
-let lastVehicle = null;
-let flash = 0;
-let districtTimer = 0;
-let district = null;
-let saved = null;
-let deferLoad = false;
-/** last position where the player stood on something (on foot, grounded) or swam: what saves keep */
-const lastSafe = { x: 0, y: 0, z: 0, yaw: 0, valid: false };
-/** seconds without fall damage after a teleport / load (colliders may still be settling) */
-let fallGrace = 0;
-const SWIM_DEPTH = 1.38; // feet below the water surface while swimming
-const LIMIT = CONFIG.WORLD_LIMIT;
-let animState = 'idle';
-let emoteTimer = 0;
-const knock = new THREE.Vector3();
+const EMOTES = [
+  { id: 'wave', label: '手を振る', icon: 'hand' },
+  { id: 'cheer', label: '喜ぶ', icon: 'star' },
+  { id: 'point', label: '指さす', icon: 'arrow_up' },
+  { id: 'dance1', label: 'ダンス1', icon: 'music' },
+  { id: 'dance2', label: 'ダンス2', icon: 'music' },
+  { id: 'dance3', label: 'ダンス3', icon: 'music' },
+  { id: 'phone', label: '電話', icon: 'phone' },
+  { id: 'handsUp', label: '降参', icon: 'hand' },
+];
+const LOOPING_EMOTES = { dance1: 6, dance2: 6, dance3: 6, talk: 4, phone: 5, smoke: 5, handsUp: 3, cheer: 0, lean: 6 };
 
-function angleTo(current, target, maxStep) {
-  let d = target - current;
-  d = Math.atan2(Math.sin(d), Math.cos(d));
-  if (d > maxStep) d = maxStep;
-  else if (d < -maxStep) d = -maxStep;
-  return current + d;
+function warnOnce(key, msg) {
+  if (warned.has(key)) return;
+  warned.add(key);
+  console.warn('[MUGEN] player: ' + msg);
 }
 
-/** standing height at (x, z): the water surface (swimming depth) over deep water, else the ground */
-function spawnHeight(x, z, fromY) {
-  const g = groundHeight(x, z, fromY);
-  const world = G.world;
-  const wl = world && world.waterLevelAt ? world.waterLevelAt(x, z) : -Infinity;
-  return Number.isFinite(wl) && wl - g > 1.3 ? wl - SWIM_DEPTH : g;
-}
+// ---------------------------------------------------------------------------------------------
+// built-in states — signature of every state: enter(params, prev, p), exit(next, p),
+// fixedUpdate(dt, p), update(dt, p), canInterrupt (bool | fn(next, reason) → bool)
+// ---------------------------------------------------------------------------------------------
 
-function groundHeight(x, z, fromY) {
-  const world = G.world;
-  if (world && world.groundAt) {
-    const y = world.groundAt(x, z);
-    if (Number.isFinite(y)) return y;
+const STATES = {
+  foot: {
+    canInterrupt: true,
+    enter: (params, prev, p) => footEnter(p, params, prev),
+    exit: () => parachuteLabelOff(),
+    fixedUpdate: (dt, p) => footTick(p, dt),
+  },
+  swim: {
+    canInterrupt: true,
+    enter: (params, prev, p) => swimEnter(p, params),
+    exit: () => swimExit(),
+    fixedUpdate: (dt, p) => swimTick(p, dt),
+  },
+  climb: {
+    canInterrupt: true,
+    enter: (params, prev, p) => climbEnter(p),
+    fixedUpdate: (dt, p) => climbTick(p, dt),
+  },
+  vehicle: {
+    canInterrupt: true,
+    fixedUpdate: (dt, p) => vehicleTick(p, dt),
+  },
+  ragdoll: {
+    canInterrupt: true,
+    fixedUpdate: (dt, p) => {
+      const r = ragdollTick(p, dt, false);
+      if (r === 'rest') {
+        S.inputBlock = endRagdoll(p, false);
+        p.setState('foot');
+      } else if (r === 'water') {
+        endRagdoll(p, true);
+        p.setState('swim', { splash: 0 });
+      }
+    },
+  },
+  dead: {
+    canInterrupt: false,
+    fixedUpdate: (dt, p) => ragdollTick(p, dt, true),
+  },
+  busted: {
+    canInterrupt: false,
+    enter: (params, prev, p) => {
+      S.vx = S.vz = 0;
+      setAnim('handsUp', 0.25);
+      void p;
+    },
+    fixedUpdate: (dt, p) => {
+      if (!p.grounded) S.vy += C.GRAVITY * dt;
+      else S.vy = 0;
+      sweep(p, 0, S.vy * dt, 0, dt);
+    },
+  },
+  parachute: {
+    canInterrupt: true,
+    enter: (params, prev, p) => parachuteState.enter(p),
+    exit: (next, p) => parachuteState.exit(p, next),
+    fixedUpdate: (dt, p) => parachuteState.fixedUpdate(p, dt),
+  },
+  sit: {
+    canInterrupt: true,
+    enter: (params, prev, p) => {
+      const o = params || {};
+      S.sitting = true;
+      S.vx = S.vz = S.vy = 0;
+      if (o.pos) {
+        p.pos.set(o.pos.x, Number.isFinite(o.pos.y) ? o.pos.y : groundHeight(o.pos.x, o.pos.z, p.pos.y), o.pos.z);
+        placeBody(p);
+      }
+      if (Number.isFinite(o.yaw)) p.yaw = o.yaw;
+      S.sitEntity = o.entity || null;
+      if (p.character) {
+        S.animState = 'sit';
+        p.character.setState('sit', { fade: 0.35 });
+        p.character.setParams({ seat: o.seat || 'sit' });
+      }
+      S.sitT = 0;
+    },
+    exit: (next, p) => {
+      S.sitting = false;
+      S.sitEntity = null;
+      if (p.character) p.character.setParams({ seat: null });
+    },
+    fixedUpdate: (dt, p) => {
+      S.sitT += dt;
+      const input = G.input;
+      if (!p.controlEnabled || S.sitT < 0.5) return;
+      const m = Math.hypot(input.move.x, input.move.y);
+      if (m > 0.4 || input.btn('jump').pressed || input.btn('interact').pressed || input.btn('crouch').pressed) {
+        p.setState('foot');
+        S.inputBlock = 0.35;
+        if (p.character) p.character.playOneShot('getUp', { duration: 0.6 });
+      }
+    },
+  },
+  cutscene: {
+    canInterrupt: true,
+    fixedUpdate: () => {},
+  },
+};
+
+function canInterrupt(state, next, reason) {
+  const def = STATES[state];
+  if (!def) return true;
+  const c = def.canInterrupt;
+  if (typeof c === 'function') {
+    try {
+      return c.call(def, next, reason) !== false;
+    } catch (err) {
+      reportError(err, 'player', 'canInterrupt:' + state);
+      return true;
+    }
   }
-  _v.set(x, (Number.isFinite(fromY) ? fromY : 0) + 80, z);
-  const hit = G.physics.raycast(_v, DOWN, 2000, { groups: G.physics.GROUPS.TERRAIN | G.physics.GROUPS.STATIC });
-  return hit ? hit.point.y : 0;
+  return c !== false;
+}
+
+function callState(def, fn, a, b, p, label) {
+  const f = def && def[fn];
+  if (typeof f !== 'function') return;
+  try {
+    f.call(def, a, b, p);
+  } catch (err) {
+    reportError(err, 'player', 'state.' + label + '.' + fn);
+  }
+}
+
+/** a free standing spot near (x, z): sidewalks first, then a spiral search */
+function findFreeSpot(x, z, fromY) {
+  const P = G.physics;
+  const groups = P.GROUPS.TERRAIN | P.GROUPS.STATIC;
+  const blockGroups = P.GROUPS.STATIC | P.GROUPS.VEHICLE | P.GROUPS.PROP;
+  const test = (cx, cz) => {
+    const wl = waterAt(cx, cz);
+    T.v1.set(cx, (Number.isFinite(fromY) ? fromY : 0) + 60, cz);
+    const hit = P.raycast(T.v1, { x: 0, y: -1, z: 0 }, 200, { groups });
+    const gy = hit ? hit.point.y : groundHeight(cx, cz, fromY);
+    if (Number.isFinite(wl) && wl - gy > 0.5) return null;
+    let blocked = false;
+    T.v2.set(cx, gy + 0.95, cz);
+    P.overlapSphere(T.v2, 0.4, () => {
+      blocked = true;
+      return false;
+    }, { groups: blockGroups });
+    if (blocked) return null;
+    return { x: cx, y: gy, z: cz };
+  };
+  const first = test(x, z);
+  if (first) return first;
+  const roads = G.roads;
+  if (roads && roads.nearestSidewalk) {
+    try {
+      const s = roads.nearestSidewalk(x, z, 45);
+      if (s && Number.isFinite(s.x)) {
+        const r = test(s.x, s.z);
+        if (r) return r;
+      }
+    } catch (_) {
+      /* roads not ready */
+    }
+  }
+  for (let ring = 1; ring <= 8; ring++) {
+    const rad = ring * 2.5;
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2 + ring * 0.7;
+      const r = test(x + Math.cos(a) * rad, z + Math.sin(a) * rad);
+      if (r) return r;
+    }
+  }
+  return { x, y: NaN, z };
 }
 
 export const player = registerSystem({
@@ -110,7 +242,7 @@ export const player = registerSystem({
   yaw: 0,
   velocity: new THREE.Vector3(),
   radius: 0.5,
-  height: HEIGHT,
+  height: C.HEIGHT,
   alive: true,
   health: 100,
   maxHealth: 100,
@@ -119,7 +251,7 @@ export const player = registerSystem({
   stamina: 1,
   /** 0..1 */
   oxygen: 1,
-  /** 'foot'|'vehicle'|'swim'|'climb'|'ragdoll'|'dead'|'busted'|'parachute'|'glide'|'jetpack'|'grapple'|'cutscene' */
+  /** 'foot'|'vehicle'|'swim'|'climb'|'ragdoll'|'dead'|'busted'|'parachute'|'sit'|'cutscene'|<custom> */
   state: 'foot',
   /** createCharacter() instance */
   character: null,
@@ -129,185 +261,220 @@ export const player = registerSystem({
   aiming: false,
   crouching: false,
   sprinting: false,
+  /** carried entity (interaction.js) */
   carrying: null,
+  /** lock-on / aim-assist target (entity) or null */
+  aimTarget: null,
   invincible: false,
   controlEnabled: true,
-  abilities: { superJump: false, superSpeed: false, explosivePunch: false, noFallDamage: false, infiniteStamina: false },
+  /** parachute opens by itself at a safe height when one is carried */
+  autoParachute: true,
+  abilities: { superJump: false, superSpeed: false, moonGravity: false, explosivePunch: false, noFallDamage: false, infiniteStamina: false, infiniteOxygen: false },
+  /** size multiplier (giant / tiny mode, setScale) */
   scale: 1,
   /** Rapier kinematic body of the capsule */
   body: null,
-  /** interpolated render position of the feet (valid on foot) */
+  /** interpolated render position of the feet */
   renderPos: new THREE.Vector3(),
+  /** last hit: {amount, dir (Vector3, travel direction of the blow), type, time} */
+  lastDamage: { amount: 0, dir: new THREE.Vector3(), type: '', time: -99 },
+  /** registered states (built-in + custom) */
+  states: STATES,
+
+  // ---- state machine -------------------------------------------------------------------------
+
+  /**
+   * registerState(name, {enter(params, prev, player), exit(next, player), fixedUpdate(dt, player),
+   * update(dt, player), canInterrupt}) — adds a movement state (jetpack, grapple, glider ...).
+   * Use `G.player.move(dx, dy, dz, dt)` for collision-aware motion and `G.player.motion`
+   * (vx, vy, vz) for the commanded velocity; `setState('foot')` to hand control back.
+   */
+  registerState(name, def) {
+    if (!name || !def || typeof name !== 'string') return false;
+    STATES[name] = def;
+    return true;
+  },
+
+  /** setState(name, params) → true when the state changed (unknown names are refused). */
+  setState(name, params) {
+    const next = STATES[name];
+    if (!next) {
+      warnOnce('state:' + name, 'unknown state "' + name + '"');
+      return false;
+    }
+    if (name === this.state) return true;
+    const prev = this.state;
+    callState(STATES[prev], 'exit', name, this, this, prev);
+    this.state = name;
+    S.stateTime = 0;
+    stateEvent.prev = prev;
+    stateEvent.state = name;
+    G.events.emit('player:state', stateEvent);
+    callState(next, 'enter', params || null, prev, this, name);
+    return true;
+  },
+
+  /** move(dx, dy, dz, dt) → grounded. Collision-aware capsule move (custom states). */
+  move(dx, dy, dz, dt) {
+    if (!this.body || !(dt > 0)) return this.grounded;
+    sweep(this, dx, dy, dz, dt);
+    return this.grounded;
+  },
+
+  /** commanded velocity of the controller (custom states may read / write vx, vy, vz) */
+  get motion() {
+    return S;
+  },
+
+  /** locomotion(dt) — runs one tick of the built-in on-foot movement (for custom states). */
+  locomotion(dt) {
+    footTick(this, dt);
+  },
+
+  /** leaves the current state for an action (vehicle entry ...) → false when it refuses */
+  _leaveStateFor(reason) {
+    const st = this.state;
+    if (st === 'foot' || st === 'swim') return true;
+    if (st === 'dead' || st === 'busted') return false;
+    if (!canInterrupt(st, 'foot', reason)) return false;
+    if (st === 'ragdoll') {
+      endRagdoll(this, true);
+    }
+    this.setState('foot');
+    return true;
+  },
 
   // ---- API ---------------------------------------------------------------------------------------
 
   /**
-   * teleport(x, y, z, yaw?) — moves the player (leaving any vehicle) and loads the surroundings.
-   * A non-finite `y` snaps to the ground, or to swimming depth over deep water. x / z are clamped
-   * to the world limit (`CONFIG.WORLD_LIMIT`); non-finite x / z go to the spawn point.
+   * teleport(x, y, z, yaw?, {fade}) — moves the player (leaving any vehicle / special state) and
+   * loads the surroundings. A non-finite `y` snaps to the ground, or to swimming depth over deep
+   * water. x / z are clamped to the world limit; non-finite x / z go to the spawn point.
+   * With `{fade: true}` the screen fades out / in around it (returns a Promise).
    */
-  teleport(x, y, z, yaw) {
+  teleport(x, y, z, yaw, opts) {
+    if (opts && opts.fade && G.ui && G.ui.fade && !G.flags.test) {
+      S.inputBlock = Math.max(S.inputBlock, 0.8);
+      return G.ui.fade(true, 0.25).then(() => {
+        this.teleport(x, y, z, yaw);
+        return G.ui.fade(false, 0.45);
+      });
+    }
     if (!Number.isFinite(x) || !Number.isFinite(z)) {
       const sp = this._spawnPoint();
       x = sp.x;
       z = sp.z;
       y = sp.y;
     }
-    x = x > LIMIT ? LIMIT : x < -LIMIT ? -LIMIT : x;
-    z = z > LIMIT ? LIMIT : z < -LIMIT ? -LIMIT : z;
+    const L = C.LIMIT;
+    x = x > L ? L : x < -L ? -L : x;
+    z = z > L ? L : z < -L ? -L : z;
     if (Math.abs(y) > 1e4) y = NaN;
     if (this.vehicle) this.exitVehicle({ instant: true });
+    if (this.carrying && G.interaction && G.interaction.drop) G.interaction.drop();
+    const st = this.state;
+    if (st === 'ragdoll' || st === 'climb' || st === 'parachute' || st === 'sit' || (STATES[st] && !['foot', 'swim', 'dead', 'busted', 'cutscene'].includes(st))) {
+      if (ragdollActive()) endRagdoll(this, true);
+      this.setState('foot');
+    }
+    hideParachute();
     try {
       const chunks = G.chunks;
       // during the production boot the world streams behind the loading screen (main.js)
-      if (deferLoad && chunks && chunks.preload) chunks.preload(x, z);
+      if (S.deferLoad && chunks && chunks.preload) chunks.preload(x, z);
       else if (chunks && chunks.ensureLoadedAround) chunks.ensureLoadedAround(x, z);
     } catch (err) {
       reportError(err, 'player', 'teleport.chunks');
     }
     if (!Number.isFinite(y)) y = spawnHeight(x, z, this.pos.y);
     this.pos.set(x, y, z);
-    fallGrace = 2;
+    S.fallGrace = 2;
     this.renderPos.copy(this.pos);
-    _prev.copy(this.pos);
+    prevPos.copy(this.pos);
     this.velocity.set(0, 0, 0);
-    vy = 0;
-    wishX = wishZ = 0;
-    airTime = 0;
-    fallSpeed = 0;
+    S.vx = S.vy = S.vz = 0;
+    S.speed = 0;
+    S.airTime = 0;
+    S.fallSpeed = 0;
+    S.fallStartY = y;
+    S.platform = null;
+    S.exitBlend = 0;
     if (Number.isFinite(yaw)) this.yaw = yaw;
-    if (this.body) {
-      _t.x = x;
-      _t.y = y + HALF + SKIN;
-      _t.z = z;
-      this.body.setTranslation(_t, true);
-      this.body.setNextKinematicTranslation(_t);
+    if (this.body) placeBody(this);
+    const ch = this.character;
+    if (ch) {
+      if (ch.group.parent !== G.scene && !this.vehicle) G.scene.add(ch.group);
+      ch.group.position.copy(this.pos);
+      ch.group.quaternion.identity();
+      ch.group.rotation.y = this.yaw;
     }
-    if (this.character) {
-      this.character.group.position.copy(this.pos);
-      this.character.group.rotation.y = this.yaw;
-    }
+    // over deep water: swim right away
+    const wl = waterAt(x, z);
+    if (this.state === 'foot' && Number.isFinite(wl) && wl - y > C.SWIM_ENTER * this.scale - 0.05) this.setState('swim', { splash: 0 });
     if (G.cameraRig && G.cameraRig.snap) G.cameraRig.snap();
+    return true;
   },
 
-  /** setControlEnabled(b) — false freezes player input (cutscenes, menus keep their own context). */
+  /** setControlEnabled(b) — false freezes player input (cutscenes; menus keep their own context). */
   setControlEnabled(b) {
     this.controlEnabled = !!b;
-    if (!b && this.vehicle && this.seat === 0) this.vehicle.clearControls();
+    if (!b) {
+      if (this.vehicle && this.seat === 0) this.vehicle.clearControls();
+      this.aiming = false;
+      this.sprinting = false;
+    }
   },
 
   /**
-   * enterVehicle(vehicle, seat=0, {instant, force, passenger}) → true when seated. A driver in
-   * seat 0 is pulled out (carjack → `vehicle:stolen {vehicle, from}`) unless `passenger` is set;
-   * other occupied seats fall back to the next free seat. Switches input context, HUD mode and
-   * camera.
+   * enterVehicle(vehicle, seat=0, {instant, force, passenger}) → true when seated. The seat is
+   * taken at once; without `instant` the character runs to the door and gets in (visual, ~1 s,
+   * driving input held back meanwhile). A driver in seat 0 is pulled out (carjack →
+   * `vehicle:stolen {vehicle, from}` + crime 'carjack') unless `passenger` is set.
    */
   enterVehicle(v, seat, opts) {
-    if (!v || this.vehicle || this.state === 'dead' || this.state === 'busted') return false;
-    if (v.wrecked || v.alive === false) return false;
-    const o = opts || {};
-    if (v.locked && !o.force) {
-      if (G.ui) G.ui.notify('この乗り物はロックされている', { type: 'bad', icon: 'lock' });
-      if (G.audio) G.audio.play('ui_error');
+    try {
+      return enterV(this, v, seat, opts);
+    } catch (err) {
+      reportError(err, 'player', 'enterVehicle');
       return false;
     }
-    if (this.state === 'ragdoll') this._endRagdoll(true);
-    const wantSeat = seat === undefined || seat === null ? 0 : seat;
-    // carjacking: someone else in the driver seat is pulled out (unless asked for a passenger seat)
-    let from = null;
-    if (wantSeat === 0 && !o.passenger && v.driver && v.driver !== this) {
-      from = v.driver;
-      if (from.vehicle === v && typeof from.exitVehicle === 'function') from.exitVehicle({ eject: true });
-      if (v.driver === from) v.exit(from, { eject: true });
-      if (v.driver === from) from = null; // could not be removed: take a free seat instead
-      else if (typeof from.flee === 'function') from.flee(this);
-    }
-    if (!v.enter(this, wantSeat, o)) return false;
-    this.vehicle = v;
-    this.seat = v.seatOf(this);
-    this.crouching = false;
-    this.sprinting = false;
-    this.aiming = false;
-    if (collider) collider.setEnabled(false);
-    this._setState('vehicle');
-    G.input.setContext(this.seat === 0 ? v.inputContext : 'car');
-    const ctx = v.inputContext;
-    if (G.ui) G.ui.setHudMode(ctx === 'heli' || ctx === 'plane' ? 'aircraft' : ctx === 'boat' ? 'boat' : 'vehicle');
-    if (G.cameraRig) G.cameraRig.setMode('vehicle');
-    if (!o.instant && G.audio) G.audio.play('door_close', { pos: v.pos });
-    G.events.emit('player:enterVehicle', { vehicle: v, seat: this.seat });
-    if (from && this.seat === 0) G.events.emit('vehicle:stolen', { vehicle: v, from });
-    return true;
   },
 
   /**
-   * exitVehicle({instant, eject}) → true when the player left a vehicle. Bailing out at speed
-   * knocks the player down.
+   * exitVehicle({instant, eject}) → true when the player left a vehicle. Bailing out above
+   * ~7 m/s knocks the player down; stepping out of an aircraft in the air is a free fall.
    */
   exitVehicle(opts) {
-    const v = this.vehicle;
-    if (!v) return false;
-    const o = opts || {};
-    const seat = this.seat;
-    const speed = Math.abs(v.speed);
-    knock.copy(v.velocity);
-    const yaw = v.yaw;
-    const p = v.exit(this, o);
-    this.vehicle = null;
-    this.seat = -1;
-    lastVehicle = v;
-    exitGrace = 1.2;
-    if (collider) collider.setEnabled(true);
-    const x = p ? p.x : v.pos.x;
-    const y = p ? p.y : v.pos.y + v.height;
-    const z = p ? p.z : v.pos.z;
-    this.pos.set(x, y, z);
-    this.renderPos.copy(this.pos);
-    _prev.copy(this.pos);
-    this.yaw = yaw;
-    vy = 0;
-    wishX = wishZ = 0;
-    this.velocity.set(0, 0, 0);
-    _t.x = x;
-    _t.y = y + HALF + SKIN;
-    _t.z = z;
-    this.body.setTranslation(_t, true);
-    this.body.setNextKinematicTranslation(_t);
-    if (this.character) {
-      this.character.group.position.copy(this.pos);
-      this.character.group.rotation.set(0, yaw, 0);
-      this.character.setParams({ turn: 0, lean: 0 });
-      this.character.setState('idle', { fade: o.instant ? 0 : 0.2 });
-    }
-    animState = 'idle';
-    if (this.state === 'vehicle') this._setState('foot');
-    if (this.state !== 'dead') G.input.setContext('foot');
-    if (G.ui) G.ui.setHudMode('foot');
-    if (G.cameraRig) G.cameraRig.setMode('follow');
-    if (!o.instant && G.audio) G.audio.play('door_open', { pos: this.pos });
-    G.events.emit('player:exitVehicle', { vehicle: v, seat });
-    if (!o.instant && this.state === 'foot' && (speed > 9 || o.eject)) {
-      if (speed > 9) this.takeDamage((speed - 9) * 2.2, { type: 'fall', source: v });
-      if (this.state === 'foot') this.ragdoll({ impulse: knock.multiplyScalar(0.7), duration: 1.6 });
-    }
-    return true;
+    return exitV(this, opts);
   },
 
-  /** ragdoll({impulse (Vector3, velocity change in m/s), duration}) — knocks the player down. */
+  /** entering → true while the get-in animation plays */
+  get entering() {
+    return entering();
+  },
+
+  /**
+   * ragdoll({impulse (Vector3, velocity change m/s), duration (s), force}) → true when the
+   * player was knocked down (physical tumble, gets up when at rest).
+   */
   ragdoll(opts) {
-    if (this.state === 'dead' || this.state === 'busted') return;
-    if (this.vehicle) this.exitVehicle({ instant: true });
+    if (!this.alive || this.state === 'dead' || this.state === 'busted') return false;
     const o = opts || {};
+    if (this.state !== 'ragdoll' && !o.force && !canInterrupt(this.state, 'ragdoll', 'ragdoll')) return false;
+    if (this.vehicle) this.exitVehicle({ instant: true });
+    if (this.carrying && G.interaction && G.interaction.drop) G.interaction.drop();
     if (o.impulse) knock.set(o.impulse.x || 0, o.impulse.y || 0, o.impulse.z || 0);
     else knock.set(0, 0, 0);
-    vy = Math.max(2.5, knock.y);
-    stateTimer = o.duration > 0 ? o.duration : 2;
-    this.crouching = false;
     this.aiming = false;
-    if (collider) collider.setCollisionGroups(ragdollGroups);
-    if (this.state !== 'ragdoll') this._setState('ragdoll');
-    if (this.character) this.character.setState('die', { fade: 0.1 });
-    animState = 'die';
+    if (this.crouching) {
+      this.crouching = false;
+      S.shapeCrouch = false;
+      applyShape(this);
+    }
+    if (this.state === 'climb' || this.state === 'sit') this.setState('foot');
+    startRagdoll(this, knock, o.duration > 0 ? o.duration : 2);
+    if (this.state !== 'ragdoll') this.setState('ragdoll');
+    return true;
   },
 
   /** heal(n) — restores health (clamped to maxHealth). */
@@ -323,13 +490,15 @@ export const player = registerSystem({
   },
 
   /**
-   * takeDamage(n, info) → damage dealt to health. Armor absorbs 70 % of non-fall / drown
-   * damage. Use `G.combat.dealDamage(G.player, n, info)` so the `damage` event is emitted.
+   * takeDamage(n, info) → damage dealt to health. Armor absorbs 70 % of everything except
+   * falls / drowning. Hit reaction from `info.dir` (travel direction of the blow) or the source;
+   * explosions and tasers knock the player down. Emits `player:hurt {amount, dir, info}`.
+   * Use `G.combat.dealDamage(G.player, n, info)` so the `damage` event is emitted.
    */
   takeDamage(n, info) {
-    if (!(n > 0) || this.invincible || this.state === 'dead' || this.state === 'cutscene') return 0;
-    let dmg = n;
+    if (!(n > 0) || this.invincible || !this.alive || this.state === 'dead' || this.state === 'cutscene') return 0;
     const type = info && info.type;
+    let dmg = n;
     if (this.armor > 0 && type !== 'fall' && type !== 'drown') {
       const absorbed = Math.min(this.armor, dmg * 0.7);
       this.armor -= absorbed;
@@ -337,12 +506,43 @@ export const player = registerSystem({
     }
     dmg = Math.min(dmg, this.health);
     this.health -= dmg;
-    flash = Math.min(1, flash + 0.35 + dmg / 60);
-    G.input.vibrate(30);
+    S.sinceDamage = 0;
+    S.flash = Math.min(1, S.flash + 0.3 + dmg / 50);
+    if (G.input) G.input.vibrate(30);
+    // where the blow came from
+    const dir = this.lastDamage.dir;
+    if (info && info.dir && Number.isFinite(info.dir.x)) dir.set(info.dir.x, 0, info.dir.z);
+    else if (info && info.source && info.source.pos && info.source !== this) dir.set(this.pos.x - info.source.pos.x, 0, this.pos.z - info.source.pos.z);
+    else if (info && info.point) dir.set(this.pos.x - info.point.x, 0, this.pos.z - info.point.z);
+    else dir.set(0, 0, 0);
+    if (dir.lengthSq() > 1e-6) dir.normalize();
+    this.lastDamage.amount = dmg;
+    this.lastDamage.type = type || '';
+    this.lastDamage.time = G.time.now;
+    hurtEvent.amount = dmg;
+    hurtEvent.dir = dir;
+    hurtEvent.info = info || null;
+    G.events.emit('player:hurt', hurtEvent);
     if (this.health <= 0.001) {
       this.health = 0;
       this._die(info || null);
-    } else if (this.character && this.state === 'foot' && dmg > 4) this.character.playOneShot('hit');
+      return dmg;
+    }
+    if (type === 'explosion' && n > 14 && this.state !== 'vehicle') {
+      const k = clamp(n / 12, 3, 13);
+      T.v1.copy(dir).multiplyScalar(k);
+      T.v1.y = 2 + k * 0.45;
+      this.ragdoll({ impulse: T.v1, duration: 2 });
+    } else if (type === 'electric' && this.state !== 'vehicle') {
+      T.v1.copy(dir).multiplyScalar(1.2);
+      T.v1.y = 0.5;
+      this.ragdoll({ impulse: T.v1, duration: 2.6 });
+    } else if (this.character && dmg > 2 && (this.state === 'foot' || this.state === 'swim')) {
+      S.hitDir.copy(dir);
+      if (dir.lengthSq() < 1e-6) S.hitDir.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      this.character.playOneShot('hit', { dir: S.hitDir });
+      if (type === 'melee' && dmg > 18 && this.state === 'foot') S.speed *= 0.3;
+    }
     return dmg;
   },
 
@@ -354,85 +554,195 @@ export const player = registerSystem({
   },
 
   /**
-   * respawn(pos?) — revives the player at `pos` {x, y, z, yaw}, else at the nearest hospital,
-   * else at the world spawn point. Emits `player:respawn {pos}`.
+   * respawn(pos?) — revives the player at `pos` {x, y, z, yaw}, else at the nearest hospital
+   * (police station after an arrest), else at the world spawn point. Emits `player:respawn`.
    */
   respawn(pos) {
+    const busted = this.state === 'busted';
     let p = pos || null;
     const world = G.world;
+    removeRagdoll();
+    hideParachute();
+    if (this.vehicle) this.exitVehicle({ instant: true });
     if (!p && world && world.nearestPoi) {
-      const poi = world.nearestPoi(this.pos.x, this.pos.z, this.state === 'busted' ? 'police_station' : 'hospital');
-      if (poi) p = { x: poi.x, y: poi.y, z: poi.z, yaw: poi.yaw };
+      const poi = world.nearestPoi(this.pos.x, this.pos.z, busted ? 'police_station' : 'hospital');
+      if (poi && Number.isFinite(poi.x)) {
+        try {
+          if (G.chunks && G.chunks.ensureLoadedAround) G.chunks.ensureLoadedAround(poi.x, poi.z);
+        } catch (err) {
+          reportError(err, 'player', 'respawn.chunks');
+        }
+        const spot = findFreeSpot(poi.x, poi.z, poi.y);
+        p = { x: spot.x, y: spot.y, z: spot.z, yaw: poi.yaw };
+      }
     }
     if (!p) p = this._spawnPoint();
     this.health = this.maxHealth;
-    this.armor = 0;
     this.stamina = 1;
     this.oxygen = 1;
     this.alive = true;
-    if (collider) collider.setCollisionGroups(moveGroups);
-    this._setState('foot');
-    this.teleport(p.x, p.y, p.z, p.yaw);
-    if (this.character) this.character.setState('idle', { fade: 0 });
-    animState = 'idle';
+    S.exhausted = false;
+    S.inputBlock = 0;
+    S.flowStep = 0;
+    S.sinceDamage = 99;
+    if (S.slowRelease) {
+      S.slowRelease();
+      S.slowRelease = null;
+    }
+    this.aiming = false;
+    this.aimTarget = null;
+    resetCombat();
+    if (S.collider) {
+      S.collider.setEnabled(true);
+      S.collider.setCollisionGroups(S.moveGroups);
+    }
+    const ch = this.character;
+    if (ch) {
+      if (ch.group.parent !== G.scene) G.scene.add(ch.group);
+      ch.group.quaternion.identity();
+    }
+    this.setState('foot');
+    this.teleport(p.x, Number.isFinite(p.y) ? p.y : NaN, p.z, p.yaw);
+    if (ch) {
+      S.animState = '';
+      setAnim('idle', 0);
+      if (ch.setUpper) ch.setUpper(null);
+    }
     G.input.setContext('foot');
-    if (G.ui) G.ui.setHudMode('foot');
-    if (G.cameraRig) G.cameraRig.setMode('follow');
-    G.events.emit('player:respawn', { pos: this.pos });
+    if (G.ui && G.ui.setHudMode) G.ui.setHudMode('foot');
+    if (G.cameraRig) {
+      G.cameraRig.setMode('follow', { blend: 0 });
+      G.cameraRig.snap();
+    }
+    respawnEvent.pos = this.pos;
+    G.events.emit('player:respawn', respawnEvent);
   },
 
-  /** bust() — arrested: 「逮捕」 banner, respawn at the nearest police station. */
-  bust() {
-    if (this.state === 'dead' || this.state === 'busted') return;
+  /** arrest() — 「逮捕」: hands up, fade, respawn at the nearest police station with a fine. */
+  arrest() {
+    if (this.state === 'dead' || this.state === 'busted' || !this.alive) return false;
     if (this.vehicle) this.exitVehicle({ instant: true });
-    this._setState('busted');
-    stateTimer = RESPAWN_SEC;
-    if (this.character) this.character.setState('handsUp');
-    animState = 'handsUp';
-    if (G.ui) G.ui.banner('逮捕', '警察署に連行された', { style: 'busted', duration: RESPAWN_SEC });
+    if (this.carrying && G.interaction && G.interaction.drop) G.interaction.drop();
+    if (ragdollActive()) endRagdoll(this, true);
+    if (this.state !== 'foot' && this.state !== 'swim') this.setState('foot');
+    this.aiming = false;
+    this.aimTarget = null;
+    this.setState('busted');
+    S.flowStep = 11;
+    S.flowTimer = 0;
+    if (G.input) G.input.vibrate(80);
     G.events.emit('player:busted', {});
+    return true;
+  },
+
+  /** bust() — alias of arrest() (foundation name). */
+  bust() {
+    return this.arrest();
   },
 
   /**
-   * emote(name) — wave | cheer | point | dance1 | dance2 | dance3 | talk | phone ... Emits a
-   * `stimulus` ('dance' for dances, 'emote' otherwise) so the world can react.
+   * emote(name) → true when played: wave | cheer | point | dance1 | dance2 | dance3 | talk |
+   * phone | smoke | handsUp ... Emits a `stimulus` ('dance' for dances, 'emote' otherwise).
    */
   emote(name) {
-    if (this.state !== 'foot' || !this.character) return false;
+    if (this.state !== 'foot' || !this.character || !this.alive || this.vehicle) return false;
     const n = name || 'wave';
     const dance = /^dance/.test(n);
-    if (dance || n === 'talk' || n === 'phone' || n === 'smoke') {
-      this.character.setState(n);
-      animState = n;
-      emoteTimer = dance ? 5 : 3;
+    const loop = LOOPING_EMOTES[n];
+    if (loop > 0) {
+      S.animState = n;
+      this.character.setState(n, { fade: 0.25 });
+      S.emoteTimer = loop;
+      S.emoteName = n;
     } else {
       this.character.playOneShot(n);
     }
-    stimulus.kind = dance ? 'dance' : 'emote';
-    stimulus.pos = this.pos;
-    stimulus.radius = 16;
-    stimulus.intensity = dance ? 0.6 : 0.35;
-    stimulus.source = this;
-    stimulus.emote = n;
-    G.events.emit('stimulus', stimulus);
+    emitStimulus(dance ? 'dance' : 'emote', this.pos, dance ? 20 : 16, dance ? 0.6 : 0.35, { emote: n });
     return true;
   },
+
+  /** emoteWheel() — radial emote picker (G.ui.wheel) or a wave when no wheel exists. */
+  emoteWheel() {
+    const ui = G.ui;
+    if (ui && typeof ui.wheel === 'function') {
+      try {
+        ui.wheel({ title: 'エモート', items: EMOTES, slowmo: false, onSelect: (id) => this.emote(typeof id === 'object' && id ? id.id : id) });
+        return true;
+      } catch (err) {
+        reportError(err, 'player', 'emoteWheel');
+      }
+    }
+    return this.emote('wave');
+  },
+
+  /** emotes: the list offered by the emote wheel [{id, label, icon}] */
+  emotes: EMOTES,
 
   /** setInvincible(b) */
   setInvincible(b) {
     this.invincible = !!b;
   },
 
-  /** nearestVehicle(maxDist=3.2) → closest vehicle the player could enter right now, or null. */
+  /** setAbility(name, on) — superJump | superSpeed | moonGravity | explosivePunch | noFallDamage | infiniteStamina | infiniteOxygen */
+  setAbility(name, on) {
+    this.abilities[name] = !!on;
+  },
+
+  /**
+   * setScale(s) — giant / tiny mode (0.25 .. 6): rescales the capsule, the character, speed,
+   * jump height, steps and the camera.
+   */
+  setScale(s) {
+    const v = clamp(Number(s) || 1, 0.25, 6);
+    if (Math.abs(v - this.scale) < 1e-4) return;
+    this.scale = v;
+    this.height = C.HEIGHT * v;
+    this.radius = 0.5 * v;
+    applyShape(this);
+    placeBody(this);
+    if (this.character) this.character.group.scale.setScalar(v);
+    G.events.emit('player:scale', { scale: v });
+  },
+
+  /**
+   * sit({pos, yaw, entity, seat}) → true. Sits down on anything (bench, wall, steps): `pos` is
+   * the floor point in front of the seat, `yaw` the facing; moving / jumping / interact stands up.
+   */
+  sit(opts) {
+    if (this.state !== 'foot' || !this.alive) return false;
+    return this.setState('sit', opts || {});
+  },
+
+  /** setLockTarget(entity | null) — lock-on target for aim assist / shooting. */
+  setLockTarget(e) {
+    setLockTarget(this, e);
+  },
+
+  /** getAim(origin, dir) — origin (chest) + unit direction of the player's next shot. */
+  getAim(origin, dir) {
+    return getAim(this, origin || new THREE.Vector3(), dir || new THREE.Vector3());
+  },
+
+  /** nearestVehicle(maxDist=3.2) → closest enterable vehicle (distance to its body box), or null. */
   nearestVehicle(maxDist = 3.2) {
-    if (!G.vehicles) return null;
-    G.entities.query(this.pos, maxDist, 'vehicle', _near);
+    if (!G.vehicles || !G.entities) return null;
+    G.entities.query(this.pos, maxDist + 8, 'vehicle', _near);
     let best = null;
-    let bestD = Infinity;
+    let bestD = maxDist;
     for (let i = 0; i < _near.length; i++) {
       const v = _near[i];
-      if (v.wrecked || !v.seatsFree || v.seatsFree() === 0) continue;
-      const d = v.pos.distanceToSquared(this.pos);
+      if (v.wrecked || v.alive === false || !v.seatsFree || !v.def) continue;
+      if (v.seatsFree() === 0 && !(v.driver && v.driver !== this)) continue;
+      let d;
+      if (v.quat) {
+        T.q1.copy(v.quat).invert();
+        T.v1.copy(this.pos).sub(v.pos).applyQuaternion(T.q1);
+        const dims = v.def.dims;
+        const ex = Math.max(0, Math.abs(T.v1.x) - dims.width / 2);
+        const ez = Math.max(0, Math.abs(T.v1.z) - dims.length / 2);
+        const ey = T.v1.y > dims.height ? T.v1.y - dims.height : T.v1.y < -1.5 ? -1.5 - T.v1.y : 0;
+        d = Math.hypot(ex, ez, ey);
+      } else d = Math.max(0, v.pos.distanceTo(this.pos) - (v.radius || 2));
       if (d < bestD) {
         bestD = d;
         best = v;
@@ -444,12 +754,13 @@ export const player = registerSystem({
 
   // ---- internals -----------------------------------------------------------------------------
 
+  /** legacy name kept for other modules: state change without params */
   _setState(state) {
-    if (state === this.state) return;
-    stateEvent.prev = this.state;
-    stateEvent.state = state;
-    this.state = state;
-    G.events.emit('player:state', stateEvent);
+    this.setState(state);
+  },
+
+  _checkParachute(dt) {
+    return checkParachute(this, dt);
   },
 
   _spawnPoint() {
@@ -461,274 +772,109 @@ export const player = registerSystem({
   _die(info) {
     if (this.state === 'dead') return;
     if (this.vehicle) this.exitVehicle({ instant: true });
+    if (this.carrying && G.interaction && G.interaction.drop) G.interaction.drop();
     this.alive = false;
-    stateTimer = RESPAWN_SEC;
+    this.health = 0;
     this.crouching = false;
     this.aiming = false;
-    if (this.state !== 'ragdoll') knock.set(0, 0, 0);
-    if (collider) collider.setCollisionGroups(ragdollGroups);
-    this._setState('dead');
-    if (this.character) this.character.setState('die', { fade: 0.08 });
-    animState = 'die';
-    if (G.ui) G.ui.banner('ダウン', '病院へ搬送中…', { style: 'down', duration: RESPAWN_SEC });
-    if (G.cameraRig && G.cameraRig.mode !== 'follow') G.cameraRig.setMode('follow');
-    G.events.emit('player:died', { info });
-    G.events.emit('death', { entity: this, info });
+    this.sprinting = false;
+    this.aimTarget = null;
+    // the killing blow throws the body
+    if (info && info.dir && Number.isFinite(info.dir.x) && this.state !== 'ragdoll') {
+      const k = info.type === 'explosion' ? 9 : info.type === 'collision' ? clamp((info.impulse || 600) / 90, 3, 14) : 2.5;
+      knock.set(info.dir.x * k, 1.5 + k * 0.3, info.dir.z * k);
+    } else if (this.state !== 'ragdoll') knock.set(0, 0.5, 0);
+    else knock.set(0, 0, 0);
+    if (this.state === 'climb' || this.state === 'sit' || this.state === 'parachute') this.setState('foot');
+    startRagdoll(this, knock, 999);
+    this.setState('dead');
+    S.flowStep = 1;
+    S.flowTimer = 0;
+    if (S.slowRelease) S.slowRelease();
+    S.slowRelease = G.time.pushScale ? G.time.pushScale(0.4) : null;
+    if (G.cameraRig) G.cameraRig.setMode('cinematic', { sub: 'death', blend: 0.8 });
+    if (G.stats && G.stats.inc) G.stats.inc('deaths', 1);
+    diedEvent.info = info;
+    G.events.emit('player:died', diedEvent);
+    deathEvent.entity = this;
+    deathEvent.info = info;
+    G.events.emit('death', deathEvent);
   },
 
-  _endRagdoll(silent) {
-    wishX = wishZ = 0;
-    if (collider) collider.setCollisionGroups(moveGroups);
-    this._setState('foot');
-    if (this.character) {
-      this.character.setState('idle', { fade: 0.15 });
-      if (!silent) this.character.playOneShot('getUp');
-    }
-    animState = 'idle';
-  },
-
-  /** moves the capsule by a velocity for one tick, returns nothing; updates pos / grounded */
-  _sweep(vx, vyy, vz, dt) {
-    const body = this.body;
-    const cur = body.translation(_t);
-    _move.x = vx * dt;
-    _move.y = vyy * dt;
-    _move.z = vz * dt;
-    controller.computeColliderMovement(collider, _move, G.physics.RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, collider.collisionGroups());
-    const m = controller.computedMovement(_out);
-    const wasGrounded = this.grounded;
-    this.grounded = controller.computedGrounded();
-    let nx = cur.x + m.x;
-    let ny = cur.y + m.y;
-    let nz = cur.z + m.z;
-    // world boundary: the capsule is held at the limit (vehicles: G.physics.keepInWorld)
-    if (nx > LIMIT) nx = LIMIT;
-    else if (nx < -LIMIT) nx = -LIMIT;
-    if (nz > LIMIT) nz = LIMIT;
-    else if (nz < -LIMIT) nz = -LIMIT;
-    // analytic ground as a safety net: before chunk colliders exist, or after falling through
-    const world = G.world;
-    if (world && world.groundAt) {
-      const gy = world.groundAt(nx, nz);
-      if (Number.isFinite(gy)) {
-        const feet = ny - HALF - SKIN;
-        const ready = !(G.chunks && G.chunks.isReady) || G.chunks.isReady(nx, nz);
-        if ((!ready && feet < gy) || feet < gy - 2.5) {
-          ny = gy + HALF + SKIN;
-          this.grounded = true;
+  /** death / arrest timelines (real time) */
+  _flow(rdt) {
+    if (!S.flowStep) return;
+    S.flowTimer += rdt;
+    const t = S.flowTimer;
+    const ui = G.ui;
+    switch (S.flowStep) {
+      // ---- death ----
+      case 1:
+        if (t > 1.3 && S.slowRelease) {
+          S.slowRelease();
+          S.slowRelease = null;
         }
-      }
-    } else if (ny < -300) {
-      const sp = this._spawnPoint();
-      this.teleport(sp.x, sp.y, sp.z, sp.yaw);
-      return wasGrounded;
-    }
-    this.velocity.set((nx - cur.x) / dt, (ny - cur.y) / dt, (nz - cur.z) / dt);
-    // bumped the head / blocked upwards
-    if (vyy > 0 && m.y < _move.y * 0.5) vy = Math.min(vy, 0);
-    _t.x = nx;
-    _t.y = ny;
-    _t.z = nz;
-    body.setNextKinematicTranslation(_t);
-    this.pos.set(nx, ny - HALF - SKIN, nz);
-    return wasGrounded;
-  },
-
-  _tickFoot(dt) {
-    const input = G.input;
-    const can = this.controlEnabled;
-    const mx = can ? input.move.x : 0;
-    const my = can ? input.move.y : 0;
-    let mag = Math.sqrt(mx * mx + my * my);
-    if (mag > 1) mag = 1;
-    const camYaw = G.cameraRig ? G.cameraRig.yaw : this.yaw;
-    const fx = Math.sin(camYaw);
-    const fz = Math.cos(camYaw);
-    let dx = fx * my - fz * mx;
-    let dz = fz * my + fx * mx;
-    const dl = Math.sqrt(dx * dx + dz * dz);
-    if (dl > 1e-5) {
-      dx /= dl;
-      dz /= dl;
-    }
-
-    // ---- water ----------------------------------------------------------------------------------
-    const world = G.world;
-    const wl = world && world.waterLevelAt ? world.waterLevelAt(this.pos.x, this.pos.z) : -Infinity;
-    const depth = wl - this.pos.y;
-    const swimming = this.state === 'swim' ? depth > 1.0 : depth > 1.3;
-
-    let speed;
-    if (swimming) {
-      if (this.state !== 'swim') {
-        this._setState('swim');
-        this.crouching = false;
-        if (G.audio) G.audio.play('splash', { pos: this.pos });
-      }
-      speed = SWIM * mag * (can && input.btn('sprint').down ? 1.5 : 1);
-      vy = Math.max(-3, Math.min(3, (wl - 1.38 - this.pos.y) * 4));
-      this.sprinting = false;
-      this.oxygen = 1;
-    } else {
-      if (this.state === 'swim') this._setState('foot');
-      if (can && input.btn('crouch').pressed && this.grounded) this.crouching = !this.crouching;
-      this.aiming = can && input.btn('aim').down;
-      const wantSprint = can && input.btn('sprint').down && mag > 0.5 && !this.crouching && !this.aiming;
-      this.sprinting = wantSprint && this.stamina > 0.03;
-      if (this.sprinting && !this.abilities.infiniteStamina) this.stamina = Math.max(0, this.stamina - dt / 10);
-      else if (!wantSprint) this.stamina = Math.min(1, this.stamina + dt / 5);
-      if (this.crouching) speed = CROUCH * mag;
-      else if (this.sprinting) speed = SPRINT;
-      else if (this.aiming) speed = WALK * 1.2 * mag;
-      else speed = mag < 0.5 ? (mag / 0.5) * WALK * 1.25 : WALK * 1.25 + ((mag - 0.5) / 0.5) * (RUN - WALK * 1.25);
-      if (this.abilities.superSpeed) speed *= 2.4;
-      if (this.grounded) {
-        // no downward push on the ground: Rapier's controller occasionally blocks a whole tick
-        // when pressed into the floor; snap-to-ground keeps contact on slopes and steps
-        if (vy < 0) vy = 0;
-        if (can && input.btn('jump').pressed) {
-          vy = Math.sqrt(2 * -GRAVITY * JUMP_HEIGHT) * (this.abilities.superJump ? 2.8 : 1);
-          this.crouching = false;
-          this.grounded = false;
-          airTime = 0.2;
-          if (G.audio) G.audio.play('jump', { pos: this.pos });
+        if (t >= 0.8) {
+          if (ui && ui.banner) ui.banner('ダウン', '病院へ搬送中…', { style: 'down', duration: 3.2 });
+          S.flowStep = 2;
         }
-      } else {
-        vy += GRAVITY * dt;
-        if (vy < -60) vy = -60;
-      }
+        break;
+      case 2:
+        if (t > 1.3 && S.slowRelease) {
+          S.slowRelease();
+          S.slowRelease = null;
+        }
+        if (t >= 3.4) {
+          if (ui && ui.fade) ui.fade(true, 0.55);
+          S.flowStep = 3;
+        }
+        break;
+      case 3:
+        if (t >= 4.05) {
+          S.flowStep = 0;
+          let fee = 0;
+          const eco = G.economy;
+          if (eco && eco.money > 0) {
+            fee = Math.round(eco.money * 0.1);
+            if (fee > 0 && !(eco.spend && eco.spend(fee, 'hospital'))) fee = 0;
+          }
+          if (G.police && G.police.clear) G.police.clear();
+          this.respawn();
+          if (ui && ui.fade) ui.fade(false, 0.7);
+          if (fee > 0 && ui && ui.notify) ui.notify('治療費 ¥' + fee.toLocaleString('ja-JP') + ' を支払った', { type: 'money' });
+        }
+        break;
+      // ---- arrest ----
+      case 11:
+        if (t >= 0.35) {
+          if (ui && ui.banner) ui.banner('逮捕', '警察署へ連行された', { style: 'busted', duration: 3 });
+          S.flowStep = 12;
+        }
+        break;
+      case 12:
+        if (t >= 3.1) {
+          if (ui && ui.fade) ui.fade(true, 0.55);
+          S.flowStep = 13;
+        }
+        break;
+      case 13:
+        if (t >= 3.75) {
+          S.flowStep = 0;
+          let fine = 0;
+          const eco = G.economy;
+          if (eco && eco.money > 0) {
+            fine = Math.min(eco.money, Math.max(500, Math.round(eco.money * 0.08)));
+            if (!(eco.spend && eco.spend(fine, 'fine'))) fine = 0;
+          }
+          if (G.police && G.police.clear) G.police.clear();
+          this.respawn();
+          if (ui && ui.fade) ui.fade(false, 0.7);
+          if (fine > 0 && ui && ui.notify) ui.notify('罰金 ¥' + fine.toLocaleString('ja-JP') + ' を支払った', { type: 'money' });
+        }
+        break;
+      default:
+        S.flowStep = 0;
     }
-
-    // ---- horizontal velocity (snappy on the ground, floaty in the air) -----------------------------
-    const accel = (this.grounded || swimming ? 45 : 10) * dt;
-    const tvx = dx * speed;
-    const tvz = dz * speed;
-    let hvx = wishX;
-    let hvz = wishZ;
-    const ex = tvx - hvx;
-    const ez = tvz - hvz;
-    const el = Math.sqrt(ex * ex + ez * ez);
-    if (el <= accel || el < 1e-6) {
-      hvx = tvx;
-      hvz = tvz;
-    } else {
-      hvx += (ex / el) * accel;
-      hvz += (ez / el) * accel;
-    }
-
-    wishX = hvx;
-    wishZ = hvz;
-    if (!this.grounded && vy < fallSpeed) fallSpeed = vy;
-    const wasGrounded = this._sweep(hvx, vy, hvz, dt);
-
-    // ---- landing ----------------------------------------------------------------------------------
-    if (this.grounded) {
-      if (!wasGrounded && airTime > 0.25) {
-        const impact = -fallSpeed;
-        if (impact > 17 && !this.abilities.noFallDamage && !swimming && fallGrace <= 0) this.takeDamage((impact - 17) * 7, { type: 'fall' });
-        if (this.state === 'foot' && this.character && impact > 7) this.character.playOneShot('land');
-        if (G.audio) G.audio.play('land', { pos: this.pos });
-      }
-      airTime = 0;
-      fallSpeed = 0;
-    } else airTime += dt;
-
-    // ---- facing -----------------------------------------------------------------------------------
-    if (this.aiming) this.yaw = angleTo(this.yaw, camYaw, 14 * dt);
-    else if (mag > 0.05) this.yaw = angleTo(this.yaw, Math.atan2(dx, dz), (this.grounded ? 11 : 5) * dt);
-
-    // ---- buttons ----------------------------------------------------------------------------------
-    if (can && input.btn('enterExit').pressed && this.state !== 'swim') {
-      const v = this.nearestVehicle();
-      if (v) this.enterVehicle(v);
-    }
-    if (can && input.btn('emote').pressed) this.emote('wave');
-
-    // ---- run over by a vehicle ---------------------------------------------------------------------
-    if (G.vehicles && this.state === 'foot') this._checkVehicleHit(dt);
-  },
-
-  _checkVehicleHit(dt) {
-    G.entities.query(this.pos, 3, 'vehicle', _near);
-    for (let i = 0; i < _near.length; i++) {
-      const v = _near[i];
-      if (!v.def || !v.quat) continue;
-      if (v === lastVehicle && exitGrace > 0) continue;
-      const sp = v.velocity.length();
-      if (sp < 3.5) continue;
-      const d = v.def.dims;
-      _v.copy(this.pos).sub(v.pos).applyQuaternion(_q.copy(v.quat).invert());
-      if (_v.y < -0.6 || _v.y > d.height + 0.2) continue;
-      const reach = sp * dt * 2 + 0.4;
-      if (Math.abs(_v.x) > d.width / 2 + 0.4 || Math.abs(_v.z) > d.length / 2 + reach) continue;
-      // moving towards the player?
-      const tx = this.pos.x - v.pos.x;
-      const tz = this.pos.z - v.pos.z;
-      if (v.velocity.x * tx + v.velocity.z * tz <= 0) continue;
-      const dmg = (sp - 3) * 4.2;
-      const info = { type: 'collision', source: v, instigator: v.driver || null, dir: v.velocity, impulse: sp * 80 };
-      if (G.combat) G.combat.dealDamage(this, dmg, info);
-      else this.takeDamage(dmg, info);
-      if (this.state === 'foot') {
-        knock.copy(v.velocity).multiplyScalar(0.75);
-        knock.y = 3 + sp * 0.12;
-        this.ragdoll({ impulse: knock, duration: 1.8 });
-      }
-      if (G.audio) G.audio.play('hit_body', { pos: this.pos });
-      break;
-    }
-    _near.length = 0;
-  },
-
-  _tickRagdoll(dt) {
-    // knocked down: slide with the knock velocity, then get up (or stay down when dead)
-    vy += GRAVITY * dt;
-    if (this.grounded && vy < 0) vy = 0;
-    const drag = Math.max(0, 1 - (this.grounded ? 4 : 0.4) * dt);
-    knock.x *= drag;
-    knock.z *= drag;
-    this._sweep(knock.x, vy, knock.z, dt);
-    if (this.state === 'ragdoll') {
-      stateTimer -= dt;
-      if (stateTimer <= 0 && this.grounded) this._endRagdoll(false);
-    }
-  },
-
-  _tickVehicle() {
-    const v = this.vehicle;
-    if (!v || !v.body || v.alive === false) {
-      this.exitVehicle({ instant: true });
-      return;
-    }
-    this.pos.copy(v.pos);
-    this.yaw = v.yaw;
-    this.velocity.copy(v.velocity);
-    this.grounded = v.grounded;
-    _t.x = v.pos.x;
-    _t.y = v.pos.y + HALF + 0.5;
-    _t.z = v.pos.z;
-    this.body.setNextKinematicTranslation(_t);
-    const input = G.input;
-    if (!this.controlEnabled) return;
-    if (this.seat === 0) {
-      v.setControls({
-        throttle: input.throttle,
-        brake: input.brake,
-        steer: input.steer,
-        handbrake: input.btn('handbrake').down,
-        pitch: input.pitch,
-        roll: input.roll,
-        yaw: input.yaw,
-        lift: input.lift,
-      });
-      const horn = input.btn('horn');
-      if (horn.pressed) v.horn(true);
-      else if (horn.released) v.horn(false);
-      if (input.btn('lights').pressed) v.setLights(v.lightsMode === 'on' ? 'off' : 'on');
-      if (v.def.flags.siren && input.btn('special1').pressed) v.siren(!v.sirenOn);
-      if (this.character) this.character.setParams({ turn: input.steer });
-    }
-    if (input.btn('enterExit').pressed) this.exitVehicle();
   },
 
   // ---- lifecycle ----------------------------------------------------------------------------------
@@ -736,39 +882,87 @@ export const player = registerSystem({
   init() {
     const physics = G.physics;
     const R = physics.RAPIER;
+    const GR = physics.GROUPS;
+    S.hitDir = new THREE.Vector3();
+    S.inputBlock = 0;
+    S.pushX = S.pushZ = 0;
+    S.wishX = 0;
+    S.wishZ = 1;
+    S.wishMag = 0;
+    S.stickX = S.stickY = 0;
+    S.blocked = false;
+    S.pushing = null;
+    S.sliding = false;
+    S.diving = false;
+    S.sitting = false;
+    S.lockManual = false;
+    S.slowRelease = null;
     this.character = G.characters.create({ preset: 'player', seed: 7 });
     G.scene.add(this.character.group);
-    const desc = R.ColliderDesc.capsule(HALF - RADIUS, RADIUS).setFriction(0);
-    this.body = physics.addBody({ type: 'kinematic', pos: { x: 0, y: HALF + SKIN, z: 0 }, colliders: [desc], groups: 'PLAYER', entity: this });
-    collider = this.body.collider(0);
-    moveGroups = collider.collisionGroups();
-    ragdollGroups = physics.mask([physics.GROUPS.PLAYER], [physics.GROUPS.TERRAIN, physics.GROUPS.STATIC]);
-    controller = physics.world.createCharacterController(SKIN);
-    controller.setUp({ x: 0, y: 1, z: 0 });
-    controller.enableAutostep(0.42, 0.18, true);
-    controller.enableSnapToGround(0.35);
-    controller.setMaxSlopeClimbAngle((52 * Math.PI) / 180);
-    controller.setMinSlopeSlideAngle((42 * Math.PI) / 180);
-    controller.setApplyImpulsesToDynamicBodies(true);
-    controller.setCharacterMass(75);
+    const desc = R.ColliderDesc.capsule(C.HEIGHT / 2 - C.RADIUS, C.RADIUS).setFriction(0);
+    this.body = physics.addBody({ type: 'kinematic', pos: { x: 0, y: C.HEIGHT / 2 + C.SKIN, z: 0 }, colliders: [desc], groups: 'PLAYER', entity: this });
+    S.collider = this.body.collider(0);
+    S.moveGroups = S.collider.collisionGroups();
+    // movement queries: terrain, buildings, vehicles, props (NPCs are handled softly)
+    S.queryGroups = physics.mask([GR.PLAYER], [GR.TERRAIN, GR.STATIC, GR.VEHICLE, GR.PROP]);
+    // no contact forces against vehicles: the kinematic capsule must not act as an immovable
+    // pole for cars (hits are handled by player_move.checkVehicles), props are still pushed
+    try {
+      S.collider.setSolverGroups(physics.mask([GR.PLAYER], [GR.TERRAIN, GR.STATIC, GR.PROP]));
+    } catch (_) {
+      /* older Rapier */
+    }
+    const ctl = physics.world.createCharacterController(C.SKIN);
+    S.controller = ctl;
+    ctl.setUp({ x: 0, y: 1, z: 0 });
+    ctl.setMaxSlopeClimbAngle((52 * Math.PI) / 180);
+    ctl.setMinSlopeSlideAngle((44 * Math.PI) / 180);
+    ctl.setApplyImpulsesToDynamicBodies(true);
+    ctl.setCharacterMass(75);
+    applyShape(this);
     G.entities.add(this);
+    if (G.debug && G.debug.register) G.debug.register('playerState', () => ({
+      state: this.state,
+      grounded: this.grounded,
+      speed: Math.hypot(this.velocity.x, this.velocity.z),
+      vy: S.vy,
+      platform: !!S.platform,
+      crouching: this.crouching,
+      aiming: this.aiming,
+      stamina: this.stamina,
+      oxygen: this.oxygen,
+      anim: S.animState,
+      ragdoll: ragdollActive(),
+      flow: S.flowStep,
+    }));
 
+    G.events.on('weapon:fire', onWeaponFire);
     G.save.register('player', {
       save: () => this._savePosition({ health: this.health, armor: this.armor }),
       load: (d) => {
         if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.z)) return;
-        saved = d;
+        S.saved = d;
         if (G.ready) this._applySave();
       },
     });
     G.events.on('game:new', () => {
-      saved = null;
+      S.saved = null;
       lastSafe.valid = false;
+      removeRagdoll();
+      hideParachute();
+      if (this.vehicle) this.exitVehicle({ instant: true });
       this.health = this.maxHealth;
       this.armor = 0;
+      this.stamina = 1;
+      this.oxygen = 1;
       this.alive = true;
-      if (collider) collider.setCollisionGroups(moveGroups);
-      this._setState('foot');
+      S.flowStep = 0;
+      if (S.collider) {
+        S.collider.setEnabled(true);
+        S.collider.setCollisionGroups(S.moveGroups);
+      }
+      if (this.scale !== 1) this.setScale(1);
+      this.setState('foot');
       const sp = this._spawnPoint();
       this.teleport(sp.x, sp.y, sp.z, sp.yaw);
       G.input.setContext('foot');
@@ -787,6 +981,14 @@ export const player = registerSystem({
     let z = this.pos.z;
     let yaw = this.yaw;
     const world = G.world;
+    const useSafe = () => {
+      if (lastSafe.valid) {
+        x = lastSafe.x;
+        y = lastSafe.y;
+        z = lastSafe.z;
+        yaw = lastSafe.yaw;
+      } else y = NaN;
+    };
     if (v && v.pos) {
       const g = world && world.groundAt ? world.groundAt(v.pos.x, v.pos.z) : NaN;
       const wl = world && world.waterLevelAt ? world.waterLevelAt(v.pos.x, v.pos.z) : -Infinity;
@@ -795,20 +997,8 @@ export const player = registerSystem({
         x = v.pos.x;
         z = v.pos.z;
         y = NaN; // snapped to the ground / water surface on load
-      } else if (lastSafe.valid) {
-        x = lastSafe.x;
-        y = lastSafe.y;
-        z = lastSafe.z;
-        yaw = lastSafe.yaw;
-      } else y = NaN;
-    } else if (!((this.state === 'foot' && this.grounded) || this.state === 'swim')) {
-      if (lastSafe.valid) {
-        x = lastSafe.x;
-        y = lastSafe.y;
-        z = lastSafe.z;
-        yaw = lastSafe.yaw;
-      } else y = NaN;
-    }
+      } else useSafe();
+    } else if (!((this.state === 'foot' && this.grounded && !S.platform) || this.state === 'swim' || this.state === 'sit')) useSafe();
     out.x = x;
     out.y = Number.isFinite(y) ? y : null;
     out.z = z;
@@ -817,66 +1007,68 @@ export const player = registerSystem({
   },
 
   _applySave() {
-    const d = saved;
+    const d = S.saved;
     if (!d) return false;
     // out-of-world positions (old saves, corruption) fall back to the spawn point
     const world = G.world;
     const inside = !world || !world.inBounds || world.inBounds(d.x, d.z);
-    if (!inside || Math.abs(d.x) > LIMIT + 64 || Math.abs(d.z) > LIMIT + 64) {
+    if (this.state === 'dead' || this.state === 'busted' || ragdollActive()) {
+      removeRagdoll();
+      this.alive = true;
+      S.flowStep = 0;
+      if (S.collider) S.collider.setEnabled(true);
+      this.setState('foot');
+    }
+    if (!inside || Math.abs(d.x) > C.LIMIT + 64 || Math.abs(d.z) > C.LIMIT + 64) {
       const sp = this._spawnPoint();
       this.teleport(sp.x, sp.y, sp.z, sp.yaw);
     } else this.teleport(d.x, Number.isFinite(d.y) ? d.y + 0.05 : NaN, d.z, d.yaw);
     if (d.health > 0) this.health = Math.min(this.maxHealth, d.health);
     if (d.armor >= 0) this.armor = Math.min(100, d.armor);
+    this.alive = true;
     return true;
   },
 
   start() {
     // tests start in a fully streamed world; the real boot only requests the chunks here and
     // lets the loading screen run the generation jobs with a progress bar
-    deferLoad = !G.flags.test;
+    S.deferLoad = !G.flags.test;
     try {
       if (!this._applySave()) {
         const sp = this._spawnPoint();
         this.teleport(sp.x, sp.y, sp.z, sp.yaw);
       }
     } finally {
-      deferLoad = false;
+      S.deferLoad = false;
     }
   },
 
   fixedUpdate(dt) {
     if (!this.body) return;
-    _prev.copy(this.pos);
-    if (exitGrace > 0) exitGrace -= dt;
-    switch (this.state) {
-      case 'vehicle':
-        this._tickVehicle(dt);
-        break;
-      case 'dead':
-      case 'busted':
-        if (this.state === 'dead') this._tickRagdoll(dt);
-        stateTimer -= dt;
-        if (stateTimer <= 0) {
-          const dead = this.state === 'dead';
-          if (dead && G.economy && G.economy.money > 0) {
-            const fee = Math.min(5000, Math.round(G.economy.money * 0.1));
-            if (fee > 0 && G.economy.spend(fee, 'hospital') && G.ui) G.ui.notify('治療費 ¥' + fee.toLocaleString('ja-JP') + ' を支払った', { type: 'money' });
-          }
-          if (G.police && G.police.clear) G.police.clear();
-          this.respawn();
-        }
-        break;
-      case 'ragdoll':
-        this._tickRagdoll(dt);
-        break;
-      case 'cutscene':
-        break;
-      default:
-        this._tickFoot(dt);
+    prevPos.copy(this.pos);
+    if (S.exitGrace > 0) S.exitGrace -= dt;
+    if (S.hitCooldown > 0) S.hitCooldown -= dt;
+    if (S.inputBlock > 0) S.inputBlock -= dt;
+    if (S.fallGrace > 0) S.fallGrace -= dt;
+    S.stateTime += dt;
+    S.sinceDamage += dt;
+    const def = STATES[this.state] || STATES.foot;
+    callState(def, 'fixedUpdate', dt, this, this, this.state);
+    // aiming / trigger / lock-on (after movement so the facing is current)
+    combatTick(this, dt);
+    // emotes
+    const input = G.input;
+    if (this.controlEnabled && this.state === 'foot' && S.inputBlock <= 0 && input.btn('emote').pressed) this.emoteWheel();
+    // ---- vitals ----------------------------------------------------------------------------
+    if (this.alive) {
+      if (S.sinceDamage > 5 && this.health < this.maxHealth * 0.6) this.health = Math.min(this.maxHealth * 0.6, this.health + 4 * dt);
+      if (!this.sprinting || this.state !== 'foot') {
+        if (S.staminaDelay > 0) S.staminaDelay -= dt;
+        else if (this.stamina < 1) this.stamina = Math.min(1, this.stamina + dt / 3.5);
+      }
+      if (this.state !== 'swim' && this.oxygen < 1) this.oxygen = Math.min(1, this.oxygen + dt / 2);
     }
-    if (fallGrace > 0) fallGrace -= dt;
-    if (this.alive && ((this.state === 'foot' && this.grounded) || this.state === 'swim')) {
+    if (this.alive && ((this.state === 'foot' && this.grounded && !S.platform) || this.state === 'swim')) {
       lastSafe.x = this.pos.x;
       lastSafe.y = this.pos.y;
       lastSafe.z = this.pos.z;
@@ -885,60 +1077,111 @@ export const player = registerSystem({
     }
   },
 
+  postPhysics() {
+    if (this.state === 'foot' && S.platform) followPlatform(this);
+  },
+
   update(dt) {
     const ch = this.character;
+    const rdt = Math.min(0.1, G.time.realDt > 0 ? G.time.realDt : dt);
+    this._flow(rdt);
     if (!ch) return;
-    if (this.state !== 'vehicle') {
-      const a = G.time.alpha;
-      this.renderPos.set(_prev.x + (this.pos.x - _prev.x) * a, _prev.y + (this.pos.y - _prev.y) * a, _prev.z + (this.pos.z - _prev.z) * a);
-      ch.group.position.copy(this.renderPos);
-      ch.group.rotation.y = this.yaw;
-      const hs = Math.hypot(this.velocity.x, this.velocity.z);
-      let want = animState;
-      if (this.state === 'foot') {
-        if (emoteTimer > 0) {
-          emoteTimer -= dt;
-          if (hs > 0.5 || !this.grounded || emoteTimer <= 0) emoteTimer = 0;
-        }
-        if (emoteTimer <= 0) {
-          if (!this.grounded && airTime > 0.12) want = vy > 0.5 ? 'jump' : 'fall';
-          else if (hs > 0.35) want = this.crouching ? 'crouchWalk' : this.sprinting ? 'sprint' : hs > 3 ? 'run' : 'walk';
-          else want = this.crouching ? 'crouch' : this.aiming ? 'aim1h' : 'idle';
-        }
-      } else if (this.state === 'swim') want = hs > 0.4 ? 'swim' : 'swimIdle';
-      if (want !== animState) {
-        animState = want;
-        ch.setState(want);
-      }
-      ch.setParams({ speed: hs });
-    } else {
+    const st = this.state;
+    if (st === 'vehicle') {
       this.renderPos.copy(this.pos);
+      enterAnimUpdate(this, dt);
+    } else if (ragdollActive() && (st === 'ragdoll' || st === 'dead')) {
+      ragdollVisual(this);
+    } else {
+      const a = G.time.alpha;
+      this.renderPos.set(prevPos.x + (this.pos.x - prevPos.x) * a, prevPos.y + (this.pos.y - prevPos.y) * a, prevPos.z + (this.pos.z - prevPos.z) * a);
+      if (ch.group.parent === G.scene || !ch.group.parent) {
+        ch.group.position.copy(this.renderPos);
+        ch.group.rotation.set(0, this.yaw, 0);
+        exitBlendUpdate(this, dt);
+      }
+      this._animate(dt);
     }
+    if (ch.group.scale.x !== this.scale && st !== 'vehicle') ch.group.scale.setScalar(this.scale);
+    combatVisual(this);
+    parachuteVisual(this, dt);
+    footsteps(this, dt);
+    // custom state per-frame hook
+    const def = STATES[st];
+    if (def && def.update && !(st in BUILTIN_UPDATE)) callState(def, 'update', dt, this, this, st);
     ch.update(dt);
 
     // damage flash
-    if (flash > 0) {
-      flash = Math.max(0, flash - dt * 1.6);
-      if (G.renderer) G.renderer.post.set('damageFlash', flash);
+    if (S.flash > 0) {
+      S.flash = Math.max(0, S.flash - dt * 1.6);
+      if (G.renderer && G.renderer.post) G.renderer.post.set('damageFlash', S.flash);
     }
+    this._district(dt);
+  },
 
-    // district banner
-    districtTimer -= dt;
-    if (districtTimer <= 0) {
-      districtTimer = 0.6;
-      const world = G.world;
-      if (world && world.districtAt) {
-        const d = world.districtAt(this.pos.x, this.pos.z) || null;
-        if (d !== district) {
-          district = d;
-          if (d) {
-            G.events.emit('player:districtEnter', { district: d });
-            if (G.ui && d.name && G.ready) G.ui.banner(d.name, '', { style: 'area', duration: 2.5 });
-          }
-        }
+  /** base animation for the built-in on-foot / swimming states */
+  _animate(dt) {
+    const ch = this.character;
+    const st = this.state;
+    const hs = Math.hypot(this.velocity.x, this.velocity.z) - (S.platform ? Math.hypot(S.platformVel.x, S.platformVel.z) : 0);
+    let want = null;
+    if (st === 'foot') {
+      if (S.emoteTimer > 0) {
+        S.emoteTimer -= dt;
+        if (hs > 0.5 || !this.grounded || S.emoteTimer <= 0) S.emoteTimer = 0;
       }
+      if (S.emoteTimer <= 0) {
+        if (!this.grounded && S.airTime > 0.14) want = S.vy > 0.5 ? 'jump' : S.vy < -17 && S.airTime > 1 ? 'skydive' : 'fall';
+        else if (S.pushAnim && hs < 2.5) want = 'push';
+        else if (hs > 0.35) want = this.crouching ? 'crouchWalk' : this.sprinting && hs > 6 ? 'sprint' : hs > 3.1 ? 'run' : 'walk';
+        else want = this.crouching ? 'crouch' : 'idle';
+      }
+    } else if (st === 'swim') want = S.diving ? 'dive' : hs > 0.4 ? 'swim' : 'swimIdle';
+    if (want && want !== S.animState) setAnim(want);
+    charParams.speed = Math.max(0, hs);
+    // glance at what the player can interact with
+    const it = G.interaction;
+    const tgt = it && it.target;
+    charParams.lookAt = !this.aiming && tgt && tgt.pos && st === 'foot' && tgt.pos.distanceToSquared(this.pos) < 25 ? tgt.pos : null;
+    ch.setParams(charParams);
+  },
+
+  _district(dt) {
+    S.districtTimer -= dt;
+    if (S.districtTimer > 0) return;
+    S.districtTimer = 0.5;
+    const world = G.world;
+    if (!world || !world.districtAt) return;
+    const d = world.districtAt(this.pos.x, this.pos.z) || null;
+    if (d === S.district) {
+      S.districtPending = null;
+      return;
+    }
+    // must stay in the new district for a moment (no flicker along borders)
+    if (d !== S.districtPending) {
+      S.districtPending = d;
+      S.districtPendingT = 0;
+      return;
+    }
+    S.districtPendingT += 0.5;
+    if (S.districtPendingT < 1) return;
+    S.district = d;
+    S.districtPending = null;
+    if (d) {
+      districtEvent.district = d;
+      G.events.emit('player:districtEnter', districtEvent);
+      if (G.ui && G.ui.banner && d.name && G.ready && this.alive) G.ui.banner(d.name, d.subtitle || '', { style: 'area', duration: 2.6 });
     }
   },
 });
+
+/** states whose per-frame work is done by player.update itself */
+const BUILTIN_UPDATE = { foot: 1, swim: 1, climb: 1, vehicle: 1, ragdoll: 1, dead: 1, busted: 1, parachute: 1, cutscene: 1 };
+
+
+
+void updateAttackButton;
+void setCrouch;
+void wrap;
 
 export default player;

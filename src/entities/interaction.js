@@ -1,55 +1,117 @@
-// MUGEN CITY — interaction system (G.interaction, ARCHITECTURE §12).
+// MUGEN CITY — interaction system (G.interaction, ARCHITECTURE §12). Module `player`.
 //
-// FOUNDATION SLICE — owned by the `player` module later (keep the API).
 // * A few times per second the entities near the player are asked for `getInteractions(player)`
 //   → [{id, label (JP), icon, priority, hold (s), enabled, range, action(player)}]. The best one
-//   (priority, then distance) is shown on the `interact` button + HUD prompt and runs when the
-//   button is pressed (held for `hold` seconds when set). Emits `interaction {entity, id}`.
-// * `tap:world` on an entity → `entity.onTap(hit)`; when that is missing or does not return
-//   true, its single interaction runs, or a list of all its interactions opens.
-// * Entities flagged `carryable` get a 「持つ」 interaction: carried in front of the player,
-//   thrown with the attack button, dropped with interact.
+//   (priority, distance, facing; the shown one keeps a hysteresis bonus so prompts never flicker)
+//   is shown on the `interact` button + HUD prompt and runs when the button is pressed — or held
+//   for `hold` seconds (progress ring over the button, `holdProgress` 0..1). Emits
+//   `interaction {entity, id}`.
+// * Tap on an entity (`tap:world`): while aiming → lock-on (`G.player.setLockTarget`); else
+//   `entity.onTap(hit)`; when that is missing or does not return true, its single interaction
+//   runs, or a wheel (G.ui.wheel) / list (G.ui.listPanel) of all its interactions opens. A tapped
+//   entity is preferred by the prompt for 3 s.
+// * Built-in interactions (only when the entity offers none of its own):
+//   - `carryable` entities: 「持つ」 (carried in front of the chest; attack = charge-throw with an
+//     arc preview, interact = put down). Heavier than 40 kg (`mass` or the body mass): 「押す」
+//     (a shove; walking into them pushes them too).
+//   - `sittable` / `seats: [{pos, yaw}]` / `getSeat(player) → {pos, yaw}`: 「座る」.
+//   - shop entities (`type: 'shop'`, `shop` / `poi`): 「店に入る」 → G.shops.open.
+// * Pickups (`type: 'pickup'` with `collect(player)`, `autoCollect !== false`) are collected by
+//   walking over them (`pickupRadius`, default radius + 0.9 m).
+// * Markers (`type: 'marker'` with `onEnter(player)` / `onExit(player)`, `triggerRadius`) are told
+//   when the player (on foot or in a vehicle) enters / leaves them.
 // * The `enterExit` touch button is only shown on foot while a vehicle is within reach.
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
+import { S as PS } from './player_shared.js';
 
-const SCAN_SEC = 0.12;
+const SCAN_SEC = 0.1;
 const DEFAULT_RANGE = 2.4;
 const TAP_RANGE = 5;
+const HYSTERESIS = 1;
+const HEAVY_KG = 40;
+const ARC_N = 40;
+const THROW_MIN = 7.5;
+const THROW_MAX = 19;
+const CHARGE_SEC = 0.9;
 
 const _near = [];
 const _v = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
 const _t = { x: 0, y: 0, z: 0 };
 const _zero = { x: 0, y: 0, z: 0 };
+const _q = new THREE.Quaternion();
+const _qr = { x: 0, y: 0, z: 0, w: 1 };
+const _up = new THREE.Vector3(0, 1, 0);
 const stimulus = { kind: 'throw', pos: null, radius: 12, intensity: 0.4, source: null };
+const interactionEvent = { entity: null, id: '' };
+const promptOpts = { icon: 'interact', progress: 0 };
+const labelOpts = { label: '', icon: 'interact', visible: true, enabled: true };
+const carryLabel = { label: '置く', icon: 'interact', visible: true, enabled: true };
+const throwLabel = { label: '投げる', icon: 'throw', visible: true, enabled: true };
+const standLabel = { label: '立つ', icon: 'interact', visible: true, enabled: true };
+const markersInside = [];
 let scanTimer = 0;
 let shownKey = '';
 let enterShown = null;
 let holdDone = false;
+let holdArmed = false;
 let tapped = null;
 let tappedUntil = 0;
+let attackLabelSet = false;
+let carryMode = ''; // '' | 'carry' | 'sit'
+// carry / throw
+let carriedType = -1;
+let charging = false;
+let chargeT = 0;
+let arc = null; // {line, ring, geo}
+let ring = null; // hold ring DOM {root, circle, shown, last}
+const carryYaw = { v: 0 };
 
 function hasInteractions(e) {
-  return (typeof e.getInteractions === 'function' || e.carryable === true) && e.alive !== false;
+  if (e.alive === false) return false;
+  return typeof e.getInteractions === 'function' || e.carryable === true || e.sittable === true || !!e.seats || typeof e.getSeat === 'function' || (e.type === 'shop' && !!(e.shop || e.poi)) || (e.type === 'pickup' && typeof e.collect === 'function') || (e.type === 'marker' && (typeof e.onEnter === 'function' || typeof e.onExit === 'function'));
 }
 
-function carryInteraction(entity) {
-  let it = entity._carryInteraction;
-  if (!it) {
-    it = entity._carryInteraction = [
-      {
-        id: 'carry',
-        label: '持つ',
-        icon: 'interact',
-        priority: 1,
-        action() {
-          interaction.carry(entity);
-        },
-      },
-    ];
+function massOf(e) {
+  if (Number.isFinite(e.mass)) return e.mass;
+  const b = e.body;
+  if (b && b.isValid && b.isValid() && b.mass) {
+    try {
+      return b.mass();
+    } catch (_) {
+      return 10;
+    }
   }
-  return it;
+  return 10;
+}
+
+function builtins(entity) {
+  let list = entity._builtinInteractions;
+  if (list) return list;
+  list = [];
+  if (entity.carryable === true) {
+    if (massOf(entity) > HEAVY_KG) {
+      list.push({ id: 'push', label: '押す', icon: 'push', priority: 0, action: () => interaction.shove(entity) });
+    } else list.push({ id: 'carry', label: '持つ', icon: 'interact', priority: 1, action: () => interaction.carry(entity) });
+  }
+  if (entity.sittable === true || entity.seats || typeof entity.getSeat === 'function') {
+    list.push({ id: 'sit', label: '座る', icon: 'sit', priority: 1, range: 1.6, action: () => interaction.sit(entity) });
+  }
+  if (entity.type === 'shop' && (entity.shop || entity.poi)) {
+    list.push({
+      id: 'shop',
+      label: entity.shopLabel || '店に入る',
+      icon: 'shop',
+      priority: 2,
+      action: () => {
+        if (G.shops && G.shops.open) G.shops.open(entity.poi || entity.shop);
+      },
+    });
+  }
+  entity._builtinInteractions = list;
+  return list;
 }
 
 function interactionsOf(entity, player) {
@@ -61,8 +123,11 @@ function interactionsOf(entity, player) {
       reportError(err, 'interaction', 'getInteractions');
     }
   }
-  if ((!list || list.length === 0) && entity.carryable === true && player.carrying !== entity) list = carryInteraction(entity);
-  return list || null;
+  if ((!list || list.length === 0) && player.carrying !== entity) {
+    const b = builtins(entity);
+    if (b.length) list = b;
+  }
+  return list && list.length ? list : null;
 }
 
 function run(entity, it, player) {
@@ -75,9 +140,197 @@ function run(entity, it, player) {
   } catch (err) {
     reportError(err, 'interaction', 'action:' + it.id);
   }
-  G.events.emit('interaction', { entity, id: it.id });
+  interactionEvent.entity = entity;
+  interactionEvent.id = it.id;
+  G.events.emit('interaction', interactionEvent);
   scanTimer = 0;
+  shownKey = '';
   return true;
+}
+
+function bodyOf(e) {
+  const b = e && e.body;
+  return b && b.isValid && b.isValid() ? b : null;
+}
+
+// ---- hold ring (DOM, owned here) --------------------------------------------------------------
+
+function ringEl() {
+  if (ring) return ring;
+  if (typeof document === 'undefined' || !G.ui || !G.ui.layer) return null;
+  const NS = 'http://www.w3.org/2000/svg';
+  const root = document.createElement('div');
+  root.className = 'mg-holdring';
+  root.style.cssText = 'position:absolute;width:76px;height:76px;margin:-38px 0 0 -38px;pointer-events:none;display:none;filter:drop-shadow(0 0 4px rgba(0,0,0,.5))';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 76 76');
+  svg.setAttribute('width', '76');
+  svg.setAttribute('height', '76');
+  const bg = document.createElementNS(NS, 'circle');
+  bg.setAttribute('cx', '38');
+  bg.setAttribute('cy', '38');
+  bg.setAttribute('r', '33');
+  bg.setAttribute('fill', 'none');
+  bg.setAttribute('stroke', 'rgba(255,255,255,0.25)');
+  bg.setAttribute('stroke-width', '5');
+  const fg = document.createElementNS(NS, 'circle');
+  fg.setAttribute('cx', '38');
+  fg.setAttribute('cy', '38');
+  fg.setAttribute('r', '33');
+  fg.setAttribute('fill', 'none');
+  fg.setAttribute('stroke', '#ffd23f');
+  fg.setAttribute('stroke-width', '5');
+  fg.setAttribute('stroke-linecap', 'round');
+  fg.setAttribute('transform', 'rotate(-90 38 38)');
+  fg.setAttribute('stroke-dasharray', '207.3');
+  fg.setAttribute('stroke-dashoffset', '207.3');
+  svg.appendChild(bg);
+  svg.appendChild(fg);
+  root.appendChild(svg);
+  try {
+    G.ui.layer('top').appendChild(root);
+  } catch (err) {
+    reportError(err, 'interaction', 'ring');
+    return null;
+  }
+  ring = { root, circle: fg, shown: false, last: -1 };
+  return ring;
+}
+
+function showRing(progress) {
+  const r = ringEl();
+  if (!r) return;
+  if (!r.shown) {
+    r.shown = true;
+    // over the interact button (touch) or above the HUD prompt (desktop)
+    const layer = r.root.parentNode;
+    const lr = layer && layer.getBoundingClientRect ? layer.getBoundingClientRect() : null;
+    const btn = G.touch && G.touch.button ? G.touch.button('interact') : null;
+    const br = btn && btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+    if (lr && br && br.width > 0) {
+      r.root.style.left = (br.left + br.width / 2 - lr.left).toFixed(0) + 'px';
+      r.root.style.top = (br.top + br.height / 2 - lr.top).toFixed(0) + 'px';
+    } else {
+      r.root.style.left = '50%';
+      r.root.style.top = '64%';
+    }
+    r.root.style.display = 'block';
+  }
+  const q = Math.round(progress * 50);
+  if (q !== r.last) {
+    r.last = q;
+    r.circle.setAttribute('stroke-dashoffset', (207.3 * (1 - q / 50)).toFixed(1));
+  }
+}
+
+function hideRing() {
+  if (!ring || !ring.shown) return;
+  ring.shown = false;
+  ring.last = -1;
+  ring.root.style.display = 'none';
+}
+
+// ---- throw arc preview ------------------------------------------------------------------------
+
+function arcObj() {
+  if (arc) return arc;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC_N * 3), 3));
+  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.85, depthWrite: false }));
+  line.frustumCulled = false;
+  line.renderOrder = 5;
+  line.layers.set(1);
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.34, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.8, depthWrite: false }));
+  ringMesh.renderOrder = 5;
+  ringMesh.layers.set(1);
+  arc = { line, ring: ringMesh, geo, shown: false };
+  return arc;
+}
+
+function showArc(on) {
+  if (!on && (!arc || !arc.shown)) return;
+  const a = arcObj();
+  if (on === a.shown) return;
+  a.shown = on;
+  if (on) {
+    G.scene.add(a.line);
+    G.scene.add(a.ring);
+  } else {
+    G.scene.remove(a.line);
+    G.scene.remove(a.ring);
+  }
+}
+
+function gravityY() {
+  const w = G.physics && G.physics.world;
+  const g = w && w.gravity ? w.gravity.y : -14.7;
+  return Number.isFinite(g) && g < -0.1 ? g : -14.7;
+}
+
+/** throw velocity for the current camera direction + charge → out (Vector3) */
+function throwVelocity(player, speed, out) {
+  if (G.cameraRig && G.cameraRig.getForward) G.cameraRig.getForward(out);
+  else out.set(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+  const h = Math.hypot(out.x, out.z) || 1;
+  // keep the camera's heading, aim a little above the crosshair (an arc, not a laser)
+  const pitch = Math.max(-0.35, Math.min(1.0, Math.atan2(out.y, h) + 0.32));
+  out.set((out.x / h) * Math.cos(pitch), Math.sin(pitch), (out.z / h) * Math.cos(pitch)).multiplyScalar(speed);
+  return out;
+}
+
+function chargeSpeed() {
+  const k = Math.max(0, Math.min(1, (chargeT - 0.05) / CHARGE_SEC));
+  return THROW_MIN + (THROW_MAX - THROW_MIN) * k * (2 - k);
+}
+
+function carryOrigin(player, out) {
+  const sc = player.scale || 1;
+  const fx = Math.sin(player.yaw);
+  const fz = Math.cos(player.yaw);
+  const e = player.carrying;
+  const r = e && e.radius > 0 ? Math.min(0.6, e.radius) : 0.25;
+  out.set(player.pos.x + fx * (0.42 + r) * sc, player.pos.y + 1.12 * sc, player.pos.z + fz * (0.42 + r) * sc);
+  return out;
+}
+
+function updateArc(player) {
+  const a = arcObj();
+  const pos = a.geo.attributes.position;
+  const arr = pos.array;
+  carryOrigin(player, _v2);
+  throwVelocity(player, chargeSpeed(), _v);
+  const g = gravityY();
+  const world = G.world;
+  let x = _v2.x;
+  let y = _v2.y;
+  let z = _v2.z;
+  let n = 0;
+  let landed = false;
+  const step = 0.045;
+  for (; n < ARC_N; n++) {
+    arr[n * 3] = x;
+    arr[n * 3 + 1] = y;
+    arr[n * 3 + 2] = z;
+    if (landed) continue;
+    const nx = x + _v.x * step;
+    const nz = z + _v.z * step;
+    _v.y += g * step;
+    const ny = y + _v.y * step;
+    const gy = world && world.heightAt ? world.heightAt(nx, nz) : -Infinity;
+    if (Number.isFinite(gy) && ny <= gy + 0.03) {
+      x = nx;
+      z = nz;
+      y = gy + 0.03;
+      landed = true;
+      a.ring.position.set(x, y + 0.01, z);
+      continue;
+    }
+    x = nx;
+    y = ny;
+    z = nz;
+  }
+  a.ring.visible = landed;
+  pos.needsUpdate = true;
 }
 
 export const interaction = registerSystem({
@@ -92,10 +345,18 @@ export const interaction = registerSystem({
   target: null,
   /** default reach in meters (from the entity's bounding sphere) */
   range: DEFAULT_RANGE,
+  /** 0..1 while a `hold` interaction is being held (HUD may draw it too) */
+  holdProgress: 0,
+  /** 0..1 throw charge while the attack button is held with something carried */
+  charge: 0,
 
   /** refresh() — re-evaluates the nearby interactions immediately. */
   refresh() {
     scanTimer = 0;
+    shownKey = '';
+    // an explicit refresh re-ranks from scratch (no hysteresis bonus)
+    this.current = null;
+    this.target = null;
     this._scan();
   },
 
@@ -105,59 +366,222 @@ export const interaction = registerSystem({
     return run(this.target, this.current, G.player);
   },
 
-  /** menu(entity) → true when a list of the entity's interactions was opened. */
+  /** list(entity) → the entity's interactions for the player (own + built-in), or [] */
+  list(entity) {
+    const player = G.player;
+    if (!entity || !player) return [];
+    return interactionsOf(entity, player) || [];
+  },
+
+  /**
+   * menu(entity) → true when a wheel / list of the entity's interactions was opened
+   * (G.ui.wheel when the UI provides one, else G.ui.listPanel).
+   */
   menu(entity) {
     const player = G.player;
     if (!entity || !player || !G.ui) return false;
     const list = interactionsOf(entity, player);
     if (!list || list.length === 0) return false;
+    const title = entity.displayName || entity.label || (typeof entity.name === 'string' ? entity.name : '') || '';
+    if (typeof G.ui.wheel === 'function' && list.length <= 8) {
+      try {
+        G.ui.wheel({
+          title,
+          items: list.map((it) => ({ id: it.id, label: it.label, icon: it.icon || 'interact', disabled: it.enabled === false })),
+          onSelect: (id) => {
+            const key = id && typeof id === 'object' ? id.id : id;
+            for (let i = 0; i < list.length; i++) if (list[i].id === key) run(entity, list[i], player);
+          },
+        });
+        return true;
+      } catch (err) {
+        reportError(err, 'interaction', 'wheel');
+      }
+    }
+    if (!G.ui.listPanel) return false;
     G.ui.listPanel({
-      title: entity.name || '',
+      title,
       closeOnSelect: true,
       items: list.map((it) => ({ label: it.label, icon: it.icon || 'interact', disabled: it.enabled === false, action: () => run(entity, it, player) })),
     });
     return true;
   },
 
-  /** carry(entity) → true when the player picked the entity up. */
+  /** carry(entity) → true when the player picked the entity up (light carryables only). */
   carry(entity) {
     const player = G.player;
-    if (!player || !entity || player.carrying || player.state !== 'foot') return false;
+    if (!player || !entity || player.carrying || player.state !== 'foot' || entity.alive === false) return false;
+    if (massOf(entity) > HEAVY_KG * (player.scale || 1) ** 3 && !(player.abilities && player.abilities.superStrength)) return false;
     player.carrying = entity;
-    if (typeof entity.onCarry === 'function') entity.onCarry(player);
-    if (player.character) player.character.setState('carry');
+    const b = bodyOf(entity);
+    PS.carryBody = b;
+    carriedType = -1;
+    if (b) {
+      try {
+        carriedType = b.bodyType();
+        b.setBodyType(G.physics.RAPIER.RigidBodyType.KinematicPositionBased, true);
+      } catch (err) {
+        reportError(err, 'interaction', 'carry.bodyType');
+      }
+    }
+    carryYaw.v = 0;
+    charging = false;
+    chargeT = 0;
+    try {
+      if (typeof entity.onCarry === 'function') entity.onCarry(player);
+    } catch (err) {
+      reportError(err, 'interaction', 'onCarry');
+    }
+    if (player.character) player.character.playOneShot('pickUp', { duration: 0.45 });
+    if (G.audio) G.audio.play('pickup', { pos: player.pos, volume: 0.5 });
+    scanTimer = 0;
+    shownKey = '';
     return true;
   },
 
-  /** drop() — puts the carried entity down. */
+  /** release the carried body back to the simulation (internal) */
+  _release(e, vel) {
+    const player = G.player;
+    if (player) player.carrying = null;
+    PS.carryBody = null;
+    charging = false;
+    chargeT = 0;
+    this.charge = 0;
+    showArc(false);
+    const b = bodyOf(e);
+    if (b) {
+      try {
+        b.setBodyType(carriedType >= 0 ? carriedType : G.physics.RAPIER.RigidBodyType.Dynamic, true);
+        b.setLinvel(vel || _zero, true);
+        if (vel) {
+          _t.x = vel.z * 0.4;
+          _t.y = 1.5;
+          _t.z = -vel.x * 0.4;
+          b.setAngvel(_t, true);
+        } else b.setAngvel(_zero, true);
+      } catch (err) {
+        reportError(err, 'interaction', 'release');
+      }
+    }
+    carriedType = -1;
+    scanTimer = 0;
+    shownKey = '';
+  },
+
+  /** drop() — puts the carried entity down in front of the player. */
   drop() {
     const player = G.player;
     const e = player && player.carrying;
     if (!e) return false;
-    player.carrying = null;
-    if (e.body && e.body.isValid && e.body.isValid()) e.body.setLinvel(_zero, true);
-    scanTimer = 0;
+    this._release(e, null);
+    if (typeof e.onDrop === 'function') {
+      try {
+        e.onDrop(player);
+      } catch (err) {
+        reportError(err, 'interaction', 'onDrop');
+      }
+    }
     return true;
   },
 
-  /** throwCarried(speed=13) — throws the carried entity along the camera direction. */
+  /**
+   * throwCarried(speed=13) — throws the carried entity along the camera direction (a lifted arc),
+   * inheriting the player's velocity. The entity gets `thrownBy` / `thrownAt` (combat damage).
+   */
   throwCarried(speed = 13) {
     const player = G.player;
     const e = player && player.carrying;
     if (!e) return false;
-    player.carrying = null;
-    if (G.cameraRig) G.cameraRig.getForward(_v);
-    else _v.set(Math.sin(player.yaw), 0, Math.cos(player.yaw));
-    _v.y = Math.max(_v.y, 0) + 0.3;
-    _v.normalize().multiplyScalar(speed);
-    if (e.body && e.body.isValid && e.body.isValid()) e.body.setLinvel(_v, true);
-    if (typeof e.onThrow === 'function') e.onThrow(player, _v);
-    if (player.character) player.character.playOneShot('throw');
+    const yaw = G.cameraRig && Number.isFinite(G.cameraRig.yaw) ? G.cameraRig.yaw : player.yaw;
+    player.yaw = yaw;
+    throwVelocity(player, speed, _v);
+    _v.x += player.velocity.x * 0.8;
+    _v.z += player.velocity.z * 0.8;
+    // start from in front of the chest, clear of the capsule
+    const b = bodyOf(e);
+    carryOrigin(player, _v2);
+    if (b) {
+      _t.x = _v2.x;
+      _t.y = _v2.y;
+      _t.z = _v2.z;
+      b.setTranslation(_t, true);
+    }
+    this._release(e, _v);
+    e.thrownBy = player;
+    e.thrownAt = G.time.now;
+    try {
+      if (typeof e.onThrow === 'function') e.onThrow(player, _v);
+    } catch (err) {
+      reportError(err, 'interaction', 'onThrow');
+    }
+    if (player.character) player.character.playOneShot('throw', { duration: 0.5 });
+    if (G.audio) G.audio.play('throw', { pos: player.pos, volume: 0.6 });
     stimulus.pos = player.pos;
     stimulus.source = player;
+    stimulus.intensity = Math.min(1, 0.25 + speed / 40);
     G.events.emit('stimulus', stimulus);
-    scanTimer = 0;
+    interactionEvent.entity = e;
+    interactionEvent.id = 'throw';
+    G.events.emit('interaction', interactionEvent);
     return true;
+  },
+
+  /** shove(entity) — pushes a heavy object away from the player (built-in 「押す」). */
+  shove(entity) {
+    const player = G.player;
+    const b = bodyOf(entity);
+    if (!player || !b) return false;
+    _v.set(entity.pos.x - player.pos.x, 0, entity.pos.z - player.pos.z);
+    if (_v.lengthSq() < 1e-4) _v.set(Math.sin(player.yaw), 0, Math.cos(player.yaw));
+    _v.normalize();
+    player.yaw = Math.atan2(_v.x, _v.z);
+    const m = Math.min(massOf(entity), 900);
+    const k = m * 2.6 * (player.abilities && player.abilities.superStrength ? 4 : 1);
+    _t.x = _v.x * k;
+    _t.y = m * 0.4;
+    _t.z = _v.z * k;
+    b.applyImpulse(_t, true);
+    if (player.character) player.character.playOneShot('punch', { duration: 0.45 });
+    if (G.audio) G.audio.play('impact_soft', { pos: entity.pos, volume: 0.6 });
+    return true;
+  },
+
+  /** sit(entity) → true when the player sat down on the entity (built-in 「座る」). */
+  sit(entity) {
+    const player = G.player;
+    if (!player || !entity || player.state !== 'foot') return false;
+    let seat = null;
+    try {
+      if (typeof entity.getSeat === 'function') seat = entity.getSeat(player);
+    } catch (err) {
+      reportError(err, 'interaction', 'getSeat');
+    }
+    if (!seat && Array.isArray(entity.seats) && entity.seats.length) {
+      let bd = Infinity;
+      for (let i = 0; i < entity.seats.length; i++) {
+        const s = entity.seats[i];
+        if (!s || !s.pos) continue;
+        const d = (s.pos.x - player.pos.x) ** 2 + (s.pos.z - player.pos.z) ** 2;
+        if (d < bd) {
+          bd = d;
+          seat = s;
+        }
+      }
+    }
+    if (!seat) {
+      // generic: sit facing away from the entity's centre
+      const yaw = Math.atan2(player.pos.x - entity.pos.x, player.pos.z - entity.pos.z);
+      seat = { pos: player.pos.clone(), yaw };
+    }
+    const ok = player.sit({ pos: seat.pos, yaw: Number.isFinite(seat.yaw) ? seat.yaw : player.yaw, entity, seat: seat.pose || 'sit' });
+    if (ok && typeof entity.onSit === 'function') {
+      try {
+        entity.onSit(player);
+      } catch (err) {
+        reportError(err, 'interaction', 'onSit');
+      }
+    }
+    return ok;
   },
 
   _scan() {
@@ -165,53 +589,139 @@ export const interaction = registerSystem({
     let best = null;
     let bestEntity = null;
     let bestScore = -Infinity;
-    const active = this.enabled && player && (player.state === 'foot' || player.state === 'swim') && player.controlEnabled && G.input.context !== 'menu';
-    if (active) {
-      G.entities.query(player.pos, 6, hasInteractions, _near);
-      const now = G.time.now;
-      for (let i = 0; i < _near.length; i++) {
-        const e = _near[i];
-        if (e === player) continue;
-        const list = interactionsOf(e, player);
-        if (!list) continue;
-        const dist = Math.max(0, Math.sqrt(e.pos.distanceToSquared(player.pos)) - (e.radius || 0));
-        for (let k = 0; k < list.length; k++) {
-          const it = list[k];
-          if (dist > (it.range > 0 ? it.range : this.range)) continue;
-          let score = (it.priority || 0) * 10 - dist - (it.enabled === false ? 50 : 0);
-          if (e === tapped && now < tappedUntil) score += 100;
-          if (score > bestScore) {
-            bestScore = score;
-            best = it;
-            bestEntity = e;
+    if (!player) return;
+    const st = player.state;
+    const active = this.enabled && (st === 'foot' || st === 'swim') && player.controlEnabled && !player.carrying && G.input.context !== 'menu';
+    const sc = player.scale || 1;
+    const prevItem = this.current;
+    const prevEntity = this.target;
+    const now = G.time.now;
+    const fx = Math.sin(player.yaw);
+    const fz = Math.cos(player.yaw);
+    // markers / pickups work in vehicles as well
+    const queryR = (active ? 7 : 4) * Math.max(1, sc) + (player.vehicle ? 6 : 0);
+    G.entities.query(player.vehicle ? player.vehicle.pos : player.pos, queryR, hasInteractions, _near);
+    for (let i = 0; i < _near.length; i++) {
+      const e = _near[i];
+      if (e === player || e === player.vehicle) continue;
+      const dist = Math.max(0, Math.sqrt(e.pos.distanceToSquared(player.pos)) - (e.radius || 0));
+      if (e.type === 'pickup' && typeof e.collect === 'function') {
+        if (e.autoCollect !== false && player.alive && st !== 'dead') {
+          const r = e.pickupRadius > 0 ? e.pickupRadius : 0.9 * sc + (player.vehicle ? 1.5 : 0);
+          if (dist <= r) {
+            try {
+              e.collect(player);
+            } catch (err) {
+              reportError(err, 'interaction', 'collect');
+            }
+          }
+        }
+        if (typeof e.getInteractions !== 'function') continue;
+      }
+      if (e.type === 'marker') this._marker(e, player);
+      if (!active) continue;
+      const list = interactionsOf(e, player);
+      if (!list) continue;
+      // facing: things in front win over things behind
+      const dx = e.pos.x - player.pos.x;
+      const dz = e.pos.z - player.pos.z;
+      const dl = Math.hypot(dx, dz);
+      const facing = dl > 0.05 ? (dx * fx + dz * fz) / dl : 1;
+      for (let k = 0; k < list.length; k++) {
+        const it = list[k];
+        if (dist > (it.range > 0 ? it.range : this.range) * sc) continue;
+        let score = (it.priority || 0) * 10 - dist * 1.2 + facing * 1.2 - (it.enabled === false ? 50 : 0);
+        if (e === tapped && now < tappedUntil) score += 100;
+        if (e === prevEntity && prevItem && it.id === prevItem.id) score += HYSTERESIS;
+        if (score > bestScore) {
+          bestScore = score;
+          best = it;
+          bestEntity = e;
+        }
+      }
+    }
+    _near.length = 0;
+    // markers the player left (or that disappeared)
+    for (let i = markersInside.length - 1; i >= 0; i--) {
+      const m = markersInside[i];
+      if (m._mgSeen !== now || m.alive === false) {
+        markersInside.splice(i, 1);
+        m._mgInside = false;
+        if (typeof m.onExit === 'function') {
+          try {
+            m.onExit(player);
+          } catch (err) {
+            reportError(err, 'interaction', 'marker.onExit');
           }
         }
       }
-      _near.length = 0;
     }
     this.current = best;
     this.target = bestEntity;
-    const key = best ? (bestEntity.id || 0) + ':' + best.id + ':' + best.label + ':' + (best.enabled === false ? 0 : 1) : '';
+    // prompt / interact button
+    let key;
+    if (player.carrying) key = 'carry';
+    else if (st === 'sit') key = 'sit';
+    else key = best ? (bestEntity.id || 0) + ':' + best.id + ':' + best.label + ':' + (best.enabled === false ? 0 : 1) : '';
     if (key !== shownKey) {
       shownKey = key;
-      if (best) {
-        G.input.setActionLabel('interact', { label: best.label, icon: best.icon || 'interact', visible: true, enabled: best.enabled !== false });
-        if (G.ui) G.ui.prompt(best.label, { icon: best.icon || 'interact' });
+      if (key === 'carry') {
+        G.input.setActionLabel('interact', carryLabel);
+        if (G.ui) G.ui.prompt(null);
+      } else if (key === 'sit') {
+        G.input.setActionLabel('interact', standLabel);
+        if (G.ui) G.ui.prompt(null);
+      } else if (best) {
+        labelOpts.label = best.label;
+        labelOpts.icon = best.icon || 'interact';
+        labelOpts.enabled = best.enabled !== false;
+        G.input.setActionLabel('interact', labelOpts);
+        promptOpts.icon = labelOpts.icon;
+        promptOpts.progress = 0;
+        if (G.ui) G.ui.prompt(best.hold > 0 ? best.label + '（長押し）' : best.label, promptOpts);
       } else {
         G.input.setActionLabel('interact', null);
         if (G.ui) G.ui.prompt(null);
       }
+      carryMode = key === 'carry' || key === 'sit' ? key : '';
+    }
+    // attack button reads 投げる while carrying
+    const wantThrow = !!player.carrying;
+    if (wantThrow !== attackLabelSet) {
+      attackLabelSet = wantThrow;
+      G.input.setActionLabel('attack', wantThrow ? throwLabel : null);
     }
     // enter / exit button: on foot only while a vehicle is in reach; default layout otherwise
-    let wantEnter = null;
     // (hidden too while the interact button already offers 乗る for a vehicle — one button is enough)
-    if (player && player.state === 'foot' && !player.vehicle) {
-      wantEnter = !!(player.nearestVehicle && player.nearestVehicle()) && !(best && best.id === 'enter' && bestEntity.type === 'vehicle');
-    }
-    else if (player && player.state !== 'vehicle') wantEnter = false;
+    let wantEnter = null;
+    if (st === 'foot' && !player.vehicle) {
+      wantEnter = !player.carrying && !!(player.nearestVehicle && player.nearestVehicle()) && !(best && best.id === 'enter' && bestEntity.type === 'vehicle');
+    } else if (st !== 'vehicle') wantEnter = false;
     if (wantEnter !== enterShown) {
       enterShown = wantEnter;
       G.input.setActionLabel('enterExit', wantEnter === null ? null : { visible: wantEnter });
+    }
+  },
+
+  _marker(m, player) {
+    const r = m.triggerRadius > 0 ? m.triggerRadius : m.radius > 0 ? m.radius : 1.5;
+    const ref = player.vehicle ? player.vehicle.pos : player.pos;
+    const d = Math.hypot(m.pos.x - ref.x, m.pos.z - ref.z);
+    const dy = Math.abs(m.pos.y - ref.y);
+    const inside = d <= r && dy < Math.max(4, r);
+    if (inside) {
+      m._mgSeen = G.time.now;
+      if (!m._mgInside) {
+        m._mgInside = true;
+        markersInside.push(m);
+        if (typeof m.onEnter === 'function') {
+          try {
+            m.onEnter(player);
+          } catch (err) {
+            reportError(err, 'interaction', 'marker.onEnter');
+          }
+        }
+      }
     }
   },
 
@@ -220,8 +730,15 @@ export const interaction = registerSystem({
     if (!this.enabled || !player || !hit || G.input.context === 'menu') return;
     const e = hit.entity;
     if (!e || e === player || e.alive === false) return;
+    // lock-on selection while aiming
+    if (player.aiming && (e.type === 'npc' || e.type === 'animal' || e.type === 'vehicle')) {
+      if (player.setLockTarget) player.setLockTarget(e);
+      if (G.audio) G.audio.play('ui_click', { volume: 0.4 });
+      return;
+    }
     tapped = e;
     tappedUntil = G.time.now + 3;
+    scanTimer = 0;
     if (typeof e.onTap === 'function') {
       let consumed = false;
       try {
@@ -235,7 +752,7 @@ export const interaction = registerSystem({
     const list = interactionsOf(e, player);
     if (!list || list.length === 0) return;
     const dist = Math.sqrt(e.pos.distanceToSquared(player.pos)) - (e.radius || 0);
-    if (dist > TAP_RANGE) return;
+    if (dist > TAP_RANGE * (player.scale || 1)) return;
     if (list.length === 1) run(e, list[0], player);
     else this.menu(e);
   },
@@ -245,31 +762,65 @@ export const interaction = registerSystem({
     G.events.on('player:state', () => {
       scanTimer = 0;
     });
+    G.events.on('game:new', () => {
+      tapped = null;
+      markersInside.length = 0;
+    });
   },
 
-  fixedUpdate() {
+  fixedUpdate(dt) {
     // carried entity rides in front of the player's chest
     const player = G.player;
     const e = player && player.carrying;
-    if (!e) return;
-    if (e.alive === false || player.state !== 'foot') {
+    if (!e) {
+      if (charging) {
+        charging = false;
+        showArc(false);
+      }
+      return;
+    }
+    if (e.alive === false || player.state !== 'foot' || (bodyOf(e) === null && e.body)) {
       this.drop();
       return;
     }
-    const x = player.pos.x + Math.sin(player.yaw) * 0.75;
-    const y = player.pos.y + 1.15;
-    const z = player.pos.z + Math.cos(player.yaw) * 0.75;
-    if (e.body && e.body.isValid && e.body.isValid()) {
-      _t.x = x;
-      _t.y = y;
-      _t.z = z;
-      e.body.setTranslation(_t, true);
-      e.body.setLinvel(_zero, true);
-      e.body.setAngvel(_zero, true);
-    } else e.pos.set(x, y, z);
+    carryOrigin(player, _v2);
+    const b = bodyOf(e);
+    if (b) {
+      _t.x = _v2.x;
+      _t.y = _v2.y;
+      _t.z = _v2.z;
+      b.setNextKinematicTranslation(_t);
+      carryYaw.v = player.yaw;
+      _q.setFromAxisAngle(_up, player.yaw);
+      _qr.x = _q.x;
+      _qr.y = _q.y;
+      _qr.z = _q.z;
+      _qr.w = _q.w;
+      b.setNextKinematicRotation(_qr);
+    } else e.pos.copy(_v2);
+    if (!player.controlEnabled) return;
     const input = G.input;
-    if (input.btn('attack').pressed) this.throwCarried();
-    else if (input.btn('interact').pressed) this.drop();
+    const atk = input.btn('attack');
+    if (atk.pressed) {
+      charging = true;
+      chargeT = 0;
+    }
+    if (charging) {
+      chargeT += dt;
+      this.charge = Math.min(1, chargeT / CHARGE_SEC);
+      // face where the throw goes
+      if (G.cameraRig && Number.isFinite(G.cameraRig.yaw)) {
+        let d = G.cameraRig.yaw - player.yaw;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        player.yaw += d * Math.min(1, dt * 12);
+      }
+      if (!atk.down) {
+        charging = false;
+        this.throwCarried(chargeSpeed());
+        return;
+      }
+    }
+    if (input.btn('interact').pressed && !charging) this.drop();
   },
 
   update(dt) {
@@ -278,20 +829,55 @@ export const interaction = registerSystem({
       scanTimer = SCAN_SEC;
       this._scan();
     }
-    const cur = this.current;
     const player = G.player;
-    if (!cur || !player || player.carrying) return;
+    // throw arc preview
+    if (charging && player && player.carrying && chargeT > 0.12) {
+      showArc(true);
+      updateArc(player);
+    } else showArc(false);
+    const cur = this.current;
     const b = G.input.btn('interact');
+    if (!cur || !player || player.carrying || carryMode) {
+      if (this.holdProgress > 0) {
+        this.holdProgress = 0;
+        hideRing();
+      }
+      holdArmed = false;
+      return;
+    }
     const hold = cur.hold > 0 ? cur.hold : 0;
     if (hold === 0) {
       if (b.pressed) this.trigger();
-    } else if (b.down) {
-      if (!holdDone && b.heldTime >= hold) {
+      return;
+    }
+    // hold-to-confirm: the press must start while this interaction is shown
+    if (b.pressed) {
+      holdArmed = true;
+      holdDone = false;
+    }
+    if (b.down && holdArmed && !holdDone) {
+      this.holdProgress = Math.min(1, b.heldTime / hold);
+      showRing(this.holdProgress);
+      if (this.holdProgress >= 1) {
         holdDone = true;
+        this.holdProgress = 0;
+        hideRing();
         this.trigger();
       }
-    } else holdDone = false;
+    } else {
+      if (!b.down) {
+        holdArmed = false;
+        holdDone = false;
+      }
+      if (this.holdProgress > 0) {
+        this.holdProgress = 0;
+        hideRing();
+      }
+    }
   },
 });
+
+void carryYaw;
+void _v2;
 
 export default interaction;
