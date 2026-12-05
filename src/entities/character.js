@@ -655,13 +655,53 @@ export function createCharacter(opts) {
     if (w <= 0.001) return;
     shoulderFrame(s, _v, _q2);
     _q3.copy(_q2).invert();
-    // aim at the wrist: pull the grip target back towards the shoulder by the palm length
-    _v2.set(tx - _v.x, ty - _v.y, tz - _v.z);
-    const dl = _v2.length() || 1;
-    _v2.multiplyScalar(Math.max(0.05, dl - P.hand * 0.42) / dl);
-    _v2.applyQuaternion(_q3);
+    // the target is the grip point (bone('hand*') anchor), which continues the forearm by the palm
+    // length: find the wrist position whose forearm direction puts the grip on the target
+    _v2.set(tx - _v.x, ty - _v.y, tz - _v.z).applyQuaternion(_q3);
+    const gx = _v2.x;
+    const gy = _v2.y;
+    const gz = _v2.z;
+    const g = P.hand * 0.42;
+    const L1 = armLen.L1;
+    const L2 = armLen.L2;
     // elbow pole (clavicle frame): out, slightly down, back
-    const r = solveTwoBone(_v2.x, _v2.y, _v2.z, armLen.L1, armLen.L2, s * 0.55, -0.35, -0.75, -1);
+    const px = s * 0.55;
+    const py = -0.35;
+    const pz = -0.75;
+    const dl = _v2.length() || 1;
+    _v2.multiplyScalar(Math.max(0.05, dl - g) / dl);
+    for (let it = 0; it < 3; it++) {
+      // elbow of the current wrist guess (law of cosines, bent towards the pole)
+      let d = _v2.length() || 1e-6;
+      const dc = Math.min(L1 + L2 - 1e-4, Math.max(Math.abs(L1 - L2) + 1e-4, d));
+      const nx = _v2.x / d;
+      const ny = _v2.y / d;
+      const nz = _v2.z / d;
+      const ca = Math.max(-1, Math.min(1, (L1 * L1 + dc * dc - L2 * L2) / (2 * L1 * dc)));
+      const sa = Math.sqrt(1 - ca * ca);
+      const pd = px * nx + py * ny + pz * nz;
+      let qx = px - pd * nx;
+      let qy = py - pd * ny;
+      let qz = pz - pd * nz;
+      const ql = Math.hypot(qx, qy, qz) || 1;
+      qx /= ql;
+      qy /= ql;
+      qz /= ql;
+      const ex = L1 * (ca * nx + sa * qx);
+      const ey = L1 * (ca * ny + sa * qy);
+      const ez = L1 * (ca * nz + sa * qz);
+      // forearm direction (towards the reachable wrist) → wrist = grip − dir · palm
+      d = dc;
+      let fx = nx * d - ex;
+      let fy = ny * d - ey;
+      let fz = nz * d - ez;
+      const fl = Math.hypot(fx, fy, fz) || 1;
+      fx /= fl;
+      fy /= fl;
+      fz /= fl;
+      _v2.set(gx - fx * g, gy - fy * g, gz - fz * g);
+    }
+    const r = solveTwoBone(_v2.x, _v2.y, _v2.z, L1, L2, px, py, pz, -1);
     const ou = s > 0 ? C.upperArmL : C.upperArmR;
     const ol = s > 0 ? C.lowerArmL : C.lowerArmR;
     cur[ou] += (r[0] - cur[ou]) * w;
@@ -743,18 +783,25 @@ export function createCharacter(opts) {
       if (level === 2 && (c.kind === 5 || c.kind === 6)) continue;
       setBoneFromChannels(c, cur[c.o], cur[c.o + 1], cur[c.o + 2]);
     }
-    // foot IK overrides (setIK)
+    // foot IK overrides (setIK): the target is the sole point (bone('foot*') anchor), the solver
+    // places the ankle above it; a lone override on an FK pose drives only its own leg
+    const lik = cur[C_LIK];
+    let likL = lik;
+    let likR = lik;
     for (let k = 0; k < 2; k++) {
       const h = k === 0 ? ik.footL : ik.footR;
       if (h.cur > 0.001 && h.target) {
         const o = k === 0 ? C_FL : C_FR;
         worldToRig(h.target, _v4);
-        if (cur[C_LIK] < 0.01) {
+        _v4.y += P.ankleY;
+        _v4.z -= 0.05;
+        if (lik < 0.01) {
           cur[o] = _v4.x;
           cur[o + 1] = _v4.y;
           cur[o + 2] = _v4.z;
           cur[o + 3] = 0;
-          cur[C_LIK] = h.cur;
+          if (k === 0) likL = h.cur;
+          else likR = h.cur;
         } else {
           cur[o] += (_v4.x - cur[o]) * h.cur;
           cur[o + 1] += (_v4.y - cur[o + 1]) * h.cur;
@@ -762,19 +809,14 @@ export function createCharacter(opts) {
         }
       }
     }
-    const lik = cur[C_LIK];
-    if (lik > 0.001) {
-      if (a.legFK !== 1) legIK(1, lik);
-      if (a.legFK !== -1) legIK(-1, lik);
-    }
+    if (likL > 0.001 && a.legFK !== 1) legIK(1, likL);
+    if (likR > 0.001 && a.legFK !== -1) legIK(-1, likR);
     for (let i = 0; i < CH_LEGS.length; i++) {
       const c = CH_LEGS[i];
       setBoneFromChannels(c, cur[c.o], cur[c.o + 1], cur[c.o + 2]);
     }
-    if (lik > 0.001) {
-      if (a.legFK !== 1) footIK(1, lik);
-      if (a.legFK !== -1) footIK(-1, lik);
-    }
+    if (likL > 0.001 && a.legFK !== 1) footIK(1, likL);
+    if (likR > 0.001 && a.legFK !== -1) footIK(-1, likR);
     // helper bones (half rotations)
     if (level < 2) {
       for (let i = 0; i < helpers.length; i++) {
