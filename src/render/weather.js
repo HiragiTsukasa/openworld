@@ -65,10 +65,27 @@ const sstep = (e0, e1, x) => {
   return t * t * (3 - 2 * t);
 };
 
-/** Vector2 that can also be read as a horizontal Vector3-ish (z = y). */
+/**
+ * Vector2 (x, y = world x, z) that also reads / writes like a horizontal Vector3: `.z` aliases
+ * `.y`, `set(x, y, z)` with three arguments and `copy(vector3)` take x / z.
+ */
 class WindDir extends THREE.Vector2 {
   get z() {
     return this.y;
+  }
+
+  set z(v) {
+    this.y = v;
+  }
+
+  set(x, y, z) {
+    return z !== undefined ? super.set(x, z) : super.set(x, y);
+  }
+
+  copy(v) {
+    this.x = v.x;
+    this.y = v.isVector3 ? v.z : v.y;
+    return this;
   }
 }
 
