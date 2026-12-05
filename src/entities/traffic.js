@@ -154,10 +154,15 @@ export const traffic = registerSystem({
   get target() {
     const pp = playerPos();
     if (!pp || !this.ambient) return 0;
-    const cap = G.quality && G.quality.get ? G.quality.get('trafficCap') || 24 : 24;
+    const cap = this.cap;
     const W = G.world;
     const dist = W && W.districtAt ? W.districtAt(pp.x, pp.z) : null;
-    return Math.round(cap * this.density * districtFactor(dist) * timeFactor(hourNow()));
+    return Math.min(cap, Math.round(cap * this.density * districtFactor(dist) * timeFactor(hourNow())));
+  },
+
+  /** hard cap of moving traffic vehicles (quality `trafficCap`: low 10 … ultra 36) */
+  get cap() {
+    return (G.quality && G.quality.get ? G.quality.get('trafficCap') : 0) || 24;
   },
 
   /**
@@ -408,7 +413,7 @@ export const traffic = registerSystem({
     const occ = occupantStats();
     const T = G.aiDrivers ? G.aiDrivers.telemetry : null;
     return {
-      traffic: list.length, physics: phys, rail, parked: parked.length, target: this.target, density: this.density, ambient: this.ambient,
+      traffic: list.length, physics: phys, rail, parked: parked.length, target: this.target, cap: this.cap, density: this.density, ambient: this.ambient,
       occupants: occ.live, orphans: occ.orphans, jobs: serviceJobs.length, playerUsed: playerUsed.length,
       aiMs: T ? +T.tickMs.toFixed(3) : 0, drivers: G.aiDrivers ? G.aiDrivers.list.length : 0,
     };
@@ -690,7 +695,8 @@ export const traffic = registerSystem({
     for (const arr of [list, parked]) {
       for (let i = 0; i < arr.length && swaps > 0; i++) {
         const v = arr[i];
-        if (!v.model || v.driver || v.persistent || v.wrecked || v.onFire || v.service) continue;
+        // only anonymous ambient / parked cars: a vehicle someone holds a reference to keeps its identity
+        if (!v.model || v.driver || v.persistent || v.wrecked || v.onFire || v.service || v._trfKeep || !(v._trfAmbient || v._trfParked)) continue;
         const physicsBusy = v.mode === 'physics' && !(v.parked || (v.body && v.body.isSleeping && v.body.isSleeping()));
         if (physicsBusy) continue;
         const dc = camDist(v);
@@ -763,6 +769,7 @@ export const traffic = registerSystem({
     // the despawn event removed the old entry; put the copy back in its list
     if (keep.park && parked.indexOf(nv) < 0) parked.push(nv);
     else if (!keep.park && list.indexOf(nv) < 0) list.push(nv);
+    G.events.emit('traffic:replaced', { old: v, vehicle: nv });
     return nv;
   },
 });
