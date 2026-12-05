@@ -40,7 +40,7 @@ export const CLASS = {
   alley1: { type: 'alley', lanes: 1, laneWidth: 3.2, median: 0, shoulder: 0, sidewalk: 0, speed: 5.6, oneWay: true, maxGrade: 0.12 },
   rural: { type: 'rural', lanes: 1, laneWidth: 3.25, median: 0, shoulder: 0.75, sidewalk: 0, speed: 16.7, maxGrade: 0.1 },
   mountain: { type: 'rural', lanes: 1, laneWidth: 3.1, median: 0, shoulder: 0.5, sidewalk: 0, speed: 11.1, maxGrade: 0.115 },
-  dirt: { type: 'dirt', lanes: 1, laneWidth: 2.4, median: 0, shoulder: 0.4, sidewalk: 0, speed: 8.3, maxGrade: 0.14 },
+  dirt: { type: 'dirt', lanes: 1, laneWidth: 2.4, median: 0, shoulder: 0.4, sidewalk: 0, speed: 8.3, maxGrade: 0.115 },
   runway: { type: 'runway', lanes: 1, laneWidth: 20, median: 0, shoulder: 2.5, sidewalk: 0, speed: 80, exclusive: true, maxGrade: 0.01 },
   taxiway: { type: 'taxiway', lanes: 1, laneWidth: 9, median: 0, shoulder: 1.5, sidewalk: 0, speed: 12, exclusive: true, maxGrade: 0.02 },
 };
@@ -458,7 +458,7 @@ const ARTERIALS = [
 /** diamond interchanges: crossing of an expressway with the named road near (x, z) */
 const INTERCHANGES = [
   { x: 0, z: -1270, road: '中央通り' },
-  { x: -1700, z: -1200, road: '学園IC', link: [[-1500, -820], [-1720, -1420]] },
+  { x: -1610, z: -1000, road: '学園IC', link: [[-1500, -820], [-1650, -1180]] },
   { x: 1800, z: -1240, road: '工業IC', link: [[1800, -620], [1900, -1700]] },
   { x: -60, z: 2010, road: '中央通り' },
   { x: 2050, z: 1540, road: '東通り' },
@@ -516,7 +516,7 @@ const RURAL = [
   { cls: 'mountain', name: '温泉街道', via: [[950, -1850], [1200, -2250], [1500, -2640]], P: P_MOUNTAIN },
   { cls: 'rural', name: '高原線', via: [[1500, -2640], [2300, -2600], [3400, -2400]] },
   { cls: 'rural', name: '農道東線', via: [[3400, -2400], [4200, -2500], [4950, -2350]], ic: true },
-  { cls: 'rural', name: '農道南線', via: [[3400, -2400], [2950, -1850], [2350, -1450], [1900, -1350], [1800, -620]] },
+  { cls: 'rural', name: '農道南線', via: [[3400, -2400], [2950, -1850], [2350, -1550], [1900, -1700]] },
   // north: fishing town ↔ ring ↔ north forest ↔ lake
   { cls: 'rural', name: '北港線', via: [[-1480, -5780], [-1500, -5180], [-1700, -4500]], ic: true },
   { cls: 'rural', name: '北の森線', via: [[-1700, -4500], [-2300, -3700], [-2700, -3050], [-2900, -2700]] },
@@ -1181,6 +1181,32 @@ function dropAcute(G, cosMax) {
 function dropOverlaps(G) {
   const flat = (e) => e.alive && !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp;
   let count = 0;
+  // parallel edges between the same two junctions that share a corridor (or form a tiny loop):
+  // the other edge keeps the junctions connected, so even rural / mountain roads may go
+  for (let i = 0; i < G.edges.length; i++) {
+    const e = G.edges[i];
+    if (!flat(e) || e.a === e.b) continue;
+    for (const id of e.a.edges) {
+      const f = G.edges[id];
+      if (f === e || !flat(f) || !((f.a === e.a && f.b === e.b) || (f.a === e.b && f.b === e.a))) continue;
+      const re = DROP_RANK[e.attrs.cls] || 0;
+      const rf = DROP_RANK[f.attrs.cls] || 0;
+      const victim = re < rf || (re === rf && e.len >= f.len) ? e : f;
+      const keep = victim === e ? f : e;
+      if (Math.min(e.len, f.len) >= 150) {
+        const pts = resample(victim.pts, 20);
+        let close = 0;
+        for (const q of pts) {
+          const h = G.nearestEdge(q.x, q.z, 12, (x) => x === keep);
+          if (h) close++;
+        }
+        if (close < pts.length * 0.7) continue;
+      }
+      G.removeEdge(victim);
+      count++;
+      break;
+    }
+  }
   for (let i = 0; i < G.edges.length; i++) {
     const e = G.edges[i];
     if (!flat(e) || e.len < 30) continue;
