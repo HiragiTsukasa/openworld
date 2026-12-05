@@ -49,7 +49,8 @@ Trees (`kind:'tree'`): `broad` 広葉樹 (2 shapes), `birch` シラカバ, `saku
 Plants: `bush`, `azalea` ツツジ, `hedge` 生け垣, `fern`, `flowers`, `reeds`, `tallgrass`, `dryshrub`,
 `rice` 稲, `veg` キャベツ, `corn`, `lotus` ハス (floating), `seaweed` (under water), `barrel`
 タルサボテン, `shells`, `drift` 流木. Rocks: `rock`, `boulder` (ball collider). Each species has
-`fuel`, `brk` (0 = unbreakable), `col` (trunk radius / height), `fade` (plants), `fruit` (item).
+`fuel`, `brk` (momentum × scale that fells it; 0 = sturdy: only young trees under 0.65 scale
+break, at 40 × scale), `col` (trunk radius / height), `fade` (plants), `fruit` (item).
 
 ## Distribution (veg_place)
 
