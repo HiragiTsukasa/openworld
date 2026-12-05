@@ -23,14 +23,19 @@ import { CONFIG } from '../core/config.js';
 import { DEFS, KIND_LIST, KIND_ID } from './prop_defs.js';
 import { PropAtlas } from './prop_atlas.js';
 import { PropRender, B_GLOW, BUCKETS } from './prop_render.js';
+import { templateGeometry } from './prop_kit.js';
 import { placeChunk, buildRoadIndex } from './prop_place.js';
 
 const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
-const PROMOTE_R = 42;
+const PROMOTE_R = 42; // prop entities registered with G.entities
 const DEMOTE_R = 54;
+const BODY_R = 14; // light props get a sleeping dynamic body
+const BODY_OUT = 20;
+const COLL_R = 46; // anchored / static props get fixed colliders (+ look-ahead for fast vehicles)
+const COLL_OUT = 16; // hysteresis
 const MAX_AWAKE = 60;
-const MAX_BODIES = 140;
+const MAX_BODIES = 90;
 const MAX_FREE = 60;
 const REPAIR_HOURS = 10;
 const SIG_ON = 2.6;
@@ -178,6 +183,7 @@ export const props = registerSystem({
   chunks: new Map(), // key → chunk data (LOD0 + LOD1)
   saved: new Map(), // position key → {t, gone, pos, quat, dark}
   bodies: new Set(), // recs with a dynamic body
+  colliding: new Set(), // recs with fixed colliders
   ents: new Set(), // recs with a registered entity
   signals: new Set(), // signal recs in LOD0 chunks
   free: [], // spawned recs (cans, cash, API spawns)
@@ -339,6 +345,49 @@ export const props = registerSystem({
       });
     });
     return out;
+  },
+
+  /**
+   * showcaseGroup(kinds?, {variants = 1, spacing = 3.2, perRow = 8}) → THREE.Group laying out the
+   * models of the given kinds (default: all) on a grid, for `G.debug.showcase` sheets and shop
+   * previews. The caller disposes the geometries (`group.userData.dispose()`).
+   */
+  showcaseGroup(kinds, opts) {
+    const o = opts || {};
+    const list = (kinds && kinds.length ? kinds : this.kinds).filter((k) => DEFS[k]);
+    const group = new THREE.Group();
+    const geos = [];
+    if (!this.render) return group;
+    const M = this.render.mats;
+    const mats = [M.paintB, M.signB, M.glassB, M.cloth, M.glow];
+    const per = o.perRow || 8;
+    let n = 0;
+    for (const kind of list) {
+      const def = DEFS[kind];
+      const nv = Math.min(def.variants, o.variants || 1);
+      for (let v = 0; v < nv; v++) {
+        const t = this.render.template(def.id, v);
+        const sp = Math.max(o.spacing || 3.2, t.r * 2.1);
+        const holder = new THREE.Group();
+        holder.position.set((n % per) * (o.spacing || 3.2), 0, -Math.floor(n / per) * (o.spacing || 3.2) * 1.4);
+        holder.userData.kind = kind;
+        holder.userData.size = sp;
+        for (let si = 0; si < t.slots.length; si++) {
+          const sd = t.slots[si];
+          if (!sd || si === 4) continue;
+          const g = templateGeometry(sd);
+          geos.push(g);
+          holder.add(new THREE.Mesh(g, mats[si]));
+        }
+        group.add(holder);
+        n++;
+      }
+    }
+    group.userData.dispose = () => {
+      for (const g of geos) g.dispose();
+      geos.length = 0;
+    };
+    return group;
   },
 
   /** refreshSignals() — re-evaluate every visible traffic light now (normally 4 Hz) */
@@ -575,10 +624,6 @@ export const props = registerSystem({
   _dropChunk(cd) {
     cd.alive = false;
     this._dropMeshes(cd);
-    if (cd.physJob) {
-      cd.physJob.cancel();
-      cd.physJob = null;
-    }
     cd.items = null;
     cd.wires = null;
     cd.lamps = null;
@@ -635,10 +680,6 @@ export const props = registerSystem({
   _setPhysics(chunk, active) {
     const cd = chunk.data.props;
     if (!cd || !cd.list) return;
-    if (cd.physJob) {
-      cd.physJob.cancel();
-      cd.physJob = null;
-    }
     if (!active) {
       for (const rec of cd.list) {
         if (rec.body) this._settle(rec);
@@ -649,29 +690,9 @@ export const props = registerSystem({
       cd.collCount = 0;
       return;
     }
+    // colliders are streamed around the player by _nearUpkeep (COLL_R), not for the whole ring
     cd.coll = true;
-    const self = this;
-    const f = focus();
-    const run = function* () {
-      let t0 = performance.now();
-      // nearest first
-      const order = cd.list.slice().sort((a, b) => (a.pos.x - f.x) ** 2 + (a.pos.z - f.z) ** 2 - ((b.pos.x - f.x) ** 2 + (b.pos.z - f.z) ** 2));
-      for (const rec of order) {
-        if (!cd.coll || !cd.alive) return;
-        if (rec.state !== 0 || rec.coll || rec.body || rec.moved) continue;
-        const m = rec.def.mode;
-        if (m !== 'anchor' && m !== 'static') continue;
-        rec.coll = self._staticColliders(rec, self._ent(rec));
-        cd.collCount += rec.coll.length;
-        if (performance.now() - t0 > 1.2) {
-          yield;
-          t0 = performance.now();
-        }
-      }
-      cd.physJob = null;
-    };
-    if (G.jobs && G.jobs.add) cd.physJob = G.jobs.add(run, { priority: 4, key: 'props:phys:' + cd.key });
-    else for (const _ of run()) void _;
+    this._nearT = 0;
   },
 
   _shapes(rec) {
@@ -708,6 +729,7 @@ export const props = registerSystem({
 
   _removeColliders(rec) {
     if (!rec.coll) return;
+    this.colliding.delete(rec);
     for (const c of rec.coll) G.physics.remove(c);
     if (rec.cd) rec.cd.collCount = Math.max(0, rec.cd.collCount - rec.coll.length);
     rec.coll = null;
@@ -827,42 +849,81 @@ export const props = registerSystem({
     for (const rec of this.free) cb(rec);
   },
 
-  /** near-player upkeep: register entities, promote light props to sleeping bodies, demote far ones */
+  /**
+   * near-player upkeep (5 Hz): register entities within PROMOTE_R, stream fixed colliders of
+   * anchored / static props within COLL_R (stretched ahead of a fast player vehicle), give light
+   * (and fallen) props a sleeping dynamic body within BODY_R, and undo all that farther out.
+   */
   _nearUpkeep() {
     const f = focus();
+    const pl = G.player;
+    const veh = pl && pl.vehicle;
+    const vel = (veh && veh.velocity) || (pl && pl.velocity) || null;
+    let ax = 0, az = 0, sp = 0;
+    if (vel && Number.isFinite(vel.x)) {
+      sp = Math.hypot(vel.x, vel.z);
+      const k = Math.min(1.3, 70 / Math.max(sp, 1));
+      ax = vel.x * k;
+      az = vel.z * k;
+    }
     const fx = f.x, fz = f.z;
+    const cxp = fx + ax, czp = fz + az; // collision ring centre (ahead of a fast vehicle)
+    const CR = COLL_R + Math.min(40, sp * 0.8);
+    const CR2 = CR * CR;
+    const CO2 = (CR + COLL_OUT) * (CR + COLL_OUT);
     const R2 = PROMOTE_R * PROMOTE_R;
     const D2 = DEMOTE_R * DEMOTE_R;
-    // demote
+    const B2 = BODY_R * BODY_R;
+    const BO2 = BODY_OUT * BODY_OUT;
+    // demote entities / bodies
     for (const rec of Array.from(this.ents)) {
       if (rec.free || rec.carried) continue;
       const p = rec.body ? rec.body.translation() : rec.pos;
       const d2 = (p.x - fx) ** 2 + (p.z - fz) ** 2;
-      if (d2 <= D2) continue;
-      if (rec.body) {
-        if (!rec.body.isSleeping()) continue;
+      if (rec.body && d2 > BO2 && rec.body.isSleeping()) {
         if (rec.state === 1) this._settle(rec);
         else this._removeBody(rec);
       }
-      this._unregister(rec);
+      if (d2 > D2 && !rec.body) this._unregister(rec);
+    }
+    // drop far colliders
+    for (const rec of Array.from(this.colliding)) {
+      if ((rec.pos.x - cxp) ** 2 + (rec.pos.z - czp) ** 2 > CO2) this._removeColliders(rec);
     }
     // promote
-    const cdx = Math.floor((fx + HALF) / CHUNK), cdz = Math.floor((fz + HALF) / CHUNK);
-    for (let i = -1; i <= 1; i++) {
-      for (let j = -1; j <= 1; j++) {
-        const cd = this.chunks.get((cdx + i) * 64 + cdz + j);
+    const reach = CR + 4;
+    const c0x = Math.floor((Math.min(fx, cxp) - reach + HALF) / CHUNK), c1x = Math.floor((Math.max(fx, cxp) + reach + HALF) / CHUNK);
+    const c0z = Math.floor((Math.min(fz, czp) - reach + HALF) / CHUNK), c1z = Math.floor((Math.max(fz, czp) + reach + HALF) / CHUNK);
+    for (let gx = c0x; gx <= c1x; gx++) {
+      for (let gz = c0z; gz <= c1z; gz++) {
+        const cd = this.chunks.get(gx * 64 + gz);
         if (!cd || !cd.list || !cd.coll) continue;
-        if (fx < cd.x0 - PROMOTE_R || fx > cd.x1 + PROMOTE_R || fz < cd.z0 - PROMOTE_R || fz > cd.z1 + PROMOTE_R) continue;
         for (const rec of cd.list) {
-          if (rec.state === 2 || rec.baking) continue;
-          const d2 = (rec.pos.x - fx) ** 2 + (rec.pos.z - fz) ** 2;
-          if (d2 > R2) continue;
-          if (!rec.ent || !rec.ent.registered) this._register(rec);
+          if (rec.state === 2 || rec.baking || rec.body) continue;
+          const px = rec.pos.x, pz = rec.pos.z;
+          const d2 = (px - fx) ** 2 + (pz - fz) ** 2;
           const loose = rec.def.mode === 'light' || rec.moved;
-          if (loose && !rec.body && rec.def.mode !== 'static') this._makeBody(rec, false);
+          if (loose) {
+            if (d2 <= B2 && rec.def.mode !== 'static') {
+              if (rec.coll) this._removeColliders(rec);
+              this._makeBody(rec, false);
+            } else if (rec.state === 0 && !rec.coll && rec.moved && rec.def.mode !== 'light' && (px - cxp) ** 2 + (pz - czp) ** 2 <= CR2) {
+              // a fallen heavy prop is still solid
+              this._addColliders(rec);
+            }
+          } else if (rec.state === 0 && !rec.coll && (px - cxp) ** 2 + (pz - czp) ** 2 <= CR2) {
+            this._addColliders(rec);
+          }
+          if (d2 <= R2 && (!rec.ent || !rec.ent.registered)) this._register(rec);
         }
       }
     }
+  },
+
+  _addColliders(rec) {
+    rec.coll = this._staticColliders(rec, this._ent(rec));
+    if (rec.coll.length) this.colliding.add(rec);
+    if (rec.cd) rec.cd.collCount += rec.coll.length;
   },
 
   /** hide a record from the merged mesh and draw it with the dynamic pool */
@@ -979,6 +1040,17 @@ export const props = registerSystem({
     }
     if (type === 'fire' && !def.flammable) return 0;
     if (type === 'melee' && def.interact === 'vending' && Math.random() < 0.45) this._dropCan(rec);
+    // loose props hit from afar get their body on demand
+    if (!rec.body && (def.mode === 'light' || rec.moved) && def.mode !== 'static' && (type === 'bullet' || type === 'melee' || type === 'explosion')) {
+      if (this._makeBody(rec, true)) this._register(rec);
+    }
+    if (rec.body && type === 'explosion' && info.point) {
+      const t = rec.body.translation();
+      _v.set(t.x - info.point.x, 0, t.z - info.point.z);
+      const dd = Math.max(0.5, _v.length());
+      const k = Math.min(def.mass * 9, amount * 0.6 * def.mass ** 0.5) / dd;
+      rec.body.applyImpulse({ x: (_v.x / dd) * k, y: k * 0.8, z: (_v.z / dd) * k }, true);
+    }
     // push loose bodies
     if (rec.body && info.dir && (type === 'bullet' || type === 'melee')) {
       const k = Math.min(def.mass * 3, (info.impulse || (type === 'melee' ? 120 : 40)) * 0.5);

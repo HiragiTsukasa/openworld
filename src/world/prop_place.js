@@ -23,7 +23,7 @@ const HALF_WORLD = 8192;
 let SPAWN = null; // the player spawn point stays clear
 
 // district style → street furniture profile (rates are chances per slot / per 100 m)
-const BASE = { light: 'led', lightSp: 30, poles: 0, vend: 0.2, bench: 0.1, bin: 0.15, planter: 0.1, bollard: 0.2, bikes: 0.1, aboard: 0.1, nobori: 0.1, crates: 0, chairs: 0, bags: 0.1, phone: 0.02, news: 0.02, post: 0.04, guard: 0.15, mirror: 0.3, hydrant: 90, cones: 0.04, ac: 0.1, lanterns: 0, rural: false };
+const BASE = { light: 'led', lightSp: 30, poles: 0, vend: 0.2, bench: 0.1, bin: 0.15, planter: 0.1, bollard: 0.2, bikes: 0.1, aboard: 0.1, nobori: 0.1, crates: 0, chairs: 0, bags: 0.1, phone: 0.02, news: 0.02, post: 0.04, guard: 0.15, mirror: 0.3, hydrant: 90, cones: 0.04, ac: 0.1, lanterns: 0, rural: false, clutter: 3.4 };
 const STYLES = {
   downtown: { lightSp: 26, poles: 0, vend: 0.25, bench: 0.3, bin: 0.35, planter: 0.4, bollard: 0.45, bikes: 0.15, aboard: 0.2, nobori: 0.12, bags: 0.04, phone: 0.06, news: 0.08, post: 0.06, guard: 0.35, mirror: 0, ac: 0.05 },
   neon: { lightSp: 28, poles: 0.6, vend: 0.5, bench: 0.05, bin: 0.25, planter: 0.08, bollard: 0.25, bikes: 0.35, aboard: 0.55, nobori: 0.55, crates: 0.35, chairs: 0.25, bags: 0.3, phone: 0.04, news: 0.03, post: 0.04, guard: 0.1, mirror: 0.1, ac: 0.4 },
@@ -35,11 +35,11 @@ const STYLES = {
   beach: { lightSp: 36, poles: 0.3, vend: 0.25, bench: 0.25, bin: 0.2, planter: 0.15, bollard: 0.1, bikes: 0.1, aboard: 0.1, nobori: 0.15, bags: 0.05, guard: 0.1, mirror: 0.2 },
   campus: { lightSp: 30, poles: 0.2, vend: 0.3, bench: 0.3, bin: 0.25, planter: 0.3, bollard: 0.3, bikes: 0.45, aboard: 0.05, nobori: 0.05, bags: 0.05, post: 0.05, guard: 0.2, mirror: 0.2 },
   airport: { lightSp: 40, poles: 0, vend: 0.1, bench: 0.05, bin: 0.1, planter: 0.1, bollard: 0.3, bikes: 0, aboard: 0, nobori: 0, bags: 0, guard: 0.4, mirror: 0 },
-  fishing: { light: 'pole', poles: 1, rural: true, vend: 0.3, bench: 0.05, bin: 0.05, crates: 0.25, bags: 0.1, nobori: 0.1, mirror: 0.5, guard: 0.2 },
+  fishing: { light: 'pole', poles: 1, rural: true, clutter: 2.2, vend: 0.3, bench: 0.05, bin: 0.05, crates: 0.25, bags: 0.1, nobori: 0.1, mirror: 0.5, guard: 0.2 },
   onsen: { light: 'lantern', lightSp: 24, poles: 1, rural: true, vend: 0.3, bench: 0.15, nobori: 0.35, lanterns: 0.5, planter: 0.2, mirror: 0.4 },
-  desert: { light: 'pole', poles: 1, rural: true, vend: 0.15, bench: 0.02, bags: 0.02, mirror: 0.2, guard: 0.1 },
-  village: { light: 'pole', poles: 1, rural: true, vend: 0.25, bench: 0.05, bags: 0.1, mirror: 0.6, guard: 0.2, nobori: 0.05 },
-  rural: { light: 'pole', poles: 1, rural: true, vend: 0.08, bench: 0, bin: 0, planter: 0, bollard: 0, bikes: 0, aboard: 0, nobori: 0, bags: 0.02, guard: 0.5, mirror: 0.4, hydrant: 0 },
+  desert: { light: 'pole', poles: 1, rural: true, clutter: 2.2, vend: 0.15, bench: 0.02, bags: 0.02, mirror: 0.2, guard: 0.1 },
+  village: { light: 'pole', poles: 1, rural: true, clutter: 2.2, vend: 0.25, bench: 0.05, bags: 0.1, mirror: 0.6, guard: 0.2, nobori: 0.05 },
+  rural: { clutter: 1.5, light: 'pole', poles: 1, rural: true, vend: 0.08, bench: 0, bin: 0, planter: 0, bollard: 0, bikes: 0, aboard: 0, nobori: 0, bags: 0.02, guard: 0.5, mirror: 0.4, hydrant: 0 },
 };
 const PROFILE = {};
 for (const k in STYLES) PROFILE[k] = Object.assign({}, BASE, STYLES[k]);
@@ -548,7 +548,7 @@ export function* placeChunk(cd, env) {
         // building-line clutter: one choice per slot
         let acc = 0;
         const choose = (rate) => {
-          acc += rate * per * density * (hasWalk ? 1 : 0.6);
+          acc += rate * per * density * prof.clutter * (hasWalk ? 1 : 0.6);
           return roll < acc;
         };
         if (choose(prof.vend * 1.6)) {

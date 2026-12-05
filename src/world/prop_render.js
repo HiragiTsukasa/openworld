@@ -45,15 +45,15 @@ function makeGlowTexture() {
   cv.height = 64;
   const g = cv.getContext('2d');
   const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  r.addColorStop(0, 'rgba(255,255,255,0.42)');
-  r.addColorStop(0.3, 'rgba(255,255,255,0.24)');
+  r.addColorStop(0, 'rgba(255,255,255,0.34)');
+  r.addColorStop(0.3, 'rgba(255,255,255,0.19)');
   r.addColorStop(0.65, 'rgba(255,255,255,0.07)');
   r.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = r;
   g.fillRect(0, 0, 64, 64);
   const l = g.createLinearGradient(0, 0, 0, 64);
-  l.addColorStop(0, 'rgba(255,255,255,0.2)');
-  l.addColorStop(0.25, 'rgba(255,255,255,0.09)');
+  l.addColorStop(0, 'rgba(255,255,255,0.15)');
+  l.addColorStop(0.25, 'rgba(255,255,255,0.065)');
   l.addColorStop(0.7, 'rgba(255,255,255,0.015)');
   l.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = l;
@@ -69,7 +69,7 @@ export class PropRender {
     this.atlas = atlas;
     this.templates = new Map();
     this.uNight = { value: 0 };
-    this.uGlowK = { value: 5 };
+    this.uGlowK = { value: 3.4 };
     this.uTime = { value: 0 };
     this.uWind = { value: 0.5 };
     this.glowTex = makeGlowTexture();
@@ -156,11 +156,11 @@ export class PropRender {
     // volume instead of a solid triangle; ground pools (u < 0.5) are left alone
     glow.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying float vGlowF;')
-        .replace('#include <project_vertex>', '#include <project_vertex>\nvGlowF = abs(dot(normalize(normalMatrix * normal), normalize(-mvPosition.xyz)));');
+        .replace('#include <common>', '#include <common>\nvarying float vGlowF;\nvarying float vGlowD;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvGlowF = abs(dot(normalize(normalMatrix * normal), normalize(-mvPosition.xyz)));\nvGlowD = -mvPosition.z;');
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vGlowF;')
-        .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\nif (vMapUv.x > 0.5) diffuseColor.a *= vGlowF * vGlowF;\n#endif');
+        .replace('#include <common>', '#include <common>\nvarying float vGlowF;\nvarying float vGlowD;')
+        .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\nif (vMapUv.x > 0.5) diffuseColor.a *= vGlowF * vGlowF * smoothstep(1.5, 7.0, vGlowD);\nelse diffuseColor.a *= smoothstep(0.3, 2.0, vGlowD);\n#endif');
     };
     glow.customProgramCacheKey = () => 'props-glow';
     return { paint, paintB, sign, signB, glass, glassB, cloth, glow };
