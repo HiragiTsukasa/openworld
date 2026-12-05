@@ -8,7 +8,7 @@
 
 import {
   Ctx, hash, white, pink, brown, svf, lp, hp, bp, lp1, dcb, peak, formants, decay, ad, env, fades, gain, drive, mix,
-  normalize, osc, partials, modal, fm, reverb, echoes, makeLoop, fitF, grain, thump, clamp, TAU,
+  normalize, osc, partials, modal, fm, reverb, echoes, makeLoop, fitF, grain, thump, scatter, clamp, TAU,
 } from './dsp.js';
 import { VOICE_RECIPES } from './sfx_voice.js';
 
@@ -124,6 +124,11 @@ export function renderSfx(name, variant, sr) {
   for (let i = 0; i < ch.length; i++) {
     const x = ch[i];
     for (let k = 0; k < x.length; k++) if (x[k] !== x[k]) x[k] = 0;
+    // one-shots: 6 ms fade-out so a truncated tail never clicks
+    if (!m.loop) {
+      const f = Math.min(x.length >> 2, Math.round(rate * 0.006));
+      for (let k = 0; k < f; k++) x[x.length - 1 - k] *= k / f;
+    }
   }
   return { ch, sr: rate, loop: !!m.loop, key: res.key, meta: m };
 }
@@ -674,6 +679,39 @@ R.whoosh = (c, v) => {
   svf(x, sr, 'bp', (t) => 500 + 2600 * Math.sin(Math.PI * Math.min(1, t / d)), 1.4);
   env(x, sr, [[0, 0], [d * 0.45, 1], [d, 0]]);
   return normalize(x, 0.6);
+};
+
+// jump: shoe scuff on take-off + short cloth swish
+R.jump = (c, v) => {
+  const sr = c.sr;
+  const x = new Float32Array(c.n(0.3));
+  const sc = white(c, c.n(0.06));
+  svf(sc, sr, 'bp', c.u(1400, 2200), 1.1);
+  ad(sc, sr, 0.002, 0.018);
+  mix(x, sc, 0, 0.7);
+  const tap = thump(c, 0.08, 160, 90, 0.03, 0.02);
+  mix(x, tap, 0, 0.5);
+  const sw = pink(c, c.n(0.2));
+  svf(sw, sr, 'bp', (t) => 700 + 1800 * Math.sin(Math.PI * Math.min(1, t / 0.2)), 1.3);
+  env(sw, sr, [[0, 0], [0.07 + v * 0.01, 1], [0.2, 0]]);
+  mix(x, sw, c.n(0.02), 0.45);
+  return normalize(x, 0.55);
+};
+// land: body-weight thud + grit scuff
+R.land = (c, v) => {
+  const sr = c.sr;
+  const x = new Float32Array(c.n(0.4));
+  mix(x, thump(c, 0.3, 120, 55, 0.06, 0.07 + v * 0.01), 0, 1);
+  const body = pink(c, c.n(0.12));
+  lp(body, sr, 900);
+  ad(body, sr, 0.001, 0.03);
+  mix(x, body, 0, 0.7);
+  const grit = white(c, c.n(0.18));
+  svf(grit, sr, 'bp', c.u(2500, 4000), 0.9);
+  env(grit, sr, [[0, 0], [0.004, 1], [0.05, 0.35], [0.18, 0]]);
+  scatter(c, grit, 6, (i) => 0.01 + i * 0.018 + c.u(0, 0.01), () => grain(c, 0.02, c.u(3000, 6000), 2, 0.004, c.u(0.2, 0.5)));
+  mix(x, grit, c.n(0.005), 0.35);
+  return normalize(x, 0.85);
 };
 
 // ---- explosions / impacts ---------------------------------------------------------------------------

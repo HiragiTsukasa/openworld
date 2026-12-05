@@ -53,6 +53,12 @@ export default async (page, h) => {
     const at = (dx) => ({ x: pp.x + dx, y: pp.y, z: pp.z });
     const t0 = performance.now();
     const hs = [];
+    const warn0 = console.warn;
+    const unknownWarn = [];
+    console.warn = (...a) => {
+      if (String(a[0]).indexOf('unknown sound') >= 0) unknownWarn.push(String(a[0]));
+      else warn0.apply(console, a);
+    };
     let maxV = 0;
     let bad = 0;
     for (const n of A.allNames()) {
@@ -65,6 +71,10 @@ export default async (page, h) => {
     r.bad = bad;
     r.maxVoices = maxV;
     r.unknown = typeof A.play('definitely_not_a_sound').stop === 'function';
+    A.play('definitely_not_a_sound');
+    for (const n of ['throw', 'impact_soft', 'ui_click', 'tire_pop', 'footstep_road', 'voice_f_excited', 'siren_ambulance']) A.play(n);
+    console.warn = warn0;
+    r.unknownWarn = unknownWarn;
     G.debug.advance(0.3, { render: false });
     const i1 = A.info();
     r.voices = i1.voices;
@@ -108,6 +118,7 @@ export default async (page, h) => {
   h.log('audio live', JSON.stringify(live));
   h.assert(live.unlock !== false && live.unlocked && live.state === 'running', 'forced unlock → running AudioContext (' + live.state + ')');
   h.assert(live.bad === 0 && live.unknown, 'every name plays; unknown names return a no-op handle');
+  h.assert(live.unknownWarn.length === 1, 'only the bogus name warns, once; aliases resolve (' + live.unknownWarn.join(' | ') + ')');
   h.assert(live.maxVoices <= 24 && live.voices <= 24, 'voice cap 24 (' + live.maxVoices + ')');
   h.assert(live.bufferMB <= 32, 'buffer cache bounded (' + live.bufferMB + ' MB)');
   h.assert(live.farVirtual && live.farPlaying, 'far loops are virtual and come back when near');
