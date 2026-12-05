@@ -1,179 +1,2178 @@
-// MUGEN CITY — reusable AI driver (G.aiDrivers, ARCHITECTURE §15).
+// MUGEN CITY — reusable AI driver (G.aiDrivers, ARCHITECTURE §15). Module `traffic`.
 //
-// FOUNDATION STUB — to be replaced by the `traffic` module (keep the API).
+//   G.aiDrivers.attach(vehicle, {mode, target, speedFactor, aggression, persona, siren, rail,
+//                                lane, s, dest, route, onArrive, force, tactic, checkpoints}) → driver
+//   driver.setMode(mode, target?, opts?), setTarget(t), setDest(x, z, opts), stopAt(p, wait, cb),
+//          setTactic(t), pullOver(sec), panic(from, sec), detach()
 //
-//   G.aiDrivers.attach(vehicle, {mode, target, speedFactor=1, aggression=0.3}) → driver
-//   driver: {vehicle, mode, target, speedFactor, aggression, setMode(mode, target?), setTarget(t), detach()}
-//   modes: 'cruise' | 'flee' | 'pursue' | 'goto' | 'park' | 'race' | 'ram' | 'escort'
-//
-// Minimal steering for ground vehicles: 'goto' / 'pursue' / 'ram' / 'escort' / 'race' head
-// straight for the target (entity with `pos`, or {x, z}), 'flee' drives away from it, 'cruise'
-// follows the nearest lane when `G.roads` is available (else straight ahead), 'park' brakes.
-// A driver only writes `vehicle.setControls(...)` — it never touches the body, so every class
-// controller works with it. While a character sits in the driver seat the AI stays passive
-// unless `force` was set.
+// The driver only writes `vehicle.setControls(...)` (physics) or `vehicle.setRailTransform(...)`
+// (cheap far traffic) — it never touches the body, so every class controller works with it.
+// Lane following: pure pursuit from the rear axle along lanes + intersection connectors
+// (trf_path.js), speed from the limits / curvature (braking points) / leaders (IDM gaps),
+// signals, stop / yield / priority rules with gap acceptance, LEFT-hand traffic, lane changes,
+// overtaking, pedestrians, obstacles, sirens, recovery. See docs/api/traffic.md.
 
-import { G, registerSystem } from '../core/game.js';
+import * as THREE from 'three';
+import { G, registerSystem, reportError } from '../core/game.js';
+import { PathCursor, PathSamples, laneOf, connector, turnOf, projectPoly, polyPoint } from './trf_path.js';
+import { PERSONAS, personaOf } from './trf_persona.js';
+import { reactTick, onStimulus, onCollision, reactLabel, startRage } from './trf_react.js';
+import { occupantsTick, releaseOccupants, occupantsGlobalTick } from './trf_occupants.js';
 
-const MODES = ['cruise', 'flee', 'pursue', 'goto', 'park', 'race', 'ram', 'escort'];
+const MODES = ['cruise', 'flee', 'pursue', 'goto', 'park', 'race', 'ram', 'escort', 'follow', 'stop', 'bus', 'taxi'];
+const LANE_MODES = { cruise: 1, flee: 1, goto: 1, race: 1, escort: 1, follow: 1, bus: 1, taxi: 1, park: 1, stop: 1 };
 const drivers = [];
-const controls = { throttle: 0, brake: 0, steer: 0, handbrake: false };
-const lanePt = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
 const warned = new Set();
 
-function steerTowards(v, tx, tz, wantSpeed, stopDist) {
-  const dx = tx - v.pos.x;
-  const dz = tz - v.pos.z;
-  const dist = Math.hypot(dx, dz);
-  let d = Math.atan2(dx, dz) - v.yaw;
-  d = Math.atan2(Math.sin(d), Math.cos(d));
-  // + input = right = clockwise seen from above = decreasing yaw
-  controls.steer = Math.max(-1, Math.min(1, -d * 1.6));
-  let target = wantSpeed * (1 - Math.min(0.65, Math.abs(d) * 0.6));
-  if (stopDist > 0 && dist < stopDist * 3) target = Math.min(target, Math.max(0, (dist - stopDist) * 1.2));
-  const err = target - v.speed;
-  controls.throttle = err > 0.5 ? Math.min(1, err * 0.25 + 0.15) : 0;
-  controls.brake = err < -1.5 || target === 0 ? Math.min(1, -err * 0.3 + (target === 0 ? 0.6 : 0)) : 0;
-  controls.handbrake = false;
-  return dist;
+// shared temps (no allocations in the tick)
+const ctl = { throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false };
+const _p = { x: 0, y: 0, z: 0, dx: 0, dz: 1, end: false, el: null, s: 0, lane: null };
+const _q = { x: 0, y: 0, z: 0, dx: 0, dz: 1, end: false, el: null, s: 0, lane: null };
+const _loc = { i: 0, d: 0, lat: 0 };
+const _pr = { s: 0, lat: 0, dist: 0 };
+const _ents = [];
+const _rayO = { x: 0, y: 0, z: 0 };
+const _rayD = { x: 0, y: 0, z: 0 };
+const _near = { lane: null, s: 0, dist: 0, x: 0, y: 0, z: 0 };
+const _byDist = [];
+let rayOpts = null;
+let nextId = 1;
+
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+function now() {
+  return G.time ? G.time.game : 0;
 }
 
-function tick(d) {
-  const v = d.vehicle;
-  if (!v || v.alive === false || !v.body) {
-    d.detach();
-    return;
+function playerPos() {
+  return G.player && G.player.pos ? G.player.pos : null;
+}
+
+function sameCarriageway(a, b) {
+  return !!a && !!b && a.segment === b.segment && a.dir === b.dir;
+}
+
+function nodeById(id) {
+  const nodes = G.roads && G.roads.nodes;
+  if (!nodes || id === undefined || id === null) return null;
+  const n = nodes[id];
+  return n && n.id === id ? n : null;
+}
+
+/** IDM acceleration for speed v, desired v0, gap (m, Infinity = free), closing speed dv */
+function idm(v, v0, gap, dv, P, aMax, bComf) {
+  const r = v0 > 0.2 ? v / v0 : v > 0.2 ? 4 : 0;
+  const r2 = r * r;
+  let acc = aMax * (1 - r2 * r2);
+  if (gap < 400) {
+    const sStar = P.s0 + Math.max(0, v * P.T + (v * dv) / (2 * Math.sqrt(aMax * bComf)));
+    const g = gap > 0.1 ? gap : 0.1;
+    const k = sStar / g;
+    acc -= aMax * k * k;
   }
-  if (v.mode !== 'physics' || v.wrecked) return;
-  if (v.driver && !d.force && v.driver.type === 'player') {
-    v.autoReverse = true; // the player took the wheel
-    return;
-  }
-  v.autoReverse = false;
-  const t = d.target;
-  const tp = t ? t.pos || t : null;
-  const cruise = Math.min(v.def.maxSpeed * 0.45, 14) * d.speedFactor;
-  const fast = v.def.maxSpeed * (0.6 + 0.35 * d.aggression) * d.speedFactor;
-  controls.throttle = controls.brake = controls.steer = 0;
-  controls.handbrake = false;
-  switch (d.mode) {
-    case 'goto':
-      if (!tp) controls.brake = 1;
-      else if (steerTowards(v, tp.x, tp.z, cruise, 4) < 5 && Math.abs(v.speed) < 1) d.arrived = true;
-      break;
-    case 'escort':
-      if (!tp) controls.brake = 1;
-      else steerTowards(v, tp.x, tp.z, fast, 9);
-      break;
-    case 'pursue':
-    case 'race':
-      if (!tp) controls.brake = 1;
-      else steerTowards(v, tp.x, tp.z, fast, d.mode === 'pursue' ? 5 : 0);
-      break;
-    case 'ram':
-      if (!tp) controls.brake = 1;
-      else steerTowards(v, tp.x, tp.z, fast, 0);
-      break;
-    case 'flee':
-      if (tp) steerTowards(v, v.pos.x * 2 - tp.x, v.pos.z * 2 - tp.z, fast, 0);
-      else steerTowards(v, v.pos.x + Math.sin(v.yaw) * 30, v.pos.z + Math.cos(v.yaw) * 30, fast, 0);
-      break;
-    case 'park':
-      controls.brake = 1;
-      controls.handbrake = Math.abs(v.speed) < 1;
-      break;
-    default: {
-      // cruise: aim at a point a few meters down the nearest lane
-      const roads = G.roads;
-      let done = false;
-      if (roads && roads.nearestLane && roads.lanePoint) {
-        const r = roads.nearestLane(v.pos.x, v.pos.z, 30);
-        if (r && r.lane) {
-          const look = 8 + Math.abs(v.speed) * 0.8;
-          const p = roads.lanePoint(r.lane, Math.min((r.lane.length || 0) - 0.01, (r.s || 0) + look), lanePt);
-          if (p && Number.isFinite(p.x)) {
-            const limit = r.lane.speedLimit > 0 ? r.lane.speedLimit : cruise;
-            steerTowards(v, p.x, p.z, Math.min(limit, v.def.maxSpeed * 0.8) * d.speedFactor, 0);
-            done = true;
-          }
+  return acc < -12 ? -12 : acc;
+}
+
+/** quick frustum test used for despawns / hopeless recoveries (camera owned by the renderer) */
+export function isVisible(pos, radius) {
+  return aiDrivers._visible(pos, radius || 3);
+}
+
+class Driver {
+  constructor(vehicle, o) {
+    this.id = nextId++;
+    this.vehicle = vehicle;
+    this.active = true;
+    this.mode = 'cruise';
+    this.target = null;
+    this.opts = o;
+    this.speedFactor = o.speedFactor > 0 ? o.speedFactor : 1;
+    this.aggression = o.aggression >= 0 ? Math.min(1, o.aggression) : 0.3;
+    this.force = !!o.force;
+    this.persona = PERSONAS[o.persona] ? o.persona : vehicle && vehicle.def && vehicle.def.flags && vehicle.def.flags.emergency ? 'pro' : 'calm';
+    this.P = personaOf(this.persona);
+    this.tactic = o.tactic || null;
+    this.arrived = false;
+    this.ambient = !!o.ambient;
+    this.railAllowed = o.rail !== false;
+    this.emergency = !!o.siren;
+    this.cur = new PathCursor();
+    this.cur.picker = this;
+    this.S = new PathSamples(30);
+    // route / destination
+    this.dest = null;
+    this.route = null;
+    this.routeIdx = 0;
+    this.routeT = -99;
+    this.pathPending = false;
+    this.mandLC = null;
+    this.goal = null;
+    this.stopPoint = null;
+    this.stopWait = 0;
+    this.stopCb = null;
+    this.onArrive = typeof o.onArrive === 'function' ? o.onArrive : null;
+    this.checkpoints = null;
+    this.cpIdx = 0;
+    this.onCheckpoint = null;
+    this.lap = 0;
+    // geometry
+    const def = vehicle && vehicle.def ? vehicle.def : { dims: { length: 4.5, width: 1.8, wheelbase: 2.7 }, maxSpeed: 40, braking: 8, class: 'car' };
+    const dims = def.dims || {};
+    let rz = 0;
+    let fz = 0;
+    let nr = 0;
+    let nf = 0;
+    const wh = vehicle && vehicle.model && vehicle.model.wheels;
+    if (wh && wh.length) {
+      for (let i = 0; i < wh.length; i++) {
+        const w = wh[i];
+        if (!w.pos) continue;
+        if (w.front) {
+          fz += w.pos.z;
+          nf++;
+        } else {
+          rz += w.pos.z;
+          nr++;
         }
       }
-      if (!done) steerTowards(v, v.pos.x + Math.sin(v.yaw) * 30, v.pos.z + Math.cos(v.yaw) * 30, cruise, 0);
+    }
+    const wb = dims.wheelbase || (dims.length || 4.5) * 0.6;
+    this.rearZ = nr ? rz / nr : -wb / 2;
+    this.frontZ = nf ? fz / nf : wb / 2;
+    if (this.frontZ - this.rearZ < 0.8) {
+      this.rearZ = -wb / 2;
+      this.frontZ = wb / 2;
+    }
+    this.wb = this.frontZ - this.rearZ;
+    this.halfLen = (dims.length || 4.5) / 2;
+    this.halfW = (dims.width || 1.8) / 2;
+    /** rear axle → front bumper */
+    this.frontOff = this.halfLen - this.rearZ;
+    this.cls = def.class;
+    this.slow = (def.maxSpeed || 40) < 24;
+    this.bicycle = def.class === 'bicycle';
+    this.heavy = def.class === 'truck' || def.class === 'bus';
+    this.aMax = clamp(Math.min(this.P.a, (def.accel || 3) * 0.8), 0.6, 6);
+    this.bComf = clamp(Math.min(this.P.b, (def.braking || 8) * 0.45), 1, 6);
+    // dynamic state
+    this.lod = vehicle && vehicle.mode === 'rail' ? 'rail' : 'physics';
+    this.railSpeed = vehicle ? Math.max(0, vehicle.speed || 0) : 0;
+    this.speed = 0;
+    this.vDes = 0;
+    this.vLimit = 13;
+    this.leadGap = Infinity;
+    this.leadV = 0;
+    this.lead = null;
+    this.leadKind = 0; // 0 none, 1 vehicle, 2 character, 3 obstacle
+    this.stopGap = Infinity;
+    this.stopKind = '';
+    this.acc = 0;
+    this.thrI = 0;
+    this.latOff = 0;
+    this.latGoal = 0;
+    this.latRate = 1.2;
+    this.latErr = 0;
+    this.offPath = 0;
+    this.lcT = 0;
+    this.lcCool = 2 + Math.random() * 4;
+    this.thinkT = Math.random() * 0.1;
+    this.distP = 0;
+    this.distCam = 0;
+    this.wantPhys = true;
+    this.stuckT = 0;
+    this.recT = 0;
+    this.recSteer = 0;
+    this.recTries = 0;
+    this.recWindow = 0;
+    this.flipT = 0;
+    this.hopeless = false;
+    this.waitT = 0;
+    this.holdT = 0;
+    this.stopHoldT = 0;
+    this._thinkDt = 0.1;
+    this.blockedT = 0;
+    this.blockKind = 0;
+    this.honkT = 0;
+    this.approach = null; // lane id of the junction approach the decisions below belong to
+    this.yellowGo = false;
+    this.redGo = false;
+    this.stopDone = false;
+    this.arrivalT = 0;
+    this.committed = false;
+    this.dirLC = 0;
+    this.indicator = 0;
+    this.pullT = 0;
+    this.pullFrom = null;
+    this.pullSrc = { x: 0, y: 0, z: 0 };
+    this.threat = { x: 0, y: 0, z: 0 };
+    this.threatEnt = null;
+    this.fleeT = 0;
+    this.react = null;
+    this.reactT = 0;
+    this.reactData = null;
+    this.prevMode = 'cruise';
+    this.direct = false;
+    this.dTarget = { x: 0, y: 0, z: 0 };
+    this.dSpeed = 0;
+    this.dStop = 0;
+    this.age = 0;
+    this.rayT = Math.random() * 0.3;
+    this.obstGap = Infinity;
+    this.busT = 0;
+    this.busLast = null;
+    this.taxiT = 30 + Math.random() * 60;
+    this.rubberT = 0;
+    this._honkBack = 0;
+    this.occ = null; // occupant bookkeeping (trf_occupants)
+    this.onHopeless = typeof o.onHopeless === 'function' ? o.onHopeless : null;
+    this.sawRed = false;
+    this.redAtDecision = false;
+    if (vehicle) vehicle.ai = this;
+  }
+
+  // ---- public API --------------------------------------------------------------------------------
+
+  setMode(mode, target, opts) {
+    if (MODES.indexOf(mode) < 0) {
+      if (!warned.has(mode)) {
+        warned.add(mode);
+        console.warn('[MUGEN] aiDrivers: unknown mode "' + mode + '" (cruise used)');
+      }
+      mode = 'cruise';
+    }
+    const o = opts || {};
+    if (mode !== this.mode) this.prevMode = this.mode;
+    this.mode = mode;
+    this.arrived = false;
+    this.direct = false;
+    if (target !== undefined) this.target = target;
+    if (o.aggression >= 0) this.aggression = Math.min(1, o.aggression);
+    if (o.speedFactor > 0) this.speedFactor = o.speedFactor;
+    if (o.tactic) this.tactic = o.tactic;
+    if (typeof o.onArrive === 'function') this.onArrive = o.onArrive;
+    if (mode === 'goto') {
+      const t = this.target;
+      const p = t ? t.pos || t : null;
+      if (p && Number.isFinite(p.x)) this.setDest(p.x, p.z, o);
+    } else if (mode === 'race') {
+      const cps = o.checkpoints || (Array.isArray(target) ? target : null);
+      if (cps) this.setCheckpoints(cps, o);
+    } else if (mode === 'flee') {
+      const t = this.target;
+      const p = t ? t.pos || t : null;
+      if (p && Number.isFinite(p.x)) {
+        this.threat.x = p.x;
+        this.threat.z = p.z;
+      }
+      this.threatEnt = t && t.pos ? t : null;
+      this.fleeT = o.duration > 0 ? o.duration : 40;
+    } else if (mode !== 'pursue' && mode !== 'escort' && mode !== 'follow') {
+      this.route = null;
+      this.dest = null;
+    }
+    if (mode === 'park' && o.spot) this.parkSpot = o.spot;
+    if (mode !== 'park') this.parkSpot = null;
+    this.cur.replan();
+  }
+
+  setTarget(target) {
+    this.target = target || null;
+    this.arrived = false;
+    if (this.mode === 'goto' && target) {
+      const p = target.pos || target;
+      if (Number.isFinite(p.x)) this.setDest(p.x, p.z);
     }
   }
-  v.setControls(controls);
+
+  setTactic(t) {
+    this.tactic = t || null;
+  }
+
+  /** setDest(x, z, {onArrive}) — route to a destination (A* through the path queue) */
+  setDest(x, z, opts) {
+    if (!this.dest) this.dest = { x: 0, z: 0 };
+    this.dest.x = x;
+    this.dest.z = z;
+    this.goal = this.dest;
+    this.arrived = false;
+    if (opts && typeof opts.onArrive === 'function') this.onArrive = opts.onArrive;
+    this.route = null;
+    aiDrivers.requestPath(this, x, z);
+  }
+
+  /** setCheckpoints([{x, z}], {loops, onCheckpoint}) — race route */
+  setCheckpoints(cps, opts) {
+    this.checkpoints = cps;
+    this.cpIdx = 0;
+    this.lap = 0;
+    this.loops = opts && opts.loops > 0 ? opts.loops : 1;
+    this.onCheckpoint = opts && typeof opts.onCheckpoint === 'function' ? opts.onCheckpoint : null;
+    if (cps && cps.length) this.setDest(cps[0].x, cps[0].z);
+    if (this.mode === 'race') {
+      this.persona = 'racer';
+      this.P = PERSONAS.racer;
+      this._updateAccel();
+    }
+  }
+
+  setPersona(id) {
+    if (!PERSONAS[id]) return;
+    this.persona = id;
+    this.P = PERSONAS[id];
+    this._updateAccel();
+  }
+
+  _updateAccel() {
+    const def = this.vehicle && this.vehicle.def;
+    if (!def) return;
+    this.aMax = clamp(Math.min(this.P.a, (def.accel || 3) * 0.85), 0.6, 7);
+    this.bComf = clamp(Math.min(this.P.b, (def.braking || 8) * 0.55), 1, 8);
+  }
+
+  /** stopAt({x, z}, waitSeconds, cb) — taxi / bus helper: stop at the point, wait, continue */
+  stopAt(p, wait, cb) {
+    if (!p) {
+      this.stopPoint = null;
+      return;
+    }
+    if (!this._stopP) this._stopP = { x: 0, z: 0 };
+    this._stopP.x = p.x;
+    this._stopP.z = p.z;
+    this.stopPoint = this._stopP;
+    this.stopWait = wait > 0 ? wait : 5;
+    this.stopHeld = 0;
+    this.stopCb = typeof cb === 'function' ? cb : null;
+  }
+
+  /** pullOver(seconds) — move to the curb and stop (sirens, police) */
+  pullOver(sec, from) {
+    this.pullT = Math.max(this.pullT, sec > 0 ? sec : 6);
+    if (from && from.pos) {
+      this.pullSrc.x = from.pos.x;
+      this.pullSrc.z = from.pos.z;
+      this.pullFrom = from;
+    }
+  }
+
+  /** panic(from {x,z} | entity, seconds) — flee from a threat */
+  panic(from, sec) {
+    const p = from ? from.pos || from : null;
+    if (p && Number.isFinite(p.x)) {
+      this.threat.x = p.x;
+      this.threat.z = p.z;
+    }
+    this.threatEnt = from && from.pos ? from : null;
+    if (this.mode !== 'flee') this.prevMode = this.mode;
+    this.mode = 'flee';
+    this.fleeT = Math.max(this.fleeT, sec > 0 ? sec : 25);
+    this.cur.replan();
+  }
+
+  detach() {
+    if (!this.active) return;
+    this.active = false;
+    const i = drivers.indexOf(this);
+    if (i >= 0) drivers.splice(i, 1);
+    const v = this.vehicle;
+    try {
+      releaseOccupants(this, false);
+    } catch (err) {
+      reportError(err, 'aiDrivers', 'releaseOccupants');
+    }
+    if (v) {
+      if (v.ai === this) v.ai = null;
+      if (v.alive !== false && v.clearControls) {
+        v.autoReverse = true;
+        v.autoPromote = true;
+        if (v.setIndicator) v.setIndicator(0);
+        if (!(v.driver && v.driver.type === 'player')) v.clearControls();
+        if (v.mode === 'rail' && v.body && !v.wrecked) v.setMode('physics');
+      }
+      if (this.emergency && v.sirenOn && v.siren) v.siren(false);
+    }
+  }
+
+  /** speed (m/s, ≥ 0 forward) used by the AI */
+  get curSpeed() {
+    return this.lod === 'rail' ? this.railSpeed : this.vehicle ? this.vehicle.speed : 0;
+  }
+
+  get laneMode() {
+    return !this.direct && LANE_MODES[this.mode] === 1;
+  }
+
+  // ---- lane plan ---------------------------------------------------------------------------------
+
+  /** PathCursor picker: next lane after `lane` */
+  pickNext(lane) {
+    const next = lane.next;
+    if (!next || !next.length) return null;
+    const lanes = G.roads.lanes;
+    // route following (goto / race / pursue-far / escort-far)
+    const R = this.route;
+    if (R && R.length) {
+      let k = -1;
+      for (let j = Math.max(0, this.routeIdx - 1); j < R.length && j < this.routeIdx + 8; j++) {
+        if (R[j] === lane || sameCarriageway(R[j], lane)) {
+          k = j;
+          break;
+        }
+      }
+      if (k >= 0) {
+        let j = k + 1;
+        while (j < R.length && sameCarriageway(R[j], lane)) j++;
+        if (j >= R.length) return null; // final carriageway: stop at the goal
+        const N = R[j];
+        if (next.indexOf(N.id) >= 0) {
+          this.mandLC = null;
+          return N;
+        }
+        for (let i = 0; i < next.length; i++) {
+          const c = lanes[next[i]];
+          if (c && sameCarriageway(c, N)) {
+            this.mandLC = null;
+            return c;
+          }
+        }
+        // the route turns from a sibling lane: change lanes first
+        for (let j2 = k; j2 < j; j2++) {
+          const L = R[j2];
+          if (L !== lane && L.next && (L.next.indexOf(N.id) >= 0 || L.next.some((id) => sameCarriageway(lanes[id], N)))) {
+            this.mandLC = L;
+            break;
+          }
+        }
+        if (!this.mandLC) {
+          // any sibling that reaches N's carriageway
+          const seg = lane.segment;
+          const list = lane.dir > 0 ? seg.lanesFwd : seg.lanesBack;
+          for (let i = 0; list && i < list.length; i++) {
+            const L = list[i];
+            if (L !== lane && L.next && L.next.some((id) => sameCarriageway(lanes[id], N))) {
+              this.mandLC = L;
+              break;
+            }
+          }
+        }
+        if (this.mandLC) return null;
+        // unreachable: fall back to a random choice and re-route
+        this._needReroute = true;
+      } else if (this.dest) this._needReroute = true;
+    }
+    if (this.mode === 'flee') return this._pickAway(lane);
+    return this._pickRandom(lane);
+  }
+
+  _pickRandom(lane) {
+    const next = lane.next;
+    const lanes = G.roads.lanes;
+    let total = 0;
+    const w = _w8;
+    const n = Math.min(next.length, 8);
+    for (let i = 0; i < n; i++) {
+      const c = lanes[next[i]];
+      let x = 0;
+      if (c && c.traffic !== false) {
+        const t = lane.turns ? lane.turns[i] : 'straight';
+        x = t === 'straight' ? 3 : t === 'uturn' ? (n === 1 ? 1 : 0.02) : 1.1;
+        if (this.slow && c.type === 'expressway') x *= 0.02;
+        if (c.type === 'dirt' && !this.offroadOk) x *= 0.15;
+        if (c.type === 'alley') x *= this.heavy ? 0.05 : 0.5;
+      }
+      w[i] = x;
+      total += x;
+    }
+    if (!(total > 0)) return lanes[next[0]] || null;
+    let r = Math.random() * total;
+    for (let i = 0; i < n; i++) {
+      r -= w[i];
+      if (r <= 0 && w[i] > 0) return lanes[next[i]];
+    }
+    return lanes[next[0]] || null;
+  }
+
+  _pickAway(lane) {
+    const next = lane.next;
+    const lanes = G.roads.lanes;
+    let best = null;
+    let bestD = -1;
+    for (let i = 0; i < next.length; i++) {
+      const c = lanes[next[i]];
+      if (!c || c.traffic === false) continue;
+      const e = c.points[c.points.length - 1];
+      let d = (e.x - this.threat.x) * (e.x - this.threat.x) + (e.z - this.threat.z) * (e.z - this.threat.z);
+      if (lane.turns && lane.turns[i] === 'uturn') d *= 0.2;
+      d *= 0.85 + Math.random() * 0.3;
+      if (d > bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best || lanes[next[0]] || null;
+  }
+
+  /** put the cursor on the lane nearest to the vehicle (heading-aware); false when off the network */
+  acquire(maxDist) {
+    const v = this.vehicle;
+    const roads = G.roads;
+    if (!roads || !roads.nearestLane) return false;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    const rx = v.pos.x + fx * this.rearZ;
+    const rz = v.pos.z + fz * this.rearZ;
+    const r = roads.nearestLane(rx, rz, maxDist || 30, _near);
+    if (!r || !r.lane) return false;
+    let lane = r.lane;
+    polyPoint(lane, r.s, _p);
+    if (_p.dx * fx + _p.dz * fz < -0.2) {
+      // opposite carriageway: pick the matching direction lane of the same segment
+      const seg = lane.segment;
+      const list = seg ? (lane.dir > 0 ? seg.lanesBack : seg.lanesFwd) : null;
+      let best = null;
+      let bd = Infinity;
+      for (let i = 0; list && i < list.length; i++) {
+        projectPoly(list[i], rx, rz, 0, _pr, true);
+        if (_pr.dist < bd) {
+          bd = _pr.dist;
+          best = list[i];
+        }
+      }
+      if (best && bd < (maxDist || 30)) lane = best;
+    }
+    projectPoly(lane, rx, rz, 0, _pr, true);
+    this.cur.set(lane, _pr.s);
+    this.latOff = clamp(_pr.lat, -4, 4);
+    this.routeIdx = 0;
+    if (this.route) {
+      for (let j = 0; j < this.route.length; j++) if (sameCarriageway(this.route[j], lane)) {
+        this.routeIdx = j;
+        break;
+      }
+    }
+    return true;
+  }
+
+  // ---- perception / decisions (≈10 Hz physics, ≈4 Hz rail) ---------------------------------------
+
+  think(dt) {
+    const v = this.vehicle;
+    this._thinkDt = dt;
+    const pp = playerPos();
+    this.distP = pp ? Math.hypot(v.pos.x - pp.x, v.pos.z - pp.z) : 1e9;
+    const cam = G.camera;
+    this.distCam = cam ? Math.hypot(v.pos.x - cam.position.x, v.pos.z - cam.position.z) : this.distP;
+    const speed = Math.max(0, this.curSpeed);
+    this.speed = speed;
+    // mode logic first (targets, routes, direct steering)
+    this._modeThink(dt);
+    if (this.direct || !this.cur.valid) {
+      this.leadGap = Infinity;
+      this.stopGap = Infinity;
+      if (!this.direct && !this.cur.valid && !this.acquire(40)) this.vDes = 0;
+      if (this.direct && this.lod === 'physics') this.obstGap = this._probeDirect(speed);
+      else this.obstGap = Infinity;
+      this._lodWanted();
+      return;
+    }
+    // sample the path ahead
+    const P = this.P;
+    const look = clamp(speed * speed / (2 * this.bComf) + speed * 1.5 + 22, 28, this.lod === 'rail' ? 90 : 130);
+    const S = this.S;
+    this.cur.sample(this.lod === 'rail' ? 6 : 3.5, look, S);
+    // desired speed: limits + curvature braking points
+    let vLim = this.mode === 'race' ? 90 : S.n ? S.lim[0] : 13;
+    const fac = this._speedFactor();
+    let vDes = vLim * fac;
+    const vmax = v.def.maxSpeed * (this.mode === 'race' || this.mode === 'pursue' || this.mode === 'flee' ? 0.97 : 0.85);
+    if (vDes > vmax) vDes = vmax;
+    let aLat = P.lat * (this.heavy ? 0.75 : 1) * (this.mode === 'race' ? 1 : this.mode === 'flee' || this.mode === 'pursue' ? 1.5 : 1);
+    if (G.weather && G.weather.wetness > 0.3) aLat *= 0.8;
+    const b = this.mode === 'race' ? Math.min(v.def.braking * 0.7, 8) : this.bComf;
+    for (let i = 1; i < S.n - 1; i++) {
+      const ddx = S.dx[i + 1] - S.dx[i - 1];
+      const ddz = S.dz[i + 1] - S.dz[i - 1];
+      const ds = S.d[i + 1] - S.d[i - 1];
+      if (ds < 0.5) continue;
+      const k = Math.hypot(ddx, ddz) / ds;
+      const lim = S.lim[i] * fac;
+      let vc = k > 1e-4 ? Math.sqrt(aLat / k) : 99;
+      if (lim < vc && this.mode !== 'race') vc = lim;
+      const reach = Math.max(0, S.d[i] - this.wb * 0.5);
+      const vAllowed = Math.sqrt(vc * vc + 2 * b * reach);
+      if (vAllowed < vDes) vDes = vAllowed;
+    }
+    // stop-point / goal / route end
+    let stopGap = Infinity;
+    let stopKind = '';
+    if (S.end < Infinity) {
+      stopGap = S.end - this.frontOff + 0.5;
+      stopKind = 'end';
+    }
+    const goal = this.stopPoint || (this.mode === 'goto' || this.mode === 'park' ? this.goal : null);
+    if (goal) {
+      const hit = S.locate(goal.x, goal.z, 9, _loc);
+      if (hit) {
+        // virtual obstacle placed so that the vehicle's centre stops on the goal (IDM keeps s0)
+        const g = hit.d + this.halfLen + this.P.s0 - this.frontOff;
+        if (g < stopGap) {
+          stopGap = g;
+          stopKind = 'goal';
+        }
+      }
+    }
+    // junction rules
+    const jr = this._junctions(speed);
+    if (jr < stopGap) {
+      stopGap = jr;
+      stopKind = 'rule';
+    }
+    // mandatory lane change not done yet: stop before the lane end
+    if (this.mandLC && !this.cur.onConn) {
+      const g = this.cur.remaining - this.frontOff - 1;
+      if (g < stopGap) {
+        stopGap = g;
+        stopKind = 'lc';
+      }
+    }
+    this.stopGap = stopGap;
+    this.stopKind = stopKind;
+    // leaders: vehicles, characters, obstacles
+    this._findLeader(S, speed);
+    // siren pull-over / special speed caps
+    if (this.pullT > 0) vDes = Math.min(vDes, this._pullDist() < 30 ? 0.0 : 5);
+    if (this.mode === 'stop' || (this.mode === 'park' && this.arrivedPark)) vDes = 0;
+    if (this.mode === 'goto' && this.route && S.end < this.frontOff + 5 && speed < 0.8 && !this.arrived) this._arrive();
+    if (this.offPath > 3) vDes = Math.min(vDes, 7);
+    if (this.react) vDes = Math.min(vDes, this._reactSpeedCap());
+    if (this.rubberT > 0) vDes = Math.min(vDes, 6);
+    this.vDes = vDes > 0 ? vDes : 0;
+    // lane changes / overtaking / blocked handling
+    this._laneChange(dt, speed);
+    this._blocked(dt, speed);
+    // indicators: turn coming up
+    this._indicators();
+    this._lodWanted();
+  }
+
+  _speedFactor() {
+    let f = this.P.speed * this.speedFactor;
+    if (this.mode === 'flee') f *= 1.35 + this.aggression * 0.3;
+    else if (this.mode === 'pursue' || this.mode === 'ram') f *= 1.4 + this.aggression * 0.3;
+    else if (this.emergency && this.vehicle.sirenOn) f *= 1.35;
+    else if (this.mode === 'escort' || this.mode === 'follow') f *= 1.15;
+    if (this.bicycle) f = Math.min(f, 0.45);
+    return f;
+  }
+
+  _pullDist() {
+    const v = this.vehicle;
+    const src = this.pullFrom && this.pullFrom.pos ? this.pullFrom.pos : this.pullSrc;
+    return Math.hypot(src.x - v.pos.x, src.z - v.pos.z);
+  }
+
+  _reactSpeedCap() {
+    switch (this.react) {
+      case 'crash':
+      case 'handsUp':
+      case 'argue':
+      case 'angry':
+      case 'abandoned':
+        return 0;
+      case 'brakeCheck':
+        return this.reactData && this.reactData.phase === 0 ? 0 : 99;
+      default:
+        return 99;
+    }
+  }
+
+  /** stop / yield / signal decisions for the lane ends ahead → gap to the stop line (or Infinity) */
+  _junctions(speed) {
+    const S = this.S;
+    const roads = G.roads;
+    if (!S.nEv || !roads.laneRule) {
+      this.approach = null;
+      return Infinity;
+    }
+    let result = Infinity;
+    for (let k = 0; k < S.nEv; k++) {
+      const e = S.ev[k];
+      const gap = e.d - this.frontOff;
+      if (gap > 110) break;
+      if (!e.next) continue; // dead end / route end handled by S.end
+      const first = k === 0 && !this.cur.onConn;
+      const rule = roads.laneRule(e.lane);
+      if (first && this.approach !== e.lane.id) {
+        // new approach: forget earlier decisions
+        this.approach = e.lane.id;
+        this.yellowGo = false;
+        this.redGo = false;
+        this.stopDone = false;
+        this.committed = false;
+        this.stopHoldT = 0;
+        this.arrivalT = 0;
+        this.waitT = 0;
+        this.sawRed = false;
+      }
+      if (first && this.committed) continue;
+      let stop = false;
+      const emerg = this.emergency && this.vehicle.sirenOn;
+      const panic = this.mode === 'flee' || this.mode === 'pursue' || this.mode === 'ram';
+      if (rule === 'signal') {
+        const st = roads.laneSignal(e.lane);
+        if (st === 'red') {
+          if (emerg || panic) {
+            // run the red carefully: slow down, wait only for crossing traffic in the box
+            stop = first && gap < 25 ? this._conflict(e, 'yield', speed) : false;
+            if (!stop && first && gap < 25) this.vDes = Math.min(this.vDes, emerg ? 8 : 12);
+          } else {
+            if (first && !this.redGo && !this.sawRed && this.P.red > 0 && speed > 8 && gap < 30) this.redGo = Math.random() < this.P.red;
+            stop = !(first && this.redGo);
+          }
+          if (first) this.sawRed = true;
+        } else if (st === 'yellow') {
+          if (first && !this.yellowGo && !this.redGo) {
+            const need = (speed * speed) / (2 * this.bComf * 1.15) + 0.5;
+            this.yellowGo = gap < need || gap < 2 || Math.random() < this.P.yellow * 0.5 && gap < need * 1.6;
+          }
+          stop = !(first && this.yellowGo) && !(emerg || panic);
+        } else if (st === 'green') {
+          if (first) {
+            this.redGo = false;
+            if (e.turn === 'right' && this._conflict(e, 'right', speed)) stop = true;
+          }
+        }
+        // spill-back: never block the box
+        if (!stop && first && gap < 30 && this._exitBlocked(e)) stop = true;
+      } else if (rule === 'stop' || rule === 'yield') {
+        if (!first) {
+          stop = rule === 'stop';
+        } else if (rule === 'stop' && !this.stopDone && !emerg) {
+          stop = true;
+          if (gap < 3.6 && speed < 0.6) {
+            this.stopHoldT += this._thinkDt;
+            if (!this.arrivalT) this.arrivalT = now();
+            if (this.stopHoldT > 0.7) this.stopDone = true;
+          } else this.stopHoldT = 0;
+        } else {
+          if (!this.arrivalT && gap < 6) this.arrivalT = now();
+          stop = gap < 35 ? this._conflict(e, rule, speed) : false;
+          if (!stop && gap < 30 && this._exitBlocked(e)) stop = true;
+          if (!stop && rule === 'yield' && gap < 18) this.vDes = Math.min(this.vDes, 6);
+        }
+      } else if (first) {
+        // priority / none: crossing turns and blocked exits
+        if (gap < 35 && (e.turn === 'right' || rule === 'none') && this._conflict(e, e.turn === 'right' ? 'right' : 'none', speed)) stop = true;
+        if (!stop && gap < 30 && this._exitBlocked(e)) stop = true;
+      }
+      if (first) {
+        if (stop) {
+          this.waitT += speed < 0.5 && gap < 6 ? 0.1 : 0;
+        } else if (gap < 1.2 || this.cur.onConn) {
+          this.committed = true;
+          this.redAtDecision = this.sawRed && roads.laneSignal(e.lane) === 'red';
+        }
+      }
+      if (stop) {
+        const g = gap - 0.6;
+        if (g < result) result = g;
+        break;
+      }
+    }
+    return result;
+  }
+
+  /** exit lane of a junction occupied by a stopped vehicle near its start (don't block the box) */
+  _exitBlocked(e) {
+    const N = e.next;
+    if (!N || this.waitT > 25) return false;
+    for (let i = 0; i < drivers.length; i++) {
+      const o = drivers[i];
+      if (o === this || !o.cur.valid) continue;
+      if (o.cur.lane === N && !o.cur.onConn && o.cur.s < this.halfLen * 2 + 4 && o.speed < 1.2) return true;
+    }
+    return false;
+  }
+
+  /** gap acceptance at junction event e → true when we must wait */
+  _conflict(e, rule, speed) {
+    const node = nodeById(e.lane.to);
+    const myConn = e.conn;
+    if (!node || !myConn) return false;
+    const P = this.P;
+    let gapT = P.gap * (this.heavy ? 1.3 : 1);
+    if (this.waitT > P.patience) gapT *= 0.6;
+    if (this.waitT > P.patience * 2.5) gapT *= 0.5;
+    const myDx = myConn.points[1].x - myConn.points[0].x;
+    const myDz = myConn.points[1].z - myConn.points[0].z;
+    for (let i = 0; i < drivers.length; i++) {
+      const o = drivers[i];
+      if (o === this || !o.cur.valid || !o.vehicle || o.react === 'abandoned') continue;
+      const oc = o.cur;
+      if (oc.onConn) {
+        // inside the junction now
+        const c = oc.el;
+        if (!c || c.a.to !== e.lane.to) continue;
+        if (sameCarriageway(c.a, e.lane) && c.b !== myConn.b) continue;
+        if (c.b === myConn.b || crosses(c, myConn)) return true;
+        continue;
+      }
+      if (oc.lane.to !== e.lane.to || sameCarriageway(oc.lane, e.lane)) continue;
+      const dist = oc.lane.length - oc.s - o.frontOff;
+      if (dist > 70) continue;
+      const ov = Math.max(o.speed, 0.1);
+      // does the other one have to give way to us?
+      const oRule = G.roads.laneRule(oc.lane);
+      let theyYield = false;
+      if (rule === 'right' || rule === 'none') {
+        // crossing turn: oncoming straight / left traffic has priority; others yield to us
+        if (oRule === 'stop' || oRule === 'yield') theyYield = true;
+        else if (oRule === 'signal' && G.roads.laneSignal(oc.lane) !== 'green') theyYield = true;
+        else {
+          const nx = oc.plan.length ? oc.plan[0] : null;
+          const ot = nx ? turnOf(oc.lane, nx) : 'straight';
+          if (ot === 'right' && rule === 'right') theyYield = this.id < o.id;
+        }
+      } else if (oRule === 'stop' || oRule === 'yield') {
+        // both minor: first come first served (stopped at the line earlier)
+        if (o.arrivalT && this.arrivalT) theyYield = this.arrivalT < o.arrivalT || (this.arrivalT === o.arrivalT && this.id < o.id);
+        else theyYield = !o.arrivalT;
+        if (oRule === 'stop' && !o.stopDone && dist > 4) theyYield = true;
+      } else if (oRule === 'signal' && G.roads.laneSignal(oc.lane) === 'red') theyYield = true;
+      if (theyYield) continue;
+      const tta = dist / ov;
+      if (tta > gapT && dist > 6) continue;
+      if (dist < -2) continue;
+      // do our paths interact?
+      const nx = oc.plan.length ? oc.plan[0] : null;
+      if (!nx) {
+        if (dist < 10) return true;
+        continue;
+      }
+      const c2 = connector(oc.lane, nx);
+      if (c2.b === myConn.b || crosses(c2, myConn)) return true;
+    }
+    // non-AI vehicles (the player, police without AI …) inside / approaching the junction
+    const list = G.vehicles ? G.vehicles.list : null;
+    const R = (node.radius || 10) + 3;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === this.vehicle || (o.ai && o.ai.active) || !o.body || Math.abs(o.speed) < 1) continue;
+      const dx = o.pos.x - (node.x || 0);
+      const dz = o.pos.z - (node.z || 0);
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 60 * 60) continue;
+      if (d2 < R * R) return true;
+      // approaching the node
+      const d = Math.sqrt(d2);
+      const toward = -(dx * o.velocity.x + dz * o.velocity.z) / (d || 1);
+      if (toward > 1 && (d - R) / toward < gapT && myDx * o.velocity.x + myDz * o.velocity.z < speed * 3) return true;
+    }
+    return false;
+  }
+
+  /** leader along the sampled path: vehicles, characters, static / prop obstacles */
+  _findLeader(S, speed) {
+    const v = this.vehicle;
+    let gapBest = Infinity;
+    let vBest = 0;
+    let ent = null;
+    let kind = 0;
+    const n = S.n;
+    if (n < 2) {
+      this.leadGap = Infinity;
+      this.lead = null;
+      this.leadKind = 0;
+      return;
+    }
+    const look = S.d[n - 1] + 6;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    const list = G.vehicles ? G.vehicles.list : null;
+    const lat0 = this.latOff;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === v || !o.body) continue;
+      const dx = o.pos.x - v.pos.x;
+      const dz = o.pos.z - v.pos.z;
+      if (dx * fx + dz * fz < -2) continue;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > look * look) continue;
+      const ohw = o.halfWidth || 0.9;
+      const ohl = o.halfLength || 2.2;
+      const hit = S.locate(o.pos.x, o.pos.z, this.halfW + ohw + 1.2, _loc);
+      if (!hit) continue;
+      if (Math.abs(o.pos.y - S.y[hit.i]) > 4) continue;
+      // lateral overlap with where we will be (lane offset included)
+      const parked = o.parked || (!o.driver && !o.ai && Math.abs(o.speed) < 0.3);
+      const margin = parked ? 0.15 : 0.45;
+      if (Math.abs(hit.lat - lat0) > this.halfW + ohw * (parked ? 0.85 : 1) + margin) continue;
+      const gap = hit.d - this.frontOff - ohl;
+      if (gap < -ohl - 1.5) continue;
+      if (gap < gapBest) {
+        gapBest = gap;
+        const k = hit.i;
+        const along = o.velocity.x * S.dx[k] + o.velocity.z * S.dz[k];
+        vBest = along;
+        ent = o;
+        kind = 1;
+      }
+    }
+    // characters (pedestrians, player on foot, animals) on or stepping into the path
+    const ents = G.entities;
+    if (ents && ents.query) {
+      const mi = Math.min(n - 1, (n * 0.4) | 0);
+      _rayO.x = S.x[mi];
+      _rayO.y = S.y[mi];
+      _rayO.z = S.z[mi];
+      const r = Math.min(45, S.d[mi] + 14);
+      ents.query(_rayO, r, charFilter, _ents);
+      for (let i = 0; i < _ents.length; i++) {
+        const c = _ents[i];
+        if (c.vehicle || c === this.vehicle.driver) continue;
+        let x = c.pos.x;
+        let z = c.pos.z;
+        const vel = c.velocity;
+        if (vel) {
+          x += vel.x * 0.9;
+          z += vel.z * 0.9;
+        }
+        const hit = S.locate(x, z, this.halfW + 2.5, _loc) || S.locate(c.pos.x, c.pos.z, this.halfW + 2.5, _loc);
+        if (!hit) continue;
+        if (Math.abs(c.pos.y - S.y[hit.i]) > 2.5) continue;
+        if (Math.abs(hit.lat - lat0) > this.halfW + 0.75) continue;
+        const gap = hit.d - this.frontOff - 0.6;
+        if (gap < -1) continue;
+        if (gap < gapBest) {
+          gapBest = gap;
+          vBest = 0;
+          ent = c;
+          kind = 2;
+        }
+      }
+    }
+    // static / prop obstacles (physics only, ≈3 Hz)
+    if (this.lod === 'physics' && this.rayT <= 0) {
+      this.rayT = 0.3;
+      this.obstGap = this._probe(S, speed);
+    }
+    if (this.obstGap < gapBest) {
+      gapBest = this.obstGap;
+      vBest = 0;
+      ent = null;
+      kind = 3;
+    }
+    this.leadGap = gapBest;
+    this.leadV = vBest;
+    this.lead = ent;
+    this.leadKind = kind;
+  }
+
+  _probe(S, speed) {
+    const v = this.vehicle;
+    const ph = G.physics;
+    if (!ph || !ph.raycast) return Infinity;
+    if (!rayOpts) {
+      const Gr = ph.GROUPS || {};
+      rayOpts = { groups: (Gr.STATIC | 0) | (Gr.PROP | 0) | (Gr.DEBRIS | 0), excludeBody: null };
+    }
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    _rayO.x = v.pos.x + fx * (this.halfLen + 0.1);
+    _rayO.y = v.pos.y + 0.7;
+    _rayO.z = v.pos.z + fz * (this.halfLen + 0.1);
+    // aim at the path point ~12 m ahead (follows bends)
+    const k = Math.min(S.n - 1, 4);
+    let dx = S.x[k] - _rayO.x;
+    let dz = S.z[k] - _rayO.z;
+    const l = Math.hypot(dx, dz);
+    if (l < 1) {
+      dx = fx;
+      dz = fz;
+    } else {
+      dx /= l;
+      dz /= l;
+    }
+    _rayD.x = dx;
+    _rayD.y = 0;
+    _rayD.z = dz;
+    rayOpts.excludeBody = v.body;
+    const dist = clamp(v.stoppingDistance ? v.stoppingDistance(speed, 0.3) + 6 : 20, 8, 30);
+    const hit = ph.raycast(_rayO, _rayD, dist, rayOpts);
+    rayOpts.excludeBody = null;
+    if (!hit) return Infinity;
+    const e = hit.entity;
+    if (e && (e.type === 'vehicle' || e.type === 'npc' || e.type === 'player' || e.type === 'animal')) return Infinity;
+    // only obstacles inside our corridor (not building corners beside a bend)
+    const loc = S.locate(hit.point.x, hit.point.z, this.halfW + 0.4, _loc);
+    if (!loc) return Infinity;
+    if (Math.abs(loc.lat - this.latOff) > this.halfW + 0.3) return Infinity;
+    return hit.distance - 0.4;
+  }
+
+  /** forward probe for direct (off-lane) driving: static / prop / other vehicles */
+  _probeDirect(speed) {
+    const v = this.vehicle;
+    const ph = G.physics;
+    if (!ph || !ph.raycast) return Infinity;
+    if (!this._dOpts) {
+      const Gr = ph.GROUPS || {};
+      this._dOpts = { groups: (Gr.STATIC | 0) | (Gr.PROP | 0) | (Gr.VEHICLE | 0), excludeBody: null };
+    }
+    const dx = this.dTarget.x - v.pos.x;
+    const dz = this.dTarget.z - v.pos.z;
+    const l = Math.hypot(dx, dz);
+    if (l < 0.5) return Infinity;
+    _rayO.x = v.pos.x + Math.sin(v.yaw) * (this.halfLen + 0.15);
+    _rayO.y = v.pos.y + 0.7;
+    _rayO.z = v.pos.z + Math.cos(v.yaw) * (this.halfLen + 0.15);
+    _rayD.x = dx / l;
+    _rayD.y = 0;
+    _rayD.z = dz / l;
+    this._dOpts.excludeBody = v.body;
+    const dist = clamp(speed * speed / (2 * this.bComf) + 6, 6, 40);
+    const hit = ph.raycast(_rayO, _rayD, Math.min(dist, l), this._dOpts);
+    this._dOpts.excludeBody = null;
+    if (!hit) return Infinity;
+    const e = hit.entity;
+    // the chase target itself is not an obstacle (ram / PIT / box)
+    if (e && (e === this.target || (this.target && e === this.target.vehicle))) return Infinity;
+    if (e && (e.type === 'npc' || e.type === 'player' || e.type === 'animal')) return Infinity;
+    return hit.distance - 0.5;
+  }
+
+  /** lane changes: mandatory (route), discretionary (overtake), avoidance */
+  _laneChange(dt, speed) {
+    this.lcCool -= dt;
+    const cur = this.cur;
+    if (cur.onConn || !cur.lane || this.lod === 'rail' && this.distP < 30) return;
+    const lane = cur.lane;
+    if (this.mandLC) {
+      if (!sameCarriageway(this.mandLC, lane)) {
+        this.mandLC = null;
+        return;
+      }
+      if (this.mandLC === lane) {
+        this.mandLC = null;
+        cur.replan();
+        return;
+      }
+      const dir = this.mandLC.index > lane.index ? 1 : -1; // +1: towards the curb (left)
+      this._tryLC(dir, speed, true);
+      return;
+    }
+    if (this.lcCool > 0 || this.mode === 'park' || this.mode === 'stop' || this.pullT > 0 || this.react) {
+      if (this.pullT > 0 && lane.left !== null && this.lcCool <= 0) this._tryLC(1, speed, false);
+      return;
+    }
+    if (cur.remaining < 45 + speed) return;
+    // overtake a slow leader (not at queues: the leader itself must be free)
+    const P = this.P;
+    if (this.leadKind === 1 && this.leadGap < 28 + speed && this.leadV < this.vDes * 0.75 && this.vDes > 6 && P.overtake > 0) {
+      const ld = this.lead && this.lead.ai;
+      const queue = ld && ld.leadGap < 12 && ld.leadKind === 1;
+      if (!queue && Math.random() < P.overtake * 0.6) {
+        const dir = lane.right !== null ? -1 : 1;
+        if (!this._tryLC(dir, speed, false) && lane.left !== null) this._tryLC(1, speed, false);
+      }
+      this.lcCool = 2.5;
+      return;
+    }
+    // keep left after overtaking (curb lane is the default lane in left-hand traffic)
+    if (lane.left !== null && this.leadGap > 60 && this.mode === 'cruise' && Math.random() < 0.15) {
+      this._tryLC(1, speed, false);
+      this.lcCool = 4;
+    }
+  }
+
+  /** dir +1 = towards the curb (lane.left), −1 = towards the centre (lane.right) */
+  _tryLC(dir, speed, mandatory) {
+    const cur = this.cur;
+    const lane = cur.lane;
+    const T = laneOf(dir > 0 ? lane.left : lane.right);
+    if (!T || T.traffic === false) return false;
+    const v = this.vehicle;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    let rx;
+    let rz;
+    if (this.lod === 'rail') {
+      // rail: the reference point is the cursor itself (+ the current lateral offset)
+      polyPoint(cur.el, cur.s, _p);
+      rx = _p.x + _p.dz * this.latOff;
+      rz = _p.z - _p.dx * this.latOff;
+    } else {
+      rx = v.pos.x + fx * this.rearZ;
+      rz = v.pos.z + fz * this.rearZ;
+    }
+    const sGuess = lane.length > 0 ? (cur.s * T.length) / lane.length : cur.s;
+    projectPoly(T, rx, rz, sGuess, _pr, false);
+    const sT = _pr.s;
+    const latT = _pr.lat;
+    if (T.length - sT < 12) return false;
+    // safety gaps in the target lane
+    const back = Math.max(7, speed * (mandatory ? 0.9 : 1.4));
+    const ahead = Math.max(7, speed * (mandatory ? 0.6 : 1.1));
+    const list = G.vehicles ? G.vehicles.list : null;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === v || !o.body) continue;
+      const dx = o.pos.x - v.pos.x;
+      const dz = o.pos.z - v.pos.z;
+      if (dx * dx + dz * dz > 70 * 70) continue;
+      projectPoly(T, o.pos.x, o.pos.z, sT + dx * fx + dz * fz, _pr, false);
+      if (Math.abs(_pr.lat) > T.width * 0.5 + (o.halfWidth || 0.9) + 0.2) continue;
+      const rel = _pr.s - sT;
+      const ol = o.halfLength || 2.2;
+      const ov = o.velocity ? o.velocity.x * fx + o.velocity.z * fz : 0;
+      if (rel > -this.halfLen - ol - back * (ov > speed ? 1 + (ov - speed) * 0.15 : 0.6) && rel < this.frontOff + ol + ahead * (ov < speed ? 1 : 0.5)) return false;
+    }
+    cur.set(T, sT);
+    this.latOff = clamp(latT, -5, 5);
+    this.latRate = mandatory ? 1.6 : 1.1;
+    this.dirLC = dir;
+    this.lcT = 3;
+    this.lcCool = 5 + Math.random() * 4;
+    if (this.route) {
+      for (let j = Math.max(0, this.routeIdx - 2); j < this.route.length; j++) if (sameCarriageway(this.route[j], T)) {
+        this.routeIdx = j;
+        break;
+      }
+    }
+    if (mandatory) this.mandLC = null;
+    return true;
+  }
+
+  /** blocked by a character / stopped obstacle: honk, then drive around or get out */
+  _blocked(dt, speed) {
+    const blocked = this.leadGap < 6 && speed < 0.6 && (this.leadKind === 2 || this.leadKind === 3 || (this.leadKind === 1 && this.lead && Math.abs(this.lead.speed) < 0.3 && !this.lead.ai && this.lead.driver !== null && this.lead.driver !== undefined) || (this.leadKind === 1 && this.lead && !this.lead.ai && !this.lead.driver && Math.abs(this.lead.speed) < 0.3));
+    if (!blocked || this.react) {
+      this.blockedT = Math.max(0, this.blockedT - dt * 2);
+      if (this.blockedT === 0 && this.latGoal !== 0 && this.blockKind) {
+        this.latGoal = 0;
+        this.blockKind = 0;
+      }
+      return;
+    }
+    this.blockedT += dt;
+    const P = this.P;
+    const v = this.vehicle;
+    const t = this.blockedT;
+    if (t > 1.6 && this.honkT <= 0 && Math.random() < 0.3 + P.honk * 0.6) {
+      v.honk(t > 6 ? 1.1 : 0.35 + Math.random() * 0.3);
+      this.honkT = t > 6 ? 4 : 2.5;
+      if (t > 5 && this.leadKind === 2 && this.lead && this.lead.type === 'player' && G.ui && G.ui.speechBubble && Math.random() < 0.5) {
+        G.ui.speechBubble(this.occDriver() || v, ANNOYED[(Math.random() * ANNOYED.length) | 0], 2.5);
+      }
+    }
+    // reckless / angry drivers get out to confront a player blocking the road
+    if (t > 7 && this.leadKind === 2 && this.lead && this.lead.type === 'player' && Math.random() < P.rage * 0.05 && this.occDriver()) {
+      startRage(this, this.lead);
+      this.blockedT = 0;
+      return;
+    }
+    // steer around after a while
+    if (t > 4 + P.patience * 0.35 && !this.blockKind) {
+      const side = this._freeSide();
+      if (side !== 0) {
+        this.blockKind = side;
+        this.latGoal = side * (this.halfW * 2 + 1.1);
+        this.latRate = 0.9;
+      }
+    }
+  }
+
+  /** which side (+1 left / −1 right) has room to pass the leader, 0 none */
+  _freeSide() {
+    const v = this.vehicle;
+    const list = G.vehicles ? G.vehicles.list : null;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    let leftBad = false;
+    let rightBad = false;
+    const lane = this.cur.lane;
+    if (!lane) return 0;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === v || o === this.lead) continue;
+      const dx = o.pos.x - v.pos.x;
+      const dz = o.pos.z - v.pos.z;
+      const along = dx * fx + dz * fz;
+      if (along < -8 || along > 25) continue;
+      const lat = dx * fz - dz * fx;
+      if (lat > 0.5 && lat < 6) leftBad = true;
+      if (lat < -0.5 && lat > -6) rightBad = true;
+    }
+    // prefer the right side (centre / overtaking side) when it is our own carriageway
+    if (!rightBad && (lane.right !== null || this.speed < 0.5)) return -1;
+    if (!leftBad) return 1;
+    return 0;
+  }
+
+  _indicators() {
+    const v = this.vehicle;
+    let ind = 0;
+    if (this.lcT > 0) ind = this.dirLC > 0 ? -1 : 1;
+    else if (this.pullT > 0 || this.react === 'crash' || this.react === 'abandoned') ind = 2;
+    else if (this.S.nEv) {
+      const e = this.S.ev[0];
+      if (e.d < 35 && e.turn === 'left') ind = -1;
+      else if (e.d < 35 && e.turn === 'right') ind = 1;
+    } else if (this.cur.onConn && this.cur.el && this.cur.el.turn) {
+      const t = this.cur.el.turn;
+      ind = t === 'left' ? -1 : t === 'right' ? 1 : 0;
+    }
+    if (ind !== this.indicator) {
+      this.indicator = ind;
+      if (v.setIndicator && (this.lod === 'physics' || this.distCam < 160)) v.setIndicator(ind);
+    }
+  }
+
+  /** decides rail vs physics (traffic / budget pass may override) */
+  _lodWanted() {
+    const v = this.vehicle;
+    const R = aiDrivers.physicsRadius;
+    if (!this.railAllowed || !this.laneMode || !this.cur.valid || this.react === 'abandoned') {
+      this.wantPhys = true;
+      return;
+    }
+    if (v.mode === 'physics' && this.distP < aiDrivers.railRadius) this.wantPhys = true;
+    else if (v.mode === 'rail' && this.distP > R) this.wantPhys = false;
+    else this.wantPhys = this.distP < R;
+    // never in rail while off the path or upside down
+    if (v.mode === 'physics' && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0)) this.wantPhys = true;
+  }
+
+  // ---- modes --------------------------------------------------------------------------------------
+
+  _modeThink(dt) {
+    const v = this.vehicle;
+    const t = this.target;
+    const tp = t ? t.pos || t : null;
+    this.direct = false;
+    switch (this.mode) {
+      case 'flee': {
+        if (this.threatEnt && this.threatEnt.pos && this.threatEnt.alive !== false) {
+          this.threat.x = this.threatEnt.pos.x;
+          this.threat.z = this.threatEnt.pos.z;
+        } else if (tp && Number.isFinite(tp.x)) {
+          this.threat.x = tp.x;
+          this.threat.z = tp.z;
+        }
+        this.fleeT -= dt;
+        const far = Math.hypot(v.pos.x - this.threat.x, v.pos.z - this.threat.z) > 260;
+        if (this.fleeT <= 0 || far) {
+          this.mode = this.prevMode === 'flee' ? 'cruise' : this.prevMode || 'cruise';
+          this.threatEnt = null;
+          this.cur.replan();
+        }
+        if (!this.cur.valid && !this.acquire(60)) {
+          this.direct = true;
+          this.dTarget.x = v.pos.x * 2 - this.threat.x;
+          this.dTarget.z = v.pos.z * 2 - this.threat.z;
+          this.dSpeed = v.def.maxSpeed * 0.7;
+          this.dStop = 0;
+        }
+        break;
+      }
+      case 'pursue':
+      case 'ram':
+      case 'escort':
+      case 'follow':
+        this._chaseThink(dt, tp);
+        break;
+      case 'goto':
+        if (this.dest && !this.arrived) {
+          const d = Math.hypot(v.pos.x - this.dest.x, v.pos.z - this.dest.z);
+          if (d < 9 + this.halfLen && Math.abs(v.speed) < 0.8 && this.age > 0.5) this._arrive();
+          else {
+            if (!this.route && !this.pathPending && !this.directGoal && now() - this.routeT > 4) aiDrivers.requestPath(this, this.dest.x, this.dest.z);
+            // no road route (none, rejected as a long detour, or not computed yet): head straight there
+            if (!this.route && (this.directGoal || (d < 70 && !this.pathPending))) this._directTo(this.dest.x, this.dest.z, Math.min(12, v.def.maxSpeed * 0.5), 3 + this.halfLen);
+          }
+          if (this._needReroute && !this.pathPending && now() - this.routeT > 3) {
+            this._needReroute = false;
+            aiDrivers.requestPath(this, this.dest.x, this.dest.z);
+          }
+        } else if (this.arrived) this.vDes = 0;
+        break;
+      case 'race':
+        this._raceThink();
+        break;
+      case 'park':
+        this._parkThink(dt);
+        break;
+      case 'bus':
+        this._busThink(dt);
+        break;
+      case 'taxi':
+        this.taxiT -= dt;
+        if (this.taxiT <= 0 && !this.stopPoint && this.cur.valid && !this.cur.onConn && this.cur.remaining > 40) {
+          this.taxiT = 50 + Math.random() * 80;
+          this.cur.walk(25, _q);
+          const lx = _q.x + _q.dz * (this.cur.lane.width * 0.45);
+          const lz = _q.z - _q.dx * (this.cur.lane.width * 0.45);
+          this.stopAt({ x: lx, z: lz }, 4 + Math.random() * 4);
+        }
+        break;
+      default:
+        break;
+    }
+    // stop-point bookkeeping (taxi / bus / scripted)
+    if (this.stopPoint) {
+      const d = Math.hypot(v.pos.x - this.stopPoint.x, v.pos.z - this.stopPoint.z);
+      if (d < this.halfLen + 5 && Math.abs(v.speed) < 0.6) {
+        this.stopHeld += dt;
+        this.latGoal = this.cur.lane ? Math.max(0, (this.cur.lane.width - this.halfW * 2) * 0.5 + 0.5) : 0;
+        if (this.stopHeld >= this.stopWait) {
+          const cb = this.stopCb;
+          this.stopPoint = null;
+          this.stopCb = null;
+          this.latGoal = 0;
+          if (cb) {
+            try {
+              cb(this);
+            } catch (err) {
+              reportError(err, 'aiDrivers', 'stopAt callback');
+            }
+          }
+        }
+      } else if (d < 30) this.latGoal = this.cur.lane ? Math.max(0, (this.cur.lane.width - this.halfW * 2) * 0.5 + 0.4) : 0;
+    }
+    // pull-over latitude towards the curb
+    if (this.pullT > 0) {
+      this.pullT -= dt;
+      const lane = this.cur.lane;
+      if (lane && lane.left === null) this.latGoal = Math.max(0, (lane.width - this.halfW * 2) * 0.5 + 0.55);
+      if (this.pullT <= 0 && !this.stopPoint && !this.blockKind) this.latGoal = 0;
+    } else if (this.bicycle && !this.blockKind && !this.stopPoint) {
+      const lane = this.cur.lane;
+      this.latGoal = lane ? Math.max(0, lane.width * 0.5 - 0.75) : 0;
+    }
+  }
+
+  _arrive() {
+    if (this.arrived) return;
+    this.arrived = true;
+    const cb = this.onArrive;
+    if (cb) {
+      try {
+        cb(this);
+      } catch (err) {
+        reportError(err, 'aiDrivers', 'onArrive');
+      }
+    }
+  }
+
+  /** direct steering (off the lane graph) towards (x, z) at speed, stopping `stop` m before */
+  _directTo(x, z, speed, stop) {
+    this.direct = true;
+    this.dTarget.x = x;
+    this.dTarget.z = z;
+    this.dSpeed = speed;
+    this.dStop = stop || 0;
+  }
+
+  _chaseThink(dt, tp) {
+    const v = this.vehicle;
+    if (!tp || !Number.isFinite(tp.x)) {
+      this.direct = false;
+      if (this.mode === 'escort' || this.mode === 'follow') return;
+      this.vDes = 0;
+      return;
+    }
+    const t = this.target;
+    const tv = t && t.velocity ? t.velocity : null;
+    const dx = tp.x - v.pos.x;
+    const dz = tp.z - v.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const isVeh = t && t.type === 'vehicle';
+    const onFoot = t && (t.type === 'player' || t.type === 'npc') && !t.vehicle;
+    const near = this.mode === 'ram' ? 120 : this.mode === 'escort' || this.mode === 'follow' ? 30 : 65;
+    if (dist > near && !onFoot) {
+      // far: follow the road network towards the target (re-routed every few seconds)
+      if (!this.pathPending && now() - this.routeT > (dist > 250 ? 5 : 2.5)) {
+        if (!this.dest) this.dest = { x: 0, z: 0 };
+        this.dest.x = tp.x;
+        this.dest.z = tp.z;
+        this.goal = null;
+        aiDrivers.requestPath(this, tp.x, tp.z);
+      }
+      if (!this.cur.valid) this.acquire(60);
+      if (!this.route && dist < 160) this._directTo(tp.x, tp.z, v.def.maxSpeed * 0.8, 0);
+      return;
+    }
+    // near: direct tactics
+    const ag = this.aggression;
+    let tactic = this.tactic;
+    if (this.mode === 'ram') tactic = 'ram';
+    else if (this.mode === 'escort' || this.mode === 'follow') tactic = 'follow';
+    else if (!tactic) tactic = onFoot ? 'stop' : ag < 0.35 ? 'tail' : ag < 0.6 ? 'ram' : ag < 0.82 ? 'pit' : 'box';
+    const tvx = tv ? tv.x : 0;
+    const tvz = tv ? tv.z : 0;
+    const tSpeed = Math.hypot(tvx, tvz);
+    const tyaw = isVeh && Number.isFinite(t.yaw) ? t.yaw : tSpeed > 1 ? Math.atan2(tvx, tvz) : 0;
+    const tfx = Math.sin(tyaw);
+    const tfz = Math.cos(tyaw);
+    const lead = clamp(dist / Math.max(5, Math.abs(v.speed) + 3), 0, 1.4);
+    let px = tp.x + tvx * lead;
+    let pz = tp.z + tvz * lead;
+    let speed = tSpeed + 8 + ag * 10;
+    let stop = 0;
+    const tl = isVeh ? t.halfLength || 2.3 : 0.5;
+    const tw = isVeh ? t.halfWidth || 0.9 : 0.5;
+    switch (tactic) {
+      case 'tail':
+      case 'follow': {
+        const gapWanted = tactic === 'follow' ? 7 + this.halfLen + tl : 12 + this.halfLen + tl;
+        px = tp.x - tfx * gapWanted;
+        pz = tp.z - tfz * gapWanted;
+        const behind = Math.hypot(px - v.pos.x, pz - v.pos.z);
+        speed = tSpeed + clamp(behind * 0.5, -tSpeed, 12);
+        if (dist < gapWanted * 0.7) speed = Math.max(0, tSpeed - 3);
+        break;
+      }
+      case 'pit': {
+        // aim at the rear quarter on our side, then steer into it
+        const lat = (dx * tfz - dz * tfx) > 0 ? -1 : 1; // which side we are on relative to target
+        const along = -(dx * tfx + dz * tfz);
+        const ox = tp.x - tfx * (tl * 0.6) + tfz * lat * (tw + this.halfW * (along > -this.halfLen ? 0.6 : 1.2)) * -1;
+        const oz = tp.z - tfz * (tl * 0.6) - tfx * lat * (tw + this.halfW * (along > -this.halfLen ? 0.6 : 1.2)) * -1;
+        px = ox + tvx * lead;
+        pz = oz + tvz * lead;
+        speed = tSpeed + 6;
+        break;
+      }
+      case 'box':
+        px = tp.x + tfx * (tl + 6) + tvx * lead;
+        pz = tp.z + tfz * (tl + 6) + tvz * lead;
+        speed = tSpeed + 5;
+        break;
+      case 'stop':
+        stop = 6.5 + this.halfLen;
+        speed = clamp(dist * 0.6, 0, 22);
+        if (dist < stop + 1.5 && Math.abs(v.speed) < 1) this.arrived = true;
+        break;
+      default: // ram
+        speed = Math.max(tSpeed + 10, 16) + ag * 12;
+        break;
+    }
+    speed = Math.min(speed, v.def.maxSpeed);
+    this._directTo(px, pz, speed, stop);
+  }
+
+  _raceThink() {
+    const cps = this.checkpoints;
+    const v = this.vehicle;
+    if (!cps || !cps.length) return;
+    const cp = cps[this.cpIdx];
+    if (!cp) return;
+    const d = Math.hypot(v.pos.x - cp.x, v.pos.z - cp.z);
+    if (d < (cp.radius || 14)) {
+      const idx = this.cpIdx;
+      this.cpIdx++;
+      if (this.cpIdx >= cps.length) {
+        this.lap++;
+        if (this.lap >= this.loops) {
+          this.cpIdx = cps.length - 1;
+          this.mode = 'stop';
+          this.arrived = true;
+          this.route = null;
+          this.goal = null;
+        } else this.cpIdx = 0;
+      }
+      if (this.onCheckpoint) {
+        try {
+          this.onCheckpoint(this, idx, this.lap);
+        } catch (err) {
+          reportError(err, 'aiDrivers', 'onCheckpoint');
+        }
+      }
+      if (this.mode === 'race') {
+        const n = cps[this.cpIdx];
+        this.dest = this.dest || { x: 0, z: 0 };
+        this.dest.x = n.x;
+        this.dest.z = n.z;
+        this.goal = null;
+        aiDrivers.requestPath(this, n.x, n.z);
+      }
+      return;
+    }
+    // no road between checkpoints: straight line
+    if (!this.route && !this.pathPending) this._directTo(cp.x, cp.z, v.def.maxSpeed * 0.9, 0);
+  }
+
+  _parkThink(dt) {
+    const v = this.vehicle;
+    const sp = this.parkSpot;
+    if (sp) {
+      const d = Math.hypot(v.pos.x - sp.x, v.pos.z - sp.z);
+      const yaw = Number.isFinite(sp.yaw) ? sp.yaw : v.yaw;
+      if (d < 0.9 || (d < 2 && Math.abs(v.speed) < 0.3)) {
+        this.arrivedPark = true;
+        this.vDes = 0;
+        this.direct = true;
+        this.dTarget.x = sp.x + Math.sin(yaw) * 5;
+        this.dTarget.z = sp.z + Math.cos(yaw) * 5;
+        this.dSpeed = 0;
+        if (!this.arrived) {
+          this._arrive();
+          v.parked = true;
+        }
+        return;
+      }
+      if (d < 22) {
+        // final approach: line up along the bay's yaw
+        const ax = sp.x - Math.sin(yaw) * Math.min(d * 0.6, 5);
+        const az = sp.z - Math.cos(yaw) * Math.min(d * 0.6, 5);
+        const dd = Math.hypot(ax - v.pos.x, az - v.pos.z);
+        this._directTo(dd > 1.2 ? ax : sp.x, dd > 1.2 ? az : sp.z, clamp(d * 0.35, 1.2, 5), 0);
+        return;
+      }
+      if (!this.dest || this.dest.x !== sp.x || this.dest.z !== sp.z) this.setDest(sp.x, sp.z);
+      return;
+    }
+    // no spot: pull over to the curb and stop
+    const lane = this.cur.lane;
+    this.latGoal = lane && lane.left === null ? Math.max(0, (lane.width - this.halfW * 2) * 0.5 + 0.6) : 0;
+    if (Math.abs(this.latOff - this.latGoal) < 0.3) this.arrivedPark = true;
+    if (this.arrivedPark && Math.abs(v.speed) < 0.3 && !this.arrived) {
+      this._arrive();
+      v.parked = true;
+    }
+  }
+
+  _busThink(dt) {
+    this.busT -= dt;
+    if (this.busT > 0 || this.stopPoint || !this.cur.valid) return;
+    this.busT = 1.5;
+    const W = G.world;
+    if (!W || !W.poisNear) return;
+    const v = this.vehicle;
+    const list = W.poisNear(v.pos.x, v.pos.z, 70, 'bus_stop');
+    if (!list || !list.length) return;
+    this.cur.sample(4, 60, this.S);
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (p === this.busLast) continue;
+      const hit = this.S.locate(p.x, p.z, 9, _loc);
+      if (!hit || hit.d < 12 || hit.lat < -1) continue;
+      this.busLast = p;
+      this.stopAt(p, 6 + Math.random() * 4);
+      break;
+    }
+  }
+
+  // ---- per tick ------------------------------------------------------------------------------------
+
+  tick(dt) {
+    const v = this.vehicle;
+    if (!v || v.alive === false || !v.body) {
+      this.detach();
+      return;
+    }
+    if (v.driver && v.driver.type === 'player' && !this.force) {
+      // the player took the wheel
+      G.events.emit('traffic:taken', { driver: this, vehicle: v });
+      this.detach();
+      return;
+    }
+    this.age += dt;
+    if (v.wrecked || !v.isDrivable()) {
+      this._disabled(dt);
+      return;
+    }
+    if (this.honkT > 0) this.honkT -= dt;
+    if (this.lcT > 0) this.lcT -= dt;
+    if (this.rayT > 0) this.rayT -= dt;
+    reactTick(this, dt);
+    if (!this.active) return;
+    this.thinkT -= dt;
+    if (this.thinkT <= 0) {
+      this.thinkT += this.lod === 'rail' ? 0.22 + Math.random() * 0.06 : 0.09 + Math.random() * 0.02;
+      if (this.thinkT < 0) this.thinkT = 0.05;
+      this.think(dt > 0.05 ? dt : this.lod === 'rail' ? 0.25 : 0.1);
+    }
+    // lateral offset relaxes towards its goal
+    const lg = this.latGoal;
+    if (this.latOff !== lg) {
+      const st = this.latRate * dt;
+      this.latOff = Math.abs(lg - this.latOff) <= st ? lg : this.latOff + Math.sign(lg - this.latOff) * st;
+    }
+    // longitudinal estimate between thinks
+    const speed = Math.max(0, this.curSpeed);
+    if (this.leadGap < Infinity) this.leadGap -= (speed - this.leadV) * dt;
+    if (this.stopGap < Infinity) this.stopGap -= speed * dt;
+    if (this.obstGap < Infinity) this.obstGap -= speed * dt;
+    let acc;
+    if (this.direct) {
+      acc = this._directAcc(speed);
+    } else {
+      const P = this.P;
+      const a1 = idm(speed, this.vDes, this.leadGap, speed - this.leadV, P, this.aMax, this.bComf);
+      const a2 = this.stopGap < 400 ? idm(speed, this.vDes, this.stopGap, speed, P, this.aMax, this.bComf) : a1;
+      acc = a1 < a2 ? a1 : a2;
+      // a stop line we can no longer reach comfortably is still a stop line: full braking
+      if (this.stopGap < 400 && this.stopGap < speed * speed / (2 * this.bComf) * 0.5 && acc > -this.vehicle.def.braking) acc = Math.min(acc, -speed * speed / (2 * Math.max(0.3, this.stopGap)));
+    }
+    this.acc = acc;
+    if (this.lod === 'rail' && v.mode !== 'frozen' && !this.direct) this._railTick(dt, acc);
+    else this._physTick(dt, acc, speed);
+    // telemetry
+    const T = aiDrivers.telemetry;
+    T.vehicleSeconds += dt;
+    if (this.lod === 'physics' && !this.direct && this.cur.valid && this.lcT <= 0 && this.latGoal === 0 && !this.cur.onConn && speed > 3) {
+      const e = Math.abs(this.latErr);
+      T.latErrSum += e;
+      T.latErrN++;
+      if (e > T.latErrMax) T.latErrMax = e;
+    }
+  }
+
+  _directAcc(speed) {
+    const v = this.vehicle;
+    const dx = this.dTarget.x - v.pos.x;
+    const dz = this.dTarget.z - v.pos.z;
+    const dist = Math.hypot(dx, dz);
+    let want = this.dSpeed;
+    if (this.dStop > 0) {
+      const g = dist - this.dStop;
+      want = Math.min(want, Math.sqrt(Math.max(0, 2 * this.bComf * 1.3 * Math.max(0, g))));
+    }
+    // sharp heading change: slow down
+    let ang = wrapPi(Math.atan2(dx, dz) - v.yaw);
+    const turn = Math.abs(ang);
+    if (turn > 0.5) want = Math.min(want, Math.max(4, 14 - turn * 8));
+    // obstacle in front (raycast)
+    if (this.obstGap < 30) want = Math.min(want, Math.sqrt(Math.max(0, 2 * this.bComf * (this.obstGap - 2))));
+    this.vDes = want;
+    void ang;
+    return idm(speed, want, Infinity, 0, this.P, Math.max(this.aMax, 3), this.bComf);
+  }
+
+  _railTick(dt, acc) {
+    const v = this.vehicle;
+    let spd = this.railSpeed + acc * dt;
+    if (spd < 0) spd = 0;
+    if (spd > this.vDes + 3 && acc > 0) spd = this.vDes + 3;
+    this.railSpeed = spd;
+    const cur = this.cur;
+    if (!cur.valid) {
+      if (!this.acquire(40)) {
+        this.lod = 'physics';
+        if (v.mode === 'rail') v.setMode('physics');
+      }
+      return;
+    }
+    cur.advance(spd * dt);
+    if (cur.ended && spd > 0) this.railSpeed = 0;
+    const r = polyPoint(cur.el, cur.s, _p);
+    const f = cur.walk(this.wb, _q);
+    const lo = this.latOff;
+    const rx = r.x + r.dz * lo;
+    const rz = r.z - r.dx * lo;
+    const fx = f.x + f.dz * lo;
+    const fz = f.z - f.dx * lo;
+    let hx = fx - rx;
+    let hz = fz - rz;
+    const hl = Math.hypot(hx, hz);
+    if (hl > 1e-3) {
+      hx /= hl;
+      hz /= hl;
+    } else {
+      hx = r.dx;
+      hz = r.dz;
+    }
+    const k = -this.rearZ;
+    const cx = rx + hx * k;
+    const cz = rz + hz * k;
+    const cy = r.y + (f.y - r.y) * (this.wb > 0 ? k / this.wb : 0.5);
+    const yaw = Math.atan2(hx, hz);
+    if (!v.setRailTransform(cx, cy, cz, yaw, spd)) {
+      // held in physics (near the player / hit): keep driving with the controls
+      this.lod = 'physics';
+      this._physTick(dt, acc, Math.max(0, v.speed));
+    }
+    this.latErr = 0;
+    this.offPath = 0;
+  }
+
+  _physTick(dt, acc, speed) {
+    const v = this.vehicle;
+    if (v.mode === 'rail') {
+      // asked for physics but still a rail body: switch (keeps the motion)
+      v.setMode('physics');
+    }
+    if (v.mode === 'frozen') {
+      if (this.mode === 'park' && this.arrived) return;
+      v.setMode('physics');
+    }
+    this.lod = 'physics';
+    v.autoReverse = false;
+    const yaw = v.yaw;
+    const hx = Math.sin(yaw);
+    const hz = Math.cos(yaw);
+    const rx = v.pos.x + hx * this.rearZ;
+    const rz = v.pos.z + hz * this.rearZ;
+    let tx;
+    let tz;
+    let Ld;
+    // recovery: reverse out
+    if (this.recT > 0) {
+      this.recT -= dt;
+      ctl.throttle = -0.65;
+      ctl.brake = 0;
+      ctl.steer = this.recSteer;
+      ctl.handbrake = false;
+      ctl.boost = false;
+      v.setControls(ctl);
+      if (this.recT <= 0) this.stuckT = 0;
+      return;
+    }
+    if (this.direct || !this.cur.valid) {
+      tx = this.dTarget.x;
+      tz = this.dTarget.z;
+      Ld = Math.max(3, Math.hypot(tx - rx, tz - rz));
+      this.latErr = 0;
+      this.offPath = 0;
+    } else {
+      const pr = this.cur.project(rx, rz);
+      this.latErr = pr.lat - this.latOff;
+      this.offPath = Math.abs(pr.lat) > 2.2 ? Math.abs(pr.lat) - 2.2 : 0;
+      if (pr.dist > 30) {
+        // lost the lane (pushed off / teleported): re-acquire
+        if (!this.acquire(30)) {
+          this.cur.clear();
+          return;
+        }
+      }
+      Ld = clamp(3.5 + 0.75 * speed + Math.abs(pr.lat) * 0.5, 5.5, this.mode === 'race' ? 34 : 28);
+      if (this.cur.onConn) Ld = Math.max(4.5, Ld * 0.8);
+      const w = this.cur.walk(Ld, _q);
+      const lo = this.latOff;
+      tx = w.x + w.dz * lo;
+      tz = w.z - w.dx * lo;
+    }
+    // pure pursuit from the rear axle
+    const dx = tx - rx;
+    const dz = tz - rz;
+    const fwdC = dx * hx + dz * hz;
+    const leftC = dx * hz - dz * hx;
+    const L2 = Math.max(1, dx * dx + dz * dz);
+    let kappa = (2 * leftC) / L2;
+    const R = v.turnRadius ? v.turnRadius(Math.max(speed, 2)) : 6;
+    const kMax = 1 / Math.max(1, R);
+    if (fwdC < 0) kappa = (leftC >= 0 ? 1 : -1) * kMax * 1.2;
+    const lim = Math.atan(this.wb * kMax);
+    let steer = -Math.atan(this.wb * kappa) / (lim > 1e-3 ? lim : 0.6);
+    steer = clamp(steer, -1, 1);
+    // longitudinal
+    let thr = 0;
+    let brk = 0;
+    let hb = false;
+    const def = v.def;
+    const vTarget = speed + acc * 0.7;
+    const want = this.direct ? this.vDes : this.vDes;
+    if (want < 0.3 && speed < 0.5 && (acc < 0.2 || this.stopGap < 2.5 || this.leadGap < 3)) {
+      brk = 1;
+      this.thrI = 0;
+      this.holdT += dt;
+      hb = this.holdT > 1.2;
+    } else {
+      this.holdT = 0;
+      if (acc > -0.35) {
+        const err = vTarget - speed;
+        this.thrI = clamp(this.thrI + err * dt * 0.12, 0, 0.55);
+        const ff = 0.08 + 0.55 * (speed / Math.max(10, def.maxSpeed)) * (speed / Math.max(10, def.maxSpeed)) * 2.2;
+        thr = clamp(err * 0.35 + ff + this.thrI, 0, 1);
+        if (acc > this.aMax * 0.8 && speed < 6) thr = Math.max(thr, 0.55);
+      } else {
+        this.thrI *= 0.9;
+        brk = clamp(-acc / Math.max(3, def.braking * 0.8), 0.05, 1);
+      }
+    }
+    // stuck detection: want to go, nothing ahead, not moving
+    const blocked = this.leadGap < 5 || this.stopGap < 5 || this.react;
+    if (want > 2 && !blocked && Math.abs(v.speed) < 0.4 && thr > 0.3) {
+      this.stuckT += dt;
+      if (this.stuckT > 2.8) this._recover();
+    } else this.stuckT = Math.max(0, this.stuckT - dt * 0.5);
+    ctl.throttle = thr;
+    ctl.brake = brk;
+    ctl.steer = steer;
+    ctl.handbrake = hb;
+    ctl.boost = this.mode === 'race' && speed > 15 && Math.abs(steer) < 0.15 && this.leadGap > 30 && (def.flags && def.flags.nitro) ? true : false;
+    v.setControls(ctl);
+    // flipped
+    if (v.upsideDown) {
+      this.flipT += dt;
+      if (this.flipT > 3) this._giveUp('flipped');
+    } else this.flipT = 0;
+  }
+
+  _recover() {
+    const v = this.vehicle;
+    this.recTries++;
+    this.recWindow = 30;
+    this.stuckT = 0;
+    if (this.recTries > 3) {
+      this._giveUp('stuck');
+      return;
+    }
+    // reverse with the wheel turned away from the target direction
+    this.recT = 1.4 + Math.random() * 0.8;
+    const tx = this.direct ? this.dTarget.x : this.cur.walk(10, _q).x;
+    const tz = this.direct ? this.dTarget.z : _q.z;
+    const ang = wrapPi(Math.atan2(tx - v.pos.x, tz - v.pos.z) - v.yaw);
+    this.recSteer = ang > 0 ? 0.8 : -0.8; // target left → reverse turning right
+    if (this.cur.valid && !this.direct) this.acquire(25);
+  }
+
+  _giveUp(why) {
+    if (this.hopeless) return;
+    this.hopeless = true;
+    this.hopelessWhy = why;
+    G.events.emit('traffic:hopeless', { driver: this, vehicle: this.vehicle, why });
+    if (this.onHopeless) {
+      try {
+        this.onHopeless(this, why);
+      } catch (err) {
+        reportError(err, 'aiDrivers', 'onHopeless');
+      }
+    }
+  }
+
+  _disabled(dt) {
+    const v = this.vehicle;
+    if (v.mode === 'rail' && v.body) v.setMode('physics');
+    this.lod = 'physics';
+    if (!v.wrecked) {
+      ctl.throttle = 0;
+      ctl.brake = 1;
+      ctl.steer = 0;
+      ctl.handbrake = true;
+      ctl.boost = false;
+      v.setControls(ctl);
+    }
+    this.deadT = (this.deadT || 0) + dt;
+    if (this.deadT > 2.5 && !this.hopeless) this._giveUp(v.wrecked ? 'wrecked' : 'disabled');
+  }
+
+  /** NPC (or fallback character) in the driver seat, or null */
+  occDriver() {
+    const v = this.vehicle;
+    return v && v.driver && v.driver.type !== 'player' ? v.driver : null;
+  }
+
+  /** short debug / HUD description */
+  describe() {
+    return this.mode + (this.react ? '/' + reactLabel(this.react) : '') + ' ' + this.lod + ' v=' + this.curSpeed.toFixed(1) + '/' + this.vDes.toFixed(1) + ' gap=' + (this.leadGap < 999 ? this.leadGap.toFixed(1) : '-') + ' stop=' + (this.stopGap < 999 ? this.stopGap.toFixed(1) + this.stopKind : '-');
+  }
 }
+
+const _w8 = [0, 0, 0, 0, 0, 0, 0, 0];
+const ANNOYED = ['邪魔だよ!', 'どいてくれ!', '危ないぞ!', 'ちょっと!', '何やってんだ!'];
+
+function charFilter(e) {
+  return e.type === 'npc' || e.type === 'player' || e.type === 'animal';
+}
+
+/** do two connector polylines cross (segment intersection, sampled)? */
+function crosses(c1, c2) {
+  if (c1 === c2) return true;
+  const p = c1.points;
+  const q = c2.points;
+  for (let i = 0; i < p.length - 1; i += 1) {
+    const ax = p[i].x;
+    const az = p[i].z;
+    const bx = p[i + 1].x;
+    const bz = p[i + 1].z;
+    for (let j = 0; j < q.length - 1; j++) {
+      const cx = q[j].x;
+      const cz = q[j].z;
+      const ex = q[j + 1].x;
+      const ez = q[j + 1].z;
+      const d1 = (ex - cx) * (az - cz) - (ez - cz) * (ax - cx);
+      const d2 = (ex - cx) * (bz - cz) - (ez - cz) * (bx - cx);
+      if ((d1 > 0) === (d2 > 0)) continue;
+      const d3 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+      const d4 = (bx - ax) * (ez - az) - (bz - az) * (ex - ax);
+      if ((d3 > 0) !== (d4 > 0)) return true;
+    }
+  }
+  // too close at the ends (merging) also counts
+  const pe = p[p.length - 1];
+  const qe = q[q.length - 1];
+  return (pe.x - qe.x) * (pe.x - qe.x) + (pe.z - qe.z) * (pe.z - qe.z) < 4;
+}
+
+// ---- path request queue (A* is synchronous: at most one per frame) -------------------------------
+
+const pathQueue = [];
+
+function runPathQueue() {
+  const roads = G.roads;
+  let n = 0;
+  while (pathQueue.length && n < aiDrivers.pathsPerFrame) {
+    const req = pathQueue.shift();
+    const d = req.d;
+    d.pathPending = false;
+    if (!d.active || !d.vehicle || !roads || !roads.findPath) continue;
+    n++;
+    const v = d.vehicle;
+    let res = null;
+    const t0 = performance.now();
+    try {
+      res = roads.findPath(v.pos.x, v.pos.z, req.x, req.z);
+    } catch (err) {
+      reportError(err, 'aiDrivers', 'findPath');
+    }
+    aiDrivers.telemetry.pathMs += performance.now() - t0;
+    aiDrivers.telemetry.paths++;
+    d.routeT = now();
+    if (!res || !res.lanes || !res.lanes.length) {
+      d.route = null;
+      d.directGoal = Math.hypot(req.x - v.pos.x, req.z - v.pos.z) < 120;
+      continue;
+    }
+    // a short hop that the network turns into a long detour (other carriageway, U-turn far away)
+    const straight = Math.hypot(req.x - v.pos.x, req.z - v.pos.z);
+    if (d.mode === 'goto' && straight < 90 && res.length > Math.max(160, straight * 3.2)) {
+      d.route = null;
+      d.directGoal = true;
+      continue;
+    }
+    d.directGoal = false;
+    d.route = res.lanes;
+    d.routeLen = res.length;
+    d.routeIdx = 0;
+    d.mandLC = null;
+    // join the route: if we are on its first carriageway keep the cursor, else re-acquire
+    const first = res.lanes[0];
+    if (!d.cur.valid || !sameCarriageway(d.cur.lane, first) || d.cur.onConn) {
+      if (!(d.cur.onConn && d.cur.plan.length && sameCarriageway(d.cur.plan[0], first))) d.acquire(40);
+    }
+    d.cur.replan();
+    if (d.cur.onConn) {
+      // the connector's destination stays; make sure it is on the route
+      const dst = d.cur.plan[0];
+      if (dst && !sameCarriageway(dst, first)) d.acquire(40);
+    }
+    if (d.mode === 'goto' && d.dest) d.goal = d.dest;
+  }
+}
+
+// ---- system --------------------------------------------------------------------------------------
 
 export const aiDrivers = registerSystem({
   name: 'aiDrivers',
   order: 73,
-  stub: true,
 
   /** every active driver */
   list: drivers,
   modes: MODES,
+  personas: PERSONAS,
+  Driver,
+
+  /** tunables */
+  physicsRadius: 62,
+  railRadius: 95,
+  maxPhysics: 10,
+  pathsPerFrame: 1,
+  /** AI vehicles closer than this to the camera get visible driver / passenger NPCs */
+  occupantRadius: 55,
+  maxOccupants: 10,
+  /** stimulus radius multiplier for driver reactions */
+  reactScale: 1,
+
+  telemetry: {
+    vehicleSeconds: 0, collisions: 0, latErrSum: 0, latErrN: 0, latErrMax: 0, redRuns: 0, signalCrossings: 0,
+    paths: 0, pathMs: 0, tickMs: 0, peakMs: 0,
+  },
+
+  resetTelemetry() {
+    const T = this.telemetry;
+    for (const k in T) T[k] = 0;
+  },
 
   /**
-   * attach(vehicle, {mode='cruise', target, speedFactor=1, aggression=0.3, force}) → driver
-   * {vehicle, mode, target, speedFactor, aggression, arrived, setMode(mode, target?),
-   * setTarget(target), detach()}. A vehicle has at most one driver (re-attaching replaces it).
+   * attach(vehicle, opts) → driver. opts: {mode='cruise', target, speedFactor=1, aggression=0.3,
+   * persona ('calm'|'hurried'|'timid'|'reckless'|'elderly'|'pro'|'racer'), tactic, siren, rail
+   * (allow cheap rail mode when far, default true), lane / s (start lane), dest {x,z},
+   * checkpoints, loops, onArrive(driver), onCheckpoint(driver, i, lap), onHopeless(driver, why),
+   * force (drive even with a character in the seat), ambient}. A vehicle has at most one driver.
    */
   attach(vehicle, opts) {
     const o = opts || {};
     for (let i = drivers.length - 1; i >= 0; i--) if (drivers[i].vehicle === vehicle) drivers[i].detach();
-    const d = {
-      vehicle,
-      mode: 'cruise',
-      target: o.target || null,
-      speedFactor: o.speedFactor > 0 ? o.speedFactor : 1,
-      aggression: o.aggression >= 0 ? Math.min(1, o.aggression) : 0.3,
-      force: !!o.force,
-      /** set once a 'goto' driver reached its target */
-      arrived: false,
-      active: true,
-      setMode(mode, target) {
-        if (MODES.indexOf(mode) < 0) {
-          if (!warned.has(mode)) {
-            warned.add(mode);
-            console.warn('[MUGEN] aiDrivers: unknown mode "' + mode + '" (cruise used)');
-          }
-          mode = 'cruise';
-        }
-        d.mode = mode;
-        d.arrived = false;
-        if (target !== undefined) d.target = target;
-      },
-      setTarget(target) {
-        d.target = target || null;
-        d.arrived = false;
-      },
-      detach() {
-        if (!d.active) return;
-        d.active = false;
-        const i = drivers.indexOf(d);
-        if (i >= 0) drivers.splice(i, 1);
-        const v = d.vehicle;
-        if (v && v.alive !== false && v.clearControls) {
-          v.autoReverse = true;
-          if (!(v.driver && v.driver.type === 'player')) v.clearControls();
-        }
-      },
-    };
-    d.setMode(o.mode || 'cruise');
-    if (vehicle) drivers.push(d);
-    else d.active = false;
+    const d = new Driver(vehicle, o);
+    if (!vehicle) {
+      d.active = false;
+      return d;
+    }
+    vehicle.autoReverse = false;
+    vehicle.autoPromote = false;
+    if (o.lane !== undefined && o.lane !== null) {
+      const l = laneOf(o.lane);
+      if (l) d.cur.set(l, o.s || 0);
+    }
+    if (!d.cur.valid) d.acquire(35);
+    if (o.siren && vehicle.siren) vehicle.siren(true);
+    d.setMode(o.mode || 'cruise', o.target, o);
+    if (o.dest && Number.isFinite(o.dest.x)) d.setDest(o.dest.x, o.dest.z, o);
+    if (o.checkpoints) d.setCheckpoints(o.checkpoints, o);
+    drivers.push(d);
     return d;
   },
 
   /** of(vehicle) → the driver attached to a vehicle, or null. */
   of(vehicle) {
+    if (vehicle && vehicle.ai && vehicle.ai.active) return vehicle.ai;
     for (let i = 0; i < drivers.length; i++) if (drivers[i].vehicle === vehicle) return drivers[i];
     return null;
   },
 
-  fixedUpdate() {
-    for (let i = drivers.length - 1; i >= 0; i--) tick(drivers[i]);
+  /** requestPath(driver, x, z) — queues an A* request (one per frame) */
+  requestPath(d, x, z) {
+    for (let i = 0; i < pathQueue.length; i++) {
+      if (pathQueue[i].d === d) {
+        pathQueue[i].x = x;
+        pathQueue[i].z = z;
+        return;
+      }
+    }
+    d.pathPending = true;
+    d.routeT = now();
+    pathQueue.push({ d, x, z });
+  },
+
+  /** detachAll() */
+  clear() {
+    for (let i = drivers.length - 1; i >= 0; i--) drivers[i].detach();
+    pathQueue.length = 0;
+  },
+
+  _frustum: null,
+  _frustumFrame: -1,
+  _visible(pos, radius) {
+    const cam = G.camera;
+    if (!cam) return false;
+    const dx = pos.x - cam.position.x;
+    const dy = pos.y - cam.position.y;
+    const dz = pos.z - cam.position.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 450 * 450) return false;
+    if (d2 < 12 * 12) return true;
+    const f = this._frustum;
+    if (!f) return true;
+    if (this._frustumFrame !== (G.time ? G.time.frame : 0)) this._updateFrustum();
+    const s = this._sphere;
+    s.center.set(pos.x, pos.y, pos.z);
+    s.radius = radius;
+    return f.intersectsSphere(s);
+  },
+  _sphere: null,
+  _updateFrustum() {
+    const cam = G.camera;
+    const f = this._frustum;
+    if (!cam || !f || !this._m4) return;
+    this._frustumFrame = G.time ? G.time.frame : 0;
+    cam.updateMatrixWorld();
+    this._m4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    f.setFromProjectionMatrix(this._m4);
+  },
+
+  init() {
+    this._frustum = new THREE.Frustum();
+    this._m4 = new THREE.Matrix4();
+    this._sphere = new THREE.Sphere();
+    G.events.on('stimulus', (s) => {
+      try {
+        onStimulus(drivers, s);
+      } catch (err) {
+        reportError(err, 'aiDrivers', 'stimulus');
+      }
+    });
+    G.events.on('vehicle:collision', (e) => {
+      try {
+        const v = e && e.vehicle;
+        if (v && v.ai && v.ai.active) {
+          if (e.other && e.other.type === 'vehicle' && (e.dv || 0) >= 2) this.telemetry.collisions++;
+          onCollision(v.ai, e);
+        }
+      } catch (err) {
+        reportError(err, 'aiDrivers', 'collision');
+      }
+    });
+    G.events.on('vehicle:despawn', (e) => {
+      const v = e && e.vehicle;
+      if (v && v.ai && v.ai.active) v.ai.detach();
+    });
+    this.applyQuality();
+    G.events.on('quality:change', () => this.applyQuality());
+  },
+
+  applyQuality() {
+    const lvl = G.quality ? G.quality.level : 'high';
+    this.maxPhysics = lvl === 'low' ? 6 : lvl === 'medium' ? 8 : lvl === 'ultra' ? 14 : 10;
+    this.maxOccupants = lvl === 'low' ? 4 : lvl === 'medium' ? 7 : lvl === 'ultra' ? 14 : 10;
+    this.occupantRadius = lvl === 'low' ? 35 : lvl === 'medium' ? 45 : 55;
+  },
+
+  fixedUpdate(dt) {
+    const t0 = performance.now();
+    // physics budget: the nearest drivers that want physics get it
+    _byDist.length = 0;
+    for (let i = 0; i < drivers.length; i++) {
+      const d = drivers[i];
+      if (d.wantPhys && d.railAllowed && d.laneMode) _byDist.push(d);
+      else if (!d.wantPhys) d.lod = 'rail';
+      else d.lod = 'physics';
+    }
+    if (_byDist.length > this.maxPhysics) {
+      _byDist.sort(byDistP);
+      for (let i = 0; i < _byDist.length; i++) {
+        const d = _byDist[i];
+        d.lod = i < this.maxPhysics || d.distP < 30 ? 'physics' : 'rail';
+      }
+    } else for (let i = 0; i < _byDist.length; i++) _byDist[i].lod = 'physics';
+    for (let i = 0; i < drivers.length; i++) {
+      const d = drivers[i];
+      // switch to rail only when on the path and upright
+      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode === 'physics' && (Math.abs(d.latErr) > 1.5 || d.vehicle.upsideDown || !d.cur.valid)) d.lod = 'physics';
+      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode !== 'rail') d.railSpeed = Math.max(0, d.vehicle.speed);
+    }
+    for (let i = drivers.length - 1; i >= 0; i--) {
+      const d = drivers[i];
+      if (!d) continue;
+      try {
+        d.tick(dt);
+      } catch (err) {
+        reportError(err, 'aiDrivers', 'tick');
+        d.thinkT = 0.5;
+      }
+    }
+    const ms = performance.now() - t0;
+    const T = this.telemetry;
+    T.tickMs += (ms - T.tickMs) * 0.05;
+    if (ms > T.peakMs) T.peakMs = ms;
+  },
+
+  update(dt) {
+    runPathQueue();
+    occupantsGlobalTick(drivers);
+    for (let i = 0; i < drivers.length; i++) {
+      try {
+        occupantsTick(drivers[i], dt);
+      } catch (err) {
+        reportError(err, 'aiDrivers', 'occupants');
+      }
+    }
   },
 });
+
+function byDistP(a, b) {
+  return a.distP - b.distP;
+}
 
 export default aiDrivers;
