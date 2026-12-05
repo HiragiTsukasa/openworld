@@ -144,10 +144,9 @@ export function splatAt(x, z, h, ny, out) {
     const dune = reg[CH.DUNE];
     // soft transitions: sand sheets over a reddish gravel / hardpan plain (low contrast)
     const sand = smooth(-0.1, 0.7, dune + 0.3 * n2 + 0.25 + 0.15 * n1) * desert;
-    const gravel = desert * (1 - sand) * (0.45 + 0.25 * smooth(-0.3, 0.5, n1));
-    const dirt = desert * (1 - sand) * 0.35;
-    mix(out, L.DIRT, dirt);
-    mix(out, L.GRAVEL, gravel);
+    // the hardpan replaces the base cover (no dry grass left in the core desert)
+    mix(out, L.GRAVEL, desert * (0.78 + 0.22 * smooth(-0.3, 0.5, n1)));
+    mix(out, L.DIRT, desert * (0.3 + 0.1 * n3));
     mix(out, L.SAND, sand);
     // warm desert tint (the plain reads ochre, not dark brown)
     const pale = desert * (1 - sand);
