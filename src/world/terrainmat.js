@@ -90,10 +90,22 @@ for (int i = 0; i < ${NL}; i++) mtSum += mtW[i];
 mtSum = 1.0 / max(mtSum, 1e-3);
 vec3 mtAvg = vec3(0.0);
 float mtRough = 0.0;
+int mtDom = 0;
+float mtDomW = 0.0;
 for (int i = 0; i < ${NL}; i++) {
   mtW[i] *= mtSum;
   mtAvg += uMtAvg[i] * mtW[i];
   mtRough += uMtRough[i] * mtW[i];
+  if (mtW[i] > mtDomW) { mtDomW = mtW[i]; mtDom = i; }
+}
+// distant ground: one coarse (1/8 frequency) sample of the dominant layer keeps the texture's
+// large-scale pattern instead of a flat average colour
+{
+  float fi = float(mtDom);
+  vec3 mtCoarse = texture(tMtAlbedo, vec3(vMtPos.xz * uMtInvTile[mtDom] * 0.09 + 0.37, fi), 2.5).rgb;
+  float mtLa = dot(uMtAvg[mtDom], vec3(0.3, 0.55, 0.15));
+  float mtLc = dot(mtCoarse, vec3(0.3, 0.55, 0.15));
+  mtAvg *= mix(1.0, clamp(mtLc / max(mtLa, 1e-3), 0.65, 1.45), 0.6 * mtDomW);
 }
 float mtDist = length(vViewPosition);
 vec3 mtN = normalize(vMtNrm);
@@ -163,12 +175,12 @@ mtCol *= vMtTint.rgb * 2.0;
   if (mtStone > 0.05) {
     float mtWarp = texture2D(tMtNoise, vMtPos.xz * 0.0041 + 0.53).r;
     float mtSt = sin(vMtPos.y * 0.62 + mtWarp * 7.0) * 0.6 + sin(vMtPos.y * 0.17 + mtWarp * 3.0) * 0.4;
-    mtCol *= 1.0 + mtStone * 0.16 * mtSt;
+    mtCol *= 1.0 + mtStone * 0.09 * mtSt * (0.5 + mtWarp);
   }
 }
 // cavity + macro variation (valleys darker / ridges lighter, broad patches at every distance)
 float mtCav = mtMac.b * 2.0 - 1.0;
-mtCol *= clamp(1.0 + mtCav * (0.32 + 0.25 * mtMacK), 0.55, 1.35) * (0.9 + 0.2 * texture2D(tMtNoise, vMtPos.xz * 0.0013 + 0.17).b);
+mtCol *= clamp(1.0 + mtCav * (0.32 + 0.25 * mtMacK), 0.55, 1.35) * (0.84 + 0.18 * texture2D(tMtNoise, vMtPos.xz * 0.0013 + 0.17).b + 0.14 * texture2D(tMtNoise, vMtPos.xz * 0.0071 + 0.61).g);
 // wet shore sand / river banks
 mtCol *= 1.0 - 0.36 * vMtTint.a;
 // sea bed: absorbed reds below the surface
