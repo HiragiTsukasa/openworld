@@ -6,7 +6,7 @@
 //   for 0.6 s on foot latches sprint.
 // * Right thumb: buttons on two arcs around a primary button (per input context), a contextual
 //   action pill (interact; label / icon / visibility from G.input.setActionLabel) and a small
-//   utility column. Aircraft: throttle (plane, latched) / collective (heli, spring) slider +
+//   utility row above the cluster (beside the slider top in aircraft). Aircraft: throttle (plane, latched) / collective (heli, spring) slider +
 //   rudder buttons. Hold the weapon / radio button to open the weapon / radio wheel.
 // * Everything else on the canvas: drag = camera look, short tap = G.input.tap (tap-interact).
 // Each control tracks its own pointerId (multi-touch safe). Settings: `leftHanded`,
@@ -34,7 +34,8 @@ export const TOUCH_SETTINGS = {
 
 // ------------------------------------------------------------------------------------------------
 // Layouts. Slots: p = primary (corner), {ring: 1|2, a: degrees (0 = left of the primary, 90 =
-// above)}, util: i (column above the action pill), pill (contextual action), slider (aircraft).
+// above)}, util: i (row above the cluster, below the action pill; beside the slider in aircraft),
+// pill (contextual action), slider (aircraft).
 // Button kinds: btn (G.input button), axis + value (G.input.feedAxis while held), hold (tap = btn,
 // hold = wheel 'weapon' | 'radio'). `when` = dynamic default visibility.
 // ------------------------------------------------------------------------------------------------

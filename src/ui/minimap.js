@@ -419,12 +419,15 @@ export const minimap = registerSystem({
     if (R.rangeOverride) R.range = R.rangeOverride;
   },
 
-  /** setZoom(level) — full map zoom (0 = whole island … 1 = street level) */
+  /**
+   * setZoom(level) — full map zoom: 0 = whole island, 1 = district, 2 = street, or a non-integer
+   * scale in css px per meter (clamped to 3.2).
+   */
   setZoom(z) {
     mapView.setZoom(z);
   },
 
-  /** open(opts?) → true; opens the full map panel ({focus: {x, z}, zoom}) */
+  /** open(opts?) → true; opens the full map panel ({focus: {x, z}, zoom (as setZoom), select: poiId}) */
   open(opts) {
     if (ui.panelOpen === 'map') return true;
     return ui.openPanel('map', opts || null);
