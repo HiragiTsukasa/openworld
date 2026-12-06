@@ -1029,13 +1029,14 @@ DEF.karaoke = {
 DEF.skaters = {
   name: 'スケーター',
   dur: [240, 420],
-  where: 'plaza',
+  where: 'sidewalk',
   when: (c) => c.hour >= 11 && c.hour < 20 && c.rain < 0.1 && (c.urban || c.park || c.style === 'campus' || c.style === 'beach'),
   weight: 1,
   setup(sc) {
+    // they ride up and down the sidewalk (scene-local r runs along it)
     const n = 1 + ((Math.random() * 2) | 0);
     for (let i = 0; i < n; i++) {
-      const s = sc.spawn('skater', i * 2 - 1, -5 + i * 3, { archetype: 'student', preset: 'student_m' });
+      const s = sc.spawn('skater', -5 + i * 4, -0.5 + i * 0.9, { archetype: 'student', preset: 'student_m', dyaw: Math.PI / 2 });
       if (!s && i === 0) return false;
       if (s) {
         sc.attach(s, 'skateboard', 'root');
@@ -1045,8 +1046,8 @@ DEF.skaters = {
     return true;
   },
   member(sc, n, dt, think, d) {
-    const f = d.k ? 6 : -6;
-    const r = d.r + Math.sin(G.time.game * 0.4 + d.r) * 0.6;
+    const r = d.k ? 7 : -7;
+    const f = d.f + Math.sin(G.time.game * 0.4 + d.r) * 0.25;
     const p = sc.at(r, f, T.v1);
     const dist = n.navTo(p.x, p.z, 3.8, think, 0.6);
     n.setAnim('crouch', 0.3);
@@ -1508,7 +1509,7 @@ function context(x, z) {
 }
 
 const POI_ALIASES = { festival: 'shrine' };
-function poisFor(def, x, z) {
+function poisFor(def, x, z, forced) {
   const W = G.world;
   if (!W || !W.poisNear) return null;
   const all = W.poisNear(x, z, 150);
@@ -1518,7 +1519,7 @@ function poisFor(def, x, z) {
     if (def.pois.indexOf(t) < 0 && def.pois.indexOf(p.type) < 0) continue;
     if (spotCd.get(p.id) > G.time.game) continue;
     const dd = d2(p.x, p.z, x, z);
-    if (dd < 35 * 35) continue;
+    if (!forced && dd < 35 * 35) continue;
     out.push(p);
   }
   return out;
@@ -1551,7 +1552,7 @@ function place(def, px, pz, ctx, forced) {
   const W = G.world;
   switch (def.where) {
     case 'poi': {
-      const list = poisFor(def, px, pz);
+      const list = poisFor(def, px, pz, forced);
       if (!list || !list.length) return null;
       const poi = pick(list);
       const fy = Number.isFinite(poi.yaw) ? poi.yaw : 0;
@@ -1638,18 +1639,30 @@ function place(def, px, pz, ctx, forced) {
       const pois = W && W.poisNear ? W.poisNear(px, pz, 160) : [];
       const seeds = [];
       for (const p of pois) if (p.type === 'pier' || p.type === 'marina' || p.type === 'boat_dock' || p.type === 'harbor' || p.type === 'port') seeds.push(p);
-      for (let k = 0; k < 16; k++) {
-        const base = seeds.length && k < 10 ? pick(seeds) : { x: px, z: pz };
+      for (let k = 0; k < 12; k++) {
+        const base = seeds.length && k < 6 ? pick(seeds) : { x: px, z: pz };
         const a = Math.random() * Math.PI * 2;
-        const d = seeds.length && k < 10 ? rnd(2, 25) : rnd(minR, maxR);
-        const x = base.x + Math.sin(a) * d;
-        const z = base.z + Math.cos(a) * d;
-        if (isWater(x, z)) continue;
-        for (let j = 0; j < 8; j++) {
-          const b = (j / 8) * Math.PI * 2;
+        const d = seeds.length && k < 6 ? rnd(2, 20) : rnd(forced ? 0 : minR * 0.5, maxR * 0.6);
+        const x0 = base.x + Math.sin(a) * d;
+        const z0 = base.z + Math.cos(a) * d;
+        if (isWater(x0, z0)) continue;
+        // march out in 8 directions to the waterline, then step back onto the bank
+        const j0 = (Math.random() * 8) | 0;
+        for (let jj = 0; jj < 8; jj++) {
+          const b = (((j0 + jj) % 8) / 8) * Math.PI * 2;
           const fx = Math.sin(b);
           const fz = Math.cos(b);
-          if (!isWater(x + fx * 3, z + fz * 3) || !isWater(x + fx * 8, z + fz * 8) || isWater(x + fx * 0.8, z + fz * 0.8)) continue;
+          let t = -1;
+          for (let s = 1; s <= 40; s += 1) {
+            if (isWater(x0 + fx * s, z0 + fz * s)) {
+              t = s;
+              break;
+            }
+          }
+          if (t < 0 || !isWater(x0 + fx * (t + 6), z0 + fz * (t + 6))) continue;
+          const x = x0 + fx * Math.max(0, t - 1.6);
+          const z = z0 + fz * Math.max(0, t - 1.6);
+          if (isWater(x, z) || onRoad(x, z)) continue;
           if (!forced && camVisible(x, groundAt(x, z), z) && d2(x, z, px, pz) < 60 * 60) break;
           return { x, z, yaw: b };
         }
