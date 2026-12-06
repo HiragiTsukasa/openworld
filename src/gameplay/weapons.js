@@ -310,9 +310,12 @@ export const weapons = registerSystem({
   },
 
   /**
-   * attachTo(entity, weaponId, {aiming}) → handle {model, setAiming(b), dispose()} — gives an NPC
-   * (anything with `.character`) a weapon model in its right hand; two-handed weapons use the
-   * left-hand IK while `aiming`. `attachTo(entity, null)` removes it.
+   * attachTo(entity, weaponId, {aiming, autoPose=true}) → handle {model, setAiming(b), dispose()} —
+   * gives an NPC (anything with `.character`) a weapon model in its right hand. While `aiming`
+   * (handle.aiming or entity.aiming) the barrel follows `entity.aimTarget` (else the entity's yaw),
+   * two-handed weapons get the left-hand IK and, unless `autoPose: false`, the character's
+   * 'aim1h' / 'aim2h' upper layer with aimPitch / aimYaw toward the target. `attachTo(entity, null)`
+   * removes it.
    */
   attachTo(entity, weaponId, opts) {
     if (!entity || !entity.character) return null;
@@ -334,12 +337,15 @@ export const weapons = registerSystem({
       def,
       entity,
       aiming: !!(opts && opts.aiming),
+      autoPose: !(opts && opts.autoPose === false),
+      upper: null,
       setAiming(b) {
         rec.aiming = !!b;
       },
       dispose() {
         try {
           if (entity.character && entity.character.setIK) entity.character.setIK('handL', null);
+          if (rec.upper && entity.character && entity.character.setUpper) entity.character.setUpper(null);
         } catch (_) {
           /* skeleton gone */
         }
@@ -1040,11 +1046,29 @@ function updateAttached(dt) {
           e.character.setIK('handL', rec.ikTarget, 1);
         }
       }
+      // upper-body aim layer + aim angles (the npc module may own these: autoPose false)
+      if (rec.autoPose && e.character.setUpper) {
+        const want = rec.def.type === 'melee' || rec.def.type === 'thrown' ? null : rec.def.aim === 'aim2h' || rec.def.two ? 'aim2h' : 'aim1h';
+        if (want !== rec.upper) {
+          rec.upper = want;
+          e.character.setUpper(want, 1);
+        }
+        if (want && e.character.setParams) {
+          let yawD = Math.atan2(_dir.x, _dir.z) - (e.yaw || 0);
+          yawD = Math.atan2(Math.sin(yawD), Math.cos(yawD));
+          e.character.setParams({ aimPitch: -Math.asin(Math.max(-1, Math.min(1, _dir.y))), aimYaw: Math.max(-1.2, Math.min(1.2, yawD)) });
+        }
+      }
     } else {
       m.group.quaternion.slerp(_q.identity(), Math.min(1, dt * 10));
       if (rec.ik && e.character.setIK) {
         rec.ik = false;
         e.character.setIK('handL', null);
+      }
+      if (rec.upper) {
+        rec.upper = null;
+        if (e.character.setUpper) e.character.setUpper(null);
+        if (e.character.setParams) e.character.setParams({ aimPitch: 0, aimYaw: 0 });
       }
     }
     if (m.spin) m.spin.rotation.z += (aiming ? 30 : 0) * dt;

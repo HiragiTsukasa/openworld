@@ -115,7 +115,9 @@ G.weapons.handlesInput === false   // the player module reads `attack` and calls
 G.weapons.use(shooter = G.player) → bool   // one trigger pull / held-trigger tick
 G.weapons.reload(id = current) → bool,  cancelReload(),  reloading, reloadProgress
 G.weapons.openWheel() → handle | null      // G.ui.wheel, slow motion; also G.inventory.openWheel()
-G.weapons.attachTo(entity, weaponId | null, {aiming}) → {model, setAiming(b), dispose()} | null
+G.weapons.attachTo(entity, weaponId | null, {aiming, autoPose=true}) → {model, aiming, setAiming(b), dispose()} | null
+  // while aiming: barrel toward entity.aimTarget, left-hand IK (two-handed), 'aim1h'/'aim2h' upper layer +
+  // aimPitch/aimYaw on the character unless autoPose is false (the npc module owns the pose then)
 G.weapons.detachFrom(entity),  attachedTo(entity)
 G.weapons.spawnPickup(kind, pos, opts) → pickup   // kinds money | ammo | weapon | health | armor | item
 G.weapons.dropWeapon(entity, weaponId, ammo) → pickup
@@ -210,5 +212,8 @@ frames before a pose screenshot.
   `_lastHit` for kill attribution; set `friendly = true` on recruited followers.
 * **player / camerarig**: the sniper zoom is hard-coded to `inv.current === 'sniper'`; reading
   `G.weapons.aimFov` would let other zoomed weapons work.
+* **engine (debug)**: a `G.debug.advance(s, {renderEach: true})` option would keep characters on
+  their full LOD (hand IK, hand targets) during scripted screenshots instead of the per-frame loop
+  test scripts need today.
 * **destruction (stage 2)**: `prop:break` kind field per the merged notes; fire spread through
   `G.vegetation.fuelAt / burnAt`.
