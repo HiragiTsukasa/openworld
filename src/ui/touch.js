@@ -72,6 +72,15 @@ const GROUND = (o) => [
   { id: 'siren', btn: 'special1', label: 'サイレン', icon: 'siren', size: 'sm', util: 2, when: 'siren' },
 ];
 
+// riding along (taxi / bus / ferry, passenger seats): no pedals — look around, drive-by, get out
+const PASSENGER = [
+  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'xl', slot: 'p' },
+  { id: 'attack', btn: 'attack', label: '撃つ', icon: 'aim', size: 'lg', ring: 1, a: 4, hidden: true, tone: 'coral' },
+  { id: 'radio', btn: 'radio', wheel: 'radio', label: 'ラジオ', icon: 'radio', size: 'md', ring: 1, a: 50 },
+  PILL,
+  { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
+];
+
 const TANK = [
   { id: 'attack', btn: 'attack', label: '砲撃', icon: 'target', size: 'xl', slot: 'p', tone: 'coral' },
   { id: 'throttle', axis: 'throttle', value: 1, label: '前進', icon: 'gas', size: 'lg', ring: 1, a: 4, tone: 'cyan' },
@@ -106,6 +115,7 @@ const LAYOUTS = {
   bike: GROUND({ noLights: false }),
   boat: GROUND({ brake: '後退', noHandbrake: true }),
   tank: TANK,
+  passenger: PASSENGER,
   heli: AIR(false),
   plane: AIR(true),
   photo: [
@@ -310,7 +320,7 @@ function resetJoy() {
 }
 
 function joystickAllowed() {
-  if (!touchUI || !visible || hudHidden || ctxName === 'menu' || ctxName === 'photo') return false;
+  if (!touchUI || !visible || hudHidden || ctxName === 'menu' || ctxName === 'photo' || ctxName === 'passenger') return false;
   if (STEER_CTX[ctxName] && prefs.steeringMode === 'buttons') return false;
   return true;
 }

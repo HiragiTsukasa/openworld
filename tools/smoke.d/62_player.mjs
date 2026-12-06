@@ -720,7 +720,7 @@ export default async (page, h) => {
   h.assert(veh.ctx === 'car' && veh.cam === 'vehicle' && veh.speed > 4 && veh.follows, 'drives (' + veh.speed.toFixed(1) + ' m/s), car context + chase camera');
   h.assert(veh.exit && veh.exitState === 'foot' && veh.gap > 0.9 && veh.gap < 6 && veh.exitGrounded, 'exits beside the car (' + veh.gap.toFixed(2) + ' m)');
   h.assert(veh.bailSpeed > 8 && veh.bailState === 'ragdoll' && veh.bailUp === 'foot', 'bailing out at ' + veh.bailSpeed.toFixed(1) + ' m/s knocks the player down, gets up');
-  h.assert(veh.npcDrives && veh.passenger && veh.passCtx === 'car', 'rides as a passenger in seat 1 (' + veh.passCtx + ' context: look, drive-by, exit)');
+  h.assert(veh.npcDrives && veh.passenger && veh.passCtx === 'passenger', 'rides as a passenger in seat 1 (' + veh.passCtx + ' context: look, drive-by, exit)');
   h.assert(veh.jack && veh.jackDriver && veh.npcOut && veh.stolenFrom && /carjack/.test(veh.crimes), 'carjack: driver pulled out, vehicle:stolen + crime (' + veh.crimes + ')');
   h.assert(veh.onRoof && veh.busMoved > 5 && veh.ride.state === 'foot' && veh.ride.dy > 2 && veh.ride.drift < 1.2 && veh.jumpOnCar > 0, 'rides on a moving bus roof ' + JSON.stringify(veh.ride) + ' bus ' + veh.busMoved.toFixed(1) + ' m');
   h.assert(/ragdoll/.test(veh.hit.seen) && veh.hit.dmg > 5 && veh.hitUp === 'foot', 'a car hit knocks the player down ' + JSON.stringify(veh.hit));

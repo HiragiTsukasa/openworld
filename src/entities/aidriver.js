@@ -1109,7 +1109,9 @@ class Driver {
     _rayD.z = dz / l;
     this._dOpts.excludeBody = v.body;
     const dist = clamp(speed * speed / (2 * this.bComf) + 6, 6, 40);
-    const hit = ph.raycast(_rayO, _rayD, Math.min(dist, l), this._dOpts);
+    // a sphere nearly as wide as the car: a thin ray slips past tree trunks and posts beside the centre line
+    const r = Math.max(0.35, this.halfW - 0.25);
+    const hit = ph.spherecast ? ph.spherecast(_rayO, _rayD, r, Math.min(dist, l), this._dOpts) : ph.raycast(_rayO, _rayD, Math.min(dist, l), this._dOpts);
     this._dOpts.excludeBody = null;
     if (!hit) return Infinity;
     const e = hit.entity;
@@ -1463,6 +1465,7 @@ class Driver {
         if (this.dest && !this.arrived) {
           const d = Math.hypot(v.pos.x - this.dest.x, v.pos.z - this.dest.z);
           if (d < 9 + this.halfLen && Math.abs(v.speed) < 0.8 && this.age > 0.5) this._arrive();
+          else if (!this.route && d < 30 && this.stillT > 3.5 && this.age > 1.5 && this.obstGap < 12) this._arrive(); // blocked right next to it: as close as it gets
           else {
             if (!this.route && !this.pathPending && !this.directGoal && now() - this.routeT > 4) aiDrivers.requestPath(this, this.dest.x, this.dest.z);
             // no road route (none, rejected as a long detour, or not computed yet): head straight there
@@ -2196,8 +2199,26 @@ function runPathQueue() {
     const v = d.vehicle;
     let res = null;
     const t0 = performance.now();
+    // route from the lane the driver is actually on (a point just ahead of the cursor): at a
+    // junction the lane nearest to the car's position can be a crossing or opposite lane, which
+    // turns a 45 m hop into a 450 m loop
+    let sx = v.pos.x;
+    let sz = v.pos.z;
+    const cur = d.cur;
+    if (cur && cur.valid) {
+      // on a connector the cursor's lane is the one it came from; the route starts on the lane it leads to
+      const lane = cur.onConn ? cur.plan && cur.plan[0] : cur.lane;
+      const ls = cur.onConn ? 2 : cur.s + 2;
+      if (lane && Number.isFinite(ls)) {
+        polyPoint(lane, Math.min(lane.length, Math.max(0, ls)), _p);
+        if (Number.isFinite(_p.x) && Math.hypot(_p.x - v.pos.x, _p.z - v.pos.z) < 30) {
+          sx = _p.x;
+          sz = _p.z;
+        }
+      }
+    }
     try {
-      res = roads.findPath(v.pos.x, v.pos.z, req.x, req.z);
+      res = roads.findPath(sx, sz, req.x, req.z);
     } catch (err) {
       reportError(err, 'aiDrivers', 'findPath');
     }

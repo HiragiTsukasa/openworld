@@ -176,7 +176,7 @@ export const Taxi = {
       return false;
     }
     if (this.calling && this.calling.vehicle === v) this.calling = null;
-    this.ride = { vehicle: v, driver: d, dest: null, hurry: false, meter: 0, fare: 0, phase: 'pick', t: 0, lx: v.pos.x, lz: v.pos.z, est: 0, kickT: 0, persona: d.persona, panel: null };
+    this.ride = { vehicle: v, driver: d, dest: null, hurry: false, meter: 0, fare: 0, phase: 'pick', t: 0, lx: v.pos.x, lz: v.pos.z, est: 0, kickT: 0, persona: d.persona, panel: null, road: null };
     v._trfRide = true;
     bubble(speaker(v), 'いらっしゃいませ。どちらまで？', 3);
     if (G.audio) G.audio.play('door_close', { pos: v.pos, volume: 0.5 });
@@ -324,9 +324,12 @@ export const Taxi = {
       }
     }
     r.est = Math.hypot(dest.x - v.pos.x, dest.z - v.pos.z) * 1.25;
+    // the driver heads for the kerb nearest the destination (the POI itself sits inside its lot:
+    // driving straight at it would leave the road and hit the lot's trees / walls)
+    r.road = this._roadPoint(v.pos.x, v.pos.z, r.dest);
     this.setHurry(hurry);
     d.setMode('goto');
-    d.setDest(dest.x, dest.z, { onArrive: () => this._arrive() });
+    d.setDest(r.road.x, r.road.z, { onArrive: () => this._arrive() });
     bubble(speaker(v), hurry ? '飛ばしますよ、つかまって！' : 'かしこまりました。', 2.5);
     this._meter(true);
     if (G.ui && G.ui.objective) G.ui.objective('目的地: ' + r.dest.name, { sub: 'タクシー' });
@@ -386,8 +389,9 @@ export const Taxi = {
     const v = r.vehicle;
     const d = v.ai;
     const R = G.roads;
-    const dx = r.dest.x;
-    const dz = r.dest.z;
+    if (!r.road) r.road = this._roadPoint(v.pos.x, v.pos.z, r.dest);
+    const dx = r.road.x;
+    const dz = r.road.z;
     let len = Math.hypot(dx - v.pos.x, dz - v.pos.z) * 1.3;
     let path = null;
     try {
@@ -415,7 +419,7 @@ export const Taxi = {
     } else if (R && R.nearestLane) {
       const nl = R.nearestLane(dx, dz, 150);
       if (nl && nl.lane) {
-        const s = Math.max(0, nl.s - 40);
+        const s = Math.max(0, Math.min(nl.s - 40, nl.s));
         const o = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
         R.lanePoint(nl.lane, s, o);
         px = o.x;
@@ -454,6 +458,28 @@ export const Taxi = {
     }
     G.events.emit('taxi:skip', r);
     this._meterRefresh();
+  },
+
+  /**
+   * _roadPoint(fromX, fromZ, dest) → {x, z}: the point on the road network where the taxi stops
+   * for `dest` — the end of the road route from (fromX, fromZ) (a lane point beside the lot),
+   * else the nearest lane point, else the destination itself.
+   */
+  _roadPoint(fromX, fromZ, dest) {
+    const R = G.roads;
+    try {
+      const path = R && R.findPath ? R.findPath(fromX, fromZ, dest.x, dest.z) : null;
+      const pts = path && path.points;
+      if (pts && pts.length) {
+        const e = pts[pts.length - 1];
+        if (Number.isFinite(e.x) && Math.hypot(e.x - dest.x, e.z - dest.z) < 160) return { x: e.x, z: e.z };
+      }
+      const nl = R && R.nearestLane ? R.nearestLane(dest.x, dest.z, 160) : null;
+      if (nl && Number.isFinite(nl.x)) return { x: nl.x, z: nl.z };
+    } catch (_) {
+      /* no road data: head straight there */
+    }
+    return { x: dest.x, z: dest.z };
   },
 
   _arrive() {

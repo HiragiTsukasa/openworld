@@ -23,12 +23,13 @@ export const BUTTONS = [
 ];
 
 /** Every input context. */
-export const CONTEXTS = ['foot', 'car', 'bike', 'boat', 'heli', 'plane', 'tank', 'menu', 'photo'];
+export const CONTEXTS = ['foot', 'car', 'bike', 'boat', 'heli', 'plane', 'tank', 'passenger', 'menu', 'photo'];
 
 const CTX_GROUP = {
   foot: 'foot', menu: 'foot', photo: 'foot',
   car: 'ground', bike: 'ground', boat: 'ground', tank: 'ground',
   heli: 'air', plane: 'air',
+  passenger: 'ground', // riding along (taxi / bus / ferry / seat ≥ 1): look, drive-by, exit — no pedals
 };
 
 const KEYS_FOOT = {
@@ -218,7 +219,7 @@ export const input = registerSystem({
 
   /**
    * setContext(ctx) — sets the gameplay (base) control scheme ('foot'|'car'|'bike'|'boat'|
-   * 'heli'|'plane'|'tank'|'menu'|'photo'); gameplay code (player, vehicles, missions) uses this.
+   * 'heli'|'plane'|'tank'|'passenger'|'menu'|'photo'); gameplay code (player, vehicles, missions) uses this.
    * While a pushContext overlay (panel, dialog, photo mode) is active the new base only takes
    * effect once every overlay is released. In 'menu' every gameplay action is suppressed (only
    * pause / phone / map buttons stay live). Emits `input:context {context, prev}` whenever the

@@ -103,7 +103,7 @@ export function enterVehicle(p, v, seat, opts) {
   if (S.collider) S.collider.setEnabled(false);
   S.platform = null;
   p.setState('vehicle');
-  const ctx = p.seat === 0 ? v.inputContext || 'car' : 'car';
+  const ctx = p.seat === 0 ? v.inputContext || 'car' : 'passenger'; // riding along: look, drive-by, exit
   G.input.setContext(ctx);
   if (G.ui && G.ui.setHudMode) G.ui.setHudMode(hudModeFor(v.inputContext));
   if (G.cameraRig) G.cameraRig.setMode('vehicle');

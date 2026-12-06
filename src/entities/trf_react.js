@@ -13,6 +13,7 @@ import { G } from '../core/game.js';
 import { exitDriver, returnDriver } from './trf_occupants.js';
 
 const SCARED = ['うわっ!', '撃たないで!', '助けて!', 'やめてくれ!', 'ひいっ!'];
+const SORRY = ['っと、失礼。', 'すみません、ちょっと当たりました。', 'あぶなっ…大丈夫ですか？'];
 const ANGRY = ['どこ見て運転してんだ!', 'ふざけるな!', '弁償しろよ!', '危ないだろ!', '保険会社に電話するぞ!', 'おい、降りてこい!'];
 const ANNOYED = ['うるさいな!', '急かすなよ!', 'はいはい…', 'しつこいぞ!'];
 const HANDSUP = ['撃たないで!', '車ならあげるから!', 'お願い、やめて…', '何でも持っていって!'];
@@ -273,6 +274,12 @@ function decideAfterCrash(d, data) {
   const P = d.P;
   const other = data && data.other;
   d.react = null;
+  // the player rides along (taxi / bus passenger): the driver mutters and drives on
+  const pl = G.player;
+  if (pl && pl.vehicle === v && v.driver !== pl) {
+    if (Math.random() < 0.7) say(d, pick(SORRY), 2.2);
+    return;
+  }
   if (data && data.atFault && Math.random() < P.hitRun) {
     // hit-and-run
     d.panic(other && other.pos ? other : v.pos, 15 + Math.random() * 10);
