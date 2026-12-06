@@ -400,11 +400,19 @@ export const Taxi = {
       path = null;
     }
     if (path && path.length > 0) len = path.length;
-    // a lane point ~40 m before the destination along the route
+    // a lane point ~45 m before the kerb point, on the kerb point's own lane (never beyond the
+    // junction before it: a red light there could hold the taxi for most of a minute)
     let px = NaN;
     let pz = NaN;
     let yaw = v.yaw;
-    if (path && path.points && path.points.length > 2) {
+    const nlEnd = R && R.nearestLane ? R.nearestLane(dx, dz, 12) : null;
+    if (nlEnd && nlEnd.lane && Number.isFinite(nlEnd.s)) {
+      const o = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
+      R.lanePoint(nlEnd.lane, Math.max(1, Math.min(nlEnd.s - 45, nlEnd.lane.length - 1)), o);
+      px = o.x;
+      pz = o.z;
+      yaw = Math.atan2(o.dx, o.dz);
+    } else if (path && path.points && path.points.length > 2) {
       const pts = path.points;
       let acc = 0;
       let k = pts.length - 1;

@@ -245,7 +245,8 @@ that keeps aircraft, boats and the ferry visible from afar at night.
 - The driver's actual goal is the kerb point of the road route next to the destination
   (`ride.road`, the end of `G.roads.findPath`), never the POI itself, which sits inside its lot.
 - `go(dest {x, z, name}, hurry, skip)`, `setHurry(on)`, `skip()` (fade, the taxi is placed ~45 m
-  before the destination, the clock advances by the driving time), `cancel()`, `kick(reason)`.
+  before the kerb point on that point's own lane, so no junction lies in between, and the clock
+  advances by the driving time), `cancel()`, `kick(reason)`.
 - Fare: ¥500 + ¥0.42 per metre driven (`fareFor(m, hurry)`), charged on arrival (all the money
   if short); leaving mid-ride pays the meter. A meter panel (top right) shows destination, fare,
   distance, 急いで and スキップ.
