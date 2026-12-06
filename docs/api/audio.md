@@ -219,7 +219,9 @@ The scheduler works one bar at a time with a 1.2 s lookahead. It applies:
 * swing and humanise
 * per-channel reverb (procedural IR convolver) and delay sends
 * sidechain pumping on kicks
-* a tone lowpass, a 24 Hz highpass and a glue compressor
+* a tone lowpass, a 24 Hz highpass, a glue compressor and a peak ceiling (WaveShaper: linear to
+  ±0.6, soft knee to an asymptote of ±0.95, so no station / seed / clock can reach full scale;
+  `renderOffline` peaks sit around 0.75–0.89)
 
 The voice cap is 14, with drums counted at half weight, in this priority order:
 drums > bass > lead > comp > pad. Every note's nodes disconnect on `ended`. Stopped stations

@@ -70,7 +70,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 | mode | behaviour |
 |---|---|
 | `cruise` | Random route along lanes. Straight on is preferred. Slow vehicles avoid expressways; trucks avoid alleys. |
-| `goto` | `target` is a position or entity, or use `setDest(x, z)`. The A* route is queued. Very long detours for short hops drive directly. `onArrive` fires on arrival. |
+| `goto` | `target` is a position or entity, or use `setDest(x, z)`. The A* route is queued and starts from the lane the cursor is on (on a connector: the lane it leads to), not from the lane nearest to the car, so a car just past a junction never gets a route back round the block. Very long detours for short hops drive directly. `onArrive` fires on arrival, or when the car is blocked within 30 m of the destination and cannot get closer (3.5 s still, probe hit). |
 | `flee` | Away from `target` or the threat: lanes leading away, high speed, runs reds carefully. |
 | `pursue` | Chases `target`. Far away it follows a periodic route; close up it steers directly. The tactic follows aggression: `tail` (keeps distance), `follow`, `pit` (nudges the rear quarter), `box` (cuts in front), `ram`. A target on foot is closed in on and stopped next to. `setTactic(t)` overrides. |
 | `ram` | Full-speed direct ramming. |
@@ -104,7 +104,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 **Leaders**
 - Vehicles: their footprint is rotated into the path frame, so a car standing across the road blocks it.
 - Characters on or stepping into the path.
-- A ray probe for static, prop and debris colliders inside the corridor. Four rays take turns (knee and bonnet height at the centre, knee height at both front corners). They follow the road grade and ignore the road surface.
+- A ray probe for static, prop and debris colliders inside the corridor. Four rays take turns (knee and bonnet height at the centre, knee height at both front corners). They follow the road grade and ignore the road surface. Off the lanes (direct driving) a sphere cast nearly as wide as the car is used instead, so trunks and posts beside the centre line are seen.
 
 **Junctions and signals.** Left-hand traffic.
 - **Signal:** stop at red. On yellow, go only when the car cannot stop comfortably (the "amber gamble"); a car that took the gamble clears the line during the all-red. Right turns yield to oncoming traffic. Spill-back: a car does not enter when its exit is blocked.
@@ -159,7 +159,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 - **Honked at from behind:** moves on, or gets annoyed (speech bubble, honks back). Honk chains form in jams.
 - **Aimed at (player within 14 m):** hands up (stays still), or floors it.
 - **Player on the roof or bonnet:** brake-check and swerves.
-- **Crash:** the at-fault driver either drives off (hit-and-run) or both stop with hazards and argue next to the cars; a reckless driver may attack. Both then drive on.
+- **Crash:** the at-fault driver either drives off (hit-and-run) or both stop with hazards and argue next to the cars; a reckless driver may attack. Both then drive on. A driver carrying the player as a passenger (taxi, bus) only apologises and drives on.
 - **Crash, fire or corpse nearby:** rubber-necking (slows down).
 
 ## G.traffic
@@ -242,6 +242,8 @@ that keeps aircraft, boats and the ferry visible from afar at night.
 - `hail(v)`: the driver stops, the player sits in the back (passenger), and a list of
   destinations opens (waypoint first, then POIs by tab: 主要 / 拠点 / 店 / 施設 / 観光, with the
   estimated fare). Then ふつうに / 急いで！ (reckless persona, ×1.5 fare) / スキップ.
+- The driver's actual goal is the kerb point of the road route next to the destination
+  (`ride.road`, the end of `G.roads.findPath`), never the POI itself, which sits inside its lot.
 - `go(dest {x, z, name}, hurry, skip)`, `setHurry(on)`, `skip()` (fade, the taxi is placed ~45 m
   before the destination, the clock advances by the driving time), `cancel()`, `kick(reason)`.
 - Fare: ¥500 + ¥0.42 per metre driven (`fareFor(m, hurry)`), charged on arrival (all the money
