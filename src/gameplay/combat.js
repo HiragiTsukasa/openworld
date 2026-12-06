@@ -907,7 +907,8 @@ function stun(e, seconds, dir) {
 function paintHit(e, point, normal) {
   const color = PAINT[paintIndex % PAINT.length];
   paintIndex++;
-  if (G.decals && G.decals.add) G.decals.add('paint', point, normal, 0.4 + Math.random() * 0.3, { color, exact: !!e });
+  // fx.impact('paint') stamps the splat decal itself; only fall back to a bare decal without fx
+  if (!(G.fx && G.fx.impact) && G.decals && G.decals.add) G.decals.add('paint', point, normal, 0.4 + Math.random() * 0.3, { color, exact: !!e });
   if (!e) return;
   const now = G.time.now;
   if (e.type === 'vehicle' && e.model && typeof e.model.setColor === 'function') {

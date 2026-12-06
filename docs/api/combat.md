@@ -172,20 +172,36 @@ snapshot(), restore(data), clear(), startingLoadout()
 * Save key `inventory` (weapons, ammo, clips, items, current). Starting loadout: fists + phone;
   `game:new` resets to it. The `infiniteAmmo` cheat (`G.sandbox.cheats`) makes ammo free.
 
-## Balance (TTK vs 100 hp, torso, from `expectedTTK`)
+## Balance (TTK vs 100 hp, torso, from `expectedTTK`; shots / seconds / per-shot hit chance)
 
 | weapon | 10 m | 30 m | 80 m |
 |---|---|---|---|
-| pistol | 5 shots / 0.9 s | 5 / 0.9 s | 8 / 1.6 s (falloff) |
-| smg | 7 / 0.5 s | 8 / 0.6 s | ~15 / 1.3 s |
-| shotgun | 2 / 0.8 s | 6+ (pellets miss) | — |
-| rifle | 4 / 0.3 s | 4 / 0.3 s | 6 / 0.6 s |
-| sniper | 1 | 1 | 1 (head) / 1 |
-| minigun | 5 / 0.8 s (spin-up) | 6 / 0.9 s | 10 / 1 s |
+| pistol | 5 / 0.9 s / 1.00 | 5 / 0.9 s / 1.00 | 15 / 4.4 s / 0.59 |
+| smg | 7 / 0.5 s / 1.00 | 10 / 0.75 s / 0.79 | 75 / 9.8 s / 0.20 |
+| shotgun | 2 / 0.8 s / 0.60 | 67 (falloff + pellets miss) | — |
+| rifle | 4 / 0.33 s / 1.00 | 4 / 0.33 s / 1.00 | 6 / 0.56 s / 0.69 |
+| sniper | 1 | 1 | 1 |
+| minigun | 6 / 0.9 s (spin-up) / 1.00 | 10 / 1.0 s / 0.50 | 71 / 3.0 s / 0.09 |
+
+Spread model: single rounds sample a triangular distribution of half-width `spread` (σ ≈ 0.41 ×
+spread), pellets fill a uniform disc of radius `spread`; the torso target is a 0.35 m disc. The
+table is printed by `tools/smoke.d/76_combat.mjs` ("TTK (10/30/80 m)") after every retune.
 
 Explosions: rpg 7.5 m radius / 240 dmg, grenade 7 m / 170, sticky 6.5 m / 180; damage falls off
-with `(1 − d/r)^0.85`, × 0.35 behind cover. NPC accuracy at skill 0.5 vs a standing player: ≈ 85 %
-at 10 m, 45 % at 30 m, 15 % at 80 m (`hitChance`).
+with `(1 − d/r)^0.85`, × 0.35 behind cover (the smoke prints the measured 3-NPC falloff). NPC
+accuracy: `aimError(skill, dist, targetSpeed, shooterSpeed)` (exported from `cmb_ai.js`) is the
+angular error σ used by both `aimFor` and `hitChance`: 0.0045 + (1 − skill) × 0.022 + distance and
+point-blank terms + up to 0.02 for a running target and 0.015 for a moving shooter; at skill 0.5 a
+standing player is hit ≈ 85 % at 10 m, 45 % at 30 m, 15 % at 80 m.
+
+### Poses and screenshots
+
+The weapon model hangs from `character.bone('handR')`; while aiming / firing its barrel is slerped
+onto the aim direction in world space, two-handed weapons add a left-hand IK target that is the
+model's `gripL` marker slid back along the gun whenever it is beyond the support arm's reach
+(`IK_REACH` 0.58 m). Note for test scripts: `G.debug.advance()` renders only its last frame, which
+leaves characters on their offscreen LOD (no hand IK) — step `advance(1/60, {render: true})` a few
+frames before a pose screenshot.
 
 ## Requests to other modules
 

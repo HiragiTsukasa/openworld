@@ -486,6 +486,41 @@ export default async (page, h) => {
   h.assert(all.melee.after < all.melee.before && all.melee.stim >= 1, 'attack button → fist hit (' + all.melee.before + ' → ' + all.melee.after + ')');
   h.assert(all.trigger.shots >= 3 && all.trigger.clipUsed >= 3 && all.trigger.clipUsed === all.trigger.shots, 'held attack fires the rifle through the player trigger and spends the magazine (' + all.trigger.shots + ' shots)');
 
+  // ---- two-handed hold geometry (rendered every frame: debug.advance alone leaves the character on its
+  // offscreen LOD, which has no hand IK) ---------------------------------------------------------------
+  const pose = await h.evalG((G) => {
+    const p = G.player;
+    const THREE = G.renderer.THREE;
+    G.inventory.give('rifle');
+    G.inventory.equip('rifle');
+    G.input.simulate({ buttons: { aim: true } });
+    G.debug.advance(0.3, { render: true });
+    for (let i = 0; i < 40; i++) G.debug.advance(1 / 60, { render: true });
+    const ch = p.character;
+    const m = G.weapons.model;
+    const w = (o) => o.getWorldPosition(new THREE.Vector3());
+    const hR = w(ch.bone('handR'));
+    const hL = w(ch.bone('handL'));
+    const mz = w(m.muzzle);
+    const axis = mz.clone().sub(hR);
+    const len = axis.length();
+    axis.normalize();
+    const rel = hL.clone().sub(hR);
+    const t = Math.max(0, Math.min(len, rel.dot(axis)));
+    const offAxis = rel.clone().sub(axis.clone().multiplyScalar(t)).length();
+    const o = new THREE.Vector3();
+    const d = new THREE.Vector3();
+    p.getAim(o, d);
+    const q = new THREE.Quaternion();
+    m.group.getWorldQuaternion(q);
+    const barrel = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    G.input.simulate(null);
+    return { lod: ch.lod, offAxis: +offAxis.toFixed(3), along: +t.toFixed(2), len: +len.toFixed(2), barrelDot: +barrel.dot(d).toFixed(3), handRHeight: +(hR.y - p.pos.y).toFixed(2) };
+  });
+  h.log('pose', JSON.stringify(pose));
+  h.assert(pose.barrelDot > 0.97, 'aimed rifle barrel follows the aim direction (dot ' + pose.barrelDot + ')');
+  h.assert(pose.offAxis < 0.14 && pose.along > 0.1, 'support hand rests on the rifle (' + pose.offAxis + ' m off the barrel axis, ' + pose.along + ' m ahead of the trigger hand)');
+
   await h.reset();
   await h.evalG((G) => {
     G.weapons.clear();

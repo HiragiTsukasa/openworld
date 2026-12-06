@@ -102,6 +102,7 @@ const S = {
   modelOwner: null,
   shownId: '',
   ikOn: false,
+  ikTarget: new THREE.Vector3(),
   flashT: 0,
   spinAngle: 0,
   sway: { x: 0, y: 0 },
@@ -383,7 +384,7 @@ export const weapons = registerSystem({
   },
 
   /**
-   * showcaseGroup(ids?, {spacing}) → THREE.Group with every weapon model laid out in a row (for
+   * showcaseGroup(ids?, {spacing, perRow, rotY}) → THREE.Group with every weapon model laid out in rows (for
    * `G.debug.showcase`); `group.userData.dispose()` cleans it up.
    */
   showcaseGroup(ids, opts) {
@@ -392,13 +393,14 @@ export const weapons = registerSystem({
     const group = new THREE.Group();
     const models = [];
     const perRow = (opts && opts.perRow) || 5;
+    const rotY = opts && typeof opts.rotY === 'number' ? opts.rotY : Math.PI / 2 + 0.25;
     for (let i = 0; i < list.length; i++) {
       const m = createWeaponModel(list[i]);
       if (!m) continue;
       const row = Math.floor(i / perRow);
       const col = i % perRow;
       m.group.position.set((col - (perRow - 1) / 2) * spacing * 2.2, 0.9 - row * spacing * 1.6, 0);
-      m.group.rotation.set(0, Math.PI / 2 + 0.25, 0.3);
+      m.group.rotation.set(0, rotY, 0.3);
       group.add(m.group);
       models.push(m);
     }
@@ -916,6 +918,37 @@ function refreshModel() {
   if (m.rocket) m.rocket.visible = true;
 }
 
+/** support-hand reach of the character rig (upper arm + forearm + palm, minus a little slack) */
+const IK_REACH = 0.58;
+const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
+
+/**
+ * gripTarget(ch, model, out) — world-space left-hand target: the model's fore-grip marker, slid back
+ * along the weapon toward the trigger hand when the fore grip is beyond the support arm's reach
+ * (long guns held by short rigs, torso turned away), so the hand stays on the gun instead of
+ * stretching toward a point it cannot reach.
+ */
+function gripTarget(ch, m, out) {
+  m.gripL.getWorldPosition(out);
+  const sh = ch && ch.bone ? ch.bone('upperArmL') : null;
+  if (!sh || sh === ch.bone('root')) return out;
+  sh.getWorldPosition(_v3);
+  if (out.distanceToSquared(_v3) <= IK_REACH * IK_REACH) return out;
+  m.group.getWorldPosition(_v4);
+  const L = _v.subVectors(out, _v4).length();
+  if (L < 1e-3) return out;
+  _v.multiplyScalar(1 / L);
+  // |_v4 + axis·t − shoulder| = REACH → largest root t within [0.06, L]
+  _v2.subVectors(_v4, _v3);
+  const b = _v2.dot(_v);
+  const c = _v2.lengthSq() - IK_REACH * IK_REACH;
+  const disc = b * b - c;
+  let t = disc >= 0 ? -b + Math.sqrt(disc) : 0.06;
+  t = Math.max(0.06, Math.min(L, t));
+  return out.copy(_v4).addScaledVector(_v, t);
+}
+
 function updateModelPose(p, dt) {
   const m = S.model;
   if (!m) return;
@@ -956,8 +989,9 @@ function updateModelPose(p, dt) {
   const wantIK = !!(m.gripL && (def.two || m.two) && active && st === 'foot' && !S.swing && S.cook < 0);
   if (wantIK !== S.ikOn && ch && ch.setIK) {
     S.ikOn = wantIK;
-    ch.setIK('handL', wantIK ? m.gripL : null, 1);
+    ch.setIK('handL', wantIK ? S.ikTarget : null, 1);
   }
+  if (S.ikOn) gripTarget(ch, m, S.ikTarget);
   // rotating barrels, glow pulse, rocket visibility
   if (m.spin) {
     S.spinAngle += S.spin * 42 * dt;
@@ -998,9 +1032,13 @@ function updateAttached(dt) {
       _q2.setFromRotationMatrix(_m);
       _q.invert().multiply(_q2);
       m.group.quaternion.slerp(_q, Math.min(1, dt * 14));
-      if (m.gripL && rec.def.two && !rec.ik && e.character.setIK) {
-        rec.ik = true;
-        e.character.setIK('handL', m.gripL, 1);
+      if (m.gripL && rec.def.two && e.character.setIK) {
+        if (!rec.ikTarget) rec.ikTarget = new THREE.Vector3();
+        gripTarget(e.character, m, rec.ikTarget);
+        if (!rec.ik) {
+          rec.ik = true;
+          e.character.setIK('handL', rec.ikTarget, 1);
+        }
       }
     } else {
       m.group.quaternion.slerp(_q.identity(), Math.min(1, dt * 10));
