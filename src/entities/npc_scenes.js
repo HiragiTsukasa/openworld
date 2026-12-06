@@ -1172,7 +1172,7 @@ DEF.mugging = {
       return;
     }
     // too late: the mugger takes the wallet and runs
-    if (sc.data.t > 45 && !sc.data.over && m.alive && m.scene === sc) {
+    if (sc.data.t > 45 && !sc.data.over && m.alive && m.scene === sc && m.act !== 'fight') {
       sc.data.over = true;
       m.say('ちょろいもんだ', { force: true });
       v.say('mugLost', { force: true });
@@ -1215,8 +1215,10 @@ DEF.mugging = {
     }
   },
   onLeave(sc, n, next) {
-    // the victim cowering / fleeing is part of the scene; only the mugger's fate matters
-    return n.sceneRole === 'victim' && next !== 'ragdoll';
+    // the victim cowering / fleeing is part of the scene; the mugger bolting, fighting or going
+    // down is the rescue, which update() scores — never break the scene up for either
+    if (n.sceneRole === 'victim') return next !== 'ragdoll';
+    return true;
   },
   onDisperse(sc) {
     if (sc.data.marker && G.ui && G.ui.marker && G.ui.marker.remove) {

@@ -1,19 +1,28 @@
-# Pedestrians — API notes (`G.npcs`, order 68)
+# Pedestrians & animals — API notes (`G.npcs`, order 68; `G.animals`, order 70)
 
 Source JSDoc is the ground truth for signatures. Smoke coverage: `tools/smoke.d/68_npc.mjs`
 (population bounds, sidewalks vs road, crosswalk wait / cross, a reaction to every §13 stimulus
 kind, damage → ragdoll → get up → death → cash pickup, witness call + interruption, follower in
-the player's car, occupants + carjacking, despawn leak check, riot).
+the player's car, occupants + carjacking, despawn leak check, riot) and `69_animals.mjs` (animals
+by biome / bounded / grounded, flee + flock scatter on gunfire, pet / tip / ride, damage → death,
+shark attack offshore, every ambient scene kind + interference + cleanup, bus-stop waiting,
+reputation, follower orders, clear() leak check).
 
 | file | role |
 |---|---|
 | `src/entities/npc.js` | system: archetypes, population (spawn / despawn ring, density), public API, event wiring, update loops |
-| `src/entities/npc_agent.js` | `Npc` entity: kinematic capsule, sidewalk-graph steering, crossings, avoidance, vehicle clearance, ragdoll / injury / death, seats, hand props, speech |
-| `src/entities/npc_brain.js` | activities (`ACTS`), stimulus reactions (`REACT`), witnesses + calls, fights, panic relay, followers, loot |
-| `src/entities/npc_talk.js` | interaction menu + dialogs (話しかける / 雇う / カツアゲ / お金を渡す / 押す …) |
-| `src/entities/npc_lines.js` | Japanese line bank `LINES` (`category` and `category:variant`), `pickLine`, `VOICE_MOOD` |
+| `src/entities/npc_agent.js` | `Npc` entity: kinematic capsule, sidewalk-graph steering, crossings, avoidance, vehicle clearance, ragdoll / injury / death / revive, seats, hand props, speech |
+| `src/entities/npc_brain.js` | activities (`ACTS`), stimulus reactions (`REACT`), witnesses + calls, fights, panic relay, followers, loot, vending / ATM queues, bus-stop waiting, shelter |
+| `src/entities/npc_scenes.js` | ambient scenes (`SCENE_DEFS`): placement, `Scene`, 17 scripted group scenes, scheduler |
+| `src/entities/npc_sceneprops.js` | merged scene props: guitar, case, stall, cones, barrier, placards, ball, net, tripod, lanterns … |
+| `src/entities/npc_social.js` | district reputation, NPC-to-NPC conversations, queues, rain cover, night weights, follower order targets |
+| `src/entities/npc_talk.js` | interaction menu + dialogs (話しかける / 雇う / カツアゲ / お金を渡す / 押す / orders …) |
+| `src/entities/npc_lines.js` | Japanese line bank `LINES` (`category` and `category:variant`), `CONVOS`, `pickLine`, `VOICE_MOOD` |
 | `src/entities/npc_props.js` | shared hand-prop meshes: phone, cigarette, umbrella, pistol, bat, rod, can, bag |
 | `src/entities/npc_shared.js` | constants `C`, module state `S`, temps, helpers (npc files only) |
+| `src/entities/animals.js` | system `G.animals`: `Animal` entity, brains (idle / graze / flee / charge / follow), herds, leashes, riding, shark, koi, spawning by biome / POI / time |
+| `src/entities/animal_rig.js` | procedural quadruped / bird rigs (`SPECIES`, 12 kinds, coats), gait + pose animation, `rigSheet` |
+| `src/entities/animal_inst.js` | instanced critters: bird flocks, koi, jumping fish, dolphin pods, shark body, butterflies, fireflies, hearts |
 
 ## Spawning
 
@@ -79,8 +88,19 @@ n.flee(from, sec)  n.attack(target)  n.follow(target, dist)  n.cower(sec)  n.loo
 n.takeDamage(amount, info)  n.kill(info)  n.ragdoll({impulse, duration})  n.ignite()  n.extinguish()
 n.enterVehicle(v, seat?, {instant, walk, run})   // seats now; {walk:true} walks to the door first
 n.exitVehicle({eject, instant})
+n.revive(health?)                    // a corpse gets up again (ambulance medics): → true when it was dead; emits npc:revive {npc}
 n.getInteractions(player)  n.onTap()
 ```
+
+`behavior: 'busWait'` (`{poi}` forces a stop) walks to the nearest `bus_stop` POI and waits there
+(phone / idle, glancing down the road) for 45–120 s; ambient civilians, office workers, students,
+tourists and the elderly pick it by themselves near stops. Unknown behaviour names (e.g. traffic's
+`'drive'` on an NPC that is not seated) fall back to `wander`.
+
+**Held kinematically** (UFO tractor beam and the like): anything that overwrites `n.pos` / the
+animal's `pos` while it is ragdolled makes the ragdoll body follow that position instead of
+dropping out (no re-spawned bodies, no fall damage while held); re-issued `ragdoll()` calls are
+harmless. After release the body falls, settles and the NPC / animal gets up as usual.
 
 Damage goes through `G.combat.dealDamage` as usual. A civilian hit by the player flees at once
 (aggressive ones turn round and fight a moment later); gangs, guards and police fight back via
@@ -126,7 +146,10 @@ witnessed again. At most 2 callers at once.
 
 **Followers** (`G.npcs.hire(npc)` / `dismiss(npc)` / `followers`, max 3): follow the player,
 fight whoever attacks or is attacked by the player, run to the player's vehicle and take the
-passenger seats (`player:enterVehicle`), get out with the player. Minimap blip.
+passenger seats (`player:enterVehicle`), get out with the player. Minimap blip. Orders through
+any follower's menu or `G.npcs.orderFollowers('follow' | 'wait' | 'attack', target?)` (ついて来い /
+待て / 攻撃; the attack target defaults to the player's aim / lock-on target, else whoever attacked
+the player last). `hirePrice(npc)` = archetype base × (1 − 0.35 × district reputation).
 
 ## Vehicle occupants
 
@@ -144,7 +167,10 @@ G.npcs.setDensity(0..1)  G.npcs.density
 G.npcs.riot(on)  G.npcs.rioting  // everyone (police excepted) fights the nearest person; emits npc:riot {on}
 G.npcs.nearest(pos, r, filter?)  // alive by default
 G.npcs.query(pos, r, out?, filter?)
-G.npcs.hire(npc)  G.npcs.dismiss(npc)  G.npcs.followers  G.npcs.hirePrice(npc)
+G.npcs.hire(npc)  G.npcs.dismiss(npc)  G.npcs.followers  G.npcs.hirePrice(npc)  G.npcs.orderFollowers(cmd, target?)
+G.npcs.reputation(districtId | {x,z} | null)  G.npcs.reputationAdd(id | pos, delta, reason)  G.npcs.reputationLabel(v)  G.npcs.reputations()
+G.npcs.scenes.{start, list, kinds, defs, clear, enabled, max, stats}   // ambient scenes (below)
+G.npcs.waitingAt(busStopPoi | {x,z}, r = 12)   // NPCs waiting for a bus there (reused array)
 G.npcs.lines                     // LINES: add categories / lines; n.say('myCategory')
 G.npcs.pickLine(category, npc?)  G.npcs.pickArchetype(x, z)  G.npcs.archetypes
 G.npcs.emit(kind, pos, radius, intensity, source)   // convenience stimulus
@@ -160,3 +186,120 @@ archetype, preset, x, z, sidewalk})` (spawns a crowd on nearby sidewalks).
 32 full NPCs ≈ 0.3–0.6 ms / frame in headless software rendering (`stats().ms`, moving
 average of fixed + per-frame work). No per-frame allocations in the hot paths (reused temps,
 interaction arrays, event objects); spawns are time-sliced.
+
+## Social depth (`npc_social.js`)
+
+**Reputation**: one value per district id in −1..1 (0 = unknown), saved (`reputation` save key),
+drifting back towards 0 by ~0.1 per in-game hour. Player crimes lower it (`crime` events weighted
+by type × severity: murder 0.22, explosion 0.16, arson 0.12, gunfire / hit-and-run 0.1, robbery
+0.08, assault 0.07 …); killing someone who was attacking civilians, stopping a mugging (+0.15),
+mediating an argument (+0.05), giving directions (+0.04) and tipping buskers (+0.02) raise it.
+Labels (`reputationLabel`): 英雄 ≥ 0.6, 好意的 ≥ 0.25, 普通, 警戒 ≤ −0.25, 恐怖 ≤ −0.6. Effects:
+greetings / remarks switch to `greet:hero` / `greet:friendly` / `greet:wary` lines, wary NPCs
+(rep < −0.45, not brave / gang / police) keep away from the player (`repWary`), hire prices change,
+strays are warier of a feared player. `npc:reputation {district, value, delta, reason}` is emitted
+on every change (payload object reused); tier changes show a notice.
+
+**Night shift** (`isNight()` 21:00–05:00): different ambient activity weights (phones, smoking,
+chatting, vending), nightlife / drunk archetypes, fewer tourists. **Rain**: ~45 % take out an
+umbrella, the rest hurry or run for cover (`shelter` act: awnings / bus shelters / doorways found
+with a short upward ray, `findCover`), beach-goers and joggers excepted. **Queues**: vending
+machines and ATMs (`G.props` entities `vending_machine` / `atm`) are used in order (`use` act,
+≤ 3 per prop, 0.85 m spacing, `queue` lines, a can in hand afterwards; `stats().queued`). **Chatter**:
+groups standing together run scripted two-line conversations from `CONVOS` (bubbles alternate).
+
+## Ambient scenes (`G.npcs.scenes`, `npc_scenes.js`)
+
+Small scripted groups staged at fitting places and times, at most `scenes.max` (2; 1 on `low`)
+active, checked every 4–7 s, never right after player violence (`heat`). Each member is a normal
+`Npc` with `act 'scene'`, `scene` (the `Scene`), `sceneRole`; reactions pre-empt the scene as
+usual and serious ones (flee / cower / fight / ragdoll …) break it up (`disperse(reason)`: members
+wander off as ambient pedestrians). Scenes end after `dur`, when everyone left, when the player is
+> 170 m away, or when they are out of view for 25 s after dispersing.
+
+| kind | where / when | interaction |
+|---|---|---|
+| `busker` | sidewalks 10–22:30, dry | listeners gather and clap (`music` stimulus); 投げ銭 ¥100 |
+| `stall` | pier / marina / park / shrine / plaza / station / onsen 10:30–22:30 | たこ焼きを買う ¥500 (heals) |
+| `construction` | sidewalks by day | cones / barrier / sand pile; workers dig, flag, drink |
+| `taichi` | parks at dawn | slow synchronised moves |
+| `football` | parks, afternoons | kids pass a ball (can be kicked away) |
+| `beach` | beach, 10–17 | sunbathers + volleyball net and players |
+| `anglers` | shore / pier | rods, occasional catch |
+| `photog` | viewpoints / landmarks | tripod, framing |
+| `monks` | temple, dawn / dusk | sweeping, prayer |
+| `wedding` | shrine, 10–15, every third day | procession (white / black kimono, priest, guests) |
+| `karaoke` | sidewalks late at night | drunk stragglers singing, staggering |
+| `skaters` | sidewalks / plazas, afternoons | tricks, falls |
+| `protest` | plazas by day | placards, chants; dispersed by police / violence |
+| `mugging` | alleys, evenings / night | 助けて! marker; やめろ! (mugger bolts or fights); saving the victim → cash + reputation |
+| `argument` | sidewalks | escalates to shoving / a fight; 仲裁する |
+| `lost` | near the player, tourists | asks directions; 道を教える (reputation) |
+| `celebrity` | sidewalks downtown / neon | fans mob a star; サインをもらう |
+
+```js
+G.npcs.scenes.start(kind, {x, z, yaw, forced, near})   // forced / near: ignore the 45 m minimum and placement filters → Scene | null
+G.npcs.scenes.list      // live Scene[] (do not mutate)   .kinds   .defs (SCENE_DEFS, extendable)   .stats() {scenes, active, byKind}
+G.npcs.scenes.clear()   G.npcs.scenes.enabled = false   G.npcs.scenes.max = 1
+Scene: {id, kind, name, x, y, z, yaw, members[], props[], active, state ('on'|'dispersed'), t, dur, data, poi,
+        at(r, f, out), spawn(role, r, f, opts), prop(kind, r, f, dyaw, variant), attach(npc, kind, bone), disperse(reason), alive()}
+```
+
+A definition is `{name, dur:[min,max], where: 'sidewalk'|'poi'|'park'|'beach'|'shore'|'plaza'|'alley'|'player',
+pois?, when(ctx), weight, cooldown, setup(sc) → false to abort, update?(sc, dt), member(sc, npc, dt,
+think, data), items?(sc, npc, out, player), onLeave?(sc, npc, next) → true keeps the scene,
+onDisperse?(sc, reason), dispose?(sc)}`; `ctx` = `{hour, day, rain, biome, style, type, district,
+urban, park, onFoot}`. Events: `npc:sceneStart {scene}`, `npc:sceneEnd {scene, reason}`,
+`npc:heroic {kind, pos, npc}`.
+
+## Animals (`G.animals`, order 70)
+
+Entity `type 'animal'`, `faction 'animal'`. Quadrupeds / birds-on-foot are rigged procedural
+`Animal`s (`kind` ∈ dog, cat, fox, tanuki, deer, boar, rabbit, monkey, cow, horse, sheep,
+chicken) with gait animation, variants (`coats`), kinematic capsule only within 45 m of the
+player (`body`), ragdoll ball on big hits, corpses that stay a while. Birds in the air / on the
+ground (pigeon, crow, sparrow, seagull), koi, jumping fish, dolphin pods, the shark body,
+butterflies, fireflies and happy hearts are **instanced critters** (`G.animals.critters`, a few
+draw calls in total). Budget: ≤ 14 quadrupeds (`AMBIENT_MAX` 7 ambient), far ones tick every 3rd
+step; `stats().ms` ≈ 0.05–0.1 ms with a full farm in headless.
+
+```js
+G.animals.spawn(kind, {pos:{x,y:NaN,z}, yaw, variant, home:{x,z,r}, radius, owner (npc), wild, tame, perch,
+                       persistent, ambient, state, stateDur, count (birds), target (shark)}) → Animal | Flock | shark
+G.animals.despawn(a)  G.animals.clear()  G.animals.list  G.animals.nearest(pos, r, kind?)  G.animals.setDensity(0..1)
+G.animals.addFlock(kind, x, z, n, {radius, circling}) → Flock {kind, x, z, state 'ground'|'flying', birds[], home}
+G.animals.scatter(x, z, r, strength)      // flocks take off
+G.animals.leash(npc, 'dog') → Animal      // a dog walked on a leash (ribbon drawn to the owner's hand)
+G.animals.spawnShark(target = player, {dist}) → shark   G.animals.sharks   G.animals.sharksEnabled = false
+G.animals.pet(a) / feed(a) / tip(a) / ride(a) / dismount()   G.animals.riding   G.animals.koi (pond entity)
+G.animals.ambient = false (off under ?test=1; &animals=1 on)   G.animals.cicadaLevel (0..1)   G.animals.stats()
+Animal: {kind, name, displayName, pos, velocity, yaw, radius, height, alive, health, maxHealth, state, home, owner, friend,
+         wild, tame, perch, rig, group, body, rag,
+         flee(from, sec), attack(target), follow(target, sec), setState(s, dur), takeDamage(amount, info), ragdoll(info),
+         ignite(), extinguish(), getInteractions(player), onTap()}
+```
+
+**States**: `idle wander graze peck sniff sit lie flee charge attack follow happy ridden tipped
+ragdoll dead` (birds: ground / flying per flock). **Spawning** by biome, POI and time
+(`BIOME_KINDS` / `BIRD_BIOME`): strays and leashed dogs in town, cats on walls / roofs in the old
+town and fishing town (`perch`, body tilted to pitched roofs), pigeons / crows / sparrows in the
+city, seagulls at the coast, deer and foxes in forests (deer also at the temple), boar in the
+mountains, rabbits and tanuki in fields at dusk, monkeys at the onsen, farm herds (cows, horses,
+sheep, chickens) on `farm` POIs, koi in `pond` water bodies, fish jumping near shores, a dolphin
+pod offshore, butterflies in green biomes by day, fireflies at night in wetlands / fields / near
+ponds, cicada chorus 8:30–17:30 in forests / parks / suburbs (`animals:cicada {pos, intensity}`
++ `cicada` sound hook). Sharks: a swimmer more than 16 m deep in the sea for 8 s gets one.
+
+**Reactions**: `stimulus` gunfire / explosion / crash / honk / siren / engineRev / alarm / fire /
+scream / melee / throw / bump / stunt / flash scatter flocks (per-kind radius) and send shy
+animals running (`SHY` distances: deer 16 m, fox 13, rabbit 9 …); boar charge when hurt or
+provoked (22 damage + knock-down), stray dogs bark at a feared player (district reputation < −0.4), cats keep their distance. Hurting a pet-kind animal in front of people costs 0.06 reputation and makes bystanders scream.
+Vehicles knock animals down; `G.combat.dealDamage` → `takeDamage` → flee, ragdoll, `death
+{entity, info}`. **Interactions**: なでる (pet → hearts, happy pose, strays follow the player a
+while), えさをあげる (feed), 牛を倒す (cow tipping), 乗る / 牛に乗る (horse / cow ride: player
+state `animalRide`, joystick + dash, 調べる to dismount), コイにエサをあげる at ponds. Events:
+`animal:spawn / animal:despawn {animal}`, `animal:pet / animal:feed / animal:tip / animal:ride
+{animal}`, `animal:sharkBite {animal, target}`.
+
+Debug: `G.debug.animalStats()`, `G.debug.animalInfo(a?)`, `G.debug.animalSheet({kinds, variants,
+spacing, rowSpacing, perRow, pose, speed, yaw})` → Group for `G.debug.showcase`.
