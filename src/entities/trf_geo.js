@@ -227,6 +227,9 @@ export class GeoBuilder {
   }
 
   build(withColors) {
+    // defensive: a non-finite input (e.g. a height query off the map) must not poison bounds
+    for (let k = 0; k < this.p.length; k++) if (!Number.isFinite(this.p[k])) this.p[k] = 0;
+    for (let k = 0; k < this.n.length; k++) if (!Number.isFinite(this.n[k])) this.n[k] = k % 3 === 1 ? 1 : 0;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));

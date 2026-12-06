@@ -253,6 +253,14 @@ export const Sea = {
   /** build lanes + the ferry route (sync = run the job to completion now) */
   build(sync) {
     if (this.built) return true;
+    if (this.building && !sync) return false;
+    if (this._job) {
+      // a time-sliced build is running: drop it and build now
+      if (this._job.cancel) this._job.cancel();
+      this._job = null;
+      this.lanes.length = 0;
+      this.ferry = null;
+    }
     const gen = this._buildGen();
     if (sync || !G.jobs || !G.jobs.add) {
       this.building = true;
@@ -379,7 +387,9 @@ export const Sea = {
     for (const lane of this.lanes) {
       const ids = mix[lane.kind] || mix.port;
       ids.forEach((id, i) => {
-        this.boats.push({ id, lane, s: (lane.path.length * i) / ids.length, v: BOAT_SPEED[id] || 8, vehicle: null, npc: null, nav: null, x: 0, z: 0, yaw: 0, cool: 0 });
+        const s0 = (lane.path.length * i) / ids.length;
+        lane.path.sample(s0, _s);
+        this.boats.push({ id, lane, s: s0, v: BOAT_SPEED[id] || 8, vehicle: null, npc: null, nav: null, x: _s.x, z: _s.z, yaw: _s.yaw, cool: 0 });
       });
     }
   },
@@ -476,7 +486,8 @@ export const Sea = {
     if (!b.nav) {
       b.nav = { L: NavLights.add(RED, 0.5), R: NavLights.add(GREEN, 0.5), M: NavLights.add(WHITE, 0.6) };
     }
-    const wl = G.world.waterLevelAt(b.x, b.z);
+    let wl = G.world.waterLevelAt(b.x, b.z);
+    if (!Number.isFinite(wl)) wl = 0;
     const fx = Math.sin(b.yaw);
     const fz = Math.cos(b.yaw);
     const lx = Math.cos(b.yaw);

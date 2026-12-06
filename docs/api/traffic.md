@@ -11,6 +11,13 @@ Module `traffic`, ARCHITECTURE §15. It runs as two systems:
 | `src/entities/trf_react.js` | | Reactions: panic, sirens, honks, aiming, crashes, the bonnet rider, road rage. |
 | `src/entities/trf_occupants.js` | | Visible drivers and passengers (NPCs) near the camera. |
 | `src/entities/trf_services.js` | | Ambulance, fire engine, tow truck and police dispatch. |
+| `src/entities/trf_transit.js` | `transit` (72.5) | Public transport and ambient air / sea traffic (`G.transit`, stage 2). |
+| `trf_taxi.js`, `trf_bus.js` | | Taxi rides; bus lines, stops and boarding. |
+| `trf_rail.js`, `trf_rail_model.js` | | ムゲン環状線 monorail: line, stations, trains, car model. |
+| `trf_air.js`, `trf_air_model.js` | | Airliners, general aviation, helicopters, light planes; airliner model. |
+| `trf_sea.js`, `trf_sea_model.js` | | Boat lanes, ferry route; ferry model. |
+| `trf_race.js` | | `G.traffic.spawnRacer` / `G.traffic.convoy`. |
+| `trf_tutil.js`, `trf_geo.js` | | `Path3`, fillet / resample, speed profiles, `NavLights`; geometry builder. |
 
 Nothing allocates per frame:
 - Drivers keep their own scratch buffers.
@@ -166,6 +173,8 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 - `dispatch(kind, pos, {target, delay, onDone, force}) → job | null`
 - `stageAccident(pos?)`: two damaged cars arguing.
 - `spawnStarter(id)`
+- `spawnRacer(defId, route, skill, opts) → {vehicle, driver, skill, finished, progress(), remove()}`. `route` = checkpoints `[{x, z, radius?}]`; the racer starts on the lane nearest `route[0]` (or `opts.lane/s`, `opts.pos/yaw`). `skill` 0..1 scales speed factor (0.86–1.12), aggression and nitro use. `opts`: `loops`, `color`, `seed`, `occupants`, `onCheckpoint(i, lap)`, `onFinish(racer)`. `progress()` → `{checkpoint, lap, loops, fraction, distToNext, finished}`. Emits `traffic:raceFinish {racer}`.
+- `convoy(defs[], route, opts) → {vehicles, drivers, leader, wp, arrived, alive(), clear()}`. The first def leads (`goto` through the route waypoints one by one), the others `escort` the vehicle ahead, 13 m apart on the start lane. A destroyed member is bridged (a destroyed leader is replaced by the next one). `opts`: `speedFactor`, `siren`, `onArrive(convoy)`, `onBroken(convoy, vehicle)`. Emits `traffic:convoyArrive {convoy}`.
 - Read-only: `starter`, `list`, `parked`, `playerUsed`, `target`, `cap`
 - `stats()`: `{traffic, physics, rail, parked, target, cap, density, occupants, orphans, jobs, playerUsed, aiMs, drivers}`
 
@@ -217,6 +226,80 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 
 Every dispatch emits `traffic:dispatch {job}`.
 
+## G.transit (stage 2)
+
+`setAmbient(on)` switches trains, flights, helicopters, boats and the ferry (on outside test mode;
+tests call `G.transit.setAmbient(true)` or enable a part: `rail/air/sea.setEnabled(true)`).
+`clear()` removes everything spawned (lines / routes stay built; ambient parts repopulate).
+`G.traffic.clear()` calls it. `stats()` → `{ambient, taxi, bus, rail, air, sea, navLights}`.
+`navLights` is one additive point cloud (≤ 512 lights: red / green / white, beacons, strobes)
+that keeps aircraft, boats and the ferry visible from afar at night.
+
+**Taxi** (`G.transit.taxi`)
+- Ambient taxis (and any taxi given to `adopt(v)`) offer 「タクシーに乗る」. Taxi stands (POI
+  `taxi_stand`) offer 「タクシーを呼ぶ」; the phone contact ムゲン交通タクシー calls one to the player.
+  `call(pos)` sends the nearest free taxi within 260 m or spawns one 110–230 m away.
+- `hail(v)`: the driver stops, the player sits in the back (passenger), and a list of
+  destinations opens (waypoint first, then POIs by tab: 主要 / 拠点 / 店 / 施設 / 観光, with the
+  estimated fare). Then ふつうに / 急いで！ (reckless persona, ×1.5 fare) / スキップ.
+- `go(dest {x, z, name}, hurry, skip)`, `setHurry(on)`, `skip()` (fade, the taxi is placed ~45 m
+  before the destination, the clock advances by the driving time), `cancel()`, `kick(reason)`.
+- Fare: ¥500 + ¥0.42 per metre driven (`fareFor(m, hurry)`), charged on arrival (all the money
+  if short); leaving mid-ride pays the meter. A meter panel (top right) shows destination, fare,
+  distance, 急いで and スキップ.
+- The driver throws the player out and flees on wanted level ≥ 2, weapons aimed / fired, melee,
+  or heavy damage. Events `taxi:board`, `taxi:start`, `taxi:skip`, `taxi:arrive`, `taxi:kick`,
+  `taxi:end`, `taxi:call`.
+
+**Bus** (`G.transit.bus`)
+- `build()` chains `bus_stop` POIs (on the approach lane) into circular lines (`lines[]`: `{id,
+  no, name, color, stops[]}`; 3–7 stops, 220–1100 m apart). Ambient buses are adopted on spawn;
+  `spawn(line, stop, {back, physics, keep})` puts one on a line; a bus is fed near the player
+  when none is within 600 m of the nearest stop.
+- At each stop: indicator, doors open (left side), 7–10 s dwell, waiting NPCs walk to the door
+  and board, riders alight; the next stop is announced. 「バスに乗る ¥220」 while it dwells (the
+  player rides as a passenger); 奪う steals it as usual. Events `bus:stop {bus, stop}`, `bus:board`.
+
+**Monorail ムゲン環状線** (`G.transit.rail`)
+- An elevated straddle-beam loop (~8 km) over the median of the ring arterial: beam, pillars
+  (cantilevered where the median is narrow), 4–8 stations on portal frames with canopy, name
+  boards (前駅|次駅), railings and an elevator tower (「ホームへ上がる」 / 「地上へ降りる」). Static
+  geometry and colliders come from the chunk provider `rail` (49). Elevated: no level crossings.
+- 1–2 four-car trains (kinematic bodies per car near the player: floor, walls, roof, door panels)
+  run a speed profile (21 m/s), brake to the platform mark, dwell 22 s with doors open and
+  announcements (speech bubbles; subtitles while riding). The player stands inside or on the
+  roof and is carried (moving-platform). `board(t, roof)` (¥180 inside), `alight(t)`,
+  `riding(t)` → `'inside' | 'roof' | null`, `trainNear(pos, r)`, `stationNear(x, z)`,
+  `trackDistance(x, z)`. Events `rail:arrive {train, station}`, `rail:board {train, car, roof}`.
+
+**Air** (`G.transit.air`)
+- Airliners (own model) cycle: 3° straight-in approach from the east with gear and landing
+  lights, flare, roll-out, taxi to a stand at the terminal, 70–110 s turnaround, pushback, taxi
+  to the west hold, line-up, take-off roll east, rotation, gear up, climb-out. One runway lock.
+  On the ground near the player an airliner has a kinematic body (walk on the wings, ride it).
+- General aviation (`prop_plane` model) lands and parks on the spur apron, where it becomes a
+  real `G.vehicles` plane (enterable / stealable); an untouched one is taken back and departs.
+  A helicopter waits on the airport heliport while the player is near.
+- `news_heli` / `police_heli` cruise over the city; the news helicopter orbits big events
+  (explosions, fires, `newsTo(pos, s)`); the police one keeps clear while the police chase.
+  A light plane circles the island at a safe height.
+- A close explosion brings a flying aircraft down (falls, explodes) or burns a taxiing one.
+- `forceArrival(i)`, `forceDeparture(i)`, `timeScale`, `stats()`. Events `air:land`,
+  `air:takeoff`, `air:park {craft, vehicle?}`, `air:crash`.
+
+**Sea** (`G.transit.sea`)
+- `build(sync)` (a `G.jobs` job by default): boat lanes are loops over open water ≥ 3.5 m deep
+  off the docks (no pier / low deck within 12 m above the water); the ferry route is a water-grid
+  A* (≥ 6 m deep, 16 m clearance) between the two docks it connects, string-pulled and filleted.
+- Boats (fishing boats off the fishing harbour, yachts / speedboats off the marina, jet skis off
+  the beach) are simulated everywhere (nav lights) and are real vehicles with a skipper within
+  1.5 km: rail mode at the waterline, physics + autopilot when vphys promotes them. Entering one
+  releases it (`sea:boatTaken`).
+- フェリーむげん: double-ended car ferry (10 m/s, 40 s at each dock, ramps down) with a kinematic
+  body (walk / drive on the car deck; parked vehicles on deck are carried). 「フェリーに乗る ¥300」
+  at the dock, 「到着までスキップ」 while sailing, 「フェリーを降りる」 when docked. `board()`,
+  `skip()`, `alight()`, `onFerry()`. Events `ferry:depart`, `ferry:arrive`, `ferry:board`.
+
 ## Events
 
 | event | payload |
@@ -226,6 +309,9 @@ Every dispatch emits `traffic:dispatch {job}`.
 | `traffic:abandoned` | `{driver, vehicle}` |
 | `traffic:replaced` | `{old, vehicle}`: LOD re-spawn. |
 | `traffic:dispatch` | `{job}` |
+| `traffic:raceFinish` | `{racer}` |
+| `traffic:convoyArrive` | `{convoy}` |
+| `taxi:*`, `bus:*`, `rail:*`, `air:*`, `ferry:*`, `sea:boatTaken` | see G.transit |
 
 ## Verification
 
@@ -242,3 +328,11 @@ Every dispatch emits `traffic:dispatch {job}`.
 - After a teleport and `clear()`, nothing leaks.
 
 The smoke run uses a stand-alone junction and measures 0 collisions and 0 red runs. Seeded 3-minute runs at the overlapping 1054/3320 junction cluster near spawn measure 0–0.09 collisions per vehicle-minute, a mean lane error of about 0.05–0.3 m and 0 red runs, with a few late-amber entries.
+
+`tools/smoke.d/73_transit.mjs` checks: a taxi hail → skip ride → arrival with the fare charged
+and the player getting out; a bus stopping at its stop and driving on; boarding the monorail,
+staying inside and on the roof while it runs, the stop at the platform mark of the next station;
+an airliner landing / parking and another taking off; boat lanes and the ferry route on water,
+real boats following their lane near the player, the ferry carrying the player (board, sail,
+skip, dock, alight); bodies / boats released after teleporting away and nothing left after
+`clear()`.

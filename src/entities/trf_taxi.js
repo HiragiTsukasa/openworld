@@ -64,7 +64,7 @@ function taxiInteractions(player) {
   if (this.driver && this.driver.type === 'player') return list;
   if (!this._trfHailIt) {
     const v = this;
-    this._trfHailIt = { id: 'taxi_hail', label: 'タクシーに乗る', icon: 'taxi', priority: 6, action: () => T.hail(v) };
+    this._trfHailIt = { id: 'taxi_hail', label: 'タクシーに乗る', icon: 'taxi', priority: 7, action: () => T.hail(v) };
   }
   // the hail replaces 乗る / 奪う as the obvious choice (奪う stays available in the list)
   list.unshift(this._trfHailIt);
@@ -267,7 +267,7 @@ export const Taxi = {
           r.panel = null;
           const d = this._chosen;
           this._chosen = null;
-          if (this.ride !== r) return;
+          if (this.ride !== r || r.phase !== 'pick') return;
           if (d) this._askHow(d);
           else this.cancel();
         },
@@ -313,6 +313,16 @@ export const Taxi = {
     if (!d) return false;
     r.dest = { x: dest.x, z: dest.z, name: dest.name || '目的地' };
     r.phase = 'ride';
+    if (r.panel && r.panel.close) {
+      // chosen from elsewhere (script / phone): close the list without cancelling
+      const pnl = r.panel;
+      r.panel = null;
+      try {
+        pnl.close();
+      } catch (_) {
+        /* already closed */
+      }
+    }
     r.est = Math.hypot(dest.x - v.pos.x, dest.z - v.pos.z) * 1.25;
     this.setHurry(hurry);
     d.setMode('goto');
@@ -743,7 +753,7 @@ export const Taxi = {
       const root = document.createElement('div');
       root.className = 'trf-meter';
       root.style.cssText =
-        'position:absolute;left:50%;top:calc(var(--sat,0px) + 132px);transform:translateX(-50%);min-width:236px;max-width:86%;padding:10px 12px 10px 14px;' +
+        'position:absolute;right:calc(var(--sar,0px) + 10px);top:calc(var(--sat,0px) + 104px);min-width:200px;max-width:64%;padding:10px 12px 10px 14px;' +
         'border-radius:16px;background:var(--mg-glass,rgba(14,16,24,.72));backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);' +
         'border:1px solid var(--mg-line,rgba(255,255,255,.12));box-shadow:0 10px 30px rgba(0,0,0,.35);color:var(--mg-text,#fff);' +
         'font-family:var(--mg-font,system-ui,sans-serif);display:flex;align-items:center;gap:10px;pointer-events:auto;';

@@ -338,7 +338,11 @@ export const NavLights = {
       blending: THREE.AdditiveBlending,
       fog: false,
     });
+    // never culled, never picked: a fixed bounding sphere (no computeBoundingSphere over the
+    // parked -1e5 slots) and no raycast
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
     const pts = new THREE.Points(geo, mat);
+    pts.raycast = () => {};
     pts.frustumCulled = false;
     pts.renderOrder = 5;
     pts.layers.set(1);
@@ -378,6 +382,11 @@ export const NavLights = {
     if (id < 0) return;
     const m = this.meta[id];
     if (!m) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      x = 0;
+      y = -1e5;
+      z = 0;
+    }
     m.x = x;
     m.y = y;
     m.z = z;

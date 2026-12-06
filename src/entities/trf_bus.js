@@ -36,7 +36,7 @@ function busInteractions(player) {
   if (this.freeSeat && this.freeSeat(true) < 0) return list;
   if (!this._trfBoardIt) {
     const v = this;
-    this._trfBoardIt = { id: 'bus_board', label: 'バスに乗る ¥' + FARE, icon: 'bus', priority: 6, action: () => Bus.board(v) };
+    this._trfBoardIt = { id: 'bus_board', label: 'バスに乗る ¥' + FARE, icon: 'bus', priority: 7, action: () => Bus.board(v) };
   }
   this._trfBoardIt.enabled = !G.economy || !G.economy.canAfford || G.economy.canAfford(FARE);
   list.unshift(this._trfBoardIt);
