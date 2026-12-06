@@ -123,7 +123,8 @@ export function findDriveSpot(x, z, opts) {
       const lx = _q.dz;
       const lz = -_q.dx;
       for (let u = -right; u <= left + 0.01; u += Math.max(0.8, (left + right) / 6)) {
-        if (blocked(_q.x + lx * u, _q.y + 1.2, _q.z + lz * u, 0.8, groups)) {
+        // two heights: knocked-over poles / debris lie flat on the road (below a bonnet-height sphere)
+        if (blocked(_q.x + lx * u, _q.y + 1.3, _q.z + lz * u, 0.8, groups) || blocked(_q.x + lx * u, _q.y + 0.45, _q.z + lz * u, 0.42, groups)) {
           ok = false;
           break;
         }
@@ -131,6 +132,32 @@ export function findDriveSpot(x, z, opts) {
     }
     if (!ok) continue;
     R.lanePoint(c.lane, c.s, _p);
+    // loose / knocked-over props on the carriageway (thin poles lying flat slip between the
+    // sweep spheres; a car spawned onto one drags it along)
+    if (G.props && typeof G.props.inspect === 'function') {
+      const hx = _p.dx;
+      const hz = _p.dz;
+      const lat = Math.max(left, right) + 0.6;
+      let list = null;
+      try {
+        list = G.props.inspect({ x: _p.x + hx * length * 0.5, y: _p.y, z: _p.z + hz * length * 0.5 }, length * 0.5 + 4);
+      } catch (_) {
+        list = null;
+      }
+      for (let i = 0; list && i < list.length; i++) {
+        const r = list[i];
+        if (r.state !== 1 && !r.moved) continue;
+        const dx = r.x - _p.x;
+        const dz = r.z - _p.z;
+        const along = dx * hx + dz * hz;
+        const side = Math.abs(dx * hz - dz * hx);
+        if (along > -2 && along < length + 2 && side < lat) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+    }
     return { x: _p.x, y: _p.y, z: _p.z, yaw: Math.atan2(_p.dx, _p.dz), lane: c.lane.id, s: c.s, length, type: c.lane.type };
   }
   return null;
