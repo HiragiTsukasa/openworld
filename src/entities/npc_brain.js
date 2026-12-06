@@ -12,6 +12,7 @@ import { G } from '../core/game.js';
 import { C, S, T, KIND_INDEX, rnd, chance, clamp, d2, culprit, playerEntity, pick, weighted, wrap, playerWeaponType } from './npc_shared.js';
 import { LINES } from './npc_lines.js';
 import { makeProp, releaseProp } from './npc_props.js';
+import { ambientWeights, findUse, leaveQueue, queueSpot, chatTick, findCover, remark, waryOfPlayer } from './npc_social.js';
 
 export function hasLines(cat) {
   return !!LINES[cat];
@@ -80,6 +81,14 @@ export function resume(n) {
       break;
     case 'scripted':
       begin(n, 'scripted', 10, 0);
+      break;
+    case 'scene':
+      if (n.scene && n.scene.active) begin(n, 'scene', 1, 0);
+      else {
+        n.base = 'wander';
+        n.scene = null;
+        begin(n, 'walk', 0, 0);
+      }
       break;
     case 'guard': {
       const p = begin(n, 'stand', 0, 0);
@@ -669,7 +678,7 @@ const AMBIENT = {
 };
 
 function startAmbient(n) {
-  const w = AMBIENT[n.archetype] || AMBIENT.civilian;
+  const w = ambientWeights(n, AMBIENT[n.archetype] || AMBIENT.civilian);
   const k = weighted(w);
   const t = n.traits;
   switch (k) {
@@ -730,6 +739,13 @@ function startAmbient(n) {
       } else if (chance(0.5)) {
         const p = begin(n, 'stand', 0, rnd(6, 12));
         p.kind = 'phone';
+      }
+      break;
+    case 'vend':
+    case 'atm':
+      if (!findUse(n, k, begin) && chance(0.5)) {
+        const p = begin(n, 'stand', 0, rnd(2, 4));
+        p.kind = 'look';
       }
       break;
     case 'bench':
@@ -849,9 +865,17 @@ const ACTS = {
           startFight(n, P, 'retaliate');
           return;
         }
+        if (!P.vehicle && !n.waryDone && d2(P.pos.x, P.pos.z, n.pos.x, n.pos.z) < 36) {
+          n.waryDone = true;
+          if (waryOfPlayer(n, P)) {
+            startFlee(n, P, 4, false);
+            n.say('repWary');
+            return;
+          }
+        }
         if (!P.vehicle && chance(0.008)) {
           n.lookAt(P, 2.5);
-          n.say(chance(0.5) ? 'outfit' : 'greet');
+          n.say(remark(n));
         } else if (P.vehicle && Math.abs(P.vehicle.speed || 0) < 2 && chance(0.01)) {
           n.lookAt(P.vehicle, 2.5);
           n.say('carComment');
@@ -921,7 +945,7 @@ const ACTS = {
       n.state = 'idle';
       if (p.kind === 'chat' && p.target && p.target.alive) {
         n.faceYaw = Math.atan2(p.target.pos.x - n.pos.x, p.target.pos.z - n.pos.z);
-        if (think && chance(0.03)) n.say('chat');
+        if (think && !(p.target.type === 'npc' && chatTick(n, p.target)) && chance(0.03)) n.say('chat');
       } else if (p.kind === 'chat' && n.group) {
         // the leader faces the middle of the group
         let cx = 0;
@@ -935,7 +959,9 @@ const ACTS = {
           k++;
         }
         if (k > 0) n.faceYaw = Math.atan2(cx / k - n.pos.x, cz / k - n.pos.z);
-        if (think && chance(0.03)) n.say('chat');
+        let mate = null;
+        for (let i = 0; i < n.group.length && !mate; i++) if (n.group[i] !== n && n.group[i].alive) mate = n.group[i];
+        if (think && !(mate && chatTick(n, mate)) && chance(0.03)) n.say('chat');
       } else if (p.kind === 'photo' || p.kind === 'window' || p.kind === 'look' || p.kind === 'guard') {
         n.faceYaw = p.a;
         if (p.kind === 'guard' && think && chance(0.02)) p.a = n.yaw + rnd(-1.4, 1.4);
@@ -1496,6 +1522,108 @@ const ACTS = {
   ragdoll: {
     beh: 'flee',
     tick() {},
+  },
+
+  // ---- stage 2: vending / ATM queues, rain shelter, ambient scenes ------------------------------
+  use: {
+    beh: 'idle',
+    tick(n, dt, think) {
+      const p = n.actP;
+      const prop = p.target;
+      if (!prop || prop.broken || !prop.pos) {
+        resume(n);
+        return;
+      }
+      const i = queueSpot(n, prop, T.p);
+      if (i < 0) {
+        resume(n);
+        return;
+      }
+      const dist = n.navTo(T.p.x, T.p.z, n.walkSpeed, think, 0.2);
+      if (dist > 0.45 && p.stage === 0) {
+        locoAnim(n, false);
+        if (n.actT > 30) resume(n);
+        return;
+      }
+      n.stop();
+      n.faceYaw = T.p.yaw;
+      n.state = 'idle';
+      if (i > 0) {
+        if (n.anim !== 'idle') n.setAnim('idle', 0.3);
+        if (think && chance(0.012)) n.say('queue');
+        return;
+      }
+      if (p.stage === 0) {
+        p.stage = 1;
+        p.a = n.actT;
+        n.setAnim('idle', 0.3);
+        n.character.playOneShot('point', { duration: 1.4 });
+        if (chance(0.45)) n.say(p.kind === 'atm' ? 'atm' : 'vending');
+      } else if (p.stage === 1 && n.actT - p.a > 2.8) {
+        p.stage = 2;
+        n.character.playOneShot('pickUp', { duration: 1.1 });
+        if (G.audio && n.camDist2 < 25 * 25) G.audio.play(p.kind === 'atm' ? 'atm' : 'vending', { pos: n.pos, volume: 0.4 });
+      } else if (p.stage === 2 && n.actT - p.a > 4.4) {
+        if (p.kind !== 'atm') {
+          leaveQueue(n, prop);
+          p.target = null;
+          begin(n, 'walk', 0, 0);
+          n.hold('can');
+          return;
+        }
+        resume(n);
+      }
+    },
+    exit(n) {
+      leaveQueue(n, n.actP.target);
+    },
+  },
+
+  shelter: {
+    beh: 'wander',
+    tick(n, dt, think) {
+      const p = n.actP;
+      const W = G.weather;
+      const raining = W && (W.rainIntensity || 0) > 0.12;
+      if (p.stage === 0) {
+        const dist = n.navTo(p.x, p.z, C.RUN * 0.8, think, 0.4);
+        locoAnim(n, true);
+        if (dist < 0.6 || n.actT > 20) {
+          p.stage = 1;
+          n.stop();
+          n.setAnim(chance(0.5) ? 'phone' : 'idle', 0.4);
+          if (n.anim === 'phone') n.hold('phone');
+          p.a = n.yaw + rnd(-0.6, 0.6);
+        }
+        return;
+      }
+      n.stop();
+      n.state = 'idle';
+      n.faceYaw = p.a;
+      if (think && chance(0.01)) n.say('tired');
+      if (!raining || (n.actDur > 0 && n.actT >= n.actDur)) resume(n);
+    },
+    exit(n) {
+      if (n.handKind === 'phone') n.hold(null);
+    },
+  },
+
+  scene: {
+    beh: 'scripted',
+    tick(n, dt, think) {
+      const sc = n.scene;
+      if (!sc || !sc.active) {
+        n.scene = null;
+        n.base = 'wander';
+        begin(n, 'walk', 0, 0);
+        return;
+      }
+      sc.tickMember(n, dt, think);
+    },
+    exit(n, next) {
+      const sc = n.scene;
+      if (sc && sc.active && sc.onLeave) sc.onLeave(n, next);
+    },
   },
 
   scripted: {
@@ -2259,6 +2387,14 @@ const REACT = {
 
   weatherShelter(n, s, dist) {
     if (!prioOk(n, 1) || n.umbrella) return false;
+    if (n.act !== 'sit' && n.archetype !== 'beach' && chance(0.65) && findCover(n, T.p)) {
+      const p = begin(n, 'shelter', 1, rnd(45, 120));
+      p.x = T.p.x;
+      p.z = T.p.z;
+      n.say(chance(0.5) ? 'shelter' : 'weather:rain');
+      n.setUpper('carry');
+      return true;
+    }
     n.say('weather:rain');
     n.walkSpeed = Math.min(2.2, n.walkSpeed * 1.25);
     void dist;

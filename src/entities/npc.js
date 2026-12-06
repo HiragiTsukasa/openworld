@@ -18,7 +18,9 @@ import { C, S, T, d2, rnd, chance, clamp, groundY, weighted, culprit } from './n
 import { Npc } from './npc_agent.js';
 import * as B from './npc_brain.js';
 import { LINES, pickLine } from './npc_lines.js';
-import { tickTimers, hirePrice } from './npc_talk.js';
+import { tickTimers, hirePrice, orderFollowers } from './npc_talk.js';
+import { reputation, reputationAdd, repLabel, reputationTable, attackerOfPlayer, socialInit, socialTick, queueStats } from './npc_social.js';
+import { startScene, scenesTick, scenesClear, scenesList, scenesStats, sceneState, SCENE_DEFS } from './npc_scenes.js';
 
 const list = S.list;
 
@@ -837,6 +839,13 @@ export const npcs = registerSystem({
       npc.vehicle = null;
     }
     if (npc.act === 'sit' && npc.actP.target) S.seats.delete(npc.actP.target);
+    if (npc.scene) {
+      const sc = npc.scene;
+      sc.detachAll(npc);
+      const si = sc.members.indexOf(npc);
+      if (si >= 0) sc.members.splice(si, 1);
+      npc.scene = null;
+    }
     const fi = S.followers.indexOf(npc);
     if (fi >= 0) B.dismissFollower(npc, true);
     list.splice(i, 1);
@@ -856,6 +865,7 @@ export const npcs = registerSystem({
 
   /** clear() — despawns every NPC and pickup. */
   clear() {
+    scenesClear();
     for (let i = list.length - 1; i >= 0; i--) this.despawn(list[i]);
     B.clearPickups();
     S.seats.clear();
@@ -927,8 +937,64 @@ export const npcs = registerSystem({
     if (npc) B.dismissFollower(npc, false);
   },
 
-  /** hirePrice(npc) → ¥ */
+  /** hirePrice(npc) → ¥ (reputation discount / surcharge) */
   hirePrice,
+
+  /**
+   * orderFollowers(cmd 'follow' | 'wait' | 'attack', target?) — orders every follower (ついて来い / 待て /
+   * 攻撃). 'attack' without a target uses the player's aim / lock-on target, else whoever attacked
+   * the player. Returns the number of followers that obey.
+   */
+  orderFollowers(cmd, target) {
+    return orderFollowers(cmd, target);
+  },
+
+  /** attackerOfPlayer() → the NPC that hurt the player in the last 12 s (or null) */
+  attackerOfPlayer,
+
+  /**
+   * reputation(districtId | {x, z} | null = player's district) → -1..1. Crimes lower it, heroics
+   * raise it; it fades back towards 0 and is saved. Shapes greetings, remarks, wariness, prices.
+   */
+  reputation,
+  /** reputationAdd(districtId | {x, z}, delta, reason) → new value (emits npc:reputation) */
+  reputationAdd,
+  /** reputationLabel(value) → 英雄 / 好意的 / 普通 / 警戒 / 恐怖 */
+  reputationLabel: repLabel,
+  /** reputations() → {districtId: value} */
+  reputations: reputationTable,
+
+  /** ambient scenes: start(kind, {x, z, yaw, forced, near}) / list / kinds / clear / enabled */
+  scenes: {
+    start(kind, o) {
+      return startScene(kind, o);
+    },
+    get list() {
+      return scenesList();
+    },
+    get kinds() {
+      return Object.keys(SCENE_DEFS);
+    },
+    defs: SCENE_DEFS,
+    clear() {
+      scenesClear();
+    },
+    get enabled() {
+      return sceneState.enabled;
+    },
+    set enabled(v) {
+      sceneState.enabled = !!v;
+    },
+    get max() {
+      return sceneState.max;
+    },
+    set max(v) {
+      sceneState.max = Math.max(0, Math.min(4, v | 0));
+    },
+    stats() {
+      return scenesStats();
+    },
+  },
 
   /** pickLine(category, npc?) → line (see npc_lines.js) */
   pickLine,
@@ -955,7 +1021,9 @@ export const npcs = registerSystem({
       if (n.far) far++;
       if (n.vehicle) seated++;
     }
-    return { total: list.length, alive, ambient: amb, far, seated, dead, target: targetCount(), ragdolls: S.ragdolls, followers: S.followers.length, callers: S.callers, heat: Math.round(S.heat * 100) / 100, ms: Math.round(S.stats.msAvg * 1000) / 1000, spawned: S.stats.spawned, despawned: S.stats.despawned, reactions: S.stats.reactions, calls: S.stats.calls, dives: S.stats.dives, pickups: B.pickupList.length };
+    const qs = queueStats();
+    const ss = scenesStats();
+    return { scenes: ss.active, queued: qs.queued, total: list.length, alive, ambient: amb, far, seated, dead, target: targetCount(), ragdolls: S.ragdolls, followers: S.followers.length, callers: S.callers, heat: Math.round(S.heat * 100) / 100, ms: Math.round(S.stats.msAvg * 1000) / 1000, spawned: S.stats.spawned, despawned: S.stats.despawned, reactions: S.stats.reactions, calls: S.stats.calls, dives: S.stats.dives, pickups: B.pickupList.length };
   },
 
   init() {
@@ -972,6 +1040,7 @@ export const npcs = registerSystem({
       dispatch(s);
     });
     G.events.on('crime', onCrime);
+    socialInit();
     G.events.on('damage', (e) => {
       if (e && e.info) B.noteCombat(e.target, e.info);
     });
@@ -1122,6 +1191,12 @@ export const npcs = registerSystem({
       }
     }
     tickTimers();
+    try {
+      scenesTick(dt);
+      socialTick(dt);
+    } catch (err) {
+      reportError(err, 'npcs', 'scenes');
+    }
     perfAcc += performance.now() - t0;
   },
 

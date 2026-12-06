@@ -6,6 +6,7 @@ import { G, reportError } from '../core/game.js';
 import { C, S, T, rnd, chance, playerWeaponType } from './npc_shared.js';
 import { setAct, resume, startFight, hireFollower, dismissFollower, spawnCash, cancelCall, queueStimulus } from './npc_brain.js';
 import { pickLine } from './npc_lines.js';
+import { greetCategory, reputation, orderTarget } from './npc_social.js';
 
 const HIRE_PRICE = { gang: 3000, guard: 2500, worker: 1500, office: 1200, nightlife: 900, drunk: 300, student: 600, elderly: 400, tourist: 900, hiker: 900, jogger: 800, beach: 700, farmer: 700, rich: 8000, civilian: 900 };
 const GIFT = 1000;
@@ -27,7 +28,10 @@ function fmtYen(n) {
 
 /** hire price of an NPC (¥) */
 export function hirePrice(n) {
-  return HIRE_PRICE[n.archetype] || HIRE_PRICE.civilian;
+  const base = HIRE_PRICE[n.archetype] || HIRE_PRICE.civilian;
+  // heroes get a discount, the feared pay extra
+  const r = n && n.pos ? reputation(n.pos) : 0;
+  return Math.round((base * (1 - 0.35 * r)) / 100) * 100;
 }
 
 function faceEachOther(n) {
@@ -49,14 +53,15 @@ function busyStop(n, seconds) {
 async function talk(n) {
   faceEachOther(n);
   busyStop(n, 30);
-  const greetCat = n.mem.fear > 0.5 ? 'scared' : n.mem.anger > 0.5 ? 'angry' : 'greet';
-  const text = pickLine(greetCat, n) || 'こんにちは';
+  const greetCat = greetCategory(n);
+  const text = pickLine(greetCat, n) || pickLine('greet', n) || 'こんにちは';
   if (!G.ui || typeof G.ui.dialog !== 'function') {
     n.say(text, { force: true });
     resume(n);
     return;
   }
-  if (G.audio) G.audio.play('voice_' + n.gender + '_' + (greetCat === 'greet' ? 'hey' : greetCat), { pos: n.pos, volume: 0.7, pitch: n.voicePitch });
+  const mood = greetCat === 'scared' || greetCat === 'angry' ? greetCat : greetCat === 'greet:wary' ? 'scared' : greetCat === 'greet:hero' ? 'cheer' : 'hey';
+  if (G.audio) G.audio.play('voice_' + n.gender + '_' + mood, { pos: n.pos, volume: 0.7, pitch: n.voicePitch });
   let idx = -1;
   try {
     idx = await G.ui.dialog({
@@ -202,6 +207,10 @@ function hire(n) {
     n.say(n.mem.fear > 0.6 ? 'scared' : 'angry', { force: true });
     return;
   }
+  if (reputation(n.pos) < -0.6 && n.archetype !== 'gang') {
+    n.say('あなたとは関わりたくない…', { force: true });
+    return;
+  }
   const price = hirePrice(n);
   const E = G.economy;
   if (!E || !E.spend || !E.spend(price, 'hire')) {
@@ -322,6 +331,35 @@ function come(n) {
   resume(n);
 }
 
+/** order(cmd 'follow' | 'wait' | 'attack', target?) — every follower at once → count obeying */
+export function orderFollowers(cmd, target) {
+  let k = 0;
+  const t = cmd === 'attack' ? target || orderTarget() : null;
+  if (cmd === 'attack' && !t) return 0;
+  for (const f of S.followers) {
+    if (!f.alive || f.vehicle) continue;
+    if (cmd === 'attack') {
+      startFight(f, t, k === 0 ? 'attackOrder' : false);
+      if (f.actP) f.actP.retaliate = 0;
+    } else if (cmd === 'wait') {
+      f.base = 'idle';
+      if (k === 0) f.say('stay', { force: true });
+      resume(f);
+    } else {
+      f.base = 'follow';
+      f.baseP.target = G.player;
+      if (k === 0) f.say('comeOn', { force: true });
+      resume(f);
+    }
+    k++;
+  }
+  return k;
+}
+
+function attackOrder() {
+  if (!orderFollowers('attack') && G.ui && G.ui.notify) G.ui.notify('攻撃する相手がいません(構えて狙うか、襲ってきた相手)', { icon: 'warning', type: 'info' });
+}
+
 /** small timer bound to the NPC's lifetime (game time) */
 const timers = [];
 export function setTimeoutGame(n, seconds, fn) {
@@ -364,6 +402,7 @@ function makeDefs(n) {
     stay: { id: 'stay', label: '待て', icon: 'hand', priority: 1, action: run(stay) },
     come: { id: 'come', label: 'ついて来い', icon: 'users', priority: 1, action: run(come) },
     dismiss: { id: 'dismiss', label: '解雇する', icon: 'close', priority: 0, action: run(dismissFollower) },
+    attack: { id: 'attack', label: '攻撃', icon: 'bolt', priority: 2, action: run(attackOrder) },
   };
 }
 
@@ -378,9 +417,12 @@ export function buildInteractions(n, player) {
   if (n.call && n.call.started) out.push(D.stopCall);
   if (n.hired) {
     out.push(n.base === 'idle' ? D.come : D.stay);
+    if (orderTarget()) out.push(D.attack);
     out.push(D.dismiss);
     return out;
   }
+  // ambient scene extras (tip the busker, help the victim, show the way…)
+  if (n.scene && n.scene.active && n.scene.items) n.scene.items(n, out, player);
   if (n.faction !== 'police' && S.followers.length < C.MAX_FOLLOWERS) out.push(D.hire);
   if (!n.robbed && player && (player.aiming || playerWeaponType() === 'gun') && n.faction !== 'police') out.push(D.rob);
   out.push(D.give);
