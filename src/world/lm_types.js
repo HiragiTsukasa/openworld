@@ -93,7 +93,7 @@ function convenience_store(ctx) {
     if (ctx.detail) {
       const n = Math.max(2, Math.floor((f.w - 1) / 2.6));
       frontBays(ctx, -(n * 2.6) * 0.5, (n * 2.6) * 0.5, f.z1 + 0.6, n, Math.min(5, setback - 1.2));
-      K.bollards(ctx, f.x0 + 1, f.x1 - 1, f.z1 + 0.5, Math.max(3, Math.floor(f.w / 4)));
+      K.bollards(ctx, f.x0 + 1, f.x1 - 1, f.z1 + 0.5, Math.max(3, Math.floor(f.w / 4)), null, { soft: true });
     }
   }
   // shell: tiled side / back walls + roof
@@ -121,7 +121,7 @@ function convenience_store(ctx) {
     return;
   }
   // interior
-  const r = { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: Math.min(f.x1 - 2.2, -f.w * 0.5 + f.w * 0.35), w: 1.9 }, glassFrom: 0.6, mullions: 2.0, lights: [Math.max(2, Math.round(f.w / 3)), 3], floorCol: C.floor, wallCol };
+  const r = { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: Math.min(f.x1 - 2.2, -f.w * 0.5 + f.w * 0.35), w: 1.9 }, glassFrom: 0, mullions: 2.0, lights: [Math.max(2, Math.round(f.w / 3)), 3], floorCol: C.floor, wallCol };
   K.room(ctx, r);
   // counter near the door (left of it), clerk behind
   const cx = Math.max(f.x0 + 2.2, r.door.x - 3.2);
@@ -318,7 +318,7 @@ function bank(ctx) {
   // lobby — raised by the plinth: build in a sub-frame by offsetting y through the builder
   const oy = ctx.B.oy;
   ctx.B.oy = oy + 0.32;
-  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H - 0.32, door: { x: 0, w: 2.2, h: 2.6 }, glassFrom: 0.5, mullions: 2.4, wallCol: C.cream, floorCol: C.marble, lights: [3, 3], frameCol: C.gold });
+  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H - 0.32, door: { x: 0, w: 2.2, h: 2.6 }, glassFrom: 0.5, mullions: 2.4, wallCol: C.cream, floorCol: C.marble, lights: [3, 3], frameCol: C.gold, dado: C.gold, dadoY: 1.1, dadoH: 0.08 });
   K.entranceLight(ctx, 0, H - 0.7, f.z1 + 0.5, 2.6);
   // teller counters along the back with glass screens
   const nT = Math.max(2, Math.min(4, Math.floor((f.w - 4) / 3.2)));
@@ -494,20 +494,44 @@ function hospital(ctx) {
   frontBays(ctx, -hw + 1.5, -hw + 1.5 + nb * 2.7, f.z1 + 0.6, nb, 5);
   K.lampPost(ctx, -hw + 2, f.z1 + 7.5, 7, { dx: 1.2 });
   K.lampPost(ctx, hw - 2, f.z1 + 7.5, 7, { dx: -1.2 });
-  // lobby
-  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: 0, w: 2.6, h: 2.8 }, glassFrom: 0.4, mullions: 2.6, wallCol: C.offwhite, floorCol: col(0xdfe6e2), lights: [5, 4], frameCol: C.steel });
-  // reception desk + chairs + signage
-  K.counter(ctx, -2.5, f.z0 + 3.0, 6, 's', { col: C.offwhite, topCol: C.mint, h: 1.0, depth: 0.9 });
-  K.poster(ctx, -2.5, 2.6, f.z0 + 0.03, 3.0, 0.6, 's', ctx.sign('受付 / 会計', ST.hospital), 0.6);
-  K.poster(ctx, f.x1 - 3, 2.6, f.z0 + 0.03, 3.0, 0.6, 's', ctx.sign('救急 →', ST.er), 0.6);
-  for (let i = 0; i < 3; i++) {
-    const z = f.z1 - 3.0 - i * 1.8;
-    if (z < f.z0 + 5) break;
-    K.chairRow(ctx, f.x1 - 6, z, 6, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
+  // lobby: at most 28 × 14 m in the middle of the ground floor (the rest is wards behind tiles)
+  const L = { x0: Math.max(f.x0, -14), x1: Math.min(f.x1, 14), z0: Math.max(f.z0, f.z1 - 14), z1: f.z1 };
+  if (L.x0 > f.x0 + 0.5) {
+    B.box('tiles', f.x0 - 0.3, 0, f.z1 - 0.5, L.x0 - 0.2, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'sewn' });
+    B.collide(f.x0 - 0.3, 0, f.z1 - 0.5, L.x0 - 0.2, H + 0.4, f.z1 - 0.2);
+    B.box('tiles', L.x0 - 0.25, 0, f.z0 - 0.3, L.x0, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'e' });
   }
-  // plants / vending alcove
-  B.boxC('int_furn', f.x0 + 0.1, 0.04, f.z1 - 3.0, f.x0 + 1.0, 1.85, f.z1 - 1.9, { col: C.blue });
-  B.panel('int_glow', f.x0 + 1.01, 1.1, f.z1 - 2.45, 0.9, 1.2, 'e', { col: C.white, glow: 0.8 });
+  if (L.x1 < f.x1 - 0.5) {
+    B.box('tiles', L.x1 + 0.2, 0, f.z1 - 0.5, f.x1 + 0.3, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'sewn' });
+    B.collide(L.x1 + 0.2, 0, f.z1 - 0.5, f.x1 + 0.3, H + 0.4, f.z1 - 0.2);
+    B.box('tiles', L.x1, 0, f.z0 - 0.3, L.x1 + 0.25, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'w' });
+  }
+  const pillars = [];
+  if (L.x1 - L.x0 > 18) for (const px of [-6.5, 6.5]) pillars.push([px, (L.z0 + L.z1) * 0.5 - 1.0]);
+  K.room(ctx, { x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1, h: H, door: { x: 0, w: 2.6, h: 2.8 }, glassFrom: 0.4, mullions: 2.6, wallCol: C.offwhite, floorCol: col(0xdfe6e2), lights: [4, 3], frameCol: C.steel, dado: C.mint, pillars });
+  // reception desk + chairs + signage
+  const cw = Math.min(7, L.x1 - L.x0 - 6);
+  K.counter(ctx, -1.5, L.z0 + 3.0, cw, 's', { col: C.wood, topCol: C.mint, h: 1.0, depth: 0.9 });
+  K.poster(ctx, -1.5, 2.7, L.z0 + 0.03, Math.min(4.0, cw), 0.8, 's', ctx.sign('受付 / 会計', ST.hospital), 0.6);
+  K.poster(ctx, L.x1 - 3, 2.7, L.z0 + 0.03, 3.0, 0.6, 's', ctx.sign('救急 →', ST.er), 0.6);
+  K.poster(ctx, L.x0 + 3, 2.7, L.z0 + 0.03, 3.0, 0.6, 's', ctx.sign('← 病棟 / 薬局', ST.hospital), 0.4);
+  // waiting area: chair rows on both sides of the entrance aisle
+  for (let i = 0; i < 3; i++) {
+    const z = L.z1 - 3.4 - i * 2.0;
+    if (z < L.z0 + 5.5) break;
+    if (L.x1 > 8) K.chairRow(ctx, L.x1 - 6.5, z, 6, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
+    if (L.x0 < -8) K.chairRow(ctx, L.x0 + 2.0, z, 5, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
+  }
+  // vending machines + planters by the side walls
+  for (let i = 0; i < 2; i++) {
+    const vz = L.z1 - 2.2 - i * 1.3;
+    B.boxC('int_furn', L.x0 + 0.1, 0.04, vz - 0.55, L.x0 + 1.0, 1.85, vz + 0.55, { col: i ? C.red : C.blue });
+    B.panel('int_glow', L.x0 + 1.01, 1.1, vz, 0.9, 1.2, 'e', { col: C.white, glow: 0.8 });
+  }
+  for (const px of [-3.2, 3.2]) {
+    B.boxC('int_furn', px - 0.45, 0.04, L.z1 - 1.6, px + 0.45, 0.5, L.z1 - 0.7, { col: C.darkgrey });
+    B.box('int_furn', px - 0.4, 0.5, L.z1 - 1.55, px + 0.4, 1.6, L.z1 - 0.75, { col: C.green });
+  }
   const room = ctx.out.rooms[ctx.out.rooms.length - 1];
   room.name = rec.poi.name;
   room.preset = 'medic';
@@ -543,7 +567,7 @@ function police_station(ctx) {
   K.entranceLight(ctx, 0, H - 0.35, f.z1 + 0.5, 2.2);
   K.flagPole(ctx, f.x1 - 1.5, f.z1 + 1.2, 7, C.white);
   // lobby: front desk, chairs, notice board
-  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: 0, w: 2.0, h: 2.4 }, glassFrom: 0.9, mullions: 2.4, wallCol: col(0xe4e7ea), floorCol: col(0xbfc3c6), lights: [3, 2], frameCol: C.navy });
+  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: 0, w: 2.0, h: 2.4 }, glassFrom: 0.9, mullions: 2.4, wallCol: col(0xe4e7ea), floorCol: col(0xbfc3c6), lights: [3, 2], frameCol: C.navy, dado: C.navy });
   K.counter(ctx, -1.0, f.z0 + 2.2, Math.min(5, f.w - 3), 's', { col: C.navy, topCol: C.offwhite, h: 1.05, depth: 0.9 });
   K.pane(ctx, -1.0, 1.75, f.z0 + 2.7, Math.min(5, f.w - 3) - 0.1, 1.2, 's', { col: C.white });
   K.poster(ctx, f.x0 + 2.2, 2.3, f.z0 + 0.03, 2.4, 0.9, 's', ctx.sign('指名手配', { base: 'shop', bg: 0xf4f1e8, fg: 0x151517, border: 0xc0392b }), 0);
@@ -779,7 +803,7 @@ function car_dealer(ctx) {
     return;
   }
   // showroom (door offset right; wide glass bays so the cars show)
-  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: f.x1 - 3.0, w: 2.2, h: 2.6 }, glassFrom: 0.15, mullions: 3.2, wallCol: C.white, floorCol: col(0xe6e8ea), lights: [4, 3], frameCol: C.offwhite, floorKey: 'int_floor' });
+  K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: f.x1 - 3.0, w: 2.2, h: 2.6 }, glassFrom: 0.15, mullions: 3.2, wallCol: C.white, floorCol: col(0xe6e8ea), lights: [4, 3], frameCol: C.offwhite, floorKey: 'int_floor', dado: C.skyblue, dadoY: 2.2, dadoH: 0.3 });
   // display cars on turn plates
   const n = Math.max(1, Math.min(3, Math.floor((f.w - 5) / 5)));
   const ids = DEALER_IDS.slice();
@@ -1075,7 +1099,7 @@ export const TYPE_BUILDERS = {
 };
 
 /** default footprints (w, d metres) for lotless POIs of stage-1 types */
-export const LOTLESS_SIZE = { helipad: [26, 26], taxi_stand: [3, 2], bus_stop: [3, 2] };
+export const LOTLESS_SIZE = { helipad: [26, 26], taxi_stand: [4, 3], bus_stop: [4, 3] };
 
 /** types that get LOD1 shells (small stands do not) */
 export const SHELL_TYPES = new Set(['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino', 'hospital', 'police_station', 'fire_station', 'gas_station', 'car_dealer', 'mod_garage', 'paint_shop', 'parking', 'helipad']);

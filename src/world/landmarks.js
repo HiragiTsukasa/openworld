@@ -270,7 +270,7 @@ function buildItem(rec, buckets, detail) {
   const spots = {};
   for (const k in out.spots) spots[k] = out.spots[k].map((s) => spotToWorld(frame, s));
   if (!spots.door && out.doors.length) spots.door = [];
-  rec.spots = spots;
+  if (detail) rec.spots = spots;
   const item = {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
     entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
@@ -690,7 +690,8 @@ function createBodies(item) {
       if (pump.broken) continue;
       entity = item.pumpEntities[spec.pump];
     }
-    const c = P.addStatic(desc, { pos: { x: _w[0], y: _w[1], z: _w[2] }, rot: f.yaw + (spec.yaw || 0), entity });
+    // `soft` colliders (konbini bollards, low kerbs) stop characters but let vehicles plough through
+    const c = P.addStatic(desc, { pos: { x: _w[0], y: _w[1], z: _w[2] }, rot: f.yaw + (spec.yaw || 0), entity, groups: spec.soft ? paneGroups(P) : undefined });
     item.bodies.push(c);
     stats.colliders++;
     if (pump) {
@@ -1211,6 +1212,7 @@ export const landmarks = registerSystem({
     let shutters = 0;
     let panes = 0;
     let vehicles = 0;
+    let colliders = 0;
     for (const it of active) {
       tris += it.tris;
       dyn += it.dyn.length;
@@ -1219,8 +1221,13 @@ export const landmarks = registerSystem({
       shutters += it.out.shutters.length;
       panes += it.out.panes.length;
       for (const s of it.vlive) if (s.v) vehicles++;
+      colliders += it.bodies.length;
+      for (const p of it.out.panes) if (p.cols) colliders += p.cols.length;
+      for (const d of it.out.doors) if (d.cols) colliders += d.cols.length;
+      for (const sh of it.out.shutters) if (sh.col) colliders++;
     }
-    return Object.assign({}, stats, { active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, brokenPanes: brokenPanes.size });
+    // `colliders` is the live count; `collidersMade` the cumulative counter
+    return Object.assign({}, stats, { collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, brokenPanes: brokenPanes.size });
   },
 
   init() {
@@ -1236,7 +1243,7 @@ export const landmarks = registerSystem({
     // night-driven uniforms
     const night = G.sky && typeof G.sky.nightFactor === 'number' ? G.sky.nightFactor : 0;
     U.uIntFill.value = 0.3 + 0.45 * night;
-    U.uSignK.value = 0.08 + 1.05 * night;
+    U.uSignK.value = 0.08 + 1.9 * night;
     U.uGlowNight.value = 1.4 * night;
     if (atlas) atlas.flush();
     const pl = G.player;

@@ -1,0 +1,357 @@
+// Landmarks stage 1 (G.landmarks / G.interiors; src/world/landmarks.js, interiors.js, lm_*.js):
+// every civic / service / shop type generates at LOD0 without errors near the player, door /
+// clerk / counter spots lie inside the lot and the interiors register, doors open on approach and
+// their colliders follow, the player walks into a konbini (simulated input → interior:enter /
+// exit), a car ploughs through the konbini glass front, garage shutters roll up for the player,
+// a gas pump explodes, and the data plateaus over a round trip of teleports.
+//
+// Positions come from POI queries, never hard-coded. Screenshot: shots/landmarks-konbini.
+
+export const timeout = 600;
+
+const TYPES = ['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino', 'hospital', 'police_station', 'fire_station', 'gas_station', 'car_dealer', 'mod_garage', 'paint_shop', 'parking', 'helipad', 'taxi_stand', 'bus_stop'];
+const INTERIOR = ['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino', 'hospital', 'police_station', 'gas_station', 'car_dealer', 'mod_garage', 'paint_shop'];
+
+export default async (page, h) => {
+  // ---- setup ---------------------------------------------------------------------------------------
+  const setup = await h.evalG((G) => {
+    G.debug.setTime(12);
+    G.debug.setWeather('clear');
+    if (G.traffic && G.traffic.setDensity) G.traffic.setDensity(0);
+    if (G.vehicles && G.vehicles.clear) G.vehicles.clear();
+    if (G.npcs && G.npcs.clear) G.npcs.clear();
+    G.npcs.ambient = false;
+    const p = G.player;
+    if (p.state !== 'foot') p.respawn();
+    p.setInvincible(true);
+    G.debug.errors.length = 0;
+    const L = G.landmarks;
+    const I = G.interiors;
+    const needL = ['get', 'spots', 'at', 'nearest', 'breakGlass', 'explodePump', 'doorState', 'shutterState', 'panes', 'pumps', 'vehiclesOf', 'stats'];
+    const needI = ['at', 'inside', 'forPoi', 'spots', 'clerkSpot', 'counterSpot', 'doorSpot', 'register', 'unregister'];
+    return {
+      missingL: !L ? ['G.landmarks'] : needL.filter((k) => typeof L[k] !== 'function'),
+      missingI: !I ? ['G.interiors'] : needI.filter((k) => typeof I[k] !== 'function'),
+      records: L && L.list ? L.list.length : 0,
+    };
+  });
+  h.assert(setup.missingL.length === 0, 'G.landmarks API complete (missing: ' + setup.missingL.join(', ') + ')');
+  h.assert(setup.missingI.length === 0, 'G.interiors API complete (missing: ' + setup.missingI.join(', ') + ')');
+  h.assert(setup.records >= 100, 'landmark records indexed from the POIs (' + setup.records + ')');
+
+  // ---- every stage-1 type builds at LOD0 near the player ---------------------------------------------
+  const built = await h.evalG(
+    async (G, a) => {
+      const rows = [];
+      const RAY = G.physics.GROUPS.STATIC;
+      for (const type of a.types) {
+        const pois = G.world.poisOfType(type).slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z));
+        const poi = pois[0];
+        if (!poi) {
+          rows.push({ type, missing: true });
+          continue;
+        }
+        const errs0 = G.debug.errors.length;
+        const st0 = G.landmarks.stats();
+        let rec = G.landmarks.get(poi.id);
+        const b = rec.bounds;
+        const fx = Math.sin(b.yaw);
+        const fz = Math.cos(b.yaw);
+        G.debug.teleport(b.cx + fx * (b.d * 0.5 + 6), b.cz + fz * (b.d * 0.5 + 6));
+        for (let i = 0; i < 8; i++) {
+          G.debug.settle(30000);
+          rec = G.landmarks.get(poi.id);
+          if (rec.lod === 0) break;
+          G.debug.advance(0.5, { render: false });
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        // a second of simulation: doors settle, service vehicles / display cars spawn
+        G.debug.advance(1.2, { render: false });
+        const st1 = G.landmarks.stats();
+        // spots → lot frame
+        const c = Math.cos(b.yaw);
+        const s = Math.sin(b.yaw);
+        const local = (p) => {
+          const dx = p.x - b.cx;
+          const dz = p.z - b.cz;
+          return { x: dx * c - dz * s, z: dx * s + dz * c, y: p.y - b.y };
+        };
+        const kinds = {};
+        let outside = 0;
+        let floating = 0;
+        for (const k in rec.spots) {
+          kinds[k] = rec.spots[k].length;
+          for (const sp of rec.spots[k]) {
+            const l = local(sp);
+            if (Math.abs(l.x) > b.w * 0.5 + 1.5 || Math.abs(l.z) > b.d * 0.5 + 1.5) outside++;
+            if (k !== 'helipad' && k !== 'deck' && (l.y < -1.5 || l.y > 3)) floating++;
+          }
+        }
+        // colliders: a ray from the sky over the lot centre hits a landmark collider (roof / pad /
+        // floor) for everything that is built from boxes; a ray at the clerk hits the floor
+        const hitDown = (x, z) => {
+          const hit = G.physics.raycast({ x, y: b.y + 60, z }, { x: 0, y: -1, z: 0 }, 120, { groups: RAY });
+          return hit && hit.entity && hit.entity.landmark ? +(hit.point.y - b.y).toFixed(2) : null;
+        };
+        const door = rec.spots.door && rec.spots.door[0];
+        const clerk = rec.spots.clerk && rec.spots.clerk[0];
+        // the clerk stands on solid ground (lot floor or a raised podium), under the ceiling
+        const floorUnder = (sp) => {
+          const hit = G.physics.raycast({ x: sp.x, y: sp.y + 1.5, z: sp.z }, { x: 0, y: -1, z: 0 }, 4, { groups: RAY | G.physics.GROUPS.TERRAIN });
+          return hit ? +(hit.point.y - sp.y).toFixed(2) : null;
+        };
+        const row = {
+          type, id: poi.id, lod: rec.lod, built: rec.built, kinds, outside, floating,
+          interiors: G.interiors.forPoi(poi.id).length,
+          errors: G.debug.errors.slice(errs0).map((e) => e.msg + ' @' + e.system),
+          ms: +(st1.buildMs - st0.buildMs).toFixed(1), worst: +st1.worstMs.toFixed(1),
+          roofHit: clerk ? hitDown(clerk.x, clerk.z) : rec.spots.bay ? hitDown(rec.spots.bay[0].x, rec.spots.bay[0].z - 0) : hitDown(b.cx, b.cz - fz * 2),
+          clerkFloor: clerk ? floorUnder(clerk) : null,
+          doorHasCollider: null,
+          vehicles: G.landmarks.vehiclesOf(poi.id).length,
+        };
+        if (door && G.landmarks.doorState(poi.id).length) {
+          // nobody near: the door is shut and blocks a horizontal ray through the door line (the
+          // door spot itself stands 1.4 m outside); the player at the door opens it
+          const lx = Math.sin(door.yaw);
+          const lz = Math.cos(door.yaw);
+          const dl = G.landmarks.doorState(poi.id)[0];
+          G.player.teleport(door.x - lx * 9, NaN, door.z - lz * 9, door.yaw);
+          G.debug.advance(1.5, { render: false });
+          const from = { x: dl.x - lx * 1.2, y: door.y + 1.2, z: dl.z - lz * 1.2 };
+          const dir = { x: lx, y: 0, z: lz };
+          const h0 = G.physics.raycast(from, dir, 2.4, { groups: RAY });
+          G.player.teleport(door.x - lx * 1.0, NaN, door.z - lz * 1.0, door.yaw);
+          G.debug.advance(1.5, { render: false });
+          const h1 = G.physics.raycast(from, dir, 2.4, { groups: RAY });
+          const ds = G.landmarks.doorState(poi.id)[0];
+          row.doorClosedBlocked = !!h0;
+          row.doorOpen = +ds.open.toFixed(2);
+          row.doorOpenBlocked = !!h1;
+        }
+        rows.push(row);
+      }
+      return rows;
+    },
+    { types: TYPES }
+  );
+  const have = built.filter((r) => !r.missing);
+  h.log('types: ' + have.map((r) => r.type + ':' + r.lod + '/' + Object.keys(r.kinds).join('+') + (r.interiors ? '/int' + r.interiors : '') + (r.vehicles ? '/veh' + r.vehicles : '')).join(' '));
+  h.assert(have.length >= 15, 'POIs exist for the stage-1 types (' + have.length + '/' + TYPES.length + ')');
+  for (const r of have) {
+    h.assert(r.built && r.lod === 0, r.type + ' built at LOD0 (lod ' + r.lod + ')');
+    h.assert(r.errors.length === 0, r.type + ' generated without errors (' + r.errors.join('; ') + ')');
+    h.assert(r.outside === 0 && r.floating === 0, r.type + ' spots inside the lot and on the floor (' + r.outside + ' outside, ' + r.floating + ' floating)');
+    if (INTERIOR.includes(r.type)) {
+      h.assert(r.kinds.door >= 1 && r.kinds.clerk >= 1 && r.kinds.counter >= 1, r.type + ' has door / clerk / counter spots (' + JSON.stringify(r.kinds) + ')');
+      h.assert(r.interiors >= 1, r.type + ' registered an interior');
+      h.assert(r.clerkFloor !== null && Math.abs(r.clerkFloor) < 0.6, r.type + ' clerk spot stands on solid floor (' + r.clerkFloor + ')');
+    }
+    if (r.doorOpen !== undefined) {
+      h.assert(r.doorClosedBlocked, r.type + ' closed door blocks (collider present)');
+      h.assert(r.doorOpen > 0.9 && !r.doorOpenBlocked, r.type + ' door opens for the player and its collider lifts (open ' + r.doorOpen + ')');
+    }
+    if (!['parking', 'taxi_stand', 'bus_stop', 'helipad'].includes(r.type)) h.assert(r.roofHit !== null && r.roofHit > 2, r.type + ' roof collider over the interior (' + r.roofHit + ')');
+  }
+  const worst = Math.max(...have.map((r) => r.worst));
+  h.assert(worst < 60, 'worst single landmark build under 60 ms (' + worst + ')');
+  const hosp = have.find((r) => r.type === 'hospital');
+  if (hosp) h.assert(hosp.kinds.helipad >= 1 && hosp.vehicles >= 1, 'hospital has a roof helipad and an ambulance (' + JSON.stringify(hosp.kinds) + ', ' + hosp.vehicles + ' vehicles)');
+  const gas = have.find((r) => r.type === 'gas_station');
+  if (gas) h.assert(gas.kinds.pump >= 2, 'gas station has pumps (' + gas.kinds.pump + ')');
+  const dealer = have.find((r) => r.type === 'car_dealer');
+  if (dealer) h.assert(dealer.vehicles >= 2, 'car dealer shows display cars (' + dealer.vehicles + ')');
+
+  // ---- konbini walk-in with simulated input ----------------------------------------------------------
+  const walk = await h.evalG((G) => {
+    const poi = G.world.poisOfType('convenience_store').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];
+    const rec = G.landmarks.get(poi.id);
+    const b = rec.bounds;
+    G.debug.teleport(b.cx + Math.sin(b.yaw) * (b.d * 0.5 + 6), b.cz + Math.cos(b.yaw) * (b.d * 0.5 + 6));
+    G.debug.settle(30000);
+    const door = G.interiors.doorSpot(poi.id);
+    const clerk = G.interiors.clerkSpot(poi.id);
+    const counter = G.interiors.counterSpot(poi.id);
+    const events = [];
+    const off1 = G.events.on('interior:enter', (e) => events.push('enter:' + (e.poi && e.poi.id)));
+    const off2 = G.events.on('interior:exit', (e) => events.push('exit:' + (e.poi && e.poi.id)));
+    const lx = Math.sin(door.yaw);
+    const lz = Math.cos(door.yaw);
+    const p = G.player;
+    if (p.state !== 'foot') p.setState('foot');
+    p.teleport(door.x - lx * 4.0, NaN, door.z - lz * 4.0, door.yaw);
+    G.cameraRig.yaw = door.yaw;
+    G.cameraRig.pitch = 0.15;
+    G.debug.advance(0.3, { render: false });
+    const wasIn0 = !!G.interiors.current;
+    G.input.simulate({ move: { x: 0, y: 1 } });
+    let steps = 0;
+    let inAt = -1;
+    for (; steps < 60 * 6; steps++) {
+      G.debug.advance(1 / 60, { render: false });
+      if (inAt < 0 && G.interiors.current && G.interiors.current.poi && G.interiors.current.poi.id === poi.id) inAt = steps;
+      if (inAt >= 0 && steps > inAt + 45) break;
+    }
+    G.input.simulate(null);
+    const inside = G.interiors.current ? G.interiors.current.poi.id : null;
+    const pin = { x: p.pos.x, z: p.pos.z };
+    const nearCounter = counter ? Math.hypot(p.pos.x - counter.x, p.pos.z - counter.z) : null;
+    const atPos = G.interiors.at(p.pos.x, p.pos.z, p.pos.y + 0.9);
+    const lmAt = G.landmarks.at(p.pos.x, p.pos.z);
+    // walk back out
+    G.input.simulate({ move: { x: 0, y: -1 } });
+    for (let i = 0; i < 60 * 5; i++) {
+      G.debug.advance(1 / 60, { render: false });
+      if (!G.interiors.current) break;
+    }
+    G.input.simulate(null);
+    off1();
+    off2();
+    return { id: poi.id, wasIn0, inAt, inside, events, nearCounter, atPos: !!atPos, lmAt: lmAt ? lmAt.poi.id : null, pin, door: { x: door.x, z: door.z }, clerk: !!clerk, after: G.interiors.current ? 1 : 0, errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
+  });
+  h.log('walk-in: ' + JSON.stringify(walk));
+  h.assert(!walk.wasIn0 && walk.inAt >= 0 && walk.inside === walk.id, 'the player walks through the sliding door into the konbini (' + walk.inAt + ' steps)');
+  h.assert(walk.events[0] === 'enter:' + walk.id, 'interior:enter fired with the POI (' + walk.events.join(',') + ')');
+  h.assert(walk.atPos && walk.lmAt === walk.id, 'G.interiors.at / G.landmarks.at agree inside');
+  h.assert(walk.nearCounter !== null && walk.nearCounter < 9, 'counter spot is inside and reachable (' + (walk.nearCounter && walk.nearCounter.toFixed(1)) + ' m)');
+  h.assert(walk.events.includes('exit:' + walk.id) && walk.after === 0, 'interior:exit fired when walking back out');
+  h.assert(walk.errors.length === 0, 'no errors during the walk-in (' + walk.errors.join('; ') + ')');
+
+  // screenshot from the door, looking at the counter
+  await h.evalG((G, a) => {
+    const d = a.door;
+    const door = G.interiors.doorSpot(a.id);
+    const lx = Math.sin(door.yaw);
+    const lz = Math.cos(door.yaw);
+    G.player.teleport(d.x + lx * 2.5, NaN, d.z + lz * 2.5, door.yaw);
+    G.debug.cam(d.x + lx * 0.5, door.y + 1.7, d.z + lz * 0.5, d.x + lx * 8, door.y + 1.0, d.z + lz * 8);
+    G.debug.advance(0.3);
+  }, { door: walk.door, id: walk.id });
+  await h.shot('landmarks-konbini');
+  await h.evalG((G) => G.debug.camRelease());
+
+  // ---- glass: breakGlass + a car through the konbini front --------------------------------------------
+  const crash = await h.evalG((G, a) => {
+    const poi = G.world.pois.find((q) => q.id === a.id);
+    const rec = G.landmarks.get(poi.id);
+    const b = rec.bounds;
+    const door = rec.spots.door[0];
+    const lx = Math.sin(door.yaw);
+    const lz = Math.cos(door.yaw);
+    const panes0 = G.landmarks.panes(poi.id);
+    // a pane away from the door
+    const far = panes0.slice().sort((p, q) => Math.hypot(q.x - door.x, q.z - door.z) - Math.hypot(p.x - door.x, p.z - door.z))[0];
+    const okBreak = far ? G.landmarks.breakGlass({ x: far.x, y: far.y, z: far.z }, { type: 'bullet' }) : false;
+    const broken1 = G.landmarks.panes(poi.id).filter((p) => p.broken).length;
+    // the car
+    const p = G.player;
+    p.teleport(door.x - lx * 20, NaN, door.z - lz * 20, door.yaw);
+    G.debug.advance(0.5, { render: false });
+    const car = G.vehicles.spawn('sedan', { pos: { x: door.x - lx * 16, z: door.z - lz * 16 }, yaw: door.yaw, engineOn: true });
+    if (!car) return { error: 'no car' };
+    p.enterVehicle(car, 0, { instant: true });
+    G.input.simulate({ throttle: 1 });
+    let maxIn = -99;
+    const front = (x, z) => (x - door.x) * lx + (z - door.z) * lz; // metres past the front line
+    for (let i = 0; i < 20; i++) {
+      if (car.body) {
+        const v = car.body.linvel();
+        if (Math.hypot(v.x, v.z) < 8 && front(car.pos.x, car.pos.z) < 0) car.body.setLinvel({ x: lx * 10, y: v.y, z: lz * 10 }, true);
+      }
+      G.debug.advance(0.2);
+      maxIn = Math.max(maxIn, front(car.pos.x, car.pos.z));
+    }
+    G.input.simulate(null);
+    const broken2 = G.landmarks.panes(poi.id).filter((p) => p.broken).length;
+    const ds = G.landmarks.doorState(poi.id)[0];
+    p.exitVehicle({ instant: true });
+    G.vehicles.despawn(car);
+    return { okBreak, broken1, broken2, panes: panes0.length, maxIn: +maxIn.toFixed(2), doorBroken: !!(ds && ds.broken), stats: G.landmarks.stats(), errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
+  }, { id: walk.id });
+  h.log('crash: ' + JSON.stringify(crash));
+  h.assert(!crash.error && crash.panes >= 6, 'konbini front is made of panes (' + crash.panes + ')');
+  h.assert(crash.okBreak && crash.broken1 === 1, 'breakGlass(point) shatters one pane');
+  h.assert(crash.maxIn > -0.5, 'the car reaches the glass line (' + crash.maxIn + ' m past the front)');
+  h.assert(crash.broken2 > crash.broken1 || crash.doorBroken, 'the car breaks the front (panes ' + crash.broken2 + ', door broken ' + crash.doorBroken + ')');
+  h.assert(crash.errors.length === 0, 'no errors during the crash (' + crash.errors.join('; ') + ')');
+
+  // ---- shutters roll up for the player / a vehicle -----------------------------------------------------
+  const shut = await h.evalG((G) => {
+    const poi = G.world.poisOfType('mod_garage').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];
+    if (!poi) return { missing: true };
+    const rec = G.landmarks.get(poi.id);
+    const b = rec.bounds;
+    const fx = Math.sin(b.yaw);
+    const fz = Math.cos(b.yaw);
+    G.debug.teleport(b.cx + fx * (b.d * 0.5 + 30), b.cz + fz * (b.d * 0.5 + 30));
+    for (let i = 0; i < 6 && G.landmarks.get(poi.id).lod !== 0; i++) {
+      G.debug.settle(30000);
+      G.debug.advance(0.5, { render: false });
+    }
+    G.debug.advance(1, { render: false });
+    const s0 = G.landmarks.shutterState(poi.id);
+    const bay = rec.spots.bay && rec.spots.bay[0];
+    if (!bay) return { noBay: true, s0 };
+    G.player.teleport(bay.x + fx * 3.0, NaN, bay.z + fz * 3.0, b.yaw + Math.PI);
+    G.debug.advance(3, { render: false });
+    const s1 = G.landmarks.shutterState(poi.id);
+    G.player.teleport(bay.x + fx * 30, NaN, bay.z + fz * 30, b.yaw);
+    G.debug.advance(4, { render: false });
+    const s2 = G.landmarks.shutterState(poi.id);
+    return { id: poi.id, s0: s0.map((s) => [+s.open.toFixed(2), s.hasCollider]), s1: s1.map((s) => [+s.open.toFixed(2), s.hasCollider]), s2: s2.map((s) => [+s.open.toFixed(2), s.hasCollider]) };
+  });
+  h.log('shutters: ' + JSON.stringify(shut));
+  if (!shut.missing) {
+    h.assert(!shut.noBay && shut.s0.length >= 1 && shut.s0.every((s) => s[0] === 0 && s[1]), 'garage shutters start closed with colliders');
+    h.assert(shut.s1.some((s) => s[0] > 0.9 && !s[1]), 'the shutter in front of the player rolls up and its collider goes');
+    h.assert(shut.s2.every((s) => s[0] < 0.2), 'shutters close again when nobody is near');
+  }
+
+  // ---- gas pump explosion -------------------------------------------------------------------------------
+  const pump = await h.evalG((G) => {
+    const poi = G.world.poisOfType('gas_station').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];
+    const rec = G.landmarks.get(poi.id);
+    const b = rec.bounds;
+    G.debug.teleport(b.cx + Math.sin(b.yaw) * (b.d * 0.5 + 12), b.cz + Math.cos(b.yaw) * (b.d * 0.5 + 12));
+    for (let i = 0; i < 6 && G.landmarks.get(poi.id).lod !== 0; i++) {
+      G.debug.settle(30000);
+      G.debug.advance(0.5, { render: false });
+    }
+    const n0 = G.landmarks.pumps(poi.id).length;
+    const col0 = G.landmarks.stats().colliders;
+    const ok = G.landmarks.explodePump(poi.id, 0);
+    G.debug.advance(1.5, { render: false });
+    const after = G.landmarks.pumps(poi.id);
+    return { n0, ok, broken: after.filter((p) => p.broken).length, pumpsBlown: G.landmarks.stats().pumpsBlown, errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
+  });
+  h.log('pump: ' + JSON.stringify(pump));
+  h.assert(pump.n0 >= 2 && pump.ok && pump.broken >= 1, 'explodePump blows a pump (' + pump.broken + '/' + pump.n0 + ')');
+  h.assert(pump.errors.length === 0, 'no errors from the explosion (' + pump.errors.join('; ') + ')');
+
+  // ---- memory plateau over a round trip --------------------------------------------------------------
+  const mem = await h.evalG((G) => {
+    const spots = ['hospital', 'casino', 'convenience_store', 'fire_station'].map((t) => G.world.poisOfType(t).slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0]).filter(Boolean);
+    const rows = [];
+    for (let r = 0; r < 2; r++) {
+      for (const poi of spots) {
+        G.debug.teleport(poi.x, poi.z);
+        G.debug.settle(30000);
+        G.debug.advance(0.5, { render: true });
+        const st = G.landmarks.stats();
+        const ds = G.debug.stats();
+        rows.push({ active: st.active, meshes: ds.geometries, col: st.colliders, interiors: G.interiors.list.length, dyn: st.dyn, veh: st.liveVehicles, heap: ds.heapMB });
+      }
+    }
+    return rows;
+  });
+  const half = mem.length / 2;
+  const a = mem[half - 1];
+  const b = mem[mem.length - 1];
+  h.log('memory: ' + JSON.stringify(mem));
+  h.assert(b.active <= a.active * 1.25 + 4 && b.interiors <= a.interiors * 1.25 + 4, 'landmark items / interiors plateau over a round trip (' + a.active + '→' + b.active + ', ' + a.interiors + '→' + b.interiors + ')');
+  h.assert(b.meshes <= a.meshes * 1.3 + 40, 'scene geometries plateau (' + a.meshes + '→' + b.meshes + ')');
+  h.assert(b.col < 2500 && b.dyn < 400, 'collider / dynamic counts bounded (' + b.col + ', ' + b.dyn + ')');
+
+  const errs = await h.errors();
+  h.assert(errs.length === 0, 'no runtime errors (' + errs.map((e) => e.msg).slice(0, 3).join('; ') + ')');
+};

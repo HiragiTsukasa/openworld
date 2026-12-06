@@ -1,5 +1,5 @@
 // Landmark viewer: node tools/shot.mjs --script tools/shot.d/lm_view.mjs [--q high] [--time 12]
-//   env LM_TYPE=convenience_store LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z
+//   env LM_TYPE=convenience_store LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z LM_HOUR=22 LM_TAG=night
 // Teleports the player in front of the n-th POI of the type (nearest to LM_NEAR, default city
 // centre), settles, places the debug camera and saves <out>/<type>_<idx>_<view>.png.
 import path from 'node:path';
@@ -25,14 +25,19 @@ async function one(page, h, type) {
       // stand on the street side in front of the lot
       const sx = b.cx + fx * (b.d * 0.5 + 6);
       const sz = b.cz + fz * (b.d * 0.5 + 6);
+      G.debug.camRelease();
+      if (a.hour !== null) G.sky.setHour(a.hour);
       G.debug.teleport(sx, sz);
-      G.debug.settle(30000);
-      G.debug.advance(0.5, { render: false });
-      G.debug.settle(20000);
-      const r2 = G.landmarks.get(poi.id);
+      let r2 = rec;
+      for (let i = 0; i < 8; i++) {
+        G.debug.settle(30000);
+        r2 = G.landmarks.get(poi.id);
+        if (r2.lod === 0) break;
+        G.debug.advance(0.5, { render: false });
+      }
       return { poi: { id: poi.id, name: poi.name, x: poi.x, y: poi.y, z: poi.z, yaw: poi.yaw }, bounds: b, spots: r2.spots, built: r2.built, lod: r2.lod, stats: G.landmarks.stats(), errors: G.debug.errors.length };
     },
-    { type, idx, nx: near[0], nz: near[1] }
+    { type, idx, nx: near[0], nz: near[1], hour: process.env.LM_HOUR ? Number(process.env.LM_HOUR) : null }
   );
   if (info.error) {
     console.log(info.error);
@@ -47,8 +52,9 @@ async function one(page, h, type) {
   for (const view of views) {
     let cam;
     if (view === 'ext') {
-      const dist = Math.max(b.d * 0.5 + 14, 22);
-      cam = [b.cx + fx * dist + rx * dist * 0.55, b.y + 7 + b.w * 0.08, b.cz + fz * dist + rz * dist * 0.55, b.cx, b.y + 3, b.cz];
+      const span = Math.max(b.w, b.d);
+      const dist = span < 8 ? 7 : Math.max(span * 0.5 + 16, 24);
+      cam = [b.cx + fx * dist + rx * dist * 0.6, b.y + 8 + span * 0.12, b.cz + fz * dist + rz * dist * 0.6, b.cx, b.y + 3 + span * 0.03, b.cz - fz * span * 0.1];
     } else if (view === 'front') {
       const dist = b.d * 0.5 + 9;
       cam = [b.cx + fx * dist, b.y + 2.0, b.cz + fz * dist, b.cx, b.y + 2.5, b.cz - fz * 2];
@@ -74,7 +80,7 @@ async function one(page, h, type) {
     }
     await h.evalG((G, c) => G.debug.cam(c[0], c[1], c[2], c[3], c[4], c[5]), cam);
     await h.advance(0.6);
-    const file = path.join(out, `${type}_${idx}_${view}.png`);
+    const file = path.join(out, `${type}_${idx}_${view}${process.env.LM_TAG ? '_' + process.env.LM_TAG : ''}.png`);
     await h.shot(file);
     console.log('shot ' + file);
   }

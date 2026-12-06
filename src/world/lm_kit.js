@@ -56,6 +56,7 @@ export class SignAtlas {
     if (!r) return this.white || [0, 0, 1, 1];
     this.ctx.fillStyle = '#' + hex.toString(16).padStart(6, '0');
     this.ctx.fillRect(r.px, r.py, r.pw, r.ph);
+    r.lit = true;
     this.cells.set(key, r);
     this.dirty = true;
     return r;
@@ -108,6 +109,8 @@ export class SignAtlas {
       this.ctx.fillStyle = '#f4f1e8';
       this.ctx.fillRect(r.px, r.py, r.pw, r.ph);
     }
+    // lit (back-lit / neon) cells glow at night; printed boards only catch a little light
+    r.lit = typeof st === 'object' ? !!(st.lit || st.base === 'neon') : st === 'neon' || st === 'lightbox';
     this.cells.set(key, r);
     this.dirty = true;
     return r;
@@ -169,6 +172,21 @@ export function room(ctx, r) {
   B.collide(r.x1, 0, r.z0, r.x1 + t, h + 0.2, r.z1);
   // skirting
   B.box('int_furn', r.x0, 0.04, r.z0, r.x1, 0.14, r.z0 + 0.03, { col: C.darkgrey, faces: 's' });
+  // dado band (accent stripe on the three solid walls)
+  if (r.dado) {
+    const dy0 = r.dadoY !== undefined ? r.dadoY : 0.95;
+    const dh = r.dadoH || 0.12;
+    B.box('int_furn', r.x0, dy0, r.z0, r.x1, dy0 + dh, r.z0 + 0.03, { col: r.dado, faces: 's' });
+    B.box('int_furn', r.x0, dy0, r.z0, r.x0 + 0.03, dy0 + dh, r.z1, { col: r.dado, faces: 'e' });
+    B.box('int_furn', r.x1 - 0.03, dy0, r.z0, r.x1, dy0 + dh, r.z1, { col: r.dado, faces: 'w' });
+  }
+  // pillars (free-standing columns inside large rooms): [[x, z], ...]
+  if (r.pillars) {
+    for (const [px, pz] of r.pillars) {
+      B.boxC('int_wall', px - 0.35, 0, pz - 0.35, px + 0.35, h, pz + 0.35, { col: r.pillarCol || wallCol });
+      if (r.dado) B.box('int_furn', px - 0.37, 0.95, pz - 0.37, px + 0.37, 1.07, pz + 0.37, { col: r.dado, faces: 'nsew' });
+    }
+  }
   // ceiling: collider so the camera / jumps stay below it (the building roof is above)
   B.collide(r.x0 - t, h, r.z0 - t, r.x1 + t, h + 0.3, r.z1 + t);
   // front (+z) wall
@@ -615,6 +633,9 @@ export function fascia(ctx, x0, x1, y0, y1, z, opts) {
   B.collide(x0, y0, z - 0.3, x1, y1, z + 0.09);
 }
 
+/** night glow of a sign cell: back-lit cells 1, printed boards 0.4 */
+const litGlow = (uv) => (uv && uv.lit === false ? 0.4 : 1);
+
 /** signBoard(ctx, x, y, z, w, dir, uv, opts) — backed sign board (board depth 0.12) with the cell's aspect. */
 export function signBoard(ctx, x, y, z, w, dir, uv, opts) {
   const B = ctx.B;
@@ -622,7 +643,7 @@ export function signBoard(ctx, x, y, z, w, dir, uv, opts) {
   const h = o.h || w / (uv.aspect || 4);
   const d = o.depth || 0.12;
   const bc = o.backCol || C.charcoal;
-  const glow = o.glow !== undefined ? o.glow : 1;
+  const glow = o.glow !== undefined ? o.glow : litGlow(uv);
   const hw = w * 0.5;
   const hh = h * 0.5;
   if (dir === 's') {
@@ -651,13 +672,13 @@ export function pylon(ctx, x, z, h, uv, opts) {
   B.cyl('metal_painted', x, 0, z, o.poleR || 0.18, h - bh, { col: pc, segs: 10 });
   B.collide(x - 0.25, 0, z - 0.25, x + 0.25, h, z + 0.25);
   B.box('metal_painted', x - w * 0.5 - 0.1, h - bh - 0.1, z - 0.2, x + w * 0.5 + 0.1, h + 0.1, z + 0.2, { col: o.backCol || C.charcoal, faces: 'ewtb' });
-  B.panel('sign', x, h - bh * 0.5, z + 0.205, w, bh, 's', { uvs: uv, glow: 1 });
-  B.panel('sign', x, h - bh * 0.5, z - 0.205, w, bh, 'n', { uvs: uv, glow: 1 });
+  B.panel('sign', x, h - bh * 0.5, z + 0.205, w, bh, 's', { uvs: uv, glow: litGlow(uv) });
+  B.panel('sign', x, h - bh * 0.5, z - 0.205, w, bh, 'n', { uvs: uv, glow: litGlow(uv) });
   if (o.sub) {
     const sh = w / (o.sub.aspect || 4);
     B.box('metal_painted', x - w * 0.5 - 0.1, h - bh - sh - 0.2, z - 0.2, x + w * 0.5 + 0.1, h - bh - 0.1, z + 0.2, { col: o.backCol || C.charcoal, faces: 'ewtb' });
-    B.panel('sign', x, h - bh - 0.15 - sh * 0.5, z + 0.205, w, sh, 's', { uvs: o.sub, glow: 1 });
-    B.panel('sign', x, h - bh - 0.15 - sh * 0.5, z - 0.205, w, sh, 'n', { uvs: o.sub, glow: 1 });
+    B.panel('sign', x, h - bh - 0.15 - sh * 0.5, z + 0.205, w, sh, 's', { uvs: o.sub, glow: litGlow(o.sub) });
+    B.panel('sign', x, h - bh - 0.15 - sh * 0.5, z - 0.205, w, sh, 'n', { uvs: o.sub, glow: litGlow(o.sub) });
   }
 }
 
@@ -667,8 +688,8 @@ export function verticalSign(ctx, x, y, z, h, uv, opts) {
   const w = h / 4;
   const o = opts || {};
   B.box('metal_painted', x - 0.12, y, z - w * 0.5 - 0.05, x + 0.12, y + h, z + w * 0.5 + 0.05, { col: o.backCol || C.charcoal, faces: 'nstb' });
-  B.panel('sign', x + 0.125, y + h * 0.5, z, w, h, 'e', { uvs: uv, glow: 1 });
-  B.panel('sign', x - 0.125, y + h * 0.5, z, w, h, 'w', { uvs: uv, glow: 1 });
+  B.panel('sign', x + 0.125, y + h * 0.5, z, w, h, 'e', { uvs: uv, glow: litGlow(uv) });
+  B.panel('sign', x - 0.125, y + h * 0.5, z, w, h, 'w', { uvs: uv, glow: litGlow(uv) });
   B.collide(x - 0.12, y, z - w * 0.5, x + 0.12, y + h, z + w * 0.5);
 }
 
@@ -693,13 +714,15 @@ export function canopy(ctx, c) {
 }
 
 /** bollards(ctx, x0, x1, z, n) — short steel bollards along the front. */
-export function bollards(ctx, x0, x1, z, n, colr) {
+export function bollards(ctx, x0, x1, z, n, colr, opts) {
   const B = ctx.B;
+  const o = opts || {};
   for (let i = 0; i < n; i++) {
     const x = x0 + ((i + 0.5) / n) * (x1 - x0);
     B.cyl('metal_painted', x, 0, z, 0.08, 0.9, { col: colr || C.steel, segs: 8 });
     B.box('metal_painted', x - 0.08, 0.86, z - 0.08, x + 0.08, 0.94, z + 0.08, { col: C.yellow, faces: 'nsewt' });
-    B.collide(x - 0.1, 0, z - 0.1, x + 0.1, 0.95, z + 0.1);
+    // soft: flexible posts a car drives over (drive-through fronts)
+    B.collide(x - 0.1, 0, z - 0.1, x + 0.1, 0.95, z + 0.1, o.soft ? { soft: true } : undefined);
   }
 }
 
