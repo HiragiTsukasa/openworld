@@ -456,7 +456,9 @@ G.debug.findDriveSpot(x, z, {length = 80, left = 1.2, right = 1.2, maxR = 2500,
   // → {x, y, z, yaw, lane (id), s, length, type}: nearest lane point with a straight, gentle,
   //   kerb-free stretch of `length` m ahead; the corridor (`left` / `right` m from the lane
   //   centre, driver's left / right) is checked against sidewalks / kerb bevels and swept for
-  //   STATIC | PROP | VEHICLE colliders with physics overlap tests (chunks are loaded first)
+  //   STATIC | PROP | VEHICLE colliders with physics overlap tests at two heights (chunks are
+  //   loaded first) and rejected when a loose / knocked-over prop (`G.props.inspect`) lies on
+  //   it — session-persisted debris from earlier crash tests otherwise ends up under the car
 G.debug.findOpenGround(x, z, {radius = 10, maxSlope = 0.12, maxR = 1500, step = 24, minY = 1})
   // → {x, y, z}: flat ground (no road, lot or water) of `radius` m, free of colliders
 G.debug.findClearSpot(x, z, {radius = 2.5, maxR = 60, step = 3, maxSlope = 0.25})
