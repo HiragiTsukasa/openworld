@@ -1,0 +1,83 @@
+// Landmark viewer: node tools/shot.mjs --script tools/shot.d/lm_view.mjs [--q high] [--time 12]
+//   env LM_TYPE=convenience_store LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z
+// Teleports the player in front of the n-th POI of the type (nearest to LM_NEAR, default city
+// centre), settles, places the debug camera and saves <out>/<type>_<idx>_<view>.png.
+import path from 'node:path';
+
+export default async (page, h) => {
+  for (const type of (process.env.LM_TYPE || 'convenience_store').split(',')) await one(page, h, type);
+};
+
+async function one(page, h, type) {
+  const idx = Number(process.env.LM_IDX || 0);
+  const views = (process.env.LM_VIEW || 'ext').split(',');
+  const out = process.env.LM_OUT || '/tmp';
+  const near = (process.env.LM_NEAR || '0,0').split(',').map(Number);
+  const info = await h.evalG(
+    async (G, a) => {
+      const pois = G.world.poisOfType(a.type).slice().sort((p, q) => Math.hypot(p.x - a.nx, p.z - a.nz) - Math.hypot(q.x - a.nx, q.z - a.nz));
+      const poi = pois[a.idx];
+      if (!poi) return { error: 'no poi ' + a.type + ' #' + a.idx + ' (have ' + pois.length + ')' };
+      const rec = G.landmarks.get(poi.id);
+      const b = rec.bounds;
+      const fx = Math.sin(b.yaw);
+      const fz = Math.cos(b.yaw);
+      // stand on the street side in front of the lot
+      const sx = b.cx + fx * (b.d * 0.5 + 6);
+      const sz = b.cz + fz * (b.d * 0.5 + 6);
+      G.debug.teleport(sx, sz);
+      G.debug.settle(30000);
+      G.debug.advance(0.5, { render: false });
+      G.debug.settle(20000);
+      const r2 = G.landmarks.get(poi.id);
+      return { poi: { id: poi.id, name: poi.name, x: poi.x, y: poi.y, z: poi.z, yaw: poi.yaw }, bounds: b, spots: r2.spots, built: r2.built, lod: r2.lod, stats: G.landmarks.stats(), errors: G.debug.errors.length };
+    },
+    { type, idx, nx: near[0], nz: near[1] }
+  );
+  if (info.error) {
+    console.log(info.error);
+    return;
+  }
+  console.log(JSON.stringify({ poi: info.poi, built: info.built, lod: info.lod, spots: Object.keys(info.spots || {}), stats: info.stats }));
+  const b = info.bounds;
+  const fx = Math.sin(b.yaw);
+  const fz = Math.cos(b.yaw);
+  const rx = Math.cos(b.yaw);
+  const rz = -Math.sin(b.yaw);
+  for (const view of views) {
+    let cam;
+    if (view === 'ext') {
+      const dist = Math.max(b.d * 0.5 + 14, 22);
+      cam = [b.cx + fx * dist + rx * dist * 0.55, b.y + 7 + b.w * 0.08, b.cz + fz * dist + rz * dist * 0.55, b.cx, b.y + 3, b.cz];
+    } else if (view === 'front') {
+      const dist = b.d * 0.5 + 9;
+      cam = [b.cx + fx * dist, b.y + 2.0, b.cz + fz * dist, b.cx, b.y + 2.5, b.cz - fz * 2];
+    } else if (view === 'top') {
+      cam = [b.cx + fx * 12, b.y + 45, b.cz + fz * 12, b.cx, b.y, b.cz];
+    } else if (view === 'door' || view === 'int') {
+      const door = info.spots && info.spots.door && info.spots.door[0];
+      const clerk = info.spots && info.spots.clerk && info.spots.clerk[0];
+      const dx = door ? door.x : info.poi.x;
+      const dz = door ? door.z : info.poi.z;
+      const dy = door ? door.y : info.poi.y;
+      const yaw = door ? door.yaw : b.yaw + Math.PI;
+      const lx = Math.sin(yaw);
+      const lz = Math.cos(yaw);
+      if (view === 'door') cam = [dx - lx * 1.0, dy + 1.7, dz - lz * 1.0, dx + lx * 8, dy + 1.2, dz + lz * 8];
+      else {
+        const tx = clerk ? clerk.x : dx + lx * 6;
+        const tz = clerk ? clerk.z : dz + lz * 6;
+        cam = [dx + lx * 3.5, dy + 1.8, dz + lz * 3.5, tx, dy + 1.1, tz];
+      }
+      // walk the player in through the door so the interior tracking is exercised
+      await h.evalG((G, a) => G.debug.teleport(a.x, a.z), { x: dx + lx * 2.5, z: dz + lz * 2.5 });
+    }
+    await h.evalG((G, c) => G.debug.cam(c[0], c[1], c[2], c[3], c[4], c[5]), cam);
+    await h.advance(0.6);
+    const file = path.join(out, `${type}_${idx}_${view}.png`);
+    await h.shot(file);
+    console.log('shot ' + file);
+  }
+  const after = await h.evalG((G) => ({ errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5), indoors: G.interiors.current ? G.interiors.current.name : null, stats: G.debug.stats() }));
+  console.log(JSON.stringify(after));
+}
