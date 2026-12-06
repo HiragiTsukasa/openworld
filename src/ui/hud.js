@@ -965,6 +965,7 @@ const KEYS = {
   foot: [['WASD', '移動'], ['Space', 'ジャンプ'], ['Shift', 'ダッシュ'], ['E', '調べる'], ['F', '乗る'], ['右クリック', '構える'], ['Q', '武器'], ['M', 'マップ'], ['Tab', 'スマホ'], ['Esc', 'ポーズ']],
   ground: [['W / S', 'アクセル / ブレーキ'], ['A / D', 'ハンドル'], ['Space', 'ドリフト'], ['Shift', 'ニトロ'], ['H', 'ホーン'], ['N', 'ラジオ'], ['V', '視点'], ['F', '降りる']],
   air: [['W / S', 'ピッチ'], ['A / D', 'ロール'], ['Q / E', 'ヨー'], ['Shift', '上昇 / 加速'], ['Ctrl', '下降 / 減速'], ['F', '降りる']],
+  passenger: [['マウス', '見回す'], ['J', '撃つ'], ['Q', '武器'], ['N', 'ラジオ'], ['V', '視点'], ['F', '降りる']],
 };
 
 function keyHints(ctx) {
@@ -973,7 +974,7 @@ function keyHints(ctx) {
     root.style.removeProperty('--mg-keys-h');
     return;
   }
-  const set = ctx === 'heli' || ctx === 'plane' ? KEYS.air : ctx === 'car' || ctx === 'bike' || ctx === 'boat' || ctx === 'tank' ? KEYS.ground : ctx === 'foot' ? KEYS.foot : null;
+  const set = ctx === 'heli' || ctx === 'plane' ? KEYS.air : ctx === 'car' || ctx === 'bike' || ctx === 'boat' || ctx === 'tank' ? KEYS.ground : ctx === 'passenger' ? KEYS.passenger : ctx === 'foot' ? KEYS.foot : null;
   if (!set) {
     N.keys.classList.add('mg-hidden');
     root.style.setProperty('--mg-keys-h', '6px');

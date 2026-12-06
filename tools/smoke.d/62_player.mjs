@@ -606,6 +606,15 @@ export default async (page, h) => {
     G.input.simulate({ throttle: 1 });
     G.debug.advance(2.5, { render: false });
     out.speed = car.speed;
+    {
+      // diagnostics for a slow start (state left by earlier scenarios)
+      const dn = { x: 0, y: -1, z: 0 };
+      const hit = G.physics.raycast({ x: car.pos.x, y: car.pos.y + 1, z: car.pos.z }, dn, 6, { excludeBody: car.body });
+      const near = [];
+      G.physics.overlapSphere(car.pos, 6, (c, e) => near.push((e && e.type) || 'static:' + (c.shape ? c.shape.type : '?')), {});
+      const lv = car.body.linvel();
+      out.diag = { s: +spot.s.toFixed(1), x: +car.pos.x.toFixed(1), z: +car.pos.z.toFixed(1), y: +car.pos.y.toFixed(2), ground: +G.world.groundAt(car.pos.x, car.pos.z).toFixed(2), under: hit ? ((hit.entity && hit.entity.type) || 'static') + '@' + hit.distance.toFixed(2) : null, surf: G.world.surfaceAt(car.pos.x, car.pos.z), ready: G.chunks.isReady(car.pos.x, car.pos.z), near: near.slice(0, 12), engine: car.engineOn, health: car.health, grav: G.physics.gravityScale, wx: G.weather ? G.weather.current + ':' + (G.weather.wetness || 0).toFixed(2) : null, lv: [lv.x, lv.y, lv.z].map((n) => +n.toFixed(2)), rot: [car.model.group.rotation.x.toFixed(2), car.model.group.rotation.z.toFixed(2)], thr: G.input.throttle, hb: G.input.btn('handbrake').down, scale: G.time.scale, ctl: car.controller && car.controller.state ? car.controller.state : null, driver: car.driver === p, seat: p.seat, ctrlEn: p.controlEnabled, entering: p.entering, props: G.props && G.props.inspect ? G.props.inspect(car.pos, 7).map((r) => r.kind + ':' + r.state + (r.moved ? 'm' : '') + '@' + (r.x - car.pos.x).toFixed(1) + ',' + (r.z - car.pos.z).toFixed(1) + ',' + ((r.y || 0) - car.pos.y).toFixed(1)) : null };
+    }
     out.suspended = car.suspended;
     out.follows = p.pos.distanceTo(car.pos) < 0.6;
     G.input.simulate({ brake: 1 });
@@ -720,7 +729,7 @@ export default async (page, h) => {
   h.assert(veh.ctx === 'car' && veh.cam === 'vehicle' && veh.speed > 4 && veh.follows, 'drives (' + veh.speed.toFixed(1) + ' m/s), car context + chase camera');
   h.assert(veh.exit && veh.exitState === 'foot' && veh.gap > 0.9 && veh.gap < 6 && veh.exitGrounded, 'exits beside the car (' + veh.gap.toFixed(2) + ' m)');
   h.assert(veh.bailSpeed > 8 && veh.bailState === 'ragdoll' && veh.bailUp === 'foot', 'bailing out at ' + veh.bailSpeed.toFixed(1) + ' m/s knocks the player down, gets up');
-  h.assert(veh.npcDrives && veh.passenger && veh.passCtx === 'car', 'rides as a passenger in seat 1 (' + veh.passCtx + ' context: look, drive-by, exit)');
+  h.assert(veh.npcDrives && veh.passenger && veh.passCtx === 'passenger', 'rides as a passenger in seat 1 (' + veh.passCtx + ' context: look, drive-by, exit)');
   h.assert(veh.jack && veh.jackDriver && veh.npcOut && veh.stolenFrom && /carjack/.test(veh.crimes), 'carjack: driver pulled out, vehicle:stolen + crime (' + veh.crimes + ')');
   h.assert(veh.onRoof && veh.busMoved > 5 && veh.ride.state === 'foot' && veh.ride.dy > 2 && veh.ride.drift < 1.2 && veh.jumpOnCar > 0, 'rides on a moving bus roof ' + JSON.stringify(veh.ride) + ' bus ' + veh.busMoved.toFixed(1) + ' m');
   h.assert(/ragdoll/.test(veh.hit.seen) && veh.hit.dmg > 5 && veh.hitUp === 'foot', 'a car hit knocks the player down ' + JSON.stringify(veh.hit));

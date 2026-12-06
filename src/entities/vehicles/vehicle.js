@@ -1221,7 +1221,8 @@ export const vehicles = registerSystem({
     v.alarm = o.alarm !== undefined ? !!o.alarm : v.locked && (seed & 3) !== 0;
     v.parked = !!o.parked;
     v.persistent = !!o.persistent;
-    v.radioStation = (seed >>> 5) % 9 === 0 ? -1 : ((seed >>> 3) % 7);
+    const nSt = G.radio && G.radio.stations && G.radio.stations.length ? G.radio.stations.length : 8;
+    v.radioStation = (seed >>> 5) % 9 === 0 ? -1 : ((seed >>> 3) % nSt);
     if (o.engineOn) v.engineOn = v.canRunEngine();
     if (o.damaged) v.takeDamage(v.maxHealth * (typeof o.damaged === 'number' ? clamp(o.damaged, 0, 0.84) : 0.5), { type: 'collision', zone: (seed & 1) ? 'front' : 'left' });
     v._spawnT = G.time.game;

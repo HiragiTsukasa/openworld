@@ -216,13 +216,21 @@ export default async (page, h) => {
       let minFwd = 99;
       let mounted = false;
       G.input.simulate({ throttle: 0.3 });
+      // measure only the kerb: stop once the car has left the sidewalk on the far side (lots,
+      // fences and trees beyond it are not the kerb's doing)
+      let onWalk = 0;
       for (let i = 0; i < 90; i++) {
         G.debug.advance(1 / 60, { render: false });
         const v = car.body.linvel();
         const fwd = v.x * Math.sin(yaw) + v.z * Math.cos(yaw);
         if (v.y > maxVy) maxVy = v.y;
         if (fwd < minFwd) minFwd = fwd;
-        if (G.world.surfaceAt(car.pos.x, car.pos.z) === 'sidewalk') mounted = true;
+        const walk = G.world.surfaceAt(car.pos.x, car.pos.z) === 'sidewalk';
+        if (walk) {
+          mounted = true;
+          onWalk++;
+        } else if (mounted) break;
+        if (onWalk > 24) break;
       }
       G.input.simulate(null);
       runs.push({ ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up: !car.upsideDown });

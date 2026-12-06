@@ -321,7 +321,7 @@ G.input.look        // {dx, dy} radians accumulated this frame (consumed by came
 G.input.steer, G.input.throttle, G.input.brake      // -1..1 / 0..1 / 0..1 (vehicle contexts)
 G.input.pitch, G.input.roll, G.input.yaw, G.input.lift   // aircraft contexts
 G.input.btn(name)   // {down, pressed, released, heldTime}
-G.input.setContext(ctx)   // gameplay base context: 'foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|...
+G.input.setContext(ctx)   // gameplay base context: 'foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|'passenger'|...
 G.input.pushContext(ctx) → restore()   // UI overlay ('menu'|'photo'|...) on top of the base
 G.input.context           // effective: top overlay, else the base
 G.input.isTouch

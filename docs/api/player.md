@@ -44,7 +44,7 @@ something on top). Set the character animation yourself (`player.character.setSt
 * `enterVehicle(v, seat=0, {instant, passenger, force})` — synchronous seat; the walk-to-door
   animation is visual (`player.entering`); pedals / steering skip it. Driver in seat 0 is pulled
   out unless `passenger` → `vehicle:stolen {vehicle, from}`, `G.police.reportCrime('carjack')`,
-  `theft` stimulus. Passengers use the vehicle class context too (look, drive-by, exit).
+  `theft` stimulus. Passengers (seat ≥ 1) get the `'passenger'` input context (look, drive-by, radio, exit — no pedals; keyboard bindings of the ground group).
 * `exitVehicle({instant, eject})` — > 7 m/s or `eject` = bail (ragdoll, damage > 9 m/s); aircraft
   higher than 4 m = free fall (parachute if carried).
 * `ragdoll({impulse, duration, force})`, `takeDamage(n, info)` (armor absorbs 70 % except

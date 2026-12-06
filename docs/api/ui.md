@@ -241,6 +241,7 @@ slider top in aircraft), and the contextual action pill (`G.input.setActionLabel
 | foot | `attack` (weapon icon), `jump`, `aim`, `sprint`, `crouch`, `weapon` (tap = next, hold = weapon wheel), `reload` (ranged only), `enterExit`, `interact` pill, util `camera emote gadget` |
 | car / bike / boat | `throttle` (axis), `brake`, `handbrake`, `nitro` (when the vehicle has boost), `attack` (drive-by, shown by its label), `horn`, `radio` (hold = radio wheel), `enterExit`, util `camera lights siren` |
 | tank | `attack` 砲撃, `throttle` 前進, `brake` 後退, `aim` ズーム, `special1` 機銃, `horn`, `radio`, `enterExit` |
+| passenger | riding along (seat ≥ 1: taxi / bus / ferry rides, NPC-driven cars): `enterExit` 降りる (primary), `attack` (drive-by, shown by its label), `radio`, `interact` pill, util `camera`; no joystick — the whole left half is camera look |
 | heli / plane | slider `lift` (heli collective, springs to 0) / throttle (plane, latched), `yawR` `yawL`, `airbrake` (plane), `attack` / `special1` (hidden until labelled), `enterExit`, util `camera radio`; joystick = pitch / roll |
 | photo | `shutter` (attack), `camera`, `exitPhoto` |
 | menu | none |

@@ -143,6 +143,24 @@ function onNoteEnd() {
   this._g = null;
 }
 
+let _ceilCurve = null;
+/** soft-knee ceiling curve: linear to ±0.6, then tanh towards ±0.95 (never reaches ±0.99) */
+function ceilingCurve() {
+  if (_ceilCurve) return _ceilCurve;
+  const N = 4097;
+  const T = 0.6;
+  const C = 0.95;
+  const c = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1)) * 2 - 1;
+    const a = Math.abs(x);
+    const y = a <= T ? a : T + (C - T) * Math.tanh((a - T) / (C - T));
+    c[i] = x < 0 ? -y : y;
+  }
+  _ceilCurve = c;
+  return c;
+}
+
 class StationPlayer {
   /**
    * @param {BaseAudioContext} ctx
@@ -179,7 +197,12 @@ class StationPlayer {
     this.hp.type = 'highpass';
     this.hp.frequency.value = 24;
     this.hp.Q.value = 0.6;
-    this.tone.connect(this.hp).connect(this.glue).connect(this.out);
+    // peak ceiling: the compressor is not brick-wall (fast transients and dense chords overshoot
+    // it), so a soft saturator caps every sample at ±0.95 — transparent below ±0.6
+    this.ceil = ctx.createWaveShaper();
+    this.ceil.curve = ceilingCurve();
+    this.ceil.oversample = 'none';
+    this.tone.connect(this.hp).connect(this.glue).connect(this.ceil).connect(this.out);
     this.mixBus = g(0.9);
     this.mixBus.connect(this.tone);
     this.duck = g(1);
