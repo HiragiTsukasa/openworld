@@ -178,6 +178,11 @@ export function setBehavior(n, name, p) {
     case 'riot':
       begin(n, 'riot', 5, 0);
       break;
+    case 'busWait':
+      // wait at the nearest bus stop (p.poi forces one); wanders when none is near
+      n.base = 'wander';
+      if (!findBusStop(n, p && p.poi)) resume(n);
+      break;
     default:
       n.base = 'wander';
       resume(n);
@@ -754,6 +759,12 @@ function startAmbient(n) {
         p.kind = 'look';
       }
       break;
+    case 'bus':
+      if (!findBusStop(n)) {
+        const p = begin(n, 'stand', 0, rnd(3, 5));
+        p.kind = 'phone';
+      }
+      break;
     default:
       break;
   }
@@ -763,6 +774,93 @@ function startAmbient(n) {
 function benchFilter(e) {
   return e.type === 'prop' && typeof e.getSeat === 'function' && !e.broken;
 }
+
+// ---- bus stops: ambient passengers wait before the bus arrives (transit boards them) ---------------
+const busWaiters = new Map(); // poi.id → [npc]
+function findBusStop(n, forced) {
+  const W = G.world;
+  if (!W || !W.poisNear) return false;
+  const stops = forced && Number.isFinite(forced.x) ? [forced] : W.poisNear(n.pos.x, n.pos.z, 40, 'bus_stop');
+  if (!stops || !stops.length) return false;
+  let best = null;
+  let bd = Infinity;
+  for (let i = 0; i < stops.length; i++) {
+    const p = stops[i];
+    const q = busWaiters.get(p.id);
+    if (q && q.length >= 4) continue;
+    const dd = d2(p.x, p.z, n.pos.x, n.pos.z);
+    if (dd < bd) {
+      bd = dd;
+      best = p;
+    }
+  }
+  if (!best) return false;
+  let q = busWaiters.get(best.id);
+  if (!q) {
+    q = [];
+    busWaiters.set(best.id, q);
+  }
+  q.push(n);
+  const p = begin(n, 'busWait', 0, rnd(45, 120));
+  p.target = best;
+  p.kind = chance(0.6) ? 'phone' : 'idle';
+  n.waitingBus = best;
+  return true;
+}
+
+function leaveBusStop(n) {
+  const poi = n.waitingBus;
+  n.waitingBus = null;
+  const q = poi ? busWaiters.get(poi.id) : null;
+  if (!q) return;
+  const i = q.indexOf(n);
+  if (i >= 0) q.splice(i, 1);
+  if (!q.length) busWaiters.delete(poi.id);
+}
+
+/** queue spot i beside the stop, along the kerb (lane direction when known) → out {x, z, yaw} */
+function busSpot(poi, i, out) {
+  let dx = Math.cos(poi.yaw || 0);
+  let dz = -Math.sin(poi.yaw || 0);
+  let fx = Math.sin(poi.yaw || 0);
+  let fz = Math.cos(poi.yaw || 0);
+  const R = G.roads;
+  if (R && R.nearestLane) {
+    const nl = R.nearestLane(poi.x, poi.z, 18);
+    if (nl && nl.lane && R.lanePoint) {
+      const lp = R.lanePoint(nl.lane, nl.s, T.p);
+      const l = Math.hypot(lp.dx, lp.dz) || 1;
+      dx = lp.dx / l;
+      dz = lp.dz / l;
+      fx = nl.x - poi.x;
+      fz = nl.z - poi.z;
+      const fl = Math.hypot(fx, fz) || 1;
+      fx /= fl;
+      fz /= fl;
+    }
+  }
+  const k = 0.9 + Math.max(0, i) * 0.85;
+  out.x = poi.x - dx * k - fx * 0.3;
+  out.z = poi.z - dz * k - fz * 0.3;
+  out.yaw = Math.atan2(fx, fz);
+  return out;
+}
+
+/** waitingAt(poi | {x, z}, r = 12) → NPCs waiting for a bus at that stop (read-only array) */
+export function waitingAt(poi, r) {
+  _waitOut.length = 0;
+  if (!poi) return _waitOut;
+  if (poi.id !== undefined && busWaiters.has(poi.id)) {
+    const q = busWaiters.get(poi.id);
+    for (let i = 0; i < q.length; i++) if (q[i].alive && q[i].act === 'busWait') _waitOut.push(q[i]);
+    return _waitOut;
+  }
+  if (!Number.isFinite(poi.x)) return _waitOut;
+  const rr = (r || 12) * (r || 12);
+  for (const q of busWaiters.values()) for (let i = 0; i < q.length; i++) if (q[i].alive && q[i].act === 'busWait' && d2(q[i].pos.x, q[i].pos.z, poi.x, poi.z) < rr) _waitOut.push(q[i]);
+  return _waitOut;
+}
+const _waitOut = [];
 
 function findBench(n) {
   if (!G.entities || !G.entities.query) return false;
@@ -1382,6 +1480,53 @@ const ACTS = {
         n.state = 'idle';
         afterGetUp(n);
       }
+    },
+  },
+
+  busWait: {
+    beh: 'idle',
+    tick(n, dt, think) {
+      const p = n.actP;
+      const poi = p.target;
+      const q = poi ? busWaiters.get(poi.id) : null;
+      const i = q ? q.indexOf(n) : -1;
+      if (!poi || i < 0) {
+        resume(n);
+        return;
+      }
+      busSpot(poi, i, T.p);
+      if (p.stage === 0) {
+        const dist = n.navTo(T.p.x, T.p.z, n.walkSpeed, think, 0.25);
+        if (dist > 0.5) {
+          locoAnim(n, false);
+          if (n.actT > 40) resume(n);
+          return;
+        }
+        p.stage = 1;
+        n.stop();
+        if (p.kind === 'phone') {
+          n.hold('phone');
+          n.setAnim('phone', 0.3);
+        } else n.setAnim('idle', 0.3);
+        if (chance(0.4)) n.say('busWait');
+        return;
+      }
+      n.stop();
+      n.faceYaw = T.p.yaw;
+      n.state = 'idle';
+      if (think && chance(0.01)) n.say('busWait');
+      if (think && chance(0.15)) {
+        // glance down the road for the bus
+        n.lookAt({ x: poi.x + Math.sin(T.p.yaw + 1.2) * 20, y: n.pos.y + 1.5, z: poi.z + Math.cos(T.p.yaw + 1.2) * 20 }, 2);
+      }
+      if (n.actT >= n.actDur) {
+        if (chance(0.5)) n.say('busLate');
+        resume(n);
+      }
+    },
+    exit(n) {
+      leaveBusStop(n);
+      if (n.handKind === 'phone') n.hold(null);
     },
   },
 

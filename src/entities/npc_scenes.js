@@ -224,6 +224,16 @@ class Scene {
     for (const n of this.members) if (n.alive && n.scene === this) k++;
     return k;
   }
+
+  /** scene-specific interactions of a member (投げ銭, 止める, 道を教える …) → pushed into out */
+  items(n, out, player) {
+    if (!this.active || !this.def.items) return;
+    try {
+      this.def.items(this, n, out, player);
+    } catch (err) {
+      if (G.debug && G.debug.reportError) G.debug.reportError(err, 'npcs', 'sceneItems:' + this.kind);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

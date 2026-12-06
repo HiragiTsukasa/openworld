@@ -896,6 +896,14 @@ export const npcs = registerSystem({
     G.events.emit('npc:riot', { on: S.rioting });
   },
 
+  /**
+   * waitingAt(busStopPoi | {x, z}, r = 12) → NPCs waiting for a bus at that stop (ambient act
+   * 'busWait'; array reused — copy what you keep). Transit may board them: n.enterVehicle(bus,
+   * seat, {walk: true}) and despawn them at their destination.
+   */
+  waitingAt(poi, r) {
+    return B.waitingAt(poi, r);
+  },
   /** nearest(pos, radius, filter?) → Npc | null (filter(npc) → bool; alive ones only by default) */
   nearest(pos, radius, filter) {
     if (!pos) return null;

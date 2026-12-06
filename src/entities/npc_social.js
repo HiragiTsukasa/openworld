@@ -165,7 +165,7 @@ const NIGHT = {
   tourist: { photo: 3, phone: 2 },
   rich: { phone: 3, atm: 1 },
 };
-const DAY_EXTRA = { civilian: { vend: 0.8, atm: 0.3 }, office: { vend: 1, atm: 0.6 }, student: { vend: 1.2 }, worker: { vend: 1.4 }, tourist: { vend: 0.6, atm: 0.4 }, rich: { atm: 0.8 }, elderly: { atm: 0.3 } };
+const DAY_EXTRA = { civilian: { vend: 0.8, atm: 0.3, bus: 0.9 }, office: { vend: 1, atm: 0.6, bus: 1.2 }, student: { vend: 1.2, bus: 1.2 }, worker: { vend: 1.4, bus: 0.5 }, tourist: { vend: 0.6, atm: 0.4, bus: 0.8 }, rich: { atm: 0.8 }, elderly: { atm: 0.3, bus: 1.2 }, nightlife: { bus: 0.5 }, drunk: { bus: 0.4 } };
 const _w = {};
 /** ambientWeights(npc, base) → weights table (reused object) */
 export function ambientWeights(n, base) {
@@ -174,6 +174,7 @@ export function ambientWeights(n, base) {
   Object.assign(_w, night || base);
   const ex = DAY_EXTRA[n.archetype];
   if (ex && !night) for (const k in ex) _w[k] = (_w[k] || 0) + ex[k];
+  else if (ex && ex.bus) _w.bus = ex.bus * 0.6; // last buses: a few people still wait at night
   return _w;
 }
 

@@ -1124,9 +1124,26 @@ export class Npc {
     }
     if (G.physics.keepInWorld) G.physics.keepInWorld(b);
     const t = b.translation();
+    this.ragT += dt;
+    // held kinematically by something else (UFO tractor beam): our pos was overwritten since
+    // the last tick → carry the body along instead of letting it drop out of the beam
+    if (this.ragT > 0.05 && (this.pos.x - t.x) * (this.pos.x - t.x) + (this.pos.z - t.z) * (this.pos.z - t.z) + (this.pos.y + this.centerY * 0.35 - t.y) * (this.pos.y + this.centerY * 0.35 - t.y) > 2.25) {
+      _tv.x = this.pos.x;
+      _tv.y = this.pos.y + this.centerY * 0.35;
+      _tv.z = this.pos.z;
+      b.setTranslation(_tv, true);
+      _tv.x = _tv.y = _tv.z = 0;
+      b.setLinvel(_tv, true);
+      b.setAngvel(_tv, true);
+      this.ragRest = 0;
+      this.ragT = Math.min(this.ragT, this.ragDur * 0.5);
+      this.heldT = (this.heldT || 0) + dt;
+      this.character.setParams({ tumble: 0.6, velocity: this.velocity });
+      return;
+    }
+    this.heldT = 0;
     const lv = b.linvel();
     const av = b.angvel();
-    this.ragT += dt;
     const W = G.world;
     const terrain = W && W.heightAt ? W.heightAt(t.x, t.z) : -Infinity;
     if (Number.isFinite(terrain) && t.y < terrain - 0.6) {
@@ -1210,6 +1227,46 @@ export class Npc {
     }
     this._syncBody(true);
     B.afterRagdoll(this);
+  }
+
+  /**
+   * revive(health?) — a corpse comes back to life (ambulance medics, cheats): gets up with
+   * `health` (default 40 %) and wanders off. → true when it was dead. Emits npc:revive {npc}.
+   */
+  revive(health) {
+    if (this.alive || !S.list.includes(this)) return false;
+    this.alive = true;
+    this.health = Math.max(1, Math.min(this.maxHealth, Number.isFinite(health) ? health : this.maxHealth * 0.4));
+    this.mood = 'calm';
+    this.deathInfo = null;
+    this.corpseT = 0;
+    this.corpseFrozen = false;
+    this.stimCorpseT = 0;
+    this.onFire = false;
+    this.behavior = 'wander';
+    this.base = 'wander';
+    this.lastAttacker = null;
+    this.afterGetUp = null;
+    S.corpses = Math.max(0, S.corpses - 1);
+    try {
+      if (this.character.setExpression) this.character.setExpression('pain', 5);
+    } catch (_) {
+      /* optional */
+    }
+    if (this.rag) {
+      this.state = 'ragdoll'; // settles → afterRagdoll gets it up
+    } else {
+      const ch = this.character;
+      ch.group.quaternion.identity();
+      ch.group.rotation.set(0, this.yaw, 0);
+      this.pos.y = groundY(this.pos.x, this.pos.z, this.pos.y + 0.5, true);
+      this.prev.copy(this.pos);
+      this.getUp();
+      B.setAct(this, 'getup', 9, 1.15);
+      this.say('revived', { force: true });
+    }
+    G.events.emit('npc:revive', { npc: this });
+    return true;
   }
 
   /** stand up from lying (injured / after ragdoll) */

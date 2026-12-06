@@ -391,6 +391,16 @@ class Animal {
       t = null;
     }
     if (t) {
+      // held kinematically (UFO tractor beam): pos overwritten since the last tick → carry the body
+      if (this.ragT > 0.05 && d2(this.pos.x, this.pos.z, t.x, t.z) + (this.pos.y + this.sp.hp * 0.7 - t.y) * (this.pos.y + this.sp.hp * 0.7 - t.y) > 2.25) {
+        _v.set(this.pos.x, this.pos.y + this.sp.hp * 0.7, this.pos.z);
+        b.setTranslation(_v, true);
+        _v.set(0, 0, 0);
+        b.setLinvel(_v, true);
+        b.setAngvel(_v, true);
+        this.ragT = Math.min(this.ragT, 0.6);
+        return;
+      }
       const gy = groundY(t.x, t.z, t.y + 1);
       this.pos.set(t.x, Math.max(gy, t.y - this.sp.hp * 0.7), t.z);
       if (G.physics.keepInWorld) G.physics.keepInWorld(b);
@@ -984,6 +994,7 @@ class SharkProxy {
     const T = this.target;
     const tp = T && T.pos ? T.pos : null;
     let speed = 4;
+    let turnRate = 2.2;
     let tx = this.pos.x + Math.sin(this.yaw) * 10;
     let tz = this.pos.z + Math.cos(this.yaw) * 10;
     let ty = -1.0;
@@ -1013,9 +1024,12 @@ class SharkProxy {
       tx = tp.x;
       tz = tp.z;
       ty = -0.45;
-      speed = 10;
       const dd = d2(this.pos.x, this.pos.z, tp.x, tp.z);
-      if (dd < 2.4 * 2.4) {
+      // fast and agile: a 10 m/s shark turning at 2.2 rad/s orbits a swimmer at 4.5 m and never
+      // connects, so the lunge turns hard and slows down for the last metres
+      speed = dd < 36 ? 7 : 10;
+      turnRate = 5.5;
+      if (dd < 3.0 * 3.0) {
         this.bite(T);
         this.state = 'circle';
         this.circR = 14;
@@ -1036,7 +1050,7 @@ class SharkProxy {
     }
     const want = Math.atan2(tx - this.pos.x, tz - this.pos.z);
     const dy = wrap(want - this.yaw);
-    this.yaw = wrap(this.yaw + Math.max(-2.2 * dt, Math.min(2.2 * dt, dy)));
+    this.yaw = wrap(this.yaw + Math.max(-turnRate * dt, Math.min(turnRate * dt, dy)));
     this.pos.x += Math.sin(this.yaw) * speed * dt;
     this.pos.z += Math.cos(this.yaw) * speed * dt;
     this.pos.y += (ty - this.pos.y) * Math.min(1, dt * 1.5);
