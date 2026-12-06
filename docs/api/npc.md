@@ -293,7 +293,7 @@ ponds, cicada chorus 8:30–17:30 in forests / parks / suburbs (`animals:cicada 
 **Reactions**: `stimulus` gunfire / explosion / crash / honk / siren / engineRev / alarm / fire /
 scream / melee / throw / bump / stunt / flash scatter flocks (per-kind radius) and send shy
 animals running (`SHY` distances: deer 16 m, fox 13, rabbit 9 …); boar charge when hurt or
-provoked (22 damage + knock-down), stray dogs bark at a feared player (district reputation < −0.4), cats keep their distance. Hurting a pet-kind animal in front of people costs 0.06 reputation and makes bystanders scream.
+provoked (22 damage + knock-down), stray dogs bark at a feared player (district reputation < −0.4) and bite back only when hit while already riled (a first light hit makes any dog flee), cats keep their distance. Hurting a pet-kind animal in front of people costs 0.06 reputation and makes bystanders scream.
 Vehicles knock animals down; `G.combat.dealDamage` → `takeDamage` → flee, ragdoll, `death
 {entity, info}`. **Interactions**: なでる (pet → hearts, happy pose, strays follow the player a
 while), えさをあげる (feed), 牛を倒す (cow tipping), 乗る / 牛に乗る (horse / cow ride: player

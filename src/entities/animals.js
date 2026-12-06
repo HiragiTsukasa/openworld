@@ -286,13 +286,15 @@ class Animal {
       return d;
     }
     this.voice('hurt', 1);
+    // a dog bites back only when it was already riled (second hit / barking at the attacker)
+    const wasProvoked = this.provoked > 0 || this.state === 'attack' || this.state === 'charge';
     this.provoked = 20;
     const t = info && info.type;
     const big = t === 'explosion' || (t === 'collision' && amount > 12);
     if (big || (t === 'melee' && amount > 25 && this.mass < 30)) this.ragdoll(info);
     if (this.kind === 'shark') return d;
     if (src && src.pos && src !== this) {
-      const brave = this.kind === 'boar' || (this.kind === 'dog' && !this.owner && this.health > this.maxHealth * 0.4) || (this.kind === 'monkey' && chance(0.5)) || (this.kind === 'horse' && chance(0.3));
+      const brave = this.kind === 'boar' || (this.kind === 'dog' && !this.owner && wasProvoked && this.health > this.maxHealth * 0.4) || (this.kind === 'monkey' && chance(0.5)) || (this.kind === 'horse' && chance(0.3));
       if (brave && this.state !== 'ragdoll') this.attack(src);
       else if (this.state !== 'ragdoll') this.flee(src, 10);
     }
