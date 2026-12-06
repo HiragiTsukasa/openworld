@@ -220,8 +220,9 @@ function tickRocket(p, dt, ph) {
   const range = def && def.range > 0 ? def.range : 220;
   // motor: accelerate, mild gravity before the motor bites
   const sp = p.vel.length();
-  if (sp < maxSpeed) p.vel.multiplyScalar(Math.min(maxSpeed, sp + 90 * dt) / Math.max(0.01, sp));
-  p.vel.y -= 2.5 * dt * Math.max(0, 1 - p.t * 2);
+  if (sp < maxSpeed) p.vel.multiplyScalar(Math.min(maxSpeed, sp + 110 * dt) / Math.max(0.01, sp));
+  // the motor holds the line for ~3 s (rockets fly where you aim), then the round drops
+  if (p.t > 3) p.vel.y -= 9.8 * dt;
   // homing (NPC launchers / locked aircraft)
   const tg = p.target;
   if (tg && tg.alive !== false && tg.pos && p.t > 0.25) {

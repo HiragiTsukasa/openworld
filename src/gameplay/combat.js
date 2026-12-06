@@ -674,9 +674,12 @@ export const combat = registerSystem({
       const per = ex ? ex.damage : def.damage;
       return { shots: Math.ceil(health / per), time: (Math.ceil(health / per) - 1) / def.rate, hitChance: 1, perShot: per };
     }
-    const sigma = Math.max(0.0008, def.spread || 0.001);
+    // single rounds sample a triangular distribution of half-width `spread` (σ ≈ 0.41 × spread);
+    // pellets fill a uniform disc of radius `spread`
+    const spread = Math.max(0.0005, def.spread || 0.0005);
+    const sigma = spread * 0.41;
     const ang = Math.atan2(0.35, dist);
-    const pHit = def.pellets > 1 ? Math.min(1, (ang * ang) / (sigma * sigma) * 0.5) : 1 - Math.exp(-(ang * ang) / (2 * sigma * sigma));
+    const pHit = def.pellets > 1 ? Math.min(1, (ang * ang) / (spread * spread)) : 1 - Math.exp(-(ang * ang) / (2 * sigma * sigma));
     const fo = falloff(def, dist);
     const perShot = def.damage * (def.pellets || 1) * pHit * fo;
     if (!(perShot > 0)) return { shots: Infinity, time: Infinity, hitChance: pHit, perShot: 0 };

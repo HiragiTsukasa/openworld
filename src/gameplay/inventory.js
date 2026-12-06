@@ -236,6 +236,26 @@ export const inventory = registerSystem({
     return true;
   },
 
+  /**
+   * registerItem(def) → def — adds (or replaces) an item definition so shops / missions can sell
+   * and give it: {id, name (JP), icon, stack, price (¥), sell (¥), category, desc, use(player) →
+   * boolean}. Unknown ids given before registration are kept as plain counted items.
+   */
+  registerItem(def) {
+    if (!def || typeof def.id !== 'string' || !def.id) return null;
+    const d = Object.assign({ name: def.id, icon: 'gem', stack: 99, price: 0, category: 'misc', desc: '' }, def);
+    ITEM_DEFS[d.id] = d;
+    return d;
+  },
+
+  /** sellPrice(id) → ¥ a pawn shop pays (def.sell, else 40 % of the price), 0 when unsellable */
+  sellPrice(id) {
+    const idef = ITEM_DEFS[id];
+    if (!idef) return 0;
+    if (idef.sell > 0) return idef.sell;
+    return idef.price > 0 ? Math.round(idef.price * 0.4) : 0;
+  },
+
   /** list() → [{id, name, icon, count, def}] items held (for panels) */
   list() {
     const out = [];

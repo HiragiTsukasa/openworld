@@ -105,6 +105,16 @@ class Kit {
     _s.set(sx, sy, sz);
     _m.compose(_p, _q, _s);
     geom.applyMatrix4(_m);
+    // merge-compatible: every part non-indexed with position / normal / uv only (extrusions are
+    // non-indexed, boxes / cylinders indexed — mergeGeometries refuses a mix)
+    if (geom.index) {
+      const ni = geom.toNonIndexed();
+      geom.dispose();
+      geom = ni;
+    }
+    for (const name of Object.keys(geom.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'uv') geom.deleteAttribute(name);
+    if (!geom.attributes.normal) geom.computeVertexNormals();
+    if (!geom.attributes.uv) geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geom.attributes.position.count * 2), 2));
     let list = this.buckets.get(key);
     if (!list) this.buckets.set(key, (list = []));
     list.push(geom);
@@ -114,8 +124,9 @@ class Kit {
   build() {
     const out = [];
     for (const [key, list] of this.buckets) {
-      const merged = list.length === 1 ? list[0] : mergeGeometries(list, false);
-      if (list.length > 1) for (const g of list) g.dispose();
+      let merged = list.length === 1 ? list[0] : mergeGeometries(list, false);
+      if (!merged) merged = list[0]; // never lose a part silently
+      if (list.length > 1) for (const g of list) if (g !== merged) g.dispose();
       if (merged) {
         merged.computeBoundingSphere();
         out.push({ key, geom: merged });
@@ -491,7 +502,7 @@ export function createWeaponModel(id) {
   const group = new THREE.Group();
   group.name = 'weapon:' + id;
   for (const m of meshesOf(rec.parts, false)) group.add(m);
-  const out = { group, muzzle: null, gripL: null, eject: null, tip: null, spin: null, rocket: null, flame: null, glow: null, glowMats: null, length: spec.length || 0.3, two: !!spec.two, heavy: !!spec.heavy, small: !!spec.small };
+  const out = { id, group, muzzle: null, gripL: null, eject: null, tip: null, spin: null, rocket: null, flame: null, glow: null, glowMats: null, length: spec.length || 0.3, two: !!spec.two, heavy: !!spec.heavy, small: !!spec.small };
   for (const s of rec.sub) {
     const g = new THREE.Group();
     g.name = s.name;

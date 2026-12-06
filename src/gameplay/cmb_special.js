@@ -437,7 +437,8 @@ export const jets = {
           JET.emitter = null;
         }
       }
-      if (G.audio) JET.loop = G.audio.play(def.id === 'flamethrower' ? 'flame' : 'spray', { pos: JET.pos, loop: true, volume: def.id === 'flamethrower' ? 0.9 : 0.6 });
+      // no dedicated spray sound in the library: a pitched-up wind loop on the sfx bus hisses
+      if (G.audio) JET.loop = def.id === 'flamethrower' ? G.audio.play('flame', { pos: JET.pos, loop: true, volume: 0.9 }) : G.audio.play('wind', { pos: JET.pos, loop: true, volume: 0.55, pitch: 1.9, bus: 'sfx' });
     }
     if (JET.emitter) {
       JET.emitter.pos.copy(JET.pos);

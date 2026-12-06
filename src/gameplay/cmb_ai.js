@@ -58,6 +58,16 @@ function blocked(shooter, target, from, to) {
   return !!hit;
 }
 
+/**
+ * aimError(skill, dist, targetSpeed, shooterSpeed) → 1σ angular error (rad): a skill floor, a
+ * gentle distance term, a close-range flinch (people miss point-blank under stress), target and
+ * own movement. Skill 0.5 vs a standing man (0.4 m radius): ≈ 80 % at 10 m, 35 % at 30 m,
+ * 12 % at 80 m before the weapon's own spread.
+ */
+export function aimError(skill, dist, targetSpeed, shooterSpeed) {
+  return 0.0045 + (1 - skill) * 0.022 + (dist / 100) * 0.006 * (1 - skill * 0.5) + 0.012 * Math.max(0, 1 - dist / 14) + Math.min(1.5, (targetSpeed || 0) / 8) * 0.02 + Math.min(1, (shooterSpeed || 0) / 6) * 0.015;
+}
+
 /** canSee(shooter, target, {head}) → true when the target's chest (or head) is visible */
 export function canSee(shooter, target, opts) {
   if (!shooter || !target || !shooter.pos || !target.pos) return false;
@@ -99,7 +109,7 @@ export function aimFor(shooter, target, weaponId, out, opts) {
   // error model (radians, 1σ)
   const tSpeed = tv ? Math.hypot(tv.x, tv.z) : 0;
   const sSpeed = shooter.velocity ? Math.hypot(shooter.velocity.x, shooter.velocity.z) : 0;
-  let err = 0.006 + (1 - skill) * 0.045 + (dist / 60) * 0.018 * (1 - skill * 0.5) + Math.min(1.5, tSpeed / 8) * 0.03 + Math.min(1, sSpeed / 6) * 0.02;
+  let err = aimError(skill, dist, tSpeed, sSpeed);
   if (head) err *= 1.3;
   if (!vis) err *= 1.6;
   if (def && def.type === 'gun' && def.cls === 'sniper') err *= 0.4;
@@ -127,9 +137,9 @@ export function hitChance(weaponId, dist, opts) {
   const defs = G.weapons && G.weapons.defs;
   const def = (defs && defs[weaponId]) || null;
   const skill = o.skill !== undefined ? o.skill : 0.5;
-  let err = 0.006 + (1 - skill) * 0.045 + (dist / 60) * 0.018 * (1 - skill * 0.5) + Math.min(1.5, (o.targetSpeed || 0) / 8) * 0.03;
-  if (def) err = Math.hypot(err, def.spread || 0);
-  const r = o.targetRadius || 0.3;
+  let err = aimError(skill, dist, o.targetSpeed || 0, 0);
+  if (def) err = Math.hypot(err, (def.spread || 0) * 0.41);
+  const r = o.targetRadius || 0.4;
   const ang = Math.atan2(r, Math.max(0.1, dist));
   // probability that a 2D gaussian of σ=err lands within `ang`
   return 1 - Math.exp(-(ang * ang) / (2 * err * err));
