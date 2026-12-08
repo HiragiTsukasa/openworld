@@ -376,6 +376,8 @@ function* buildItem(rec, buckets, mode) {
   };
   let ms = 0;
   let worst = 0;
+  let worstStep = 0;
+  let stepNo = 0;
   try {
     const gen = TYPE_BUILDERS[rec.type](ctx);
     if (gen && typeof gen.next === 'function') {
@@ -384,7 +386,11 @@ function* buildItem(rec, buckets, mode) {
         const step = gen.next();
         const dt = performance.now() - t0;
         ms += dt;
-        if (dt > worst) worst = dt;
+        if (dt > worst) {
+          worst = dt;
+          worstStep = stepNo;
+        }
+        stepNo++;
         if (step.done) break;
         if (!dry) yield;
       }
@@ -398,7 +404,10 @@ function* buildItem(rec, buckets, mode) {
     const bt = byTypeStats[rec.type] || (byTypeStats[rec.type] = { n: 0, ms: 0, worst: 0 });
     bt.n++;
     bt.ms += ms;
-    if (worst > bt.worst) bt.worst = worst;
+    if (worst > bt.worst) {
+      bt.worst = worst;
+      bt.worstStep = worstStep;
+    }
   }
   // world-space spots
   const spots = {};
