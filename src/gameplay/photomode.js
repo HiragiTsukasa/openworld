@@ -33,7 +33,7 @@ const LEASH = 80;
 const MAX_GALLERY = 10;
 const MAX_STICKERS = 8;
 const POI_SIZE = { stadium: 90, ferris_wheel: 45, airport_terminal: 80, lighthouse: 18, radio_tower: 40, observatory: 25, dam: 70, temple: 22, shrine: 14, military_base: 120, prison: 60, train_station: 40, hotel: 30, casino: 30, pier: 40, marina: 40, hospital: 30 };
-const SUBJECT_TYPES = { npc: 1, animal: 1, vehicle: 1, player: 1, prop: 1, structure: 1, pickup: 1 };
+const SUBJECT_TYPES = { npc: 1, animal: 1, vehicle: 1, player: 1, prop: 1, structure: 1, pickup: 1, toy: 1 };
 
 const DEFAULT_LOOK = () => ({
   filter: 'none',

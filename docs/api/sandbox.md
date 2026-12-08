@@ -3,7 +3,8 @@
 Creative tools (spawning, cheats, world controls, teleport, chaos effects, build mode, object
 inspector) behind the 「クリエイティブ」 phone app, and the gadget belt (jetpack, grappling hook,
 wingsuit, rocket boots, hoverboard, drone, scanner, megaphone, boombox, time watch, warp gates,
-magnet glove, flashlight). Using any creative tool marks the save 「サンドボックス使用」; it never
+magnet glove, flashlight, rope, paint gun, size ray, balloon gun, firework launcher), placeable
+toys (`G.sandbox.toys`) and photo mode / instant replay (`G.photo`). Using any creative tool marks the save 「サンドボックス使用」; it never
 blocks progress.
 
 | file | role |
@@ -22,6 +23,12 @@ blocks progress.
 | `src/gameplay/sbx_gd_drone.js` | player state `drone` (free camera, bombs, cargo) |
 | `src/gameplay/sbx_gd_tools.js` | scanner, megaphone, boombox, time watch, portals, magnet glove, flashlight |
 | `src/gameplay/sbx_gd_models.js` | procedural gadget models (pooled / shared materials) |
+| `src/gameplay/sbx_toys.js` | `G.sandbox.toys`: placeable toys, ropes, toy tools (paint / size ray / balloon / fireworks) |
+| `src/gameplay/sbx_toy_models.js` | procedural toy models (cannon, goal, hoop, pins, crane, dance floor, rope mesh …) |
+| `src/gameplay/sbx_fireworks.js` | firework shells + spark pool (one Points + one LineSegments draw) |
+| `src/gameplay/photomode.js` | system `photo` (order 90, runs while paused): `G.photo`, save key `photo` |
+| `src/gameplay/pho_ui.js` / `pho_art.js` / `pho_dof.js` | photo-mode UI, filters / frames / stickers, bokeh DOF pass |
+| `src/gameplay/pho_replay.js` | instant replay + cinematic auto camera (`G.photo.replay`, `G.photo.director`) |
 
 ## `G.sandbox`
 
@@ -66,12 +73,53 @@ G.sandbox.inspect(entity)                              // opens the inspector pa
 G.sandbox.act(action, entity) → bool                   // 'freeze' | 'unfreeze' | 'delete' | 'clone' | 'fire' | 'huge' | 'tiny' | 'balloon' | 'launch'
 G.sandbox.setInspectMode(on) / inspectMode             // tap anything in the world to inspect it
 
-G.sandbox.openApp(tab?)   // 'spawn' | 'world' | 'player' | 'gadget' | 'teleport' | 'chaos' | 'build' | 'inspect'
+G.sandbox.openApp(tab?)   // 'spawn' | 'world' | 'player' | 'gadget' | 'teleport' | 'chaos' | 'build' | 'toys' | 'camera' | 'inspect'
 G.sandbox.openCatalog(kind) // 'vehicles' | 'people' | 'animals' | 'stunt' | 'props' | 'structures' | 'weapons' | 'items'
 G.sandbox.used / markUsed()  // the 「サンドボックス使用」 save mark (saved, never cleared except by a new game)
 G.sandbox.reset()            // cheats off, chaos stopped, spawns + pieces removed, world back to normal
 G.sandbox.stats()            // {spawned, byKind, pieces {total, live}, chaos, cheats [on], used, placer, inspect}
+
+// safety
+G.sandbox.clearAll() → count // one-tap 全消去: placer / chaos / inspector stopped, every spawn, piece, toy, rope, balloon removed
+G.sandbox.budget()           // {spawned, toys, ropes, balloons, total, cap}  (total = spawned + 3 × toys + ropes)
+G.sandbox.toys / toyDefs / toyIds
 ```
+
+Perf guard: every 2 s, if the total exceeds `GLOBAL_CAP` (120) or more than 90 spawned bodies are
+awake, the oldest spawns are recycled (never the player's vehicle or a running domino chain), then
+the oldest toys; a 「数が多すぎるので古いものを片付けました」 notice is shown at most every 30 s.
+Mission safety: on `mission:start` build placement and chaos stop; starting chaos (or the
+creative app's chaos tab) during a mission asks `G.ui.confirm` first (`missionGuard(what, fn)` in
+`sbx_app.js`). Nothing in the sandbox writes outside its own save keys, and every `load()` clamps
+/ validates its rows, so a damaged save row is skipped, never fatal.
+
+### Toys — `G.sandbox.toys`
+
+```js
+toys.place(kind, {pos, yaw}) → toy | null   // pos.y NaN = surface; at most 8 toys (per kind: dominoes 1, crane 2, soccer 1, carsoccer 1, else 3), the oldest is recycled
+toys.remove(toy) / clear() / list / count()
+toys.connect({entity?, point}, {entity?, point}, {length, kind}) → rope | null  // rapier rope joint (≤ 8, oldest recycled); no entity = fixed world anchor
+toys.removeRope(rope) / clearRopes() / ropes
+toys.paint(entity | null, point, normal, hex?) → label   // vehicles recolour, people get a new top colour, surfaces get a decal
+toys.useTool(id, player) / paintColor()                 // the toy gadgets below
+toys.fireworks.launch(pos, {dir, speed, fuse, style, color, color2}) → bool  // ≤ 24 shells, ≤ 2600 sparks
+toys.stats()   // {toys, byKind, ropes, pending, fireworks {shells, sparks}, paint}
+```
+
+| kind | name | what it does |
+|---|---|---|
+| `cannon` | 人間大砲 | 「大砲に入る」 loads the player and fires them ragdolled (invincible 7 s); 「角度を変える」 cycles 26° / 41° / 57° |
+| `fireworks` | 花火台 | 「点火する」 a 24-shell show with a finale (peony, chrysanthemum, ring, willow, heart, double, strobe) |
+| `dancefloor` | ダンスフロア | 6×6 lit tiles, mirror ball, 124 BPM music; ≤ 10 people within 13 m dance; 「踊る」 / 「音楽を止める」 |
+| `soccer` / `carsoccer` | サッカー / カーサッカー | two goals + ball (car-soccer: 2.4× pitch and ball); snaps to a nearby stadium; ゴール! scores, ball reset |
+| `hoop` | バスケットゴール | hoop + carryable ball; throws are aimed at the rim; 2 / 3 points |
+| `bowling` | ボウリング | 17 m lane, 10 pins, carryable 9 kg ball; counts pins, ストライク!, resets |
+| `dominoes` | バスのドミノ | 8 buses stood on end 6.2 m apart; pushed after 3.5 s |
+| `crane` | 鉄球クレーン | 14 m crane, rotating jib, 1.5 t wrecking ball on a cable; 「回転を止める」 / 「鉄球を振る」 |
+
+Toys are not saved; they are removed when the player is more than 900 m away. Skate / toy build
+pieces: `halfpipe` ハーフパイプ, `funbox` ファンボックス, `rail` グラインドレール, `castle`
+ふわふわ城 (bouncy castle: a trampoline pad at `padTop`).
 
 ### Cheats
 
@@ -129,7 +177,11 @@ Delete remove the piece under the cross, T snap, + / − scale, PageUp / PageDow
 ### Events
 
 `cheat:change {name, on}`, `sandbox:used {}`, `sandbox:spawn {kind, id, entity}`,
-`sandbox:piece {piece, added}`, `sandbox:chaos {id, active}`, `sandbox:build {active}`.
+`sandbox:piece {piece, added}`, `sandbox:chaos {id, active}`, `sandbox:build {active}`,
+`sandbox:clearAll {count}`, `sandbox:guard {removed, awake, total}`,
+`toy:place {toy}`, `toy:remove {toy}`, `toy:rope {rope, connected}`, `toy:paint {entity, color}`,
+`toy:cannon {toy}`, `toy:goal {toy, team, score {A, B}}`, `toy:score {toy, points, total}`,
+`toy:bowling {toy, down, strike}`.
 
 ## `G.gadgets`
 
@@ -174,6 +226,11 @@ wingsuit (when equipped) also deploys on a jump while airborne more than 6 m abo
 | `portal` | `gadget_portal` | 150000 | warp gates (ワープゲート): places A (coral) / B (cyan) alternately; the player, vehicles and NPCs pass through |
 | `magnet` | `gadget_magnet` | 70000 | lifts ≤ 6 vehicles / props in front and pulls them along (12 s); use again to throw |
 | `flashlight` | `gadget_flashlight` | 2000 | chest-mounted spot light |
+| `rope` | `gadget_rope` | 25000 | ロープ: first use marks a point / body, second use ties a rope to the next (≤ 8 ropes) |
+| `paintgun` | `gadget_paintgun` | 9000 | ペイントガン: paints what the cross aims at (vehicles, clothes, walls); each use changes the colour |
+| `sizeray` | `gadget_sizeray` | 120000 | サイズ光線: makes the target huge (×2), or tiny when it is already big |
+| `balloongun` | `gadget_balloongun` | 30000 | 風船ガン: ties balloons to the target (≤ 6 balloons lift a prop) |
+| `fwlauncher` | `gadget_fwlauncher` | 18000 | 花火ランチャー: fires a firework shell along the aim |
 
 Shops sell the `gadget_<id>` inventory items (registered with `G.inventory.registerItem`, price as
 above); getting the item unlocks the gadget, using it equips it. Missions can call `unlock(id)`.
@@ -190,10 +247,41 @@ Every gadget is always available from the creative app (equip with grant).
 `gadget:portal {slot, pos}`, `gadget:warp {from, to}`, `gadget:magnet {active}`.
 The boombox emits `stimulus {kind: 'music'}` every 2 s.
 
+## `G.photo` — photo mode
+
+```js
+G.photo.enter({gallery?}) → bool / exit() / toggle() / active
+  // pauses the world (or 6 % slow motion), hides HUD + touch controls, input context 'photo',
+  // camera = rig mode 'photo' (drag = look, stick = move, ▲▼ = rise / sink, 80 m leash);
+  // exit restores time scale, pause, HUD, controls, camera mode / yaw / pitch / FOV, input context,
+  // post values, hour, weather, player pose / visibility / control
+G.photo.look              // {filter, exposure, vignette, fov, roll, dof, focus, af, pose, expr, lookCam,
+                          //  hidePlayer, frame, stickers, date, grid, hour, weather, timeMode, selfie}
+G.photo.setLook(partial) / setFilter(id) / setPose(id) / focusAt(screenX, screenY)
+G.photo.addSticker(id, x, y) / editSticker(i, {scale, rot, x, y}) / removeSticker(i) / clearStickers()  // ≤ 8
+G.photo.shoot() → shot | null   // alias capture(); {id, url (JPEG data URL), thumb, w, h, time, day, hour, filter, frame, mean, std, subjects}
+G.photo.gallery / lastShot / count            // ≤ 10 shots in memory, 3 thumbnails saved
+G.photo.subjectsInFrame({range, minCoverage, types}) → [{entity, poi, type, kind, name, dist, coverage, screen, centered}]
+  // visible people / animals / vehicles / props / toys / POIs, occlusion-tested (missions: 'photograph X')
+G.photo.setAutoCinema(on) / autoCinema        // = director.enable
+G.photo.replay.play({seconds = 10, speed = 1}) → bool / stop() / playing / available / stats()
+G.photo.director.enable(on) / enabled         // cinematic auto camera while driving
+G.photo.stats()
+```
+
+Entry points: phone 「カメラ」 app, pause menu 「フォトモード」, creative app 「カメラ」 tab
+(フォトモード / セルフィー / シネマカメラ / インスタントリプレイ / gallery). Filters: 8 grades through
+`G.renderer.post`; frames, stickers and a date stamp are composited onto the capture. Captures are
+shown as an `<img>` (long-press to save; no downloads, no network).
+
+Events: `photo:enter {}`, `photo:exit {}`, `photo:shot {count, shot, subjects}`,
+`replay:start {seconds}`, `replay:end {}`, `replay:offer {reason}`, `director:change {enabled}`.
+
 ## Save
 
 - `sandbox`: `{v, used, pieces: [[kind, x, y, z, yaw, scale], …]}`
 - `gadgets`: `{v, owned: [ids], current}`
+- `photo`: `{v, count, thumbs: [≤ 3 small data URLs], autoCinema}`
 
 ## Tests
 
@@ -204,3 +292,10 @@ every app tab and catalogue opens; build place → save → load round-trip, und
 delete; jetpack climbs, grapple pulls to a wall, wingsuit glides 8 s, drone flies on its own
 camera and returns, scanner / boombox / time watch / portals / magnet / skates / hoverboard;
 every chaos effect starts, stays bounded and leaves nothing behind.
+
+`tools/smoke.d/89_photo_toys.mjs`: photo enter → stick-move the camera → `subjectsInFrame` finds a
+spawned NPC → capture a non-blank JPEG → exit restores pause / time scale / camera mode + FOV / HUD /
+input context; a rope holds two crates together; balloons lift a crate > 1.5 m; rope to a world
+point; paint a vehicle; every toy places; a soccer goal and a hoop basket score; the cannon launches
+the player; fireworks make sparks; caps hold under spam (props, toys, ropes, balloons, shells,
+budget); `clearAll()` leaves no sandbox entity, toy, rope or body behind.

@@ -560,6 +560,8 @@ function buildHalfpipe() {
     prof.push([FLAT + R * Math.sin(t), R - R * Math.cos(t)]);
   }
   prof.push([edge + DECK, H]);
+  // the flat bottom sits 5 cm above the ground (no z-fighting with the road under it)
+  for (const q of prof) q[1] = Math.max(q[1], 0.05);
   profileSolid(b, prof, W, true);
   // front face of the first deck
   const z0 = -edge - DECK;
