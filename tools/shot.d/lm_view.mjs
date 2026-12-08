@@ -76,6 +76,22 @@ async function one(page, h, type) {
       cam = [b.cx + fx * dist, b.y + 2.0, b.cz + fz * dist, b.cx, b.y + 2.5, b.cz - fz * 2];
     } else if (view === 'top') {
       cam = [b.cx + fx * 12, b.y + 45, b.cz + fz * 12, b.cx, b.y, b.cz];
+    } else if (view === 'bay') {
+      // inside the first service bay, from the shutter side looking at the back wall
+      const bay = info.spots.bay[0];
+      cam = [bay.x + fx * 3.2 + rx * 1.8, bay.y + 2.4, bay.z + fz * 3.2 + rz * 1.8, bay.x - fx * 4 - rx * 1.0, bay.y + 1.0, bay.z - fz * 4 - rz * 1.0];
+    } else if (view === 'bayr') {
+      // from the first bay toward the right-hand side wall (workbench / office)
+      const bay = info.spots.bay[info.spots.bay.length - 1];
+      cam = [bay.x + fx * 2.6 - rx * 1.2, bay.y + 2.0, bay.z + fz * 2.6 - rz * 1.2, bay.x + rx * 9 - fx * 2.5, bay.y + 0.9, bay.z + rz * 9 - fz * 2.5];
+    } else if (view === 'bench') {
+      // diagonally from the last bay toward the back right corner (workbench)
+      const bay = info.spots.bay[info.spots.bay.length - 1];
+      cam = [bay.x + rx * 0.8 + fx * 1.5, bay.y + 1.75, bay.z + rz * 0.8 + fz * 1.5, bay.x + rx * 7 - fx * 3.5, bay.y + 1.1, bay.z + rz * 7 - fz * 3.5];
+    } else if (view === 'side') {
+      // from the last bay straight at the right-hand side wall, a little toward the front
+      const bay = info.spots.bay[info.spots.bay.length - 1];
+      cam = [bay.x - rx * 0.5, bay.y + 1.7, bay.z - rz * 0.5, bay.x + rx * 8 + fx * 2.0, bay.y + 1.5, bay.z + rz * 8 + fz * 2.0];
     } else if (view === 'door' || view === 'int') {
       const door = info.spots && info.spots.door && info.spots.door[0];
       const clerk = info.spots && info.spots.clerk && info.spots.clerk[0];

@@ -10,12 +10,25 @@ const PAPER = [0xffffff, 0xfff3b0, 0xcfe8ff, 0xffd6dc, 0xd8f5d0, 0xffe0b8].map(c
 const CORK = col(0xb08a5a);
 const SCREEN = [col(0x2de2e6), col(0x7fb4ff), col(0xffd23f), col(0xff8fb0)];
 
+/** (u along the wall, depth out of the wall) rect → lot-frame [x0, z0, x1, z1] */
+function wallRect(x, z, dir, u0, u1, d0, d1) {
+  if (dir === 's') return [x + u0, z + d0, x + u1, z + d1];
+  if (dir === 'n') return [x - u1, z - d1, x - u0, z - d0];
+  if (dir === 'e') return [x + d0, z - u1, x + d1, z - u0];
+  return [x - d1, z + u0, x - d0, z + u1];
+}
+
 /** box on a wall: (u along the wall, y, depth out of the wall) → lot-frame box */
 function wallBox(B, key, x, z, dir, u0, y0, u1, y1, d0, d1, opts) {
-  if (dir === 's') B.box(key, x + u0, y0, z + d0, x + u1, y1, z + d1, opts);
-  else if (dir === 'n') B.box(key, x - u1, y0, z - d1, x - u0, y1, z - d0, opts);
-  else if (dir === 'e') B.box(key, x + d0, y0, z - u1, x + d1, y1, z - u0, opts);
-  else B.box(key, x - d1, y0, z + u0, x - d0, y1, z + u1, opts);
+  const r = wallRect(x, z, dir, u0, u1, d0, d1);
+  B.box(key, r[0], y0, r[1], r[2], y1, r[3], opts);
+}
+
+/** collider + contact shadow for a wall-standing piece */
+function wallSolid(ctx, x, z, dir, u0, u1, d0, d1, h) {
+  const r = wallRect(x, z, dir, u0, u1, d0, d1);
+  ctx.B.collide(r[0], 0.04, r[1], r[2], h, r[3]);
+  shadeRing(ctx, r[0], r[1], r[2], r[3], 0.047, 0.22, 0.3);
 }
 
 /**
@@ -125,4 +138,76 @@ export function waterCooler(ctx, x, z) {
   B.boxC('int_furn', x - 0.17, 0.04, z - 0.17, x + 0.17, 1.0, z + 0.17, { col: C.white });
   B.cyl('int_glow', x, 1.0, z, 0.13, 0.36, { col: C.skyblue, glow: 0.3, segs: 10 });
   shadeRing(ctx, x - 0.17, z - 0.17, x + 0.17, z + 0.17, 0.046, 0.2, 0.26);
+}
+
+/**
+ * workbench(ctx, x, z, len, dir, opts) — garage workbench standing against the wall line through
+ * (x, z), front facing `dir`: steel frame, wooden top with a vice and clutter, lower shelf,
+ * painted tool pegboards above (goods kind `tools`), optional roll-cab tool chest at the +u end
+ * (`opts.chest`, colour `opts.chestCol`).
+ */
+export function workbench(ctx, x, z, len, dir, opts) {
+  const B = ctx.B;
+  const rng = ctx.rng;
+  const o = opts || {};
+  const h = len * 0.5;
+  wallBox(B, 'int_furn', x, z, dir, -h, 0.86, h, 0.92, 0.02, 0.72, { col: C.wood, faces: 'nsewtb' });
+  wallBox(B, 'int_furn', x, z, dir, -h + 0.04, 0.3, h - 0.04, 0.34, 0.06, 0.66, { col: C.darkgrey });
+  for (const u of [-h + 0.06, h - 0.1]) {
+    for (const d of [0.06, 0.62]) wallBox(B, 'int_furn', x, z, dir, u, 0.04, u + 0.05, 0.86, d, d + 0.05, { col: C.charcoal });
+  }
+  // vice + clutter on top
+  wallBox(B, 'int_furn', x, z, dir, h - 0.45, 0.92, h - 0.2, 1.06, 0.5, 0.74, { col: C.navy });
+  for (let i = 0; i < 3; i++) {
+    const u = -h + 0.25 + rng.range(0, Math.max(0.1, len - 1.1));
+    const w = 0.12 + rng.range(0, 0.25);
+    wallBox(B, 'int_furn', x, z, dir, u, 0.92, u + w, 0.92 + 0.05 + rng.range(0, 0.14), 0.15, 0.15 + 0.1 + rng.range(0, 0.2), { col: rng.pick([C.red, C.steel, C.charcoal, C.orange, C.yellow]) });
+  }
+  // under-bench boxes
+  wallBox(B, 'int_furn', x, z, dir, -h + 0.2, 0.34, -h + 0.75, 0.62, 0.12, 0.6, { col: C.red });
+  wallBox(B, 'int_furn', x, z, dir, -h + 0.85, 0.34, -h + 1.3, 0.55, 0.12, 0.6, { col: C.steel });
+  wallSolid(ctx, x, z, dir, -h, h, 0, 0.74, 0.95);
+  // pegboards (4:1 cells) a finger off the wall
+  const nseg = Math.max(1, Math.round(len / 2.2));
+  const sl = len / nseg;
+  for (let i = 0; i < nseg; i++) {
+    const u = -h + (i + 0.5) * sl;
+    const off = 0.03;
+    const px = dir === 's' ? x + u : dir === 'n' ? x - u : dir === 'e' ? x + off : x - off;
+    const pz = dir === 's' ? z + off : dir === 'n' ? z - off : dir === 'e' ? z - u : z + u;
+    B.panel('int_print', px, 1.55, pz, sl - 0.04, (sl - 0.04) * 0.25 * 1.6, dir, { uvs: ctx.goods('tools', rng.int(3)) });
+  }
+  // strip light over the board
+  wallBox(B, 'int_glow', x, z, dir, -h + 0.1, 2.12, h - 0.1, 2.16, 0.02, 0.12, { col: C.lamp, glow: 0.8 });
+  if (o.chest) {
+    const c0 = h + 0.12;
+    const c1 = c0 + 0.72;
+    const cc = o.chestCol || C.brightred;
+    wallBox(B, 'int_furn', x, z, dir, c0, 0.12, c1, 1.0, 0.04, 0.5, { col: cc, faces: 'nsewtb' });
+    for (let i = 0; i < 6; i++) {
+      const y = 0.22 + i * 0.13;
+      wallBox(B, 'int_furn', x, z, dir, c0 + 0.04, y, c1 - 0.04, y + 0.015, 0.5, 0.51, { col: C.charcoal });
+      wallBox(B, 'int_furn', x, z, dir, c0 + 0.22, y + 0.05, c1 - 0.22, y + 0.07, 0.5, 0.53, { col: C.chrome });
+    }
+    for (const u of [c0 + 0.08, c1 - 0.12]) wallBox(B, 'int_furn', x, z, dir, u, 0.04, u + 0.04, 0.12, 0.1, 0.44, { col: C.black });
+    wallSolid(ctx, x, z, dir, c0, c1, 0.04, 0.52, 1.0);
+  }
+}
+
+/** oilDrums(ctx, x, z, n, colr) — a cluster of 200 l drums (a few lying on their side). */
+export function oilDrums(ctx, x, z, n, colr) {
+  const B = ctx.B;
+  const rng = ctx.rng;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + rng.range(0, 0.6);
+    const r = n > 1 ? 0.36 : 0;
+    const dx = x + Math.cos(a) * r;
+    const dz = z + Math.sin(a) * r;
+    const c = colr || rng.pick([C.blue, C.red, C.darkgrey, C.yellow]);
+    B.cyl('int_furn', dx, 0.04, dz, 0.29, 0.88, { col: c, segs: 12 });
+    B.cyl('int_furn', dx, 0.3, dz, 0.3, 0.03, { col: C.charcoal, segs: 12 });
+    B.cyl('int_furn', dx, 0.62, dz, 0.3, 0.03, { col: C.charcoal, segs: 12 });
+    B.collide(dx - 0.3, 0.04, dz - 0.3, dx + 0.3, 0.92, dz + 0.3);
+    shadeRing(ctx, dx - 0.27, dz - 0.27, dx + 0.27, dz + 0.27, 0.046, 0.22, 0.3);
+  }
 }

@@ -1239,8 +1239,17 @@ function* garageShed(ctx, paint) {
       B.boxC('int_furn', b.x + sx * 1.5 - 0.15, 0.04, b.z - 0.3, b.x + sx * 1.5 + 0.15, 2.6, b.z + 0.3, { col: accent });
       B.box('int_furn', b.x + sx * 1.5 - 0.1, 0.04, b.z - 2.2, b.x + sx * 1.5 + 0.1, 0.16, b.z + 2.2, { col: C.charcoal });
     }
+    // lift arms folded flat toward the bay centre (two per post)
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) B.box('int_furn', Math.min(b.x + sx * 1.35, b.x + sx * 0.55), 0.12, b.z + sz * 1.0 - 0.07, Math.max(b.x + sx * 1.35, b.x + sx * 0.55), 0.2, b.z + sz * 1.0 + 0.07, { col: C.darkgrey });
+    }
     // floor markings
     B.rectOutline('mark', b.x - 1.6, b.z - 2.6, b.x + 1.6, b.z + 2.6, 0.045, 0.1, { col: C.yellow });
+    if (paint) {
+      // spray booth: filtered ceiling + floor exhaust grates along both sides
+      B.ceiling('int_glow', b.x - 1.8, b.z - 2.8, b.x + 1.8, b.z + 2.8, bayH + 0.22, { col: C.white, glow: 0.55 });
+      for (const sx of [-1, 1]) B.box('int_furn', b.x + sx * 2.0 - 0.25, 0.04, b.z - 2.8, b.x + sx * 2.0 + 0.25, 0.06, b.z + 2.8, { col: C.charcoal });
+    }
   }
   yield;
   // tool wall + workbench + tyre stacks
@@ -1258,14 +1267,35 @@ function* garageShed(ctx, paint) {
       const z = f.z0 + 1.5 + i * 0.7;
       if (z > f.z1 - 1) break;
       B.box('int_glow', f.x0 + 0.06, 1.4, z - 0.25, f.x0 + 0.1, 2.4, z + 0.25, { col: col(sw[i]), glow: 0.4, faces: 'e' });
-      B.cyl('int_furn', f.x0 + 1.0, 0.04, z, 0.18, 0.3, { col: col(sw[i]), segs: 8 });
+      B.cyl('int_furn', f.x0 + 0.3, 0.04, z, 0.16, 0.3, { col: col(sw[i]), segs: 8 });
     }
+  }
+  // workbench + tool chest against the side wall right of the last lift (when there is room)
+  {
+    const wallX = office ? officeX0 - 0.27 : f.x1 - 0.06;
+    const gap = wallX - (bays[n - 1].x + 1.7);
+    const len = 2.4;
+    const zc = office ? f.z0 + 1.15 + len * 0.5 : f.z0 + 3.3 + len * 0.5;
+    const fits = gap >= 1.2 && zc + len * 0.5 + 0.9 < f.z1 - 1.0;
+    if (fits) D.workbench(ctx, wallX, zc, len, 'w', { chest: true, chestCol: paint ? C.purple : C.brightred });
+    // side-wall dressing toward the front: safety banner + notice board
+    if (gap >= 0.6) {
+      const zb = fits ? Math.max(zc + len * 0.5 + 2.0, f.z1 - 2.6) : f.z1 - 2.6;
+      if (zb - 0.8 > f.z0 + 0.5) {
+        D.noticeBoard(ctx, wallX, 1.55, zb, 1.3, 0.85, 'w');
+        K.poster(ctx, wallX - 0.03, 2.75, zb, 2.2, 0.55, 'w', ctx.sign(paint ? '火気厳禁' : '安全第一', paint ? ST.paint : ST.garage), 0);
+      }
+    }
+    if (bays[0].x - 2.2 > f.x0 + 1.7) D.oilDrums(ctx, f.x0 + 1.0, f.z1 - 1.4, paint ? 2 : 3, null);
   }
   yield;
   // office room (clerk)
   if (office) {
     const oz0 = f.z0;
     K.room(ctx, { x0: officeX0, x1: f.x1, z0: oz0, z1: f.z1, h: 2.8, door: { x: officeX0 + 1.5, w: 1.0, h: 2.2 }, front: 'open', wallCol: C.offwhite, floorCol: col(0xcfc9bd), lights: [1, 2] });
+    // the bay side of the office partition (room() only faces its walls inward), up to the shed ceiling
+    B.box('int_wall', officeX0 - 0.25, 0, oz0, officeX0, bayH + 0.3, f.z1 - 0.1, { col: wallCol, tile: 2.4, faces: 'w' });
+    K.shadeWall(ctx, oz0, f.z1 - 0.1, 0.04, 0.9, officeX0 - 0.25, 'w', 0.26);
     K.pane(ctx, officeX0 + 3.5, 1.7, f.z1, 1.9, 1.3, 's');
     K.counter(ctx, officeX0 + 2.5, oz0 + 1.6, 2.6, 's', { col: C.darkwood, topCol: C.offwhite });
     K.poster(ctx, officeX0 + 2.5, 2.2, oz0 + 0.03, 2.0, 0.55, 's', ctx.sign(paint ? 'カラー見本' : 'パーツ価格表', paint ? ST.paint : ST.garage), 0);

@@ -4,7 +4,7 @@
 // fridges show these strips as one quad per ~0.9 m instead of a box per product.
 // Fictional packaging only: abstract marks, no real brands.
 
-export const GOODS_KINDS = ['snack', 'box', 'drink', 'cup', 'book', 'ammo', 'oil', 'parts', 'bento', 'slots', 'arms', 'rifles'];
+export const GOODS_KINDS = ['snack', 'box', 'drink', 'cup', 'book', 'ammo', 'oil', 'parts', 'bento', 'slots', 'arms', 'rifles', 'tools'];
 
 const PAL = {
   snack: ['#e53935', '#fdd835', '#fb8c00', '#43a047', '#1e88e5', '#8e24aa', '#f06292', '#00acc1', '#c0ca33', '#6d4c41'],
@@ -207,6 +207,7 @@ export function drawGoods(c, X, Y, W, H, kind, seed) {
   if (kind === 'slots') return drawSlots(c, X, Y, W, H, seed);
   if (kind === 'arms') return drawArms(c, X, Y, W, H, seed);
   if (kind === 'rifles') return drawRifles(c, X, Y, W, H, seed);
+  if (kind === 'tools') return drawTools(c, X, Y, W, H, seed);
   let s = ((seed + 1) * 2654435761 + kind.charCodeAt(0) * 40503 + kind.length * 977) >>> 0 || 1;
   const rnd = () => {
     s ^= s << 13;
@@ -561,3 +562,108 @@ function drawRifles(c, X, Y, W, H, seed) {
   }
   c.restore();
 }
+
+// garage: 'tools' = hardboard pegboard with hand tools hung on it (front view, shadow-board style)
+function hang(c, x, y, k, kind, rnd, sh, bg) {
+  const steel = sh || ['#9aa1a8', '#b9bec4', '#7d848b'][Math.floor(rnd() * 3)];
+  const grip = sh || ['#c0392b', '#1f5fb8', '#f08a24', '#1b1c1f', '#2e8b57'][Math.floor(rnd() * 5)];
+  const wood = sh || '#8a5a30';
+  const dark = sh || '#3a3d42';
+  const board = sh || bg;
+  const hi = sh || 'rgba(255,255,255,0.25)';
+  c.fillStyle = sh || '#2a2c30';
+  c.fillRect(x - 1.2 * k, y - 3 * k, 2.4 * k, 4 * k); // peg
+  if (kind === 0) {
+    // spanner
+    const L = (34 + rnd() * 18) * k;
+    c.fillStyle = steel;
+    c.fillRect(x - 2.2 * k, y, 4.4 * k, L);
+    c.beginPath();
+    c.arc(x, y + 2 * k, 5 * k, 0, Math.PI * 2);
+    c.arc(x, y + L, 4.5 * k, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = board;
+    c.fillRect(x - 1.6 * k, y + L, 3.2 * k, 5 * k);
+    return 12 * k;
+  }
+  if (kind === 1) {
+    // screwdriver
+    const L = (22 + rnd() * 10) * k;
+    c.fillStyle = grip;
+    c.fillRect(x - 3 * k, y, 6 * k, 16 * k);
+    c.fillStyle = hi;
+    c.fillRect(x - 2 * k, y + 1 * k, 1.2 * k, 14 * k);
+    c.fillStyle = steel;
+    c.fillRect(x - 0.9 * k, y + 16 * k, 1.8 * k, L);
+    return 9 * k;
+  }
+  if (kind === 2) {
+    // hammer
+    c.fillStyle = wood;
+    c.fillRect(x - 2 * k, y + 4 * k, 4 * k, 40 * k);
+    c.fillStyle = dark;
+    c.fillRect(x - 9 * k, y, 18 * k, 7 * k);
+    return 22 * k;
+  }
+  if (kind === 3) {
+    // pliers
+    c.strokeStyle = steel;
+    c.lineWidth = 2.6 * k;
+    c.beginPath();
+    c.moveTo(x - 1 * k, y);
+    c.lineTo(x, y + 12 * k);
+    c.moveTo(x + 1 * k, y);
+    c.lineTo(x, y + 12 * k);
+    c.stroke();
+    c.strokeStyle = grip;
+    c.lineWidth = 3.4 * k;
+    c.beginPath();
+    c.moveTo(x, y + 13 * k);
+    c.lineTo(x - 5 * k, y + 36 * k);
+    c.moveTo(x, y + 13 * k);
+    c.lineTo(x + 5 * k, y + 36 * k);
+    c.stroke();
+    return 16 * k;
+  }
+  // coil of hose / cable
+  c.strokeStyle = grip;
+  c.lineWidth = 2.4 * k;
+  for (let i = 0; i < 3; i++) {
+    c.beginPath();
+    c.ellipse(x, y + 16 * k, (11 - i * 1.5) * k, (14 - i) * k, 0, 0, Math.PI * 2);
+    c.stroke();
+  }
+  return 26 * k;
+}
+
+function drawTools(c, X, Y, W, H, seed) {
+  const rnd = xs(seed + 29);
+  const k = H / 80;
+  c.save();
+  c.beginPath();
+  c.rect(X, Y, W, H);
+  c.clip();
+  const bg = ['#c8b48a', '#9aa3a8', '#4a4d52'][seed % 3];
+  c.fillStyle = bg;
+  c.fillRect(X, Y, W, H);
+  c.fillStyle = 'rgba(0,0,0,0.28)';
+  for (let yy = Y + 3 * k; yy < Y + H; yy += 6 * k) for (let xx = X + 3 * k; xx < X + W; xx += 6 * k) c.fillRect(xx, yy, 1.2 * k, 1.2 * k);
+  // frame
+  c.fillStyle = '#2a2c30';
+  c.fillRect(X, Y, W, 2 * k);
+  c.fillRect(X, Y + H - 2 * k, W, 2 * k);
+  let x = X + 10 * k;
+  while (x < X + W - 14 * k) {
+    const kind = Math.floor(rnd() * 5);
+    const y = Y + (8 + rnd() * 8) * k;
+    // drop shadow (same silhouette, offset), then the tool
+    const sd = Math.floor(x * 7 + seed);
+    c.save();
+    c.globalAlpha = 0.3;
+    hang(c, x + 1.8 * k, y + 1.8 * k, k, kind, xs(sd), '#000');
+    c.restore();
+    x += hang(c, x, y, k, kind, xs(sd), null, bg) + (3 + rnd() * 5) * k;
+  }
+  c.restore();
+}
+
