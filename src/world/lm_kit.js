@@ -236,6 +236,7 @@ export function room(ctx, r) {
       }
       B.box('metal_painted', b - 0.04, 0, z - 0.08, b + 0.04, h, z + 0.08, { col: r.frameCol || C.charcoal });
     }
+    lightSpill(ctx, r.x0 + 0.3, r.x1 - 0.3, z + 0.15, r.spill || 4.5, r.spillCol || r.lightCol || C.warmwhite, r.spillK === undefined ? 0.42 : r.spillK);
     // header beam above the glass line
     B.box('metal_painted', r.x0 - t, h - 0.04, z - 0.12, r.x1 + t, h + 0.25, z + 0.12, { col: r.frameCol || C.charcoal });
     B.collide(r.x0 - t, h - 0.04, z - 0.12, r.x1 + t, h + 0.25, z + 0.12);
@@ -307,6 +308,63 @@ export function shadeWall(ctx, x0, x1, y0, y1, zOrX, dir, a) {
   else if (dir === 'n') B.quadA('int_shade', [x1, y0, zOrX - e], [x0, y0, zOrX - e], [x0, y1, zOrX - e], [x1, y1, zOrX - e], [0, 0, -1], k, k, 0, 0);
   else if (dir === 'e') B.quadA('int_shade', [zOrX + e, y0, x1], [zOrX + e, y0, x0], [zOrX + e, y1, x0], [zOrX + e, y1, x1], [1, 0, 0], k, k, 0, 0);
   else B.quadA('int_shade', [zOrX - e, y0, x0], [zOrX - e, y0, x1], [zOrX - e, y1, x1], [zOrX - e, y1, x0], [-1, 0, 0], k, k, 0, 0);
+}
+
+/**
+ * lightPool(ctx, x, z, r, colour, k) — night light pool on the ground (additive disc fading
+ * to its rim; shown only at night). The rim follows the real ground outside the lot.
+ */
+export function lightPool(ctx, x, z, r, colour, k) {
+  if (!ctx.detail || ctx.dry) return;
+  const B = ctx.B;
+  const c = colour || C.warmwhite;
+  const a = k === undefined ? 0.5 : k;
+  const segs = 10;
+  const up = [0, 1, 0];
+  const y0 = ctx.groundY(x, z);
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const x0 = x + Math.cos(a0) * r;
+    const z0 = z + Math.sin(a0) * r;
+    const x1 = x + Math.cos(a1) * r;
+    const z1 = z + Math.sin(a1) * r;
+    // degenerate quad (triangle fan slice): centre twice
+    B.quadA('ext_pool', [x, y0, z], [x1, ctx.groundY(x1, z1), z1], [x0, ctx.groundY(x0, z0), z0], [x, y0, z], up, a, 0, 0, a, c);
+  }
+}
+
+/**
+ * lightSpill(ctx, x0, x1, z, depth, colour, k) — light falling out of a lit front (glass wall,
+ * open bay, canopy edge at lot-frame z, towards +z) onto the forecourt / sidewalk at night.
+ */
+export function lightSpill(ctx, x0, x1, z, depth, colour, k) {
+  if (!ctx.detail || ctx.dry) return;
+  const B = ctx.B;
+  const c = colour || C.warmwhite;
+  const a = k === undefined ? 0.45 : k;
+  const up = [0, 1, 0];
+  const n = Math.max(1, Math.round((x1 - x0) / 3));
+  const zm = z + depth * 0.4;
+  const zf = z + depth;
+  const side = Math.min(1.5, depth * 0.4);
+  for (let i = 0; i < n; i++) {
+    const xa = x0 + ((x1 - x0) * i) / n;
+    const xb = x0 + ((x1 - x0) * (i + 1)) / n;
+    B.quadA('ext_pool', [xa, ctx.groundY(xa, zm), zm], [xb, ctx.groundY(xb, zm), zm], [xb, ctx.groundY(xb, z), z], [xa, ctx.groundY(xa, z), z], up, a * 0.45, a * 0.45, a, a, c);
+    B.quadA('ext_pool', [xa, ctx.groundY(xa, zf), zf], [xb, ctx.groundY(xb, zf), zf], [xb, ctx.groundY(xb, zm), zm], [xa, ctx.groundY(xa, zm), zm], up, 0, 0, a * 0.45, a * 0.45, c);
+  }
+  // soft ends
+  for (const [xe, dx] of [[x0, -side], [x1, side]]) {
+    const xo = xe + dx;
+    const pa = [Math.min(xe, xo), 0, zm];
+    const pb = [Math.max(xe, xo), 0, zm];
+    const pc = [Math.max(xe, xo), 0, z];
+    const pd = [Math.min(xe, xo), 0, z];
+    for (const p of [pa, pb, pc, pd]) p[1] = ctx.groundY(p[0], p[2]);
+    const inner = dx < 0 ? [0, a * 0.45, a, 0] : [a * 0.45, 0, 0, a];
+    B.quadA('ext_pool', pa, pb, pc, pd, up, inner[0], inner[1], inner[2], inner[3], c);
+  }
 }
 
 /** colliders for a wall with openings (lot frame) */
@@ -828,6 +886,7 @@ export function lampPost(ctx, x, z, h, opts) {
   B.box('metal_painted', x + dx - 0.35, h - 0.25, z + dz - 0.2, x + dx + 0.35, h, z + dz + 0.2, { col: o.col || C.steel, faces: 'nsewt' });
   B.ceiling('int_glow', x + dx - 0.3, z + dz - 0.15, x + dx + 0.3, z + dz + 0.15, h - 0.25, { col: C.warmwhite, glow: 1.4 });
   ctx.out.lights.push({ x: x + dx, y: h - 0.3, z: z + dz, r: 11, col: 0xffe9c4 });
+  lightPool(ctx, x + dx, z + dz, Math.min(9, h * 1.25), C.warmwhite, 0.5);
 }
 
 /** entranceLight(ctx, x, y, z, dir) — small down-light over a door, lit at night. */
@@ -835,6 +894,7 @@ export function entranceLight(ctx, x, y, z, w) {
   const B = ctx.B;
   B.box('metal_painted', x - w * 0.5, y, z - 0.3, x + w * 0.5, y + 0.12, z + 0.1, { col: C.charcoal, faces: 'nsewt' });
   B.ceiling('int_glow', x - w * 0.5 + 0.1, z - 0.25, x + w * 0.5 - 0.1, z + 0.05, y, { col: C.warmwhite, glow: 1.2 });
+  lightPool(ctx, x, z + 0.6, Math.max(2.2, w * 1.1), C.warmwhite, 0.4);
 }
 
 /** bayLines(ctx, spots, B) — white bay outlines for parking spots given in the lot frame. */

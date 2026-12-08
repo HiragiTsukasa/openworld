@@ -1,10 +1,16 @@
 // Landmark viewer: node tools/shot.mjs --script tools/shot.d/lm_view.mjs [--q high] [--time 12]
-//   env LM_TYPE=convenience_store LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z LM_HOUR=22 LM_TAG=night
+//   env LM_TYPE=convenience_store[,type...] LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z LM_HOUR=22 LM_TAG=night LM_HUD=0
 // Teleports the player in front of the n-th POI of the type (nearest to LM_NEAR, default city
 // centre), settles, places the debug camera and saves <out>/<type>_<idx>_<view>.png.
 import path from 'node:path';
 
 export default async (page, h) => {
+  if (process.env.LM_HUD === '0') await page.addStyleTag({ content: '#ui{display:none !important}' });
+  // service / display vehicles and clerks are off by default in test mode
+  await h.evalG((G) => {
+    G.landmarks.spawnVehicles = true;
+    G.landmarks.spawnClerks = true;
+  });
   for (const type of (process.env.LM_TYPE || 'convenience_store').split(',')) await one(page, h, type);
 };
 

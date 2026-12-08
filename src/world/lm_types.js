@@ -53,6 +53,105 @@ function apron(ctx, x0, z0, x1, z1, key, c, tile) {
   ctx.B.flat(key || 'asphalt', x0, z0, x1, z1, 0.03, { tile: tile || 4, col: c || WHITE });
 }
 
+const CIVIL_IDS = ['compact', 'sedan', 'kei_car', 'wagon', 'minivan', 'suv', 'kei_truck', 'van'];
+
+/** a wheeled dumpster (1.7 × 1.1 × 1.2 m) with its collider */
+function dumpster(ctx, x, z, c) {
+  const B = ctx.B;
+  B.boxC('metal_painted', x - 0.85, 0.12, z - 0.55, x + 0.85, 1.1, z + 0.55, { col: c || col(0x2f6b4a) });
+  B.box('metal_painted', x - 0.9, 1.1, z - 0.6, x + 0.9, 1.2, z + 0.6, { col: C.charcoal });
+  for (const sx of [-0.7, 0.7]) for (const sz of [-0.42, 0.42]) B.box('metal_painted', x + sx - 0.06, 0.03, z + sz - 0.06, x + sx + 0.06, 0.13, z + sz + 0.06, { col: C.black });
+}
+
+/** an outdoor AC condenser against a wall (fan grille towards `dir`) */
+function condenser(ctx, x, z, dir) {
+  const B = ctx.B;
+  const dz = dir === 'n' ? -1 : 1;
+  const z0 = Math.min(z, z + dz * 0.38);
+  const z1 = Math.max(z, z + dz * 0.38);
+  B.boxC('metal_painted', x - 0.45, 0.14, z0, x + 0.45, 0.84, z1, { col: C.offwhite });
+  B.box('metal_painted', x - 0.4, 0.03, z0 + 0.04, x + 0.4, 0.14, z1 - 0.04, { col: C.darkgrey });
+  B.cylZ('metal_painted', x - 0.1, 0.5, dz > 0 ? z1 : z0 - 0.02, dz > 0 ? z1 + 0.02 : z0, 0.27, { col: C.darkgrey, segs: 12 });
+}
+
+/**
+ * site(ctx, f, o) — finishes the whole lot around the building footprint `f`: a paved slab over
+ * the lot, a block wall along the back and the sides, staff parking behind / beside the
+ * building where there is room (sometimes with a parked car), and a service corner (dumpster,
+ * condensers, crates) at the back wall. o: {key, col, tile, wall: false, wallCol, yard: false}.
+ */
+function site(ctx, f, o) {
+  const { B, rec, rng } = ctx;
+  const hw = rec.w * 0.5;
+  const hd = rec.d * 0.5;
+  const q = o || {};
+  B.flat(q.key || 'asphalt', -hw + 0.2, -hd + 0.2, hw - 0.2, hd - 0.2, 0.03, { tile: q.tile || 4, col: q.col || WHITE });
+  if (!ctx.detail) return;
+  const left = f.x0 + hw;
+  const right = hw - f.x1;
+  const rear = f.z0 + hd;
+  const wc = q.wallCol || C.grey;
+  const wh = 1.25;
+  const zs = hd - 1.6;
+  if (q.wall !== false) {
+    if (rear > 1.0) B.boxC('concrete', -hw + 0.2, 0, -hd + 0.2, hw - 0.2, wh, -hd + 0.36, { col: wc, tile: 1.6 });
+    if (left > 1.0) B.boxC('concrete', -hw + 0.2, 0, -hd + 0.36, -hw + 0.36, wh, zs, { col: wc, tile: 1.6 });
+    if (right > 1.0) B.boxC('concrete', hw - 0.36, 0, -hd + 0.36, hw - 0.2, wh, zs, { col: wc, tile: 1.6 });
+  }
+  if (q.yard === false) return;
+  let cars = 0;
+  const park = (x, z, yaw) => {
+    if (cars < 2 && rng.chance(0.3)) {
+      cars++;
+      ctx.out.vehicles.push({ ids: CIVIL_IDS, x, z, yaw, kind: 'parked' });
+    }
+  };
+  // rear yard: bays nose-in to the back wall (when a side is wide enough to drive round)
+  const drive = left >= 3.4 || right >= 3.4;
+  if (rear >= 7 && drive) {
+    const n = Math.min(14, Math.floor((rec.w - 2.6) / 2.6));
+    const x0 = -n * 1.3;
+    const za = -hd + 0.7;
+    for (let i = 0; i <= n; i++) B.line('mark', x0 + i * 2.6, za, x0 + i * 2.6, za + 4.9, 0.045, 0.12, { col: C.white });
+    for (let i = 0; i < n; i++) park(x0 + (i + 0.5) * 2.6, za + 2.7, PI);
+    // more double rows across a deep yard
+    for (let z = za + 4.9 + 6.5; z + 10.5 < f.z0 - 6.5; z += 16.5) {
+      B.line('mark', x0, z + 5, x0 + n * 2.6, z + 5, 0.045, 0.12, { col: C.white });
+      for (let i = 0; i <= n; i++) B.line('mark', x0 + i * 2.6, z, x0 + i * 2.6, z + 10, 0.045, 0.12, { col: C.white });
+    }
+    if (rear >= 14) {
+      K.lampPost(ctx, -hw + 1.0, -hd + 1.0, 6.5, { dx: 1.1, dz: 1.1 });
+      K.lampPost(ctx, hw - 1.0, -hd + 1.0, 6.5, { dx: -1.1, dz: 1.1 });
+    }
+  }
+  // side yards beside the building: bays nose-in to the side walls
+  const zb0 = Math.max(-hd + (rear >= 7 && drive ? 7.5 : 1.0), f.z0 - 2);
+  const zb1 = f.z1 - 0.5;
+  for (const side of [-1, 1]) {
+    const free = side < 0 ? left : right;
+    if (free < 8.6) continue;
+    const xw = side * (hw - 0.7);
+    const n = Math.min(10, Math.floor((zb1 - zb0) / 2.6));
+    for (let i = 0; i <= n; i++) B.line('mark', xw, zb0 + i * 2.6, xw - side * 4.9, zb0 + i * 2.6, 0.045, 0.12, { col: C.white });
+    for (let i = 0; i < n; i++) park(xw - side * 2.7, zb0 + (i + 0.5) * 2.6, side > 0 ? PI * 0.5 : -PI * 0.5);
+  }
+  // service corner at the back wall of the building
+  if (rear >= 2.4) {
+    const zw = f.z0 - 0.3;
+    dumpster(ctx, f.x0 + 1.3, zw - 0.75, rng.chance(0.5) ? col(0x2f6b4a) : col(0x35506e));
+    if (f.w > 9) dumpster(ctx, f.x0 + 3.2, zw - 0.75, C.darkgrey);
+    condenser(ctx, f.x1 - 1.2, zw, 'n');
+    if (f.w > 8) condenser(ctx, f.x1 - 2.3, zw, 'n');
+    // crates
+    const cx = f.x1 - 4.2;
+    if (f.w > 11) {
+      const cc = [col(0xd9a441), col(0x2f6fb0), col(0xc0392b)];
+      for (let i = 0; i < 3; i++) B.box('metal_painted', cx - 0.3 - (i % 2) * 0.65, 0.03 + (i === 2 ? 0.32 : 0), zw - 0.5, cx + 0.3 - (i % 2) * 0.65, 0.35 + (i === 2 ? 0.32 : 0), zw - 0.05, { col: cc[i] });
+      B.collide(cx - 0.95, 0.03, zw - 0.5, cx + 0.3, 0.67, zw - 0.05);
+    }
+  }
+}
+
 /** service bays painted on an apron facing the building (−z) */
 function frontBays(ctx, x0, x1, z, n, len) {
   const pitch = (x1 - x0) / n;
@@ -89,12 +188,14 @@ function* convenience_store(ctx) {
   const wallCol = C.offwhite;
   yield;
   // apron + bays
+  site(ctx, f, {});
   if (setback >= 4) {
-    apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2);
     if (ctx.detail) {
       const n = Math.max(2, Math.floor((f.w - 1) / 2.6));
       frontBays(ctx, -(n * 2.6) * 0.5, (n * 2.6) * 0.5, f.z1 + 0.6, n, Math.min(5, setback - 1.2));
       K.bollards(ctx, f.x0 + 1, f.x1 - 1, f.z1 + 0.5, Math.max(3, Math.floor(f.w / 4)), null, { soft: true });
+      // a customer's car in one of the front bays
+      if (rng.chance(0.55)) ctx.out.vehicles.push({ ids: CIVIL_IDS, x: -(n * 2.6) * 0.5 + (rng.int(n) + 0.5) * 2.6, z: f.z1 + 0.6 + Math.min(5, setback - 1.2) * 0.5, yaw: PI, kind: 'parked' });
     }
   }
   yield;
@@ -181,10 +282,11 @@ function gunRack(ctx, x0, x1, z, dir) {
 
 function* gun_shop(ctx) {
   const { B, rec } = ctx;
-  const f = footprint(rec, 13, 11, 1.2);
+  const f = footprint(rec, 16, 12, rec.d >= 22 ? 2.5 : 1.2);
   const H = 3.1;
   const roofY = 4.2;
   const wallCol = C.charcoal;
+  site(ctx, f, { key: 'concrete', col: C.concrete, tile: 2.5 });
   B.box('brick', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, roofY, f.z1 - 0.2, { col: C.grey, tile: 2.2, faces: 'new' });
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
@@ -241,10 +343,11 @@ function* gun_shop(ctx) {
 
 function* clothing_shop(ctx) {
   const { B, rec, rng } = ctx;
-  const f = footprint(rec, 16, 12, 1.2);
+  const f = footprint(rec, 22, 15, rec.d >= 22 ? 2.5 : 1.2);
   const H = 3.4;
   const roofY = 4.6;
   const accent = rng.chance(0.5) ? C.coral : rng.chance(0.5) ? C.navy : C.mint;
+  site(ctx, f, { key: 'concrete', col: C.concrete, tile: 2.5 });
   B.box('plaster', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, roofY, f.z1 - 0.2, { col: C.white, tile: 2.4, faces: 'new' });
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
@@ -311,7 +414,7 @@ function* bank(ctx) {
   const stone = C.beige;
   yield;
   // forecourt + steps
-  apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.concrete, 2.5);
+  site(ctx, f, { key: 'concrete', col: C.concrete, tile: 2.5 });
   if (set > 3) K.steps(ctx, f.x0 - 0.5, f.x1 + 0.5, f.z1 + 1.2, 2, 0.16, 0.4);
   yield;
   // ground floor shell (walls of the lobby are drawn by room()); upper storeys in office facade
@@ -410,7 +513,7 @@ function* casino(ctx) {
   const f = footprint(rec, 26, 18, set);
   const H = 4.0;
   const top = H + 0.6 + 4.0;
-  apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.darkgrey, 2.5);
+  site(ctx, f, { key: 'concrete', col: C.darkgrey, tile: 2.5, wallCol: C.charcoal });
   yield;
   // red carpet to the door
   B.flat('int_furn', -1.6, f.z1, 1.6, hd - 0.3, 0.05, { col: C.carpet });
@@ -488,11 +591,11 @@ function* hospital(ctx) {
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   const set = Math.max(6, Math.min(14, rec.d * 0.32));
-  const f = footprint(rec, 44, 30, set, 2.0);
+  const f = footprint(rec, 56, 34, set, 2.0);
   const H = 4.2;
   const floors = rec.w * rec.d > 2500 ? 5 : 4;
   const top = H + 0.4 + floors * 3.6;
-  apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2);
+  site(ctx, f, {});
   yield;
   // main block: white tiled ground floor, office facade above, helipad on the roof
   B.box('tiles', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'new' });
@@ -597,11 +700,11 @@ function* police_station(ctx) {
   const hd = rec.d * 0.5;
   const big = rec.w * rec.d >= 600;
   const set = big ? Math.min(9, rec.d * 0.35) : 1.5;
-  const f = footprint(rec, big ? 26 : 14, big ? 16 : 11, set);
+  const f = footprint(rec, big ? 34 : 14, big ? 18 : 11, set);
   const H = 3.6;
   const floors = big ? 2 : 1;
   const top = H + 0.4 + floors * 3.4;
-  if (big) apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2);
+  site(ctx, f, {});
   B.box('concrete', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, H + 0.4, f.z1 - 0.2, { col: C.grey, tile: 2.5, faces: 'new' });
   K.massing(ctx, { x0: f.x0 - 0.3, x1: f.x1 + 0.3, z0: f.z0 - 0.3, z1: f.z1 + 0.05, y0: H + 0.4, y1: top, fac: 'facade_office_3', col: WHITE, parapet: 0.7, parapetCol: C.grey, roofCol: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, H + 0.42, f.z1 + 0.05);
@@ -652,10 +755,10 @@ function* fire_station(ctx) {
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   const set = Math.min(10, Math.max(5, rec.d * 0.35));
-  const f = footprint(rec, 26, 16, set);
+  const f = footprint(rec, 30, 16, set);
   const bayH = 4.6;
   const top = bayH + 0.4 + 3.4;
-  apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.concrete, 3);
+  site(ctx, f, { key: 'concrete', col: C.concrete, tile: 3 });
   yield;
   // shell: cream walls, red trims
   B.box('tiles', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: C.cream, tile: 2.5, faces: 'new' });
@@ -851,7 +954,7 @@ function* car_dealer(ctx) {
   const f = footprint(rec, 28, 18, set);
   const H = 4.6;
   const top = H + 0.3 + 3.6;
-  apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.concrete, 3);
+  site(ctx, f, { key: 'concrete', col: C.concrete, tile: 3 });
   yield;
   // white steel frame box: glass showroom below, glass facade above
   B.box('metal_painted', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: C.offwhite, faces: 'new' });
@@ -918,7 +1021,7 @@ function* garageShed(ctx, paint) {
   const top = bayH + 1.6;
   const wallCol = paint ? C.offwhite : col(0x9aa3a8);
   const accent = paint ? C.purple : C.orange;
-  apron(ctx, -hw + 0.2, f.z1, hw - 0.2, hd - 0.2);
+  site(ctx, f, {});
   yield;
   // shed: corrugated walls over a concrete plinth, flat metal roof
   B.box('concrete', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, 1.0, f.z1 - 0.2, { col: C.concrete, tile: 2, faces: 'new' });

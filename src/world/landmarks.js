@@ -26,8 +26,8 @@ import { TYPE_BUILDERS, LOTLESS_SIZE, SHELL_TYPES } from './lm_types.js';
 const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const PER_SIDE = CONFIG.CHUNKS_PER_SIDE || 64;
-const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_shade']);
-const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_glow', 'int_floor', 'int_shade', 'asphalt', 'concrete_ground']);
+const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_shade', 'ext_pool']);
+const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
 const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_glow', 'int_shade']);
 const PANE_FILTER = ['CHARACTER', 'PLAYER', 'PROP', 'DEBRIS', 'RAGDOLL', 'PROJECTILE'];
 const PUMP_IMPULSE = 2600;
@@ -41,7 +41,7 @@ let atlas = null;
 let mats = null;
 const U = {
   uIntFill: { value: 0.3 }, uIntAmb: { value: 0.3 }, uIntDir: { value: 0.3 }, uIntTint: { value: new THREE.Color(1, 0.97, 0.92) },
-  uSignK: { value: 0.1 }, uGlowBase: { value: 0.85 }, uGlowNight: { value: 0 },
+  uSignK: { value: 0.1 }, uGlowBase: { value: 0.85 }, uGlowNight: { value: 0 }, uPoolK: { value: 0 },
 };
 // broken glass / pumps: key → game time of the break (repaired when the chunk reloads later)
 const brokenPanes = new Map();
@@ -192,6 +192,21 @@ function shadeMaterial() {
   return m;
 }
 
+/** night light pools on the ground: additive, colour from the vertices, strength from aGlow */
+function poolMaterial() {
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  m.onBeforeCompile = (sh) => {
+    glowPatch(sh);
+    sh.uniforms.uPoolK = U.uPoolK;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uPoolK;\nvarying float vGlow;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vGlow * uPoolK;');
+  };
+  m.customProgramCacheKey = () => 'lm-pool';
+  m.name = 'landmarks:pool';
+  return m;
+}
+
 function signMaterial(tex) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.5, metalness: 0 });
   m.onBeforeCompile = (sh) => {
@@ -224,6 +239,7 @@ function ensureMaterials() {
     int_furn: interiorMaterial(null),
     int_glow: glowMaterial(),
     int_shade: shadeMaterial(),
+    ext_pool: poolMaterial(),
   };
   mats.mark.name = 'landmarks:mark';
   mats.glass_far.name = 'landmarks:glass_far';
@@ -314,6 +330,16 @@ function* buildItem(rec, buckets, mode) {
       return 'fac:' + k;
     },
     facadeTile,
+    // ground height (lot frame y) under a lot-frame point: the pad inside the lot, the real
+    // ground (sidewalk / road) outside it — light pools follow it
+    groundY: (lx, lz) => {
+      if (Math.abs(lx) <= rec.w * 0.5 && Math.abs(lz) <= rec.d * 0.5) return 0.05;
+      const W = G.world;
+      const wx = frame.cx + lx * frame.c + lz * frame.s;
+      const wz = frame.cz - lx * frame.s + lz * frame.c;
+      const gy = W && W.groundAt ? W.groundAt(wx, wz) : rec.y;
+      return (Number.isFinite(gy) ? gy - rec.y : 0) + 0.05;
+    },
   };
   let ms = 0;
   let worst = 0;
@@ -1052,7 +1078,8 @@ function makeMesh(key, bucket) {
   mesh.receiveShadow = key !== 'glass' && key !== 'glass_far';
   mesh.matrixAutoUpdate = false;
   if (key === 'glass') mesh.renderOrder = 2;
-  else if (key === 'int_shade') mesh.renderOrder = 1;
+  else if (key === 'int_shade' || key === 'ext_pool') mesh.renderOrder = 1;
+  if (key === 'ext_pool') mesh.visible = U.uPoolK.value > 0.01;
   return mesh;
 }
 
@@ -1111,7 +1138,8 @@ export const landmarks = registerSystem({
   /** spawn display / service vehicles near landmarks (default: off in test mode) */
   spawnVehicles: true,
   /** look tuning: interior emissive fill, sign back-light and glow strength by day / night */
-  tune: { fillDay: 0.46, fillNight: 0.55, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 1.98, glowDay: 0.85, glowNight: 1.4 },
+  tune: { poolNight: 1,
+    fillDay: 0.46, fillNight: 0.55, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 1.98, glowDay: 0.85, glowNight: 1.4 },
 
   provider: {
     name: 'landmarks',
@@ -1371,6 +1399,14 @@ export const landmarks = registerSystem({
     U.uSignK.value = T.signDay + (T.signNight - T.signDay) * night;
     U.uGlowBase.value = T.glowDay;
     U.uGlowNight.value = T.glowNight * night;
+    const pool = T.poolNight * Math.max(0, night - 0.15) / 0.85;
+    if ((pool > 0.01) !== (U.uPoolK.value > 0.01)) {
+      for (let i = 0; i < chunkDatas.length; i++) {
+        const pm = chunkDatas[i].byKey.get('ext_pool');
+        if (pm) pm.visible = pool > 0.01;
+      }
+    }
+    U.uPoolK.value = pool;
     if (atlas) atlas.flush();
     cullTimer -= dt;
     if (cullTimer <= 0) {

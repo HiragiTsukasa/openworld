@@ -201,7 +201,7 @@ export class Builder {
     if (this.dry) return NULL_BUCKET;
     if (ALIAS[key]) key = ALIAS[key];
     if (this.far && key !== 'sign' && key.charCodeAt(3) !== 58 /* 'fac:' */) {
-      if (key === 'int_shade') return NULL_BUCKET;
+      if (key === 'int_shade' || key === 'ext_pool') return NULL_BUCKET;
       let v = this.views && this.views.get(key);
       if (!v) {
         const glowy = key === 'int_glow';
@@ -267,21 +267,22 @@ export class Builder {
    * quadA(key, p0, p1, p2, p3, n, a0, a1, a2, a3) — quad with one glow / alpha value per vertex
    * (soft contact shadows in the `int_shade` bucket; no uvs, no colour).
    */
-  quadA(key, p0, p1, p2, p3, n, a0, a1, a2, a3) {
+  quadA(key, p0, p1, p2, p3, n, a0, a1, a2, a3, c) {
     if (this.dry || this.far) return 0;
     const b = this.bucket(key);
     b._grow(4, 6);
     const t = this.tmp;
+    const cc = c || WHITE;
     const nx = n[0] * this.c + n[2] * this.s;
     const nz = -n[0] * this.s + n[2] * this.c;
     this.toWorld(p0[0], p0[1], p0[2], t);
-    const first = b.vertex(t[0], t[1], t[2], nx, n[1], nz, 0, 0, WHITE, a0);
+    const first = b.vertex(t[0], t[1], t[2], nx, n[1], nz, 0, 0, cc, a0);
     this.toWorld(p1[0], p1[1], p1[2], t);
-    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 1, 0, WHITE, a1);
+    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 1, 0, cc, a1);
     this.toWorld(p2[0], p2[1], p2[2], t);
-    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 1, 1, WHITE, a2);
+    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 1, 1, cc, a2);
     this.toWorld(p3[0], p3[1], p3[2], t);
-    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 0, 1, WHITE, a3);
+    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 0, 1, cc, a3);
     b.tri(first, first + 1, first + 2);
     b.tri(first, first + 2, first + 3);
     this.tris += 2;
