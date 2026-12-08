@@ -15,6 +15,10 @@ const MEDAL_COL = ['#7d8597', '#C9824B', '#C9D1DC', '#FFD23F'];
 const givers = {}; // role → {def, npc, ent, poi, bubbleT}
 let scanT = 0;
 let defT = 0;
+// last player position: a teleport (big jump between frames) rescans givers / depots at once
+let lastX = 0;
+let lastZ = 0;
+let lastOk = false;
 
 function charOf(role) {
   return CHARS[ROLE_CHAR[role]] || null;
@@ -109,6 +113,16 @@ export function refreshWorld(sys) {
 }
 
 export function tickWorld(sys, dt) {
+  const P0 = playerRef();
+  if (P0) {
+    if (lastOk && Math.abs(P0.x - lastX) + Math.abs(P0.z - lastZ) > 40) {
+      scanT = 0;
+      jobs.rescan();
+    }
+    lastX = P0.x;
+    lastZ = P0.z;
+    lastOk = true;
+  }
   jobs.frame(sys, dt);
   // availability can change outside complete() / load (debug, tests): recheck now and then
   defT -= dt;

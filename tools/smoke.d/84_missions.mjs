@@ -26,6 +26,7 @@ export default async (page, h) => {
     G.events.on('mission:complete', () => ev.complete++);
     G.events.on('mission:fail', () => ev.fail++);
     G.events.on('mission:available', () => ev.avail++);
+    G.events.on('mission:step', () => ev.step++);
     G.events.on('work:start', () => ev.wstart++);
     G.events.on('work:task', () => ev.wtask++);
     G.events.on('work:end', () => ev.wend++);
@@ -337,7 +338,7 @@ export default async (page, h) => {
   h.assert(nw.weather && nw.story && nw.radio && nw.unread, 'news: weather, story headlines, radio bulletin, unread count ' + JSON.stringify([nw.weather, nw.story, nw.radio, nw.unread]));
 
   const ev = await h.evalG(() => window.__misEv);
-  h.assert(ev.start >= 9 && ev.complete >= 5 && ev.fail >= 4 && ev.news >= 4, 'mission / news events ' + JSON.stringify(ev));
+  h.assert(ev.start >= 9 && ev.complete >= 5 && ev.fail >= 4 && ev.step >= 30 && ev.avail >= 2 && ev.news >= 4, 'mission / news events ' + JSON.stringify(ev));
   await h.evalG((G) => {
     G.debug.resetState();
     G.missions.results = true;

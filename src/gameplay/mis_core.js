@@ -431,6 +431,7 @@ export class Run {
     this.ob = null;
     this.st = null;
     this.guardT = {};
+    if (this.kind !== 'job') G.events.emit('mission:step', { mission: this.def, index: idx, step });
     if (step.checkpoint && !this.restoring) this.snapCheckpoint(idx);
     else if (step.checkpoint) this.checkpoint = idx;
     safe(step.setup, 'setup:' + (step.id || idx), this);

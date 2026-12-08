@@ -838,6 +838,11 @@ export const jobs = {
     if (why && sys.work === w) taskFail(sys, why);
   },
 
+  /** rescan the depot markers on the next frame (the player teleported) */
+  rescan() {
+    depotScan = 0;
+  },
+
   /** per-frame (missions.update → world) */
   frame(sys, dt) {
     if (chipT > 0) {
