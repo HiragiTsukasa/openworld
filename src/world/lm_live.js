@@ -114,7 +114,8 @@ export function makeAnims(item, chunk, makeMesh) {
         im.castShadow = key !== 'int_glow' && key !== 'glass';
         im.receiveShadow = false;
         im.frustumCulled = false;
-        if (key === 'int_glow' && spec.gondola.colors) {
+        const ck = spec.gondola.colorKeys || ['int_glow'];
+        if (spec.gondola.colors && ck.includes(key)) {
           for (let i = 0; i < n; i++) {
             const hex = spec.gondola.colors[i % spec.gondola.colors.length];
             im.setColorAt(i, _c.setHex(hex));
@@ -131,12 +132,16 @@ export function makeAnims(item, chunk, makeMesh) {
       m1.name = 'lm:beam';
       m1.renderOrder = 3;
       m1.frustumCulled = false;
-      const m2 = new THREE.Mesh(geo, beamMaterial());
-      m2.rotation.y = Math.PI;
-      m2.renderOrder = 3;
-      m2.frustumCulled = false;
       const beams = new THREE.Group();
-      beams.add(m1, m2);
+      beams.add(m1);
+      if (!spec.single) {
+        const m2 = new THREE.Mesh(geo, beamMaterial());
+        m2.rotation.y = Math.PI;
+        m2.renderOrder = 3;
+        m2.frustumCulled = false;
+        beams.add(m2);
+      }
+      if (spec.tilt) beams.rotation.z = -spec.tilt;
       inner.add(beams);
       a.beams = beams;
       item.animGeos.push(geo);
@@ -483,9 +488,23 @@ export function updateLive(dt, items) {
     }
     if (soak) break;
   }
-  if (soak) {
+  if (soak && soak.lava) {
+    live.soak = null;
+    live.burnT = (live.burnT || 0) - dt;
+    if (live.burnT <= 0) {
+      live.burnT = 0.5;
+      try {
+        if (G.combat && G.combat.dealDamage) G.combat.dealDamage(p, 18, { type: 'fire', point: p.pos });
+        else if (p.takeDamage) p.takeDamage(18, { type: 'fire' });
+        if (G.fire && G.fire.ignite && Math.random() < 0.3) G.fire.ignite(p, { size: 0.6 });
+      } catch (err) {
+        reportError(err, 'landmarks', 'lava');
+      }
+    }
+  } else if (soak) {
     if (!live.soak) notify('温泉で体力が回復していく', 'good', 'onsen');
     live.soak = soak;
+    live.soaks = (live.soaks || 0) + dt;
     if (typeof p.heal === 'function' && p.health < p.maxHealth) p.heal(6 * dt);
   } else live.soak = null;
 }
@@ -518,4 +537,56 @@ export function makeZone(rec, kind, level, margin) {
       return [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([lx, lz]) => ({ x: rec.cx + lx * c + lz * s, z: rec.cz - lx * s + lz * c }));
     },
   };
+}
+
+// ------------------------------------------------------------------------------------------------
+// particle emitters (steam, spray, lava embers, chimney smoke) — LOD0 only, by camera distance
+// ------------------------------------------------------------------------------------------------
+
+/** updateFx(item, camPos, night) — start / stop the item's emitters (0.7 s cadence) */
+export function updateFx(item, cam, night) {
+  const P = G.particles;
+  if (!P || typeof P.emitter !== 'function') return;
+  const f = item.frame;
+  if (!item.fxs) item.fxs = item.out.fx.map(() => null);
+  for (let i = 0; i < item.out.fx.length; i++) {
+    const s = item.out.fx[i];
+    if (s.wx === undefined) {
+      toWorld(f, s.x, s.y, s.z, _w);
+      s.wx = _w[0];
+      s.wy = _w[1];
+      s.wz = _w[2];
+    }
+    const r = s.range || 160;
+    const want = (cam.x - s.wx) ** 2 + (cam.z - s.wz) ** 2 < r * r && (!s.night || night > 0.3);
+    const h = item.fxs[i];
+    if (want && (!h || !h.alive)) {
+      try {
+        item.fxs[i] = P.emitter(s.preset, { pos: { x: s.wx, y: s.wy, z: s.wz }, dir: s.dir || { x: 0, y: 1, z: 0 }, rate: s.rate || 4, scale: s.scale || 1, color: s.color, cull: r });
+      } catch (err) {
+        reportError(err, 'landmarks', 'fx');
+        s.range = 0;
+      }
+    } else if (!want && h) {
+      try {
+        h.stop();
+      } catch (_e) {
+        /* ignore */
+      }
+      item.fxs[i] = null;
+    }
+  }
+}
+
+export function disposeFx(item) {
+  if (!item.fxs) return;
+  for (const h of item.fxs) {
+    if (!h) continue;
+    try {
+      h.stop();
+    } catch (_e) {
+      /* ignore */
+    }
+  }
+  item.fxs = null;
 }

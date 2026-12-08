@@ -162,6 +162,7 @@ const FAR_TINT = {
   asphalt: [0.13, 0.13, 0.14], concrete: [0.5, 0.49, 0.47], tiles: [0.72, 0.72, 0.7], plaster: [0.8, 0.79, 0.76], brick: [0.36, 0.2, 0.15],
   metal: [0.45, 0.46, 0.48], metal_painted: [0.85, 0.85, 0.85], roof_flat: [0.26, 0.26, 0.27], corrugated: [0.6, 0.61, 0.62],
   glass_far: [0.09, 0.11, 0.13], mark: [0.9, 0.9, 0.9],
+  wood: [0.42, 0.3, 0.2], roof_tile: [0.2, 0.21, 0.23], grass: [0.16, 0.3, 0.08], lm_water: [0.25, 0.45, 0.45], glass: [0.12, 0.15, 0.18],
 };
 const FAR_ONE = [1, 1, 1];
 /** bucket aliases: materials that are identical end up in one draw call */

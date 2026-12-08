@@ -23,7 +23,7 @@ import { Builder } from './lm_geom.js';
 import { SignAtlas } from './lm_kit.js';
 import { TYPE_BUILDERS as STAGE1_BUILDERS, LOTLESS_SIZE as STAGE1_LOTLESS, SHELL_TYPES as STAGE1_SHELL } from './lm_types.js';
 import { GREAT_BUILDERS, GREAT_LOTLESS, GREAT_SHELL, GREAT_FAR, virtualPois, ZONE_TYPES } from './lm_great.js';
-import { bakeAnim, makeAnims, updateAnims, disposeAnims, makeUses, disposeUses, doUse, live, fixedLive, updateLive, endRide, endScenic, makeZone } from './lm_live.js';
+import { bakeAnim, makeAnims, updateAnims, disposeAnims, makeUses, disposeUses, doUse, live, fixedLive, updateLive, endRide, endScenic, makeZone, updateFx, disposeFx } from './lm_live.js';
 
 const TYPE_BUILDERS = Object.assign({}, STAGE1_BUILDERS, GREAT_BUILDERS);
 const LOTLESS_SIZE = Object.assign({}, STAGE1_LOTLESS, GREAT_LOTLESS);
@@ -35,7 +35,7 @@ const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const PER_SIDE = CONFIG.CHUNKS_PER_SIDE || 64;
 const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_screen', 'int_shade', 'ext_pool']);
-const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_print', 'int_screen', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
+const NO_SHADOW = new Set(['lm_water', 'grass', 'glass', 'glass_far', 'sign', 'mark', 'int_print', 'int_screen', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
 const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_print', 'int_screen', 'int_glow', 'int_shade']);
 const PANE_FILTER = ['CHARACTER', 'PLAYER', 'PROP', 'DEBRIS', 'RAGDOLL', 'PROJECTILE'];
 const PUMP_IMPULSE = 2600;
@@ -432,6 +432,9 @@ function ensureMaterials() {
   mats = {
     plaster: tex('plaster'), concrete: tex('concrete'), tiles: tex('tiles'), brick: tex('brick'), metal: tex('metal'),
     metal_painted: tex('metal_painted'), roof_flat: tex('roof_flat'), asphalt: tex('asphalt'), corrugated: tex('corrugated'),
+    // stage 2: timber (shrines, piers), kawara roof tiles, turf (pitch, gardens), still water (onsen, pools)
+    wood: tex('wood'), roof_tile: tex('roof_tile'), grass: tex('grass'),
+    lm_water: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.82, depthWrite: false }),
     glass: M.glass(0x9fb2c0),
     glass_far: new THREE.MeshStandardMaterial({ color: 0x30363c, roughness: 0.25, metalness: 0.5, vertexColors: true }),
     mark: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
@@ -447,6 +450,7 @@ function ensureMaterials() {
   };
   mats.mark.name = 'landmarks:mark';
   mats.glass_far.name = 'landmarks:glass_far';
+  mats.lm_water.name = 'landmarks:water';
   stumpMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 1, metalness: 0.2 });
   leafMat = M.glass(0x9fb2c0);
   shutterMat = M.get('metal_painted', { color: 0x5a6068 });
@@ -527,7 +531,7 @@ function* buildItem(rec, buckets, mode) {
   const frame = { cx: rec.cx, cz: rec.cz, y: rec.y, yaw: rec.yaw, c: Math.cos(rec.yaw), s: Math.sin(rec.yaw) };
   const far = farMode && atlas ? { uv: [(atlas.white[0] + atlas.white[2]) * 0.5, (atlas.white[1] + atlas.white[3]) * 0.5] } : null;
   const B = new Builder(buckets, frame, GLOW_KEYS, { dry, far });
-  const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {}, anims: [], uses: [], soaks: [] };
+  const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {}, anims: [], uses: [], soaks: [], fx: [] };
   const cells = dry ? null : new Set();
   const ctx = {
     B, rec, rng: new RNG(rec.seed), detail, dry, out, lod: mode === 'far2' ? 2 : farMode ? 1 : 0,
@@ -552,9 +556,19 @@ function* buildItem(rec, buckets, mode) {
       }
       out.uses.push(o);
     },
+    /** fx(spec) — live particle emitter at LOD0 {preset, x, y, z, rate, scale, range (160), night (only at night), dir} */
+    fx(spec) {
+      if (dry || farMode) return;
+      const p = B.rootPoint(spec.x, spec.y || 0, spec.z);
+      out.fx.push(Object.assign({}, spec, { x: p.x, y: p.y, z: p.z }));
+    },
     /** soak(x0, z0, x1, z1, y) — onsen pool volume (root lot frame, no sub-frame) */
     soak(x0, z0, x1, z1, y) {
       out.soaks.push({ x0, z0, x1, z1, y });
+    },
+    /** hazard(x0, z0, x1, z1, y) — lava volume: burns whoever stands in it (root lot frame) */
+    hazard(x0, z0, x1, z1, y) {
+      out.soaks.push({ x0, z0, x1, z1, y, lava: true });
     },
     /**
      * anim(spec) — a rotating part {kind, x, y, z, yaw, axis, speed, build(B, lod), gondola?}:
@@ -690,7 +704,7 @@ function* buildItem(rec, buckets, mode) {
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
     entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], customers: [], customersDone: false, interiorIds: [], tris: B.tris, signCells: cells,
-    anims: null, animGeos: null, useEntities: null, soaks: out.soaks.length ? out.soaks : null, big: !!rec.big,
+    anims: null, animGeos: null, useEntities: null, fxs: null, soaks: out.soaks.length ? out.soaks : null, big: !!rec.big,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
 }
@@ -1528,6 +1542,7 @@ function disposeChunk(chunk) {
     releaseCustomers(item);
     disposeUses(item);
     disposeAnims(item);
+    disposeFx(item);
     if (item.signCells) {
       if (atlas) for (const r of item.signCells) atlas.release(r);
       item.signCells = null;
@@ -1995,9 +2010,10 @@ export const landmarks = registerSystem({
       const item = active[i];
       if (item.lod !== 0) continue;
       const d2 = (item.pos.x - px) ** 2 + (item.pos.z - pz) ** 2;
-      if (item.anims) {
+      if (item.anims || item.out.fx.length) {
         const cd2 = cam ? (item.pos.x - cam.x) ** 2 + (item.pos.z - cam.z) ** 2 : d2;
-        updateAnims(item, dt, night, cd2 < 260 * 260);
+        if (item.anims) updateAnims(item, dt, night, cd2 < 260 * 260);
+        if (item.out.fx.length && doClerk) updateFx(item, cam || item.pos, night);
       }
       if (item.big && doVeh) {
         // self-managed physics: colliders while the player is within reach of the footprint
