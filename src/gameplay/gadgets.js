@@ -279,7 +279,6 @@ export const gadgets = registerSystem({
         if (id === 'none') this.unequip();
         else {
           this.equip(id);
-          const d = byId.get(id);
           this._tutorial(id);
         }
       },

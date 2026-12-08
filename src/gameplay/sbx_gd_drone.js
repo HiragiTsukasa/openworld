@@ -15,7 +15,6 @@ const BOMBS = 3;
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _d = new THREE.Vector3();
-const DOWN = new THREE.Vector3(0, -1, 0);
 const castOpts = { groups: 0, excludeBody: null };
 
 const D = {
@@ -381,12 +380,3 @@ export function clearDrone() {
   }
   D.falling.length = 0;
 }
-
-/** test helper: set the drone's commanded velocity for one flight test */
-export function droneDebugMove(x, y, z) {
-  D.pos.x += x;
-  D.pos.y += y;
-  D.pos.z += z;
-}
-
-export const droneDown = DOWN;
