@@ -14,7 +14,8 @@ walks the player in through the door with simulated input, then stands at the co
 | `src/world/landmarks.js` | system + chunk provider (`setLOD` / `setPhysics`), materials (interior shading, glow, sign atlas, contact shadows, night light pools), colliders, breakable panes, sliding doors, shutters, pumps, service / display vehicles, clerks, counter `shop` entities, public API |
 | `src/world/interiors.js` | interior registry: `at`, `current`, `interior:enter` / `interior:exit`, door / clerk / counter spots, the one real interior light |
 | `src/world/lm_types.js` | one **generator** per POI type (stage 1: the 16 types below), footprints, lot finishing (`site`), sign styles |
-| `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit`, `fridgeWall`, `clothesRack`, `mannequin`, `fittingBooth`, `chairRow`, `desk`, `displayCase`, `ropeLine`, `bars`, `planter`, `poster`), exterior kit (`massing`, `facadeBox`, `fascia`, `signBoard`, `pylon`, `verticalSign`, `canopy`, `lampPost`, `entranceLight`, `bollards`, `bayLine`, `steps`, `helipadMarking`, `windsock`), baked shading (`shadeRing`, `shadeEdge`, `shadeWall`, `lightPool`, `lightSpill`) |
+| `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit` (stocked with goods strips: `goods: kind | [kind per level]`), `fridgeWall` (`bento` option), `clothesRack`, `mannequin`, `fittingBooth`, `chairRow`, `desk`, `displayCase`, `ropeLine`, `bars`, `planter`, `poster`), exterior kit (`massing`, `facadeBox`, `fascia`, `signBoard`, `pylon`, `verticalSign`, `canopy`, `lampPost`, `entranceLight`, `bollards`, `bayLine`, `steps`, `helipadMarking`, `windsock`, `roofKit` — condensers / duct / stair hut / water tank on flat roofs, `avoid` rect; `massing` calls it unless `roofKit: false`), baked shading (`shadeRing`, `shadeEdge`, `shadeWall`, `lightPool`, `lightSpill`) |
+| `src/world/lm_goods.js` | `drawGoods(c2d, x, y, w, h, kind, seed)`: painted shelf strips (front view of stocked goods with facings, labels, price rail, shelf shadow) for `snack, box, drink, cup, book, ammo, oil, parts, bento`, and `slots` (four slot-machine faces per cell) |
 | `src/world/lm_decor.js` | lobby decor: `wallDoor`, `noticeBoard`, `wallScreen`, `bench`, `bin`, `hangingSign`, `waterCooler` |
 | `src/world/lm_geom.js` | `Bucket` / `Builder`: lot-frame boxes, walls with openings, cylinders, panels with atlas UVs, per-vertex-alpha quads, `collide()` specs; `FarView` (LOD1 merge) and the dry mode |
 
@@ -49,8 +50,8 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
 - A type builder is a `function*`: it `yield`s at section boundaries and the chunk provider runs
   it inside the chunk job, so a landmark never costs more than a few ms per slice
   (`stats().worstMs`, per type in `stats().byType` = `{n, ms, worst, worstStep}`; the smoke
-  asserts < 40 ms on the test machine). The one slice that can exceed a few ms is the first use
-  of a sign text (canvas text into the sign atlas, cached afterwards).
+  asserts < 40 ms on the test machine). Slices that rasterise a new atlas cell (first use of a
+  sign text / goods strip, cached afterwards) are timed apart in `stats().worstSignMs`.
 - `buildItem(rec, buckets, mode)` — `'full'` (LOD0: exterior + interior + spots + dynamic parts),
   `'far'` (LOD1: every non-facade bucket is merged through `FarView` into the one sign-atlas
   material with flat tints → 1 draw per far chunk, plus the shared `fac:*` facade materials;
@@ -58,9 +59,14 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
   atlas cells: spots + collider specs only → `spots()` before the chunk exists).
 - LOD0 buckets, one merged mesh each per chunk: `asphalt, concrete, tiles, plaster, brick,
   metal_painted, roof_flat, corrugated, glass, mark, sign, fac:<key>` and interior `int_floor,
-  int_wall, int_furn, int_glow, int_shade` (soft contact shadows / AO, alpha quads) plus
-  `ext_pool` (additive night light pools, hidden by day). `int_furn` / `int_shade` meshes are
-  hidden beyond 125 m (`cullInteriors`, 0.3 s cadence).
+  int_wall, int_furn, int_print` (sign-atlas texture with the interior shading: goods strips),
+  `int_screen` (sign-atlas texture that glows by day and night: slot screens), `int_glow`,
+  `int_shade` (soft contact shadows / AO, alpha quads) plus `ext_pool` (additive night light
+  pools, hidden by day). `int_furn` / `int_print` / `int_screen` / `int_shade` meshes are hidden
+  beyond 125 m (`cullInteriors`, 0.3 s cadence).
+- Goods: `ctx.goods(kind, variant)` → atlas cell (`SignAtlas.goods`, 3 variants per kind,
+  reference counted like signs). A shelf level is one strip quad per ~0.9 m and side in front of
+  a dark stock block — far fewer triangles than a box per product.
 - Physics follows the chunk `setPhysics`; door / shutter colliders are created and removed live
   while the chunk has physics. Collider specs are lot-frame cuboids `{x, y, z, hx, hy, hz, yaw}`
   (`B.collide`); extras: `soft` (stops characters, vehicles plough through), `pump` (index),
@@ -85,13 +91,15 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
 
 - `list` — every record `{poi, lot, type, name, cx, cz, y, yaw, w, d, lotless, seed, key, item, spots}`.
 - `get(poiOrId)` → `{poi, type, name, lot, bounds {cx, cz, y, yaw, w, d}, spots, built, lod (-1 | 0 | 1), interiors [ids]}` | null.
-- `spots(poiOrId)` → `{door, clerk, counter, bay, pump, helipad, wait, deck}` world spots
+- `spots(poiOrId)` → `{door, clerk, counter, bay, pump, helipad, wait, deck, browse}` world spots
   `{x, y, z, yaw, kind}` (lists per kind). Computed by a dry run when the chunk is not built,
   cached per POI; `spots(type)` → `[{poi, spots}]` for every POI of a type.
   `door` stands 1.4 m outside the entrance facing in; `clerk` behind the counter facing the
   customer; `counter` the customer's side; `bay` the garage / fire bays; `pump` each pump island;
   `helipad` the pad centre (hospital roof / pad); `wait` taxi / bus waiting spot; `deck` every
-  painted bay on a parking deck (`y` = deck surface, 3.9 m above the lot).
+  painted bay on a parking deck (`y` = deck surface, 3.9 m above the lot); `browse` where a
+  customer stands looking at goods (aisles, fridge, racks, showcases, slot machines, bank queue /
+  ATMs, hospital reception, a dealer display car, the kiosk fridge).
 - `at(x, z)` → record whose lot contains the point | null. `nearest(x, z, type?, maxR?)` → record | null.
 - `breakGlass(point, info?)` → true when a pane / door within 1.6 m shattered. Panes, pumps and
   the building are `structure` entities with `takeDamage(amount, info)` / `onBreak(info)`, which
@@ -108,12 +116,16 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
 - `doorState(poiOrId)` → `[{open 0..1, broken, x, y, z, hasCollider}]`; `shutterState(poiOrId)` →
   `[{open, x, y, z, hasCollider}]`; `panes(poiOrId)` → `[{x, y, z, w, h, broken}]`;
   `pumps(poiOrId)` → `[{x, y, z, broken}]`; `vehiclesOf(poiOrId)` → live spawned vehicles.
+- Glass: a shattered pane / glass door emits `prop:break {prop: {x, y, z, w, h, nx, nz, pos, poi,
+  landmark, entity}, kind: 'glass', pos, info}` — a plain pane descriptor (no `type`, no
+  `material`, `n` = the side the shards fall to), so `G.destruction` adds shards, glints, a glass
+  decal and the shop alarm. Bullets reach panes through their colliders (`structure` entities).
 - `stats()` → counters (`built0`, `built1`, `meshes`, `colliders` (live), `collidersMade`,
   `panes`, `broken`, `pumpsBlown`, `vehicles` (spawned total), `liveVehicles`, `clerks`,
-  `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `byType`,
+  `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `worstSignMs`, `customers`, `byType`,
   `records`, `atlasCells`, `atlasFree`, `atlasRecycled`, `brokenPanes`); also `G.debug.landmarks()`.
-- flags: `spawnClerks`, `spawnVehicles` — both default **false** under `?test=1` so other
-  scenarios see a deterministic world; scenarios / shot scripts switch them on.
+- flags: `spawnClerks`, `spawnCustomers`, `spawnVehicles` — all default **false** under
+  `?test=1` so other scenarios see a deterministic world; scenarios / shot scripts switch them on.
 
 Behaviour: sliding doors open for the player (on foot) / NPCs within 2.4 m, colliders lift at 40 %
 open; a vehicle through a closed door breaks it. Garage shutters roll up for any vehicle within
@@ -157,6 +169,9 @@ frame, bounds (lot frame), light, door, clerk, counter, preset}`).
   service, spot, index, vehicle}` and calls `G.shops.open(poi, thatPayload)`; `service:exit` when
   the vehicle leaves / the chunk unloads. Poll with `G.landmarks.service` / `serviceAt(pos)`.
   Also: `shutterState`, `vehiclesOf(dealerPoi)` (display cars, `kind: 'display'`).
+- Customers: when the player comes within 45 m, 1–3 browsing NPCs per shop type
+  (`G.npcs.spawn({pos: browseSpot, yaw, behavior: 'idle', persistent: true})`, random spots / looks
+  per visit; `npc.isCustomer`, `npc.shopAt = poi`), despawned beyond 80 m / on unload.
 - Shopkeepers: `G.npcs.spawn({pos: clerkSpot, yaw, preset, behavior: 'idle', persistent: true})`
   per interior when the player is within 55 m, despawned beyond 90 m / on unload (`clerks` stat;
   `npc.isClerk`, `npc.workplace = poi`). Presets used: `clerk` (shops, casino, kiosk, dealer),
@@ -177,5 +192,7 @@ frame, bounds (lot frame), light, door, clerk, counter, preset}`).
   clear zone belongs to `lots.js` / `buildings.js`.
 - Small exterior props drawn with the interior furniture material (shop awnings, the casino
   carpet) disappear with the interiors beyond 125 m.
+- Stage 2 (airport terminal): transit parks airliners ~250 m from the runway centreline in front
+  of the `airport_terminal` POI, so keep the strip between the taxiway and the terminal front clear.
 - Stage 2 adds the remaining `LANDMARK_POI_TYPES` (stadium, station, shrine, temple, port,
   airport terminal, military base, ferris wheel, …).
