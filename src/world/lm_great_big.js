@@ -107,7 +107,7 @@ function watchTower(ctx, x, z, h, yaw, concrete) {
   B.collide(x - 2, h, z - 2, x + 2, h + 2.7, z + 2);
   lampBox(ctx, x, h + 1.8, z, 1.2, 0.4, 1.2, [1.5, 1.4, 1.1], -1.2);
   if (ctx.detail) {
-    ctx.anim({ kind: 'beam', single: true, tilt: 0.12, x, y: h + 2.9, z, axis: 'y', speed: 0.35 + (Math.abs(x * 7 + z) % 10) * 0.02, phase: x * 0.1, len: 110, r0: 0.3, r1: 7, rgb: [0.3, 0.29, 0.24], yaw: yaw || 0,
+    ctx.anim({ kind: 'beam', single: true, tilt: 0.12, x, y: h + 2.9, z, axis: 'y', speed: 0.35 + (Math.abs(x * 7 + z) % 10) * 0.02, phase: x * 0.1, len: 110, r0: 0.3, r1: 6, rgb: [0.08, 0.078, 0.065], yaw: yaw || 0,
       build(Bb) {
         Bb.box('metal_painted', -0.5, -0.3, -0.3, 0.4, 0.3, 0.3, { col: P.darksteel });
         Bb.box('int_glow', 0.4, -0.25, -0.25, 0.46, 0.25, 0.25, { col: [4, 3.8, 3.2], glow: -3, faces: 'e' });
@@ -124,11 +124,23 @@ function* airport_terminal(ctx) {
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   const tx = Math.min(150, hw - 40);
-  const za = -hd + 2;
-  const zl = za + 50;
+  // airside façade 1 m behind the airliner noses: transit parks its liners at stands 254 m off
+  // the runway centreline (nose 19 m ahead of the stand) at the terminal POI x and x ± 84
+  // (trf_air.js: stand offset = clamp(|terminal POI − runway| − 58, taxiway 170 + 62, 170 + 84),
+  // liner nose 19 m ahead of the stand; east-west runway)
+  let za = -hd + 2;
+  const rw = rec.poi.data && rec.poi.data.runway;
+  if (rw && Number.isFinite(rw.z)) {
+    const side = Math.sign(rec.poi.z - rw.z) || 1;
+    const sv = Math.min(170 + 84, Math.max(170 + 62, Math.abs(rec.poi.z - rw.z) - 58));
+    const nose = rw.z + side * (sv + 19);
+    za = Math.max(-hd + 2, Math.min(-hd + 50, (nose + side * 1.5 - rec.cz) * Math.cos(rec.yaw)));
+  }
+  const zl = za + 34;
   const H = 15;
   // forecourt / apron slab
-  B.flat('asphalt', -hw + 0.3, -hd + 0.3, hw - 0.3, hd - 0.3, 0.02, { col: WHITE, tile: 5 });
+  B.flat('concrete', -hw + 0.3, -hd + 0.3, hw - 0.3, za, 0.03, { col: col(0xb9bcbc), tile: 8 });
+  B.flat('asphalt', -hw + 0.3, za, hw - 0.3, hd - 0.3, 0.02, { col: WHITE, tile: 5 });
   // airside apron: terrain-following concrete from the lot edge to the parallel taxiway
   if (!ctx.dry) {
     const ax = tx + 26;
@@ -187,27 +199,29 @@ function* airport_terminal(ctx) {
     }
     for (let x = -tx + 10; x < tx; x += 36) postLamp(ctx, x, pz0 + 10, 9);
     yield;
-    // airside: jet bridges at the three stands (−z, beyond the lot edge)
+    // airside: jet bridges to the forward left door of the liner at each stand (x 5 m off the
+    // stand centre line, cab 6–9 m out from the façade, beside the nose)
     for (const x of [-84, 0, 84]) {
       if (Math.abs(x) > tx - 6) continue;
-      B.push(x, 0, za, 0);
-      const zEnd = -26;
+      B.push(x + 5, 0, za, 0);
+      const zEnd = -9;
       B.box('metal_painted', -1.6, 4.2, zEnd + 3, 1.6, 7.2, 0, { col: col(0xc9ced3), faces: 'nsewtb' });
       B.box('glass', -1.62, 5.0, zEnd + 3.5, 1.62, 6.6, -0.5, { col: WHITE, faces: 'ew' });
       B.box('metal_painted', -2.4, 3.8, zEnd, 2.4, 7.6, zEnd + 3, { col: col(0xb4bbc2), faces: 'nsewtb' });
       B.box('metal_painted', -1.8, 4.6, zEnd - 0.6, 1.8, 7.2, zEnd, { col: P.darksteel, faces: 'nsewtb' });
-      const wy = gy(ctx, x, za + zEnd + 1.5);
+      const wy = gy(ctx, x + 5, za + zEnd + 1.5);
       B.cyl('metal_painted', 0, wy, zEnd + 1.5, 0.45, 3.8 - wy, { col: P.darksteel, segs: 8 });
       B.box('metal_painted', -1.6, wy, zEnd + 0.6, 1.6, wy + 0.9, zEnd + 2.4, { col: P.darksteel });
       for (const s of [-1, 1]) B.cylZ('metal_painted', s * 1.1, wy + 0.4, zEnd + 0.8, zEnd + 1.2, 0.4, { col: P.black, segs: 8 });
       B.collide(-2.4, 3.8, zEnd - 0.6, 2.4, 7.6, 0);
       B.collide(-0.5, wy, zEnd + 1, 0.5, 3.8, zEnd + 2);
-      lampBox(ctx, 0, 7.15, (zEnd + 3) * 0.5, 0.1, 0.03, 8, [1.4, 1.6, 1.8], -1.2);
+      lampBox(ctx, 0, 7.15, (zEnd + 3) * 0.5, 0.1, 0.03, 2.5, [1.4, 1.6, 1.8], -1.2);
       B.pop();
-      // stand markings + lead-in line (on the apron, in short terrain-following pieces)
-      for (let z = za + zEnd - 2; z > za + zEnd - 56; z -= 9) B.line('mark', x, z, x, z - 9, gy(ctx, x, z - 4.5) + 0.12, 0.25, { col: C.yellow });
-      B.line('mark', x - 6, za + zEnd - 8, x + 6, za + zEnd - 8, gy(ctx, x, za + zEnd - 8) + 0.12, 0.25, { col: C.yellow });
-      ctx.spot('gate', x, 0, za - 30, PI);
+      // stand markings: lead-in line from the taxiway (terrain-following pieces) + nose stop bar
+      for (let z = za - 6; z > -hd - 56; z -= 9) B.line('mark', x, z, x, Math.max(-hd - 56, z - 9), Math.max(0, gy(ctx, x, z - 4.5)) + 0.12, 0.25, { col: C.yellow });
+      B.line('mark', x - 3, za - 5.5, x + 3, za - 5.5, 0.12, 0.3, { col: C.yellow });
+      K.signBoard(ctx, x - 7, 6.2, za - 0.25, 3.2, 'n', ctx.sign(String(x < 0 ? 1 : x > 0 ? 3 : 2), ST.boardW), { h: 1.6 });
+      ctx.spot('gate', x, 0, za - 24, PI);
     }
     // apron floodlights
     for (const x of [-120, -42, 42, 120]) mast(ctx, x, za - 6, 22, PI, gy(ctx, x, za - 6));
@@ -331,7 +345,11 @@ function* hangar(ctx) {
   if (ctx.detail) {
     // the front opening: clear the dark panel inside by drawing the interior instead
     // (the panel only shows from far as the shaded doorway; inside the hangar is lit)
-    for (let x = x0 + 6; x < x1 - 4; x += 10) lampBox(ctx, x, wallH + rise * 0.7, (z0 + z1) * 0.5, 0.4, 0.06, (z1 - z0) * 0.4, P.cool, 1.3);
+    // strip lights hang under the barrel (arc height at x, minus a drop)
+    for (let x = x0 + 6; x < x1 - 4; x += 10) {
+      const u = (x - (x0 + x1) * 0.5) / ((x1 - x0) * 0.5 + 0.6);
+      lampBox(ctx, x, wallH + rise * (1 - u * u) - 1.4, (z0 + z1) * 0.5, 0.4, 0.06, (z1 - z0) * 0.4, P.cool, 1.3);
+    }
     // door panels slid aside
     for (const s of [-1, 1]) {
       const xe = s > 0 ? x1 : x0;

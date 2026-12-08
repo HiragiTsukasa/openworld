@@ -77,7 +77,7 @@ function* lighthouse(ctx) {
   }
   // the rotating beam (live at LOD0; LOD1 / LOD2 keep the lamp)
   ctx.anim({
-    kind: 'beam', x: 0, y: H + 1.6, z: 0, axis: 'y', speed: 0.9, len: 320, r0: 0.5, r1: 22, rgb: [0.3, 0.28, 0.21], tilt: -0.035, farLive: true,
+    kind: 'beam', x: 0, y: H + 1.6, z: 0, axis: 'y', speed: 0.9, len: 320, r0: 0.5, r1: 16, rgb: [0.07, 0.065, 0.05], tilt: -0.035, farLive: true,
     build(Bb, lod) {
       if (lod > 0) return;
       Bb.box('metal_painted', -0.9, -0.5, -0.5, 0.9, 0.5, 0.5, { col: P.darksteel });

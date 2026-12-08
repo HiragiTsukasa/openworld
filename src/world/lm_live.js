@@ -48,7 +48,8 @@ export function bakeAnim(spec, glowKeys) {
 let beamMat = null;
 function beamMaterial() {
   if (beamMat) return beamMat;
-  beamMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: true });
+  // no fog: fog would mix the far end toward the (pale) fog colour, which additive blending then adds
+  beamMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false });
   beamMat.name = 'landmarks:beam';
   return beamMat;
 }
@@ -63,7 +64,7 @@ function beamGeometry(len, r0, r1, rgb) {
   const pos = [];
   const colr = [];
   const idx = [];
-  const rings = [[0.3, r0, 1], [len * 0.3, r0 + (r1 - r0) * 0.3, 0.32], [len, r1, 0]];
+  const rings = [[0.3, r0, 1], [len * 0.08, r0 + (r1 - r0) * 0.08, 0.4], [len * 0.3, r0 + (r1 - r0) * 0.3, 0.12], [len, r1, 0]];
   for (let i = 0; i <= segs; i++) {
     const a = (i / segs) * Math.PI * 2;
     const cy = Math.cos(a);
@@ -143,16 +144,18 @@ export function makeAnims(item, chunk, makeMesh) {
       m1.name = 'lm:beam';
       m1.renderOrder = 3;
       m1.frustumCulled = false;
+      // tilt per cone (Euler XYZ: the z tilt applies before the y flip, so both cones tilt alike)
+      m1.rotation.set(0, 0, -(spec.tilt || 0));
       const beams = new THREE.Group();
       beams.add(m1);
       if (!spec.single) {
         const m2 = new THREE.Mesh(geo, beamMaterial());
-        m2.rotation.y = Math.PI;
+        m2.name = 'lm:beam';
+        m2.rotation.set(0, Math.PI, -(spec.tilt || 0));
         m2.renderOrder = 3;
         m2.frustumCulled = false;
         beams.add(m2);
       }
-      if (spec.tilt) beams.rotation.z = -spec.tilt;
       inner.add(beams);
       a.beams = beams;
       item.animGeos.push(geo);
