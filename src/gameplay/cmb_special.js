@@ -468,8 +468,9 @@ export const jets = {
       JET.groundT = 0.3;
       const hit = G.physics.raycast(origin, JET.dir, range, { excludeBody: shooter && shooter.body ? shooter.body : null });
       if (hit) {
-        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point.clone(), { size: 0.9, instigator: shooter, duration: 7 });
-        if (def.extinguish && G.fire && G.fire.extinguish) G.fire.extinguish(hit.point, def.id === 'fire_extinguisher' ? 3.5 : 2.5);
+        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point, { size: 0.9, instigator: shooter, duration: 7, normal: hit.normal });
+        // water soaks a spot in about three ticks, foam smothers almost at once
+        if (def.extinguish && G.fire && G.fire.extinguish) G.fire.extinguish(hit.point, def.id === 'fire_extinguisher' ? 3.5 : 2.5, def.id === 'fire_extinguisher' ? 0.8 : 0.45);
         if (def.water && G.decals) G.decals.add('water', hit.point, hit.normal, 1.2 + Math.random(), { life: 25 });
         if (def.id === 'fire_extinguisher' && G.decals) G.decals.add('water', hit.point, hit.normal, 1.0, { life: 12, color: 0xf0f3f5 });
         if (def.water && G.particles && hit.normal.y > 0.5) G.particles.emit('splash', hit.point, { count: 4, scale: 0.4 });
