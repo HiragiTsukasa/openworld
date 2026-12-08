@@ -290,7 +290,7 @@ export class Officer {
     const pSpeed = playerSpeed();
     this.mode = 'arrest';
     this.aimAt = P;
-    if (!recent && dist > 8) {
+    if (!recent && (dist > 3.5 || S.blind || S.vis <= 0)) {
       // go where the player was last seen
       this.arrestT = 0;
       this.setWeapon(this.def.soft || this.def.weapon, false);

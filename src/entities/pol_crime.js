@@ -263,6 +263,11 @@ export function registerCrime(type, pos, opts) {
     return inc;
   }
   // ---- the player's crime ----------------------------------------------------------------------
+  if (ignored()) {
+    // missions / cheats: the police look away (no incident, so nobody phones it in either)
+    S.stats.ignored++;
+    return null;
+  }
   let inc = findIncident(type, x, z, o.victim || null, type === 'gunfire' || type === 'propertyDamage' ? 2.5 : 1.6, 10);
   if (inc) {
     // the same crime again: keep the worse type / severity
@@ -276,10 +281,6 @@ export function registerCrime(type, pos, opts) {
   }
   inc = addIncident(type, x, y, z, severity, o.victim, inst || P, false);
   emitCrime(inc, p);
-  if (ignored()) {
-    S.stats.ignored++;
-    return inc;
-  }
   if (!inst || o.direct) {
     know(inc, 'direct', null, o.floor || 0);
     return inc;

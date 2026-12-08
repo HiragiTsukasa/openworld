@@ -17,7 +17,7 @@ import { spawnOfficer, removeOfficer, countOnFoot } from './pol_officer.js';
 import { maybeRoadblock } from './pol_roadblock.js';
 
 let seq = 0;
-const D = { spawnT: 0, airT: 0, footT: 0, npcT: -99, think: 0, heliLine: false };
+const D = { spawnT: 0, airT: 0, footT: 0, swapT: 0, npcT: -99, think: 0, heliLine: false, want: {} };
 const counts = { veh: 0, air: 0, block: 0, foot: 0, byDef: {} };
 const _v = new THREE.Vector3();
 const _d = new THREE.Vector3();
@@ -421,6 +421,7 @@ export function unitsReset() {
   D.spawnT = 0;
   D.airT = 0;
   D.footT = 0;
+  D.swapT = 0;
   D.heliLine = false;
 }
 
@@ -955,6 +956,28 @@ function footThink(u, dt) {
 // the director
 // ---------------------------------------------------------------------------------------------
 
+/** the pursuit unit to swap out for a heavier one: over its wanted count, unseen and far first */
+function surplus(air, want) {
+  const P = G.player;
+  let best = null;
+  let bestScore = -1e9;
+  for (let i = 0; i < S.units.length; i++) {
+    const u = S.units[i];
+    if (u.standing || u.gone || u.role !== 'pursuit' || !u.v || u.state === 'wreck') continue;
+    if (isAir(u) !== air) continue;
+    if (air) {
+      if (u.kind !== 'heli') continue;
+    } else if ((counts.byDef[u.def] || 0) <= (want[u.def] || 0)) continue;
+    const dist = Math.sqrt(d2(u.v.pos.x, u.v.pos.z, P.pos.x, P.pos.z));
+    const score = dist + (u.sees ? -200 : 0) + ((UNIT_MIN_LEVEL[u.def] || 1) <= 2 ? 100 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = u;
+    }
+  }
+  return best;
+}
+
 function direct(dt) {
   const level = S.level;
   const P = G.player;
@@ -977,42 +1000,54 @@ function direct(dt) {
   D.spawnT -= dt;
   D.airT -= dt;
   D.footT -= dt;
-  // road units
+  // road units: the first `wantVeh` entries of the response list are the target mix; when the cap
+  // is full and a heavier def is missing, one surplus lower-tier unit is swapped out
   const wantVeh = Math.min(R.cars.length, cap.veh);
-  if (c.veh < wantVeh && D.spawnT <= 0) {
-    // the def that is most missing
-    const want = {};
-    for (let i = 0; i < R.cars.length; i++) want[R.cars[i]] = (want[R.cars[i]] || 0) + 1;
-    let def = null;
-    for (let i = 0; i < R.cars.length && !def; i++) {
-      const d = R.cars[i];
-      if ((c.byDef[d] || 0) < want[d]) def = d;
-    }
-    if (def) {
-      const u = spawnCar(def, { level });
-      D.spawnT = u ? R.gap : 0.8;
-      if (u && def === 'tank') radio('tank', P.pos.x, P.pos.z, null, false);
-    } else D.spawnT = 1;
+  const want = D.want;
+  for (const k in want) want[k] = 0;
+  for (let i = 0; i < wantVeh; i++) want[R.cars[i]] = (want[R.cars[i]] || 0) + 1;
+  let def = null;
+  for (let i = 0; i < wantVeh && !def; i++) {
+    const d = R.cars[i];
+    if ((c.byDef[d] || 0) < want[d]) def = d;
   }
-  // aircraft
+  D.swapT -= dt;
+  if (def && c.veh >= wantVeh && D.swapT <= 0) {
+    const out = surplus(false, want);
+    if (out) {
+      standDown(out);
+      D.swapT = 2.5;
+      D.spawnT = Math.min(D.spawnT, 0.6);
+    } else D.swapT = 1;
+  } else if (def && c.veh < wantVeh && D.spawnT <= 0) {
+    const u = spawnCar(def, { level });
+    D.spawnT = u ? R.gap : 0.8;
+    if (u && def === 'tank') radio('tank', P.pos.x, P.pos.z, null, false);
+  }
+  // aircraft (attack helicopters first)
   const wantAir = Math.min(R.air.length, cap.air);
-  if (c.air < wantAir && D.airT <= 0) {
-    let have = 0;
-    let haveAttack = 0;
-    for (let i = 0; i < S.units.length; i++) {
-      const u = S.units[i];
-      if (u.standing || !isAir(u) || u.state === 'wreck') continue;
-      if (u.kind === 'attack') haveAttack++;
-      else have++;
-    }
-    let wantAttack = 0;
-    for (let i = 0; i < wantAir; i++) if (R.air[i] === 'attack') wantAttack++;
-    const kind = haveAttack < wantAttack ? 'attack' : have < wantAir - wantAttack ? 'heli' : null;
-    if (kind) {
-      const u = spawnHeli(kind, { level });
-      D.airT = u ? 9 : 2;
-    } else D.airT = 3;
+  let have = 0;
+  let haveAttack = 0;
+  for (let i = 0; i < S.units.length; i++) {
+    const u = S.units[i];
+    if (u.standing || u.gone || !isAir(u) || u.state === 'wreck') continue;
+    if (u.kind === 'attack') haveAttack++;
+    else have++;
   }
+  let wantAttack = 0;
+  for (let i = 0; i < wantAir; i++) if (R.air[i] === 'attack') wantAttack++;
+  const kind = haveAttack < wantAttack ? 'attack' : have < wantAir - wantAttack ? 'heli' : null;
+  if (kind === 'attack' && c.air >= wantAir && have > wantAir - wantAttack && D.swapT <= 0) {
+    const out = surplus(true, null);
+    if (out) {
+      standDown(out);
+      D.swapT = 2.5;
+      D.airT = Math.min(D.airT, 1);
+    }
+  } else if (kind && c.air < wantAir && D.airT <= 0) {
+    const u = spawnHeli(kind, { level });
+    D.airT = u ? 9 : 2;
+  } else if (D.airT <= 0) D.airT = 3;
   // a pair on foot for a player on foot (low levels, nobody close yet)
   if (level <= 2 && !P.vehicle && D.footT <= 0 && c.foot < Math.min(R.foot, cap.foot)) {
     D.footT = 14;
