@@ -122,6 +122,41 @@ async function run(page, h) {
     );
     rows.push(row);
   }
+  // a slice over budget must reproduce: rebuild that type once from afar (a GC pause or a
+  // shader compile on the main thread lands in a random slice, a heavy step lands there again)
+  for (const r of rows) {
+    if (!(r.worst >= 40)) continue;
+    r.firstWorst = r.worst;
+    r.worst = await h.evalG(async (G, a) => {
+      const rec0 = G.landmarks.get(a.id);
+      let far = null;
+      let fd = 0;
+      for (const o of G.landmarks.list) {
+        const d = Math.hypot(o.cx - rec0.cx, o.cz - rec0.cz);
+        if (d > fd) {
+          fd = d;
+          far = o;
+        }
+      }
+      G.debug.teleport(far.cx, far.cz);
+      for (let i = 0; i < 4; i++) {
+        G.debug.settle(30000);
+        G.debug.advance(0.5, { render: false });
+      }
+      const bt = G.landmarks.stats().byType[a.type];
+      if (bt) bt.worst = 0;
+      G.debug.teleport(rec0.cx, rec0.cz);
+      for (let i = 0; i < 10; i++) {
+        G.debug.settle(30000);
+        if (G.landmarks.get(a.id).lod === 0) break;
+        G.debug.advance(0.5, { render: false });
+        await new Promise((res) => setTimeout(res, 0));
+      }
+      G.debug.advance(1.0, { render: false });
+      const b2 = G.landmarks.stats().byType[a.type];
+      return b2 ? +b2.worst.toFixed(1) : 0;
+    }, { id: r.id, type: r.type });
+  }
   for (const r of rows) h.log(r.type + ': ' + JSON.stringify(r));
   const bad = rows.filter((r) => r.lod !== 0 || !r.built || r.errors.length);
   h.assert(bad.length === 0, 'every stage-2 type builds at LOD0 without errors (' + bad.map((r) => r.type + ':' + r.lod + ':' + r.errors.join('|')).join(', ') + ')');

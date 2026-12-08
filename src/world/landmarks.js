@@ -2026,9 +2026,10 @@ export const landmarks = registerSystem({
         if (item.anims) updateAnims(item, dt, night, cd2 < 260 * 260);
         if (item.out.fx.length && doClerk) updateFx(item, cam || item.pos, night);
       }
-      if (item.big && doVeh) {
+      if (item.big) {
         // self-managed physics: colliders while the player is within reach of the footprint
-        const want = d2 < (item.radius + 110) ** 2;
+        // (checked every frame, so the collider set right after a teleport is deterministic)
+        const want = d2 < (item.radius + (item.physicsOn ? 130 : 110)) ** 2;
         if (want !== item.physicsOn) {
           removeBodies(item);
           item.physicsOn = want;

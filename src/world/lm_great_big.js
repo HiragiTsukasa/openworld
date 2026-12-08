@@ -438,10 +438,48 @@ function* container_port(ctx) {
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   const top = 2.6 - rec.y;
-  // the quay slab (concrete fill down below the sea bed edge) + its shoreward ramp
-  B.box('concrete', -hw, top - 9, -hd, hw, top, hd, { col: col(0xa8a49c), tile: 6, faces: 'nsewt' });
-  B.collide(-hw, top - 9, -hd, hw, top, hd);
+  // the quay slab (concrete fill down to the sea bed) out in the bay
+  B.box('concrete', -hw, top - 22, -hd, hw, top, hd, { col: col(0xa8a49c), tile: 6, faces: 'nsewt' });
+  B.collide(-hw, top - 22, -hd, hw, top, hd);
   B.flat('asphalt', -hw + 1, -hd + 1, hw - 1, hd - 1, top + 0.02, { col: col(0xb8b8b8), tile: 6 });
+  // causeway back to the shore (lot -z, west of the warehouse): fill + road, then a ramp down
+  // onto the beach where the ground stays low
+  {
+    const cx0 = 86;
+    const cx1 = 112;
+    const xm = (cx0 + cx1) * 0.5;
+    let zr = -hd - 140;
+    for (let z = -hd - 16; z > -hd - 240; z -= 4) {
+      if (ctx.terrainY(xm, z) > -rec.y + 0.3) {
+        zr = z;
+        break;
+      }
+    }
+    const zf = zr + 4;
+    const yEnd = Math.max(ctx.terrainY(cx0 + 2, zr - 26), ctx.terrainY(cx1 - 2, zr - 26), ctx.terrainY(xm, zr - 26));
+    const ramp = yEnd < top - 0.6;
+    const zc = ramp ? zf : zr - 10;
+    B.box('concrete', cx0, top - 22, zc, cx1, top, -hd, { col: col(0xa8a49c), tile: 6, faces: 'nsewt' });
+    B.collide(cx0, top - 22, zc, cx1, top, -hd);
+    B.flat('asphalt', cx0 + 0.6, zc, cx1 - 0.6, -hd + 1.5, top + 0.02, { col: col(0x6a6c70), tile: 6 });
+    if (ramp) S.ramp(B, 'concrete', cx0, cx1, zr - 26, zf, yEnd + 0.04, top + 0.02, 1.4, { col: col(0x8f8c86), tile: 4 });
+    // solid parapets along both edges
+    for (const [a, b2] of [[cx0, cx0 + 0.6], [cx1 - 0.6, cx1]]) {
+      B.box('concrete', a, top, zc, b2, top + 0.9, -hd, { col: col(0xbab6ae), tile: 2, faces: 'nsewt' });
+      B.collide(a, top, zc, b2, top + 0.9, -hd);
+    }
+    if (ctx.detail) {
+      B.line('mark', xm, zc + 2, xm, -hd - 2, top + 0.05, 0.2, { col: C.yellow });
+      for (let z = -hd - 12; z > zc + 4; z -= 30) {
+        postLamp(ctx, cx0 + 0.3, z, 8, { y: top + 0.9 });
+        postLamp(ctx, cx1 - 0.3, z - 15, 8, { y: top + 0.9 });
+      }
+      K.signBoard(ctx, xm, top + 5.2, zc + 1, 12, 's', ctx.sign('コンテナターミナル 関係車両以外進入禁止', ST.board), { h: 1.4 });
+      B.box('metal_painted', cx0 + 0.6, top, zc + 0.8, cx0 + 0.9, top + 5.9, zc + 1.2, { col: P.steel });
+      B.box('metal_painted', cx1 - 0.9, top, zc + 0.8, cx1 - 0.6, top + 5.9, zc + 1.2, { col: P.steel });
+    }
+    ctx.spot('causeway', xm, ramp ? yEnd : top, zr - 20, PI);
+  }
   // a fender + rails along the quay edge
   if (ctx.detail) {
     for (let x = -hw + 6; x < hw; x += 12) {
@@ -483,7 +521,7 @@ function* container_port(ctx) {
   if (ctx.detail) {
     for (const z of [-hd + 12, -hd + 26]) B.box('metal_painted', hw - 34.05, 0.02, z - 3, hw - 33.95, 5, z + 3, { col: col(0x3a4a5a), faces: 'w' });
     K.signBoard(ctx, hw - 34.1, 8.5, -hd + 24, 14, 'w', ctx.sign('ムゲン港 第三倉庫', ST.board), { h: 1.8 });
-    for (const x of [-hw + 20, -40, 40, hw - 50]) mast(ctx, x, -hd + 8, 30, 0);
+    for (const x of [-hw + 20, -40, 40, 76]) mast(ctx, x, -hd + 8, 30, 0);
     ctx.vehicle(['semi', 'box_truck'], -hw + 14, 0, 20, PI * 0.5, 'parked');
     ctx.vehicle(['semi'], 30, 0, 22, -PI * 0.5, 'parked');
     ctx.vehicle(['forklift'], hw - 40, 0, -hd + 50, 0, 'parked');

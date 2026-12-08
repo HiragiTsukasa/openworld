@@ -829,6 +829,7 @@ function* airfield(ctx) {
       lampBox(ctx, x, y + 0.3 + 0.08 * big, z, 0.14 * big, 0.08 * big, 0.14 * big, [2.6, 2.4, 1.6], -3.5);
     }
   }
+  yield;
   if (end) {
     const zt = end < 0 ? -L / 2 + 4 : L / 2 - 4;
     // threshold bar (green) + approach lights beyond (red / white crossbars)
@@ -844,7 +845,7 @@ function* airfield(ctx) {
     // PAPI (4 boxes, left side)
     for (let i = 0; i < 4; i++) {
       const x = -half - 12 - i * 9;
-      const z = zt + end * 300 * 0 + end * -1 * -60;
+      const z = zt + end * 60;
       const y = gy(ctx, x, z);
       B.box('metal_painted', x - 1, y, z - 0.6, x + 1, y + 0.9, z + 0.6, { col: P.white });
       lampBox(ctx, x, y + 0.6, z - end * 0.62, 0.5 * big, 0.2 * big, 0.04, i < 2 ? P.redHot : P.whiteHot, -3);
@@ -989,10 +990,11 @@ export function virtualPois(W) {
       add('airfield_' + i, 'airfield', 'ムゲン空港 灯火', rw.x + dx * s, rw.z + dz * s, rw.yaw, { width: rw.width || 45, end: i === 0 ? -1 : i === n - 1 ? 1 : 0, piece });
     }
   }
-  // container terminal on a reclaimed quay in the port bay
+  // container terminal on a reclaimed quay out in the port bay (causeway back to the beach); the
+  // beach and shallows west of the causeway stay open
   {
     const pt = sites.port || { x: 2900, z: -380 };
-    add('container_port', 'container_port', 'ムゲン港 コンテナターミナル', pt.x + 175, pt.z - 330, 1.045, null, 0);
+    add('container_port', 'container_port', 'ムゲン港 コンテナターミナル', pt.x + 322, pt.z - 245, 1.045, null, 0);
   }
   return out;
 }

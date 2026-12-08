@@ -1,8 +1,12 @@
 # Landmarks — API notes (`G.landmarks`, order 56 / `G.interiors`, order 58)
 
 Stage 1: civic / service / shop buildings with seamless walk-in interiors on the landmark POI lots
-that `buildings.js` skips (`LANDMARK_POI_TYPES` in `bld_shared.js`). Source JSDoc is the ground
-truth for signatures. Smoke coverage: `tools/smoke.d/56_landmarks.mjs`. Viewers:
+that `buildings.js` skips (`LANDMARK_POI_TYPES` in `bld_shared.js`). Stage 2: the great landmarks
+and set pieces of 無限島 (airport, harbour, stadium, ferris wheel, shrines / temples, onsen, towers,
+military base, prison, dam, ...) plus virtual sites that have no POI (container terminal, wind
+turbines, radio telescope, volcano crater, shipwreck, sunken ruins, island jetty, runway lights).
+Source JSDoc is the ground truth for signatures. Smoke coverage: `tools/smoke.d/56_landmarks.mjs`
+(stage 1) and `tools/smoke.d/57_landmarks2.mjs` (stage 2). Viewers:
 `tools/shot.d/lm_view.mjs` (per type: `LM_VIEW=ext|front|top|door|int`, `LM_HOUR` for night,
 `LM_HUD=0`, `LM_SORT=area` largest lot first), `tools/shot.d/lm_action.mjs`
 (`LM_ACT=crash,shutter,pump,ramp`: car through the konbini front, shutter rolling up, pump
@@ -17,6 +21,11 @@ walks the player in through the door with simulated input, then stands at the co
 | `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit` (stocked with goods strips: `goods: kind | [kind per level]`), `fridgeWall` (`bento` option), `clothesRack`, `mannequin`, `fittingBooth`, `chairRow`, `desk`, `displayCase`, `ropeLine`, `bars`, `planter`, `poster`), exterior kit (`massing`, `facadeBox`, `fascia`, `signBoard`, `pylon`, `verticalSign`, `canopy`, `lampPost`, `entranceLight`, `bollards`, `bayLine`, `steps`, `helipadMarking`, `windsock`, `roofKit` — condensers / duct / stair hut / water tank on flat roofs, `avoid` rect; `massing` calls it unless `roofKit: false`), baked shading (`shadeRing`, `shadeEdge`, `shadeWall`, `lightPool`, `lightSpill`) |
 | `src/world/lm_goods.js` | `drawGoods(c2d, x, y, w, h, kind, seed)`: painted shelf strips (front view of stocked goods with facings, labels, price rail, shelf shadow) for `snack, box, drink, cup, book, ammo, oil, parts, bento`, `tools` (garage pegboard, front view), `rifles` (wall rack, front view), `arms` (showcase bed seen from above: `displayCase({goods: 'arms'})`) and `slots` (four slot-machine faces per cell) |
 | `src/world/lm_decor.js` | lobby decor: `wallDoor`, `noticeBoard`, `wallScreen`, `bench`, `bin`, `hangingSign`, `waterCooler`, `workbench` (garage bench + painted `tools` pegboards + roll cab), `oilDrums` |
+| `src/world/lm_great.js` | stage-2 entry: small set pieces (lighthouse, observatory, radio tower, viewpoint, stunt jump, race start, piers, marinas, boat docks, wind turbine, radio telescope, crater, shipwreck, ruins, island jetty, airfield lights), `virtualPois(W)`, `GREAT_BUILDERS / GREAT_LOTLESS / GREAT_SHELL / GREAT_FAR / ZONE_TYPES`; the ctx contract is documented in its header |
+| `src/world/lm_great_civic.js` | ferris wheel park (+ carousel, lucky cat, stalls), stadium, train station, shrine, temple, onsen, farm, lumber mill, dam |
+| `src/world/lm_great_big.js` | airport terminal (+ control tower, jet bridges, radar, fuel farm, apron), hangars, container terminal (gantry cranes, stacks, moored ship), military base, prison |
+| `src/world/lm_gkit.js` | stage-2 kit: palette `P`, sign styles `ST`, `plinth`, `beacon` (blinking), `lampBox`, `postLamp`, `deck` (piled timber / concrete decks with colliders), `rail`, `sign`, `bench`, `binoculars` (adds the use), `chochin`, `yatai`, `truss`, `tree` |
+| `src/world/lm_live.js` | stage-2 runtime: rotating parts (`ctx.anim`: ferris wheel with instanced gondolas, lighthouse / searchlight beams, rotors, radar, dome), interaction points (`ctx.use`), ride / scenic view / blessing, onsen soak + lava hazard, particle emitters (`ctx.fx`), restricted zones |
 | `src/world/lm_geom.js` | `Bucket` / `Builder`: lot-frame boxes, walls with openings, cylinders, panels with atlas UVs, per-vertex-alpha quads, `collide()` specs; `FarView` (LOD1 merge) and the dry mode |
 
 ## Types (stage 1)
@@ -44,6 +53,60 @@ sides, staff parking behind / beside the building where there is room (sometimes
 car), and a service corner (dumpsters, condensers, crates). Lotless POIs (helipad, taxi_stand,
 bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is deterministic from
 `lot.seed` (or a hash of the POI id). No real brands.
+
+## Types (stage 2)
+
+POI-backed: `airport_terminal` (glass hall with wave roof, landside drop-off + parking, airside
+apron to the parallel taxiway, three jet bridges at the stands transit parks its airliners on,
+control tower with beacon, radar mast, windsock, fuel farm + tankers), `hangar` (open barrel
+hangar, aircraft spawned inside / in front), `stadium` (raked bowl with tunnel, roof ring,
+floodlight banks, drivable pitch, scoreboard), `ferris_wheel` (大観覧車 ムゲンアイ: 77 m wheel
+turning live with 32 lit gondolas, boarding platform with the **乗る** use, ticket booth, carousel,
+giant lucky cat, stalls, cherry trees), `train_station` (concourse, platforms with ramps, barrel
+shed, parked trains), `shrine` (torii, stairs / sandō, haiden, lanterns, komainu, chōzuya, sacred
+tree, ema, **お参り**), `temple` (pagoda, bell house with **鐘をつく**, gate, incense smoke),
+`onsen` (ryokan, two steaming rotenburo pools that heal while soaking), `lighthouse` (rotating
+beam at night, climb / base jump), `observatory` (turning dome, **望遠鏡** scenic view),
+`radio_tower` (red / white lattice, blinking red beacons, ladder platforms at 40 / 80 / 120 m,
+base jump), `military_base` (fence, gate, watchtowers with searchlights, barracks, HQ, motor pool
+with tank / APC slots, helipad + helicopter, aircraft shelter + jet, radar dome, supply depot),
+`prison` (wall with razor wire, gatehouse, towers with searchlights, cell blocks, yard, workshops,
+sports field), `dam` (gravity dam with spillway + spray, drivable crest road, gate piers, control
+house, binoculars), `farm`, `lumber_mill`, `viewpoint` (deck, rails, coin binoculars, rest),
+`stunt_jump` (drivable ramp along the POI yaw, apron, chevrons, signs), `race_start` (arch over the
+road, start lamps, grid boxes), `pier` (beach pier with café head and stalls / port pier / fishing
+breakwater with harbour light), `marina` (fishing harbour with fish market / yacht marina with
+pontoons), `boat_dock` (jetty, floating stage, booth).
+
+Virtual sites (`virtualPois(W)`, ids `lmv_*`, `rec.virtual = true`, deterministic from the world):
+`container_port` (reclaimed quay out in the bay north-east of the port, causeway + ramp back to
+the beach: gantry cranes, climbable container stacks, moored container ship, trucks; the beach and
+shallows west of the causeway stay open for coast tests / boats), `wind_turbine` x6 on the eastern ridge (clearings: low
+`G.vegetation.densityAt`), `radio_telescope` on the summit plateau, `crater` (lava lake that
+burns, crust, steam / embers / smoke), `shipwreck` and `ruins` on the sea bed, `isle_pier`
+(lighthouse island jetty out past the surf), `airfield` x6 (runway edge lights, threshold /
+approach lights, PAPI; lamps grow with LOD so the rows read at night from afar).
+
+## Stage 2 build contract (ctx additions)
+
+- `ctx.lod` 0 / 1 / 2 (LOD2 = `'far2'` silhouettes up to ~4.5 km for `GREAT_FAR` types, <= 2 draws).
+- `ctx.anim({kind, x, y, z, yaw, axis, speed, phase, build(B, lod), gondola?, farLive?})` — a
+  rotating part: live meshes at LOD0, baked static into the shell at LOD1 / LOD2 (`farLive`
+  parts, the lighthouse beam, keep turning on the LOD1 shell). Kinds in use: `ferris`, `spin`,
+  `beam` (`len, r0, r1, rgb, single, tilt`; additive, no fog, night only), `rotor`, `dish`,
+  `radar`, `dome`.
+- `ctx.use({kind, x, y, z, yaw, label, to?})` — interaction point (entity type `structure`,
+  `getInteractions`): `ride`, `pray`, `bell`, `binoculars`, `scope`, `climb` / `down` (teleport
+  to `to`), `jump` (base jump; gives a parachute when the inventory has the item).
+- `ctx.vehicle(ids, x, y, z, yaw, kind)` — spawn slot (`y` NaN = ground); spawned through
+  `G.vehicles.spawn` within 130 m while `spawnVehicles` is on.
+- `ctx.fx({preset, x, y, z, rate, scale, range, night})` — particle emitter (`G.particles`),
+  started / stopped by camera distance at LOD0.
+- `ctx.soak(x0, z0, x1, z1, y)` (heals 6 hp/s), `ctx.hazard(...)` (lava: 18 dmg / 0.5 s, may ignite).
+- `ctx.terrainY(lx, lz, water?)`, `ctx.spot(kind, x, y, z, yaw)`, `ctx.sign`, `ctx.facade` as stage 1.
+- Records with a half-diagonal > 90 m (`big`) manage their own colliders by player distance
+  (on within footprint radius + 110 m, off beyond + 130 m, checked every frame so the collider
+  set right after a teleport is deterministic) instead of the chunk's `setPhysics`.
 
 ## Build pipeline / LOD / budgets
 
@@ -131,6 +194,24 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
   `panes`, `broken`, `pumpsBlown`, `vehicles` (spawned total), `liveVehicles`, `clerks`,
   `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `worstSignMs`, `customers`, `byType`,
   `records`, `atlasCells`, `atlasFree`, `atlasRecycled`, `atlasUploads`, `brokenPanes`); also `G.debug.landmarks()`.
+- Stage 2:
+  - `restrictedZones` → `[{id, poi, type, kind ('military' | 'prison'), name, level (3 / 2),
+    cx, cz, yaw, w, d, y0, y1, contains(x, z, y?), polygon() → [{x, z}] x4}]` (lot + margin);
+    `inRestricted(x, z, y?)` → zone | null. For police (wanted level on entry) and map overlays.
+  - `uses(poiOrId)` → `[{kind, x, y, z, yaw, label}]` of a built landmark; `use(poiOrId, kind,
+    index = 0)` runs one as if pressed (tests / missions).
+  - `riding` → `{poi, index, y, maxY, startY, t}` while in a ferris-wheel gondola | null;
+    `stopRide()`. Event `landmark:ride {poi, on}`.
+  - `scenic` → `{poi, kind}` while the binocular / telescope view is up (camera rig `free` mode)
+    | null; `stopScenic()`.
+  - `blessed` → true for 600 s of game time after お参り / the temple bell (full health +
+    armour); event `landmark:blessing {poi, kind, until}`; stats `shrineVisits` / `templeBells`.
+  - `anims(poiOrId)` → `[{kind, angle}]`; `colliderSpecs(poiOrId)` → lot-frame collider specs.
+  - spots per type (see the generators): e.g. `gate` (airport stands, base / prison gates),
+    `grid` (race start), `approach` / `lip` (stunt ramps), `pool` (onsen), `jetty`, `helipad`,
+    `motorpool`, `hq`, `yard`, `cells`, `crest`, `spillway`, `telescope`, `top`, `door`,
+    `runway`, `threshold`, `lava`, `dish`, `quay`, `stacks`, `ship`, `causeway`.
+  - `stats()` adds `anims`, `uses`, `rides`, `prays`, `scenics`, `zones`, `built2`.
 - flags: `spawnClerks`, `spawnCustomers`, `spawnVehicles` — all default **false** under
   `?test=1` so other scenarios see a deterministic world; scenarios / shot scripts switch them on.
 
@@ -196,10 +277,15 @@ frame, bounds (lot frame), light, door, clerk, counter, preset}`).
   deck (3.4 m clearance); the deck bays are only exposed through `spots(poi).deck`.
 - Runway west approach (x 2800–2912, z 1405–1428): not a landmark — `res_east` commercial shop
   lots 13183 (2912 / 1417) and 14666 (2799 / 1413) built by the buildings module; the airport
-  clear zone belongs to `lots.js` / `buildings.js`.
+  clear zone belongs to `lots.js` / `buildings.js` (not changed by stage 2).
+- Vegetation keeps clear of POI sites by a fixed radius per type (`veg_place.js SITE_R`) and does
+  not know the virtual sites or lotless footprints (shrine / temple on hills, crater floor, wind
+  turbine pads): trees can stand in the lava lake or beside the turbine towers. Veg could skip
+  `G.landmarks.at(x, z)` / the `list` footprints (`cx, cz, w, d, yaw`).
+- Boat lanes do not know the container quay / moored ship / piers (only their colliders stop boats).
+- The ride is free; economy may charge 500 yen on `landmark:ride {on: true}` if wanted.
 - Small exterior props drawn with the interior furniture material (shop awnings, the casino
   carpet) disappear with the interiors beyond 125 m.
-- Stage 2 (airport terminal): transit parks airliners ~250 m from the runway centreline in front
-  of the `airport_terminal` POI, so keep the strip between the taxiway and the terminal front clear.
-- Stage 2 adds the remaining `LANDMARK_POI_TYPES` (stadium, station, shrine, temple, port,
-  airport terminal, military base, ferris wheel, …).
+- Airport terminal: transit parks airliners 254 m off the runway centreline (trf_air.js stands);
+  the terminal derives its airside facade from the same formula (nose + 1.5 m) and places the jet
+  bridges beside the noses — keep the two in sync if either changes.
