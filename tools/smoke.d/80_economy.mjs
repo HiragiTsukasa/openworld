@@ -20,6 +20,8 @@ export default async (page, h) => {
     p.teleport(sp.x, NaN, sp.z, sp.yaw || 0);
     p.heal(1000);
     G.police.clear();
+    G.inventory.clear(); // earlier scenarios may leave full magazines / items behind
+    G.inventory.startingLoadout();
     if (G.debug.seedRandom) G.debug.seedRandom(80);
     G.debug.setTime(13);
     G.economy.set(200000, 'test');

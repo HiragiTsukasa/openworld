@@ -54,7 +54,6 @@ const MAX_GREETERS = 3;
 const entrances = new Map(); // poi.id → entity
 const greeters = new Map(); // poi.id → npc
 let scanT = 0;
-let markerPoi = null;
 let previewCh = null;
 
 // robbery state
@@ -161,7 +160,7 @@ function openList(type, def, poi, opts) {
     onPreview: o.onPreview,
     previewOpts: o.previewOpts,
     onClose: () => {
-      if (shops.current === def) shops.current = null;
+      shops.current = null;
       if (typeof o.onClose === 'function') o.onClose();
     },
   });
@@ -338,8 +337,8 @@ function makeEntrance(poi) {
   const ent = {
     type: 'marker',
     pos: new THREE.Vector3(e.x, e.y + 0.9, e.z),
-    radius: 2,
-    triggerRadius: 2.5,
+    radius: 0.6,
+    triggerRadius: 1.6,
     alive: true,
     dynamic: false,
     poi,
@@ -398,29 +397,8 @@ function scanEntrances() {
     const dz = ent.pos.z - p.pos.z;
     if (dx * dx + dz * dz > d2max) dropEntrance(id);
   }
-  // 3D marker on the nearest entrance within 30 m
-  let best = null;
-  let bd = 30 * 30;
-  for (const ent of entrances.values()) {
-    const dx = ent.pos.x - p.pos.x;
-    const dz = ent.pos.z - p.pos.z;
-    const d = dx * dx + dz * dz;
-    if (d < bd) {
-      bd = d;
-      best = ent;
-    }
-  }
-  const M = G.ui && G.ui.marker;
-  if (M && M.add) {
-    if (best && best.poi !== markerPoi) {
-      markerPoi = best.poi;
-      const cfg = ENTRANCES[best.poi.type];
-      M.add({ id: 'eco_shop', pos: { x: best.pos.x, y: best.pos.y + 1.3, z: best.pos.z }, icon: cfg.icon, color: best.poi.type === 'safehouse' ? '#3DDC97' : '#2DE2E6', label: best.poi.name, distance: false, edge: false, maxDist: 32, ring: true, radius: 1.1, height: 0 });
-    } else if (!best && markerPoi) {
-      markerPoi = null;
-      M.remove('eco_shop');
-    }
-  }
+  // (no screen pin: the interaction prompt + speech of the greeter mark the door; a G.ui.marker
+  // per shop would clutter the screen and the marker list other modules rely on)
   if (shops.spawnClerks) scanGreeters(p);
 }
 
@@ -433,7 +411,7 @@ function scanGreeters(p) {
     if (far || !entrances.has(id)) {
       greeters.delete(id);
       try {
-        if (npc.alive !== false || true) N.despawn(npc);
+        N.despawn(npc);
       } catch (_) {
         /* ignore */
       }
@@ -826,6 +804,8 @@ export const shops = registerSystem({
       if (rob) endRobbery('abort');
       robCooldown.clear();
       this._lostDay = null;
+      style.reset();
+      games.reset();
     });
     G.events.on('game:new', () => {
       robCooldown.clear();

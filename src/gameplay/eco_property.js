@@ -673,8 +673,9 @@ export const properties = {
     if (!p) return null;
     const out = [];
     if (p.kind === 'safehouse') {
-      if (p.owned) out.push({ id: 'home', label: '家に入る', icon: 'home', priority: 3, action: () => openHome(this, p) });
-      else out.push({ id: 'view', label: '物件を見る ' + yen(p.price), icon: 'safehouse', priority: 2, action: () => openPropertyCard(this, p) });
+      // hold: the home door is right at the spawn point — a stray tap must not open the menu
+      if (p.owned) out.push({ id: 'home', label: '家に入る', icon: 'home', priority: 3, hold: 0.35, action: () => openHome(this, p) });
+      else out.push({ id: 'view', label: '物件を見る ' + yen(p.price), icon: 'safehouse', priority: 2, hold: 0.35, action: () => openPropertyCard(this, p) });
       if (p.owned && player && player.vehicle && player.vehicle.driver === player) out.push({ id: 'store', label: 'ガレージに入れる', icon: 'parking', priority: 6, range: 14, action: () => this.store(player.vehicle, p.id) });
     } else if (p.owned) {
       const amt = Math.floor(p.pending);

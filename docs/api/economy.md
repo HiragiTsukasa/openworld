@@ -101,7 +101,7 @@ hotel, gym, arcade, casino, safehouse.
 
 Non-landmark shop POIs (restaurant, bar, barber, gym, pawn_shop, arcade, hotel, safehouse,
 marina, hangar, farm, owned-business POIs) get an entrance entity of type **`marker`** (never
-`shop`) streamed within 140 m, with a 3D pin on the nearest and a greeter clerk NPC
+`shop`) streamed within 140 m (interaction prompt at the door) and a greeter clerk NPC
 (`isClerk`, `workplace`) when `spawnClerks`.
 
 **Hold-ups**: aiming a gun (`player.aiming` + `aimTarget` or camera within ~20°) at a clerk
