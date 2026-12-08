@@ -115,6 +115,34 @@ export const STRUCTS = {
       return { pieces: p, colliders: col };
     },
   },
+  pallet_stack: {
+    jp: 'パレットの山',
+    material: 'wood',
+    hp: 40,
+    brk: 2,
+    flammable: true,
+    radius: 1.0,
+    height: 0.6,
+    build(rnd) {
+      const p = [];
+      const n = 3 + (rnd() < 0.5 ? 1 : 0);
+      const pitch = 0.13;
+      for (let k = 0; k < n; k++) {
+        const y0 = k * pitch;
+        const ry = (rnd() - 0.5) * 0.18;
+        const c = Math.cos(ry);
+        const s = Math.sin(ry);
+        const ox = (rnd() - 0.5) * 0.07;
+        const oz = (rnd() - 0.5) * 0.07;
+        const add = (x, y, z, hx, hy, hz, color, core) => p.push(pc(ox + x * c + z * s, y0 + y, oz - x * s + z * c, hx, hy, hz, 'wood', color, { ry, core }));
+        for (let i = -1; i <= 1; i++) add(0, 0.009, i * 0.45, 0.6, 0.009, 0.05, pick(WOOD_DARK, rnd), false);
+        for (let i = -1; i <= 1; i++) add(i * 0.55, 0.063, 0, 0.045, 0.045, 0.5, pick(WOOD_DARK, rnd), k === 0);
+        for (let i = -2; i <= 2; i++) add(0, 0.117, i * 0.225, 0.6, 0.009, 0.05, pick(WOOD, rnd), false);
+      }
+      const hh = (n * pitch) / 2;
+      return { pieces: p, colliders: [box(0, hh, 0, 0.62, hh, 0.52)] };
+    },
+  },
   glass_panel: {
     jp: 'ガラスパネル',
     material: 'glass',

@@ -19,7 +19,7 @@ is documented from "Fire" down; its smoke coverage is `tools/smoke.d/78_fire.mjs
 | `src/gameplay/cmb_ai.js` | NPC shooter model (`aimFor`, `canSee`, `hitChance`) |
 | `src/gameplay/cmb_feel.js` | hit-stop, slow-motion beat, delayed / layered blast sound, per-weapon shake, ground chunks |
 | `src/gameplay/fire.js` | `G.fire`: burning ground cells, entity fires, fuel spills / leaks, heat, extinguishing |
-| `src/gameplay/fire_fx.js` | the flame field (one instanced shader mesh for every ground flame + ground glow) |
+| `src/gameplay/fire_fx.js` | the flame field (one instanced shader mesh for every ground flame + ground glow) and the char field (instanced burnt-ground patches) |
 | `src/gameplay/destruction.js` | `G.destruction`: break, breakable / glass registries, structures, debris, chips, part detachment |
 | `src/gameplay/dst_debris.js` | `MATERIALS`, the pooled piece / debris instances (bodies in group DEBRIS) |
 | `src/gameplay/dst_structs.js` | pre-fractured structure kinds (`STRUCTS`) |
@@ -239,14 +239,21 @@ Behaviour:
   tries its 8 neighbours with probability `0.09 × fuel^0.6 × wind × dryness` (faster downwind,
   slower upwind, by `G.weather.windSpeed` / `windDir`); above 5.5 m/s embers spot a few cells
   ahead. Burnt cells never burn again this session; behind the front the vegetation is charred
-  per 6 m block through `G.vegetation.burnAt` (≤ 1 call / 0.3 s).
+  per 8 m block through `G.vegetation.burnAt(pos, 6)` (≤ 1 call / 0.3 s) and every burnt-out
+  cell leaves a terrain-aligned charcoal patch of the fire's own (a ring of 280 / 480 / 800 / 1200
+  instances, one draw call, independent of the shared decal budget; `stats().chars`).
+* **Lightning**: `weather:lightning {dir, distance}` within ~420 m of the player lights the
+  ground where it strikes with probability `0.1 + 1.3 × risk` when there is fuel (≤ 1 fire per
+  25 s) — dry thunder over the desert or farmland starts wildfires, rain keeps `risk` near 0.
 * **Budget**: active cells ≤ 56 / 100 / 160 / 240 (low … ultra). At the cap the most burnt-out
   cell makes room, so a wildfire becomes a moving front instead of stalling. Cells beyond 150 m
   from the player tick at quarter rate, beyond 460 m they are dropped (so are their fires).
   ≤ 28 hearths, ≤ 28 entity fires. Measured cost: 0.01–0.05 ms per tick, the same per frame for
   the flame field, ~100–140 soft + ~130 glow particles at the cap on `high`.
 * **Rendering**: one instanced shader mesh draws every ground flame (≤ 4 billboards per cell +
-  a ground glow, premultiplied, HDR, night-exposure compensated) — no particle emitters per cell.
+  a ground glow, premultiplied, HDR, night-exposure compensated; the tongues are a noise height
+  field measured in metres, so wide grass flames and tall tree flames share one look) — no
+  particle emitters per cell.
   Smoke columns, embers and a tall plume over the biggest fire come from `G.particles` through
   rate budgets; light flicker and the fire loop use ≤ 3 `G.fx.attachFire` anchors on the hottest
   cells near the camera.
@@ -271,7 +278,7 @@ Events: `fire:start {fire, pos}`, `fire:out {fire, pos}` (not for `quiet` fires)
 |---|---|
 | `break(target, info)` → boolean | The one way things break. Vehicles → `explode`; the entity's own `onBreak(info)` (props, structures, vegetation) or the registered config decides what happens; then debris by material, sound, `'vandalism'` stimulus, chain explosion for explosive breakables, session key, and **`prop:break {prop, kind, material, pos, info}`** with `kind = target._prop ? target.kind : material`. |
 | `registerBreakable(entity, {material, hp, debris, key, explosive: {radius, damage, force, fire}, onBreak(info, entity)})` → boolean | Gives any entity `material`, `health` and a `takeDamage` (when it has none) that breaks it at 0 hp; bullets are scaled by the material (`materials[m].bulletMul`, 1 for explosives). `false` + `entity.broken = true` when `key` was broken earlier this session. Also `unregister(entity)`, `damage(entity, amount, info)`. |
-| `registerGlass({pos \| x,y,z, w, h, nx, nz \| yaw, key, entity, alarm, onBreak(info, pane)})` → handle `{pane, broken, remove()}` | A pane somebody else draws: bullets (`rayGlass`, called by hitscan for every segment), blasts (1.6 × radius) and `breakGlassAt(point, radius, info)` break it with shards, sound, `'vandalism'` and — with `alarm` — a 7 s alarm loop + `'alarm'` stimuli (≤ 2 alarms). `breakGlassAt` also forwards to `G.buildings.breakGlass`. |
+| `registerGlass({pos \| x,y,z, w, h, nx, nz \| yaw, key, entity, alarm, onBreak(info, pane)})` → handle `{pane, broken, remove()}` | A pane somebody else draws: bullets (`rayGlass`, called by hitscan for every segment), blasts (1.6 × radius) and `breakGlassAt(point, radius, info)` break it with shards, sound, `'vandalism'` and — with `alarm` — a 7 s alarm loop + `'alarm'` stimuli (≤ 2 alarms). `breakGlassAt` also forwards to `G.buildings.breakGlass`. Building shop windows (broken by `buildings.js`, announced with `prop:break {prop: pane, kind: 'glass', pos}` and no `material`) get real shards, glints, a glass decal and the alarm from here. |
 | `spawn(kind, pos, yaw, {key})` → structure \| null | A pre-fractured set piece (entity `type: 'prop'`, `_dst`, colliders, `takeDamage`, `ignite`): planks / panels come off one by one where it is hit as it weakens, panes shatter where they are shot (the bullet stops in the pane, the frame stands; a frame without glass is an opening), at 0 hp everything collapses. `kinds` lists them; ≤ 28 alive. |
 | `spawnDebris(pos, material, count, impulse, {dir, spread, size, color, velocity, life})` → n | Pooled dynamic chunks (≤ 14 per call, nothing beyond 90 m from the player). |
 | `chip(point, normal, material='concrete', scale)` | crack decal + a few chunks (≤ 6 / s): heavy rounds on concrete |
@@ -282,7 +289,10 @@ Materials: `wood`, `metal`, `concrete`, `glass`, `plastic`, `cardboard` — each
 and colours, density, break / impact sounds, particle preset, bullet multiplier, flammability.
 
 Budget: every intact structure piece, flying chunk and resting bit of rubble is one instance of a
-single `InstancedMesh` (640 instances, panes in a second transparent one). Dynamic bodies (group
+single `InstancedMesh` (640 instances, panes in a second transparent one). Its one material gets
+per-instance surface detail in the shader from the piece's material kind (wood grain + board
+seams, worn metal edges, concrete speckle, sign-board rims, cardboard fluting + tape, darker
+face rims, per-kind roughness / metalness) — no textures, no extra draw calls. Dynamic bodies (group
 `DEBRIS`: collide with the world and vehicles only) ≤ 14 / 24 / 40 / 60 by quality; a chunk that
 lies still loses its body and stays as rubble (≤ 30 / 60 / 110 / 160) until it shrinks away. When
 one blast frees more pieces than the budget, the biggest pieces get the bodies and the rest goes
@@ -313,7 +323,7 @@ up in dust.
   shelters, billboards, phone booths) cannot be broken from here. Either register it
   (`G.destruction.registerBreakable(entity, {material, hp, key})`, panes through
   `registerGlass({pos, w, h, nx, nz, key, alarm, onBreak})`) or place the ready-made set pieces
-  (`G.destruction.spawn(kind, pos, yaw, {key})`: wood_fence, crate_stack, cardboard_pile,
+  (`G.destruction.spawn(kind, pos, yaw, {key})`: wood_fence, crate_stack, pallet_stack, cardboard_pile,
   glass_panel, shop_front, scaffold, shed, kiosk, billboard, sign, concrete_barrier).
 * **vphys**: call `G.destruction.detachPart(vehicle, object3d, {impulse, dir})` (or emit
   `vehicle:detach {vehicle, part, impulse, dir}`) when a bumper / door / hood comes off, so the part
@@ -329,3 +339,7 @@ up in dust.
 * **npc**: `G.fire.heatAt(pos)` / `G.fire.at(pos, r)` for path costs and bystander distance.
 * **sandbox**: `G.destruction.spawn`, `G.fire.spill / trail / ignite` are ready for the spawner.
 * **props**: `src/world/props.js` has a duplicate `_shove` key (esbuild warning).
+* **vegetation**: `burns` keeps only the last 64 `burnAt` circles, so the grass of the oldest
+  burnt blocks grows back while a very large wildfire (> ~4000 m²) is still moving; a larger ring
+  (or merging overlapping circles) would keep it gone. The scorch decal `burnAt` adds is no
+  longer needed where `G.fire` burns (it draws its own charred ground).

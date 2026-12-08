@@ -211,7 +211,7 @@ function detach(st, it, info, boost) {
   _ang.y = (rnd() - 0.5) * w;
   _ang.z = (rnd() - 0.5) * w;
   if (st.onFire || st.charred) pieces.char(pc, 0.75);
-  if (!pieces.toDebris(pc, _vel, _ang, 10 + rnd() * 4)) {
+  if (!pieces.toDebris(pc, _vel, _ang, 32 + rnd() * 10)) {
     if (G.particles) G.particles.emit(materialOf(spec.mat).fx, pc.pos, { count: 4, scale: 0.6 });
     pieces.free(pc);
   }
