@@ -79,7 +79,7 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
   (always in the scene, intensity 0 when idle — no shader recompiles) follows the interior the
   player is in, or the nearest closed interior within 30 m.
 - `G.landmarks.tune` — live look knobs: `fillDay / fillNight`, `ambDay / ambNight`, `dirDay /
-  dirNight` (interior), `signDay / signNight`, `glowDay / glowNight`, `poolNight`.
+  dirNight` (interior), `signDay / signNight` (0.08 / 2.0), `glowDay / glowNight`, `poolNight`.
 
 ## `G.landmarks`
 

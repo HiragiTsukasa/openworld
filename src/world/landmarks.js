@@ -211,7 +211,7 @@ const _q = [];
 const _w = [0, 0, 0];
 let vehTimer = 0;
 let clerkTimer = 0;
-const stats = { built0: 0, built1: 0, items: 0, meshes: 0, colliders: 0, panes: 0, broken: 0, pumpsBlown: 0, vehicles: 0, clerks: 0, doors: 0, shutters: 0, interiors: 0, buildMs: 0, worstMs: 0 };
+const stats = { built0: 0, built1: 0, items: 0, meshes: 0, colliders: 0, panes: 0, broken: 0, pumpsBlown: 0, vehicles: 0, clerks: 0, doors: 0, shutters: 0, interiors: 0, buildMs: 0, worstMs: 0, worstSignMs: 0 };
 
 const chunkKeyOf = (x, z) => Math.floor((x + HALF) / CHUNK) * PER_SIDE + Math.floor((z + HALF) / CHUNK);
 
@@ -506,11 +506,15 @@ function* buildItem(rec, buckets, mode) {
     const gen = TYPE_BUILDERS[rec.type](ctx);
     if (gen && typeof gen.next === 'function') {
       for (;;) {
+        const d0 = atlas ? atlas.drawn : 0;
         const t0 = performance.now();
         const step = gen.next();
         const dt = performance.now() - t0;
         ms += dt;
-        if (dt > worst) {
+        if (atlas && atlas.drawn !== d0) {
+          // first use of a sign text (canvas text rendering, cached afterwards): tracked apart
+          if (!dry && dt > stats.worstSignMs) stats.worstSignMs = dt;
+        } else if (dt > worst) {
           worst = dt;
           worstStep = stepNo;
         }
@@ -619,6 +623,11 @@ function finalizeItem(item, chunk) {
     p.wx = _w[0];
     p.wy = _w[1];
     p.wz = _w[2];
+    // outward normal in the world (lot-frame dir → world), for glass shards / decals
+    const lx = p.dir === 'e' ? 1 : p.dir === 'w' ? -1 : 0;
+    const lz = p.dir === 's' ? 1 : p.dir === 'n' ? -1 : 0;
+    p.nx = lx * f.c + lz * f.s;
+    p.nz = -lx * f.s + lz * f.c;
     p.key = rec.key + ':p' + p.id;
     p.cols = null;
     item.paneEntities.push(paneEntity(item, p));
@@ -767,6 +776,31 @@ function collapsePane(item, p) {
 
 const stim = { kind: 'vandalism', pos: null, radius: 22, intensity: 0.5, source: null };
 const breakEv = { prop: null, kind: 'glass', pos: null, info: null };
+// a shop-window pane as `G.destruction` expects it on `prop:break` (plain object, no `type`, no
+// `material`): it adds shards, glints, a glass decal and the shop alarm
+const glassEv = { x: 0, y: 0, z: 0, w: 1, h: 1, nx: 0, nz: 1, pos: null, poi: null, landmark: null, entity: null };
+
+/** prop:break for a shattered pane / glass door; n = the pane's outward world normal */
+function glassBreakEvent(item, x, y, z, w, h, nx, nz, pos, info, entity) {
+  glassEv.x = x;
+  glassEv.y = y;
+  glassEv.z = z;
+  glassEv.w = w;
+  glassEv.h = h;
+  // shards fall on the far side from the hit (inside when hit from the street)
+  const d = info && info.dir;
+  const s = d && Number.isFinite(d.x) && d.x * nx + d.z * nz > 0 ? 1 : -1;
+  glassEv.nx = (nx || 0) * s;
+  glassEv.nz = (Number.isFinite(nz) ? nz : 1) * s;
+  glassEv.pos = pos;
+  glassEv.poi = item.rec.poi;
+  glassEv.landmark = item;
+  glassEv.entity = entity || null;
+  breakEv.prop = glassEv;
+  breakEv.pos = pos;
+  breakEv.info = info || null;
+  G.events.emit('prop:break', breakEv);
+}
 
 function breakPane(item, p, info) {
   if (p.broken) return false;
@@ -781,10 +815,7 @@ function breakPane(item, p, info) {
     stim.pos = pos;
     stim.source = info ? info.instigator || info.source || null : null;
     G.events.emit('stimulus', stim);
-    breakEv.prop = e;
-    breakEv.pos = pos;
-    breakEv.info = info || null;
-    G.events.emit('prop:break', breakEv);
+    glassBreakEvent(item, p.wx, p.wy, p.wz, p.w, p.h, p.nx, p.nz, pos, info, e);
   } catch (err) {
     reportError(err, 'landmarks', 'breakPane fx');
   }
@@ -805,10 +836,10 @@ function breakDoor(item, d, info) {
     stim.pos = _v;
     stim.source = info ? info.instigator || info.source || null : null;
     G.events.emit('stimulus', stim);
-    breakEv.prop = item.entity;
-    breakEv.pos = _v;
-    breakEv.info = info || null;
-    G.events.emit('prop:break', breakEv);
+    const f = item.frame;
+    const lx = d.dir === 'e' ? 1 : d.dir === 'w' ? -1 : 0;
+    const lz = d.dir === 's' ? 1 : d.dir === 'n' ? -1 : 0;
+    glassBreakEvent(item, d.wx, d.wy, d.wz, d.w, d.h, lx * f.c + lz * f.s, -lx * f.s + lz * f.c, _v, info, item.entity);
   } catch (err) {
     reportError(err, 'landmarks', 'breakDoor fx');
   }
@@ -1326,7 +1357,7 @@ export const landmarks = registerSystem({
   spawnVehicles: true,
   /** look tuning: interior emissive fill, sign back-light and glow strength by day / night */
   tune: { poolNight: 0.8,
-    fillDay: 0.46, fillNight: 0.3, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 1.3, glowDay: 0.85, glowNight: 1.4 },
+    fillDay: 0.46, fillNight: 0.3, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 2.0, glowDay: 0.85, glowNight: 1.4 },
 
   provider: {
     name: 'landmarks',

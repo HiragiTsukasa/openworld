@@ -47,6 +47,8 @@ export class SignAtlas {
     this.freeH = [];
     this.freeV = [];
     this.recycled = 0;
+    // cells rasterised so far (text → canvas): build-slice timing keeps those slices apart
+    this.drawn = 0;
     this.dirty = false;
     // a plain white cell (unlit prints use it with vertex colours)
     this.white = this.solid(0xffffff);
@@ -104,6 +106,7 @@ export class SignAtlas {
     r.key = key;
     r.vertical = vertical;
     r.users = 0;
+    this.drawn++;
     r.free = false;
     try {
       const tex = G.textures && G.textures.makeSign ? G.textures.makeSign(text, st) : null;

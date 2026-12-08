@@ -1032,7 +1032,15 @@ function* gas_station(ctx) {
     if (kd >= 6) {
       K.fridgeWall(ctx, k.x0 + 0.4, Math.min(k.x1 - 0.4, k.x0 + 6), k.z0 + 0.3, 's');
       K.shelfUnit(ctx, 1.4, (k.z0 + 1.8 + k.z1 - 2.2) * 0.5, k.z1 - 2.2 - (k.z0 + 1.8), 'z', { h: 1.5, levels: 3 });
+    } else {
+      // shallow kiosk: drinks fridge on the back wall right of the door line, snacks shelf by it
+      const fx0 = Math.max(k.x0 + 0.4, -0.4);
+      const fx1 = Math.min(k.x1 - 1.1, fx0 + 4.2);
+      if (fx1 - fx0 > 1.4) K.fridgeWall(ctx, fx0, fx1, k.z0 + 0.3, 's');
+      const sx1 = Math.min(-0.6, k.x1 - 1.0);
+      if (sx1 - (k.x0 + 0.5) > 1.2) K.shelfUnit(ctx, (k.x0 + 0.5 + sx1) * 0.5, k.z0 + 0.35, sx1 - (k.x0 + 0.5), 'x', { h: 1.5, levels: 4, both: false, side: 1, depth: 0.45 });
     }
+    K.poster(ctx, Math.max(k.x0 + 1.6, -4.4), 2.45, k.z0 + 0.04, 2.2, 0.55, 's', ctx.sign('洗車 ¥800〜', ST.price), 0.5);
     K.shelfUnit(ctx, k.x1 - 0.5, (k.z0 + 1.5 + k.z1 - 1.2) * 0.5, k.z1 - 1.2 - (k.z0 + 1.5), 'z', { h: 1.6, levels: 4, both: false, side: -1, depth: 0.5, palette: [col(0x1f5fb8), col(0xffd23f), col(0xffffff), col(0x151517), col(0xe53935)] });
     K.entranceLight(ctx, -1.5, H - 0.05, k.z1 + 0.5, 2.2);
     const room = ctx.out.rooms[ctx.out.rooms.length - 1];
