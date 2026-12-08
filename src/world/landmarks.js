@@ -21,7 +21,15 @@ import { RNG, hashString } from '../core/rng.js';
 import { LANDMARK_POI_TYPES } from './bld_shared.js';
 import { Builder } from './lm_geom.js';
 import { SignAtlas } from './lm_kit.js';
-import { TYPE_BUILDERS, LOTLESS_SIZE, SHELL_TYPES } from './lm_types.js';
+import { TYPE_BUILDERS as STAGE1_BUILDERS, LOTLESS_SIZE as STAGE1_LOTLESS, SHELL_TYPES as STAGE1_SHELL } from './lm_types.js';
+import { GREAT_BUILDERS, GREAT_LOTLESS, GREAT_SHELL, GREAT_FAR, virtualPois, ZONE_TYPES } from './lm_great.js';
+import { bakeAnim, makeAnims, updateAnims, disposeAnims, makeUses, disposeUses, doUse, live, fixedLive, updateLive, endRide, endScenic, makeZone } from './lm_live.js';
+
+const TYPE_BUILDERS = Object.assign({}, STAGE1_BUILDERS, GREAT_BUILDERS);
+const LOTLESS_SIZE = Object.assign({}, STAGE1_LOTLESS, GREAT_LOTLESS);
+const SHELL_TYPES = new Set([...STAGE1_SHELL, ...GREAT_SHELL]);
+/** records wider than this (half diagonal, m) manage their colliders by player distance */
+const BIG_RADIUS = 90;
 
 const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
@@ -41,8 +49,9 @@ let atlas = null;
 let mats = null;
 const U = {
   uIntFill: { value: 0.3 }, uIntAmb: { value: 0.3 }, uIntDir: { value: 0.3 }, uIntTint: { value: new THREE.Color(1, 0.97, 0.92) },
-  uSignK: { value: 0.1 }, uGlowBase: { value: 0.85 }, uGlowNight: { value: 0 }, uPoolK: { value: 0 },
+  uSignK: { value: 0.1 }, uGlowBase: { value: 0.85 }, uGlowNight: { value: 0 }, uPoolK: { value: 0 }, uBlink: { value: 1 },
 };
+const zones = [];
 // broken glass / pumps: key → game time of the break (repaired when the chunk reloads later)
 const brokenPanes = new Map();
 const brokenPumps = new Map();
@@ -211,7 +220,7 @@ const _q = [];
 const _w = [0, 0, 0];
 let vehTimer = 0;
 let clerkTimer = 0;
-const stats = { built0: 0, built1: 0, items: 0, meshes: 0, colliders: 0, panes: 0, broken: 0, pumpsBlown: 0, vehicles: 0, clerks: 0, doors: 0, shutters: 0, interiors: 0, buildMs: 0, worstMs: 0, worstSignMs: 0, customers: 0 };
+const stats = { built0: 0, built1: 0, built2: 0, items: 0, meshes: 0, colliders: 0, panes: 0, broken: 0, pumpsBlown: 0, vehicles: 0, clerks: 0, doors: 0, shutters: 0, interiors: 0, buildMs: 0, worstMs: 0, worstSignMs: 0, customers: 0 };
 
 const chunkKeyOf = (x, z) => Math.floor((x + HALF) / CHUNK) * PER_SIDE + Math.floor((z + HALF) / CHUNK);
 
@@ -224,7 +233,13 @@ function ensureIndex() {
   const W = G.world;
   if (!W || !Array.isArray(W.pois) || !W.pois.length) return;
   indexed = true;
-  for (const poi of W.pois) {
+  let extra = [];
+  try {
+    extra = virtualPois(W) || [];
+  } catch (err) {
+    reportError(err, 'landmarks', 'virtualPois');
+  }
+  for (const poi of W.pois.concat(extra)) {
     if (!TYPE_BUILDERS[poi.type]) continue;
     const lot = poi.lot || null;
     const rec = {
@@ -240,7 +255,11 @@ function ensureIndex() {
       spots: null,
     };
     if (!(rec.w > 2) || !(rec.d > 2) || !Number.isFinite(rec.cx) || !Number.isFinite(rec.cz)) continue;
+    rec.big = Math.hypot(rec.w, rec.d) * 0.5 > BIG_RADIUS;
+    rec.virtual = !!poi.virtual;
     records.push(rec);
+    const zk = ZONE_TYPES[rec.type];
+    if (zk) zones.push(makeZone(rec, zk.kind, zk.level, zk.margin));
     byId.set(poi.id, rec);
     const k = chunkKeyOf(rec.cx, rec.cz);
     let list = byChunk.get(k);
@@ -312,11 +331,17 @@ function glowMaterial() {
     glowPatch(sh);
     sh.uniforms.uGlowBase = U.uGlowBase;
     sh.uniforms.uGlowNight = U.uGlowNight;
+    sh.uniforms.uBlink = U.uBlink;
+    // aGlow encodings: [0, 9.5) always-on lamp (base + g · night), < 0 night-only lamp,
+    // ≥ 10 blinking beacon (red obstruction lights)
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uGlowBase;\nuniform float uGlowNight;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance = vColor.rgb * (uGlowBase + vGlow * uGlowNight);\ndiffuseColor.rgb *= 0.35;');
+      .replace('#include <common>', '#include <common>\nuniform float uGlowBase;\nuniform float uGlowNight;\nuniform float uBlink;\nvarying float vGlow;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\nfloat lg = vGlow; float lk = lg > 9.5 ? (lg - 10.0) * (0.4 + uGlowNight) * uBlink : lg < 0.0 ? -lg * uGlowNight * 0.75 : uGlowBase + lg * uGlowNight;\ntotalEmissiveRadiance = vColor.rgb * lk;\ndiffuseColor.rgb *= 0.35;'
+      );
   };
-  m.customProgramCacheKey = () => 'lm-glow';
+  m.customProgramCacheKey = () => 'lm-glow2';
   m.name = 'landmarks:glow';
   return m;
 }
@@ -377,22 +402,23 @@ function signMaterial(tex) {
   m.onBeforeCompile = (sh) => {
     glowPatch(sh);
     sh.uniforms.uSignK = U.uSignK;
+    sh.uniforms.uBlink = U.uBlink;
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uSignK;\nvarying float vGlow;')
+      .replace('#include <common>', '#include <common>\nuniform float uSignK;\nuniform float uBlink;\nvarying float vGlow;')
       .replace(
         '#include <emissivemap_fragment>',
         // near-white texels (light-box backgrounds, white letters) are held low and coloured ones get
         // a hue-preserving cap, so the night exposure / bloom do not bleach the lettering; neon cells
         // (vGlow > 1.25, see lm_kit litGlow) keep the full boost
         '#include <emissivemap_fragment>\n{ vec3 t = totalEmissiveRadiance; float mx = max(t.r, max(t.g, t.b)); float mn = min(t.r, min(t.g, t.b));\n' +
-          'float sat = mx > 1e-4 ? (mx - mn) / mx : 0.0; float g = vGlow; bool neon = g > 1.25; if (neon) g /= 1.5;\n' +
+          'float sat = mx > 1e-4 ? (mx - mn) / mx : 0.0; float g = vGlow; if (g > 9.5) g = (g - 10.0) * uBlink; bool neon = g > 1.25; if (neon) g /= 1.5;\n' +
           'float k = g * uSignK; vec3 e;\n' +
           'if (neon) e = t * vColor.rgb * k; else { k = mix(min(k, 0.38), k, smoothstep(0.12, 0.45, sat));\n' +
           'e = t * vColor.rgb * k; float em = max(e.r, max(e.g, e.b)); if (em > 0.55) e *= 0.55 / em; }\n' +
           'totalEmissiveRadiance = e; }'
       );
   };
-  m.customProgramCacheKey = () => 'lm-sign';
+  m.customProgramCacheKey = () => 'lm-sign2';
   m.name = 'landmarks:sign';
   return m;
 }
@@ -495,15 +521,85 @@ const byTypeStats = {};
  */
 function* buildItem(rec, buckets, mode) {
   const dry = mode === 'dry';
-  const detail = mode !== 'far';
+  const farMode = mode === 'far' || mode === 'far2';
+  const detail = !farMode;
   if (!dry) ensureMaterials();
   const frame = { cx: rec.cx, cz: rec.cz, y: rec.y, yaw: rec.yaw, c: Math.cos(rec.yaw), s: Math.sin(rec.yaw) };
-  const far = mode === 'far' && atlas ? { uv: [(atlas.white[0] + atlas.white[2]) * 0.5, (atlas.white[1] + atlas.white[3]) * 0.5] } : null;
+  const far = farMode && atlas ? { uv: [(atlas.white[0] + atlas.white[2]) * 0.5, (atlas.white[1] + atlas.white[3]) * 0.5] } : null;
   const B = new Builder(buckets, frame, GLOW_KEYS, { dry, far });
-  const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {} };
+  const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {}, anims: [], uses: [], soaks: [] };
   const cells = dry ? null : new Set();
   const ctx = {
-    B, rec, rng: new RNG(rec.seed), detail, dry, out,
+    B, rec, rng: new RNG(rec.seed), detail, dry, out, lod: mode === 'far2' ? 2 : farMode ? 1 : 0,
+    /** spot(kind, x, y, z, yaw) — a mission / gameplay spot in the current (sub-)frame */
+    spot(kind, x, y, z, yaw) {
+      const p = B.rootPoint(x, y, z);
+      const l = out.spots[kind] || (out.spots[kind] = []);
+      l.push({ x: p.x, y: p.y, z: p.z, yaw: (yaw || 0) + B.rel.yaw, kind });
+    },
+    /** vehicle(ids, x, y, z, yaw, kind) — a vehicle slot spawned through G.vehicles when near (y NaN → ground) */
+    vehicle(ids, x, y, z, yaw, kind) {
+      const p = B.rootPoint(x, Number.isFinite(y) ? y : 0, z);
+      out.vehicles.push({ ids, x: p.x, y: Number.isFinite(y) ? p.y : undefined, z: p.z, yaw: (yaw || 0) + B.rel.yaw, kind: kind || 'parked' });
+    },
+    /** use(spec) — interaction point {kind, x, y, z, yaw, label, icon, range, to {x, y, z, yaw}} */
+    use(u) {
+      const p = B.rootPoint(u.x, u.y || 0, u.z);
+      const o = Object.assign({}, u, { x: p.x, y: p.y, z: p.z, yaw: (u.yaw || 0) + B.rel.yaw });
+      if (u.to) {
+        const t = B.rootPoint(u.to.x, u.to.y || 0, u.to.z);
+        o.to = { x: t.x, y: t.y, z: t.z, yaw: (u.to.yaw || 0) + B.rel.yaw };
+      }
+      out.uses.push(o);
+    },
+    /** soak(x0, z0, x1, z1, y) — onsen pool volume (root lot frame, no sub-frame) */
+    soak(x0, z0, x1, z1, y) {
+      out.soaks.push({ x0, z0, x1, z1, y });
+    },
+    /**
+     * anim(spec) — a rotating part {kind, x, y, z, yaw, axis, speed, build(B, lod), gondola?}:
+     * live meshes at LOD0, baked static into the shell at LOD1 / LOD2.
+     */
+    anim(spec) {
+      if (dry) return;
+      const p = B.rootPoint(spec.x, spec.y, spec.z);
+      const s = Object.assign({}, spec, { x: p.x, y: p.y, z: p.z, yaw: (spec.yaw || 0) + B.rel.yaw });
+      if (farMode) {
+        B.push(spec.x, spec.y, spec.z, spec.yaw || 0);
+        try {
+          spec.build(B, ctx.lod);
+          if (spec.gondola && ctx.lod === 1) {
+            const g = spec.gondola;
+            for (let i = 0; i < g.n; i++) {
+              const t = (spec.phase || 0) + (i / g.n) * Math.PI * 2;
+              B.push(Math.cos(t) * g.R, Math.sin(t) * g.R, 0, 0);
+              g.build(B, 1);
+              B.pop();
+            }
+          }
+        } finally {
+          B.pop();
+        }
+        return;
+      }
+      bakeAnim(s, GLOW_KEYS);
+      B.tris += s.tris || 0;
+      out.anims.push(s);
+    },
+    /** terrainY(lx, lz) — real ground (or water surface with `water`) under a lot-frame point, lot-frame y */
+    terrainY(lx, lz, water) {
+      const W = G.world;
+      const p = B.rootPoint(lx, 0, lz);
+      const wx = frame.cx + p.x * frame.c + p.z * frame.s;
+      const wz = frame.cz - p.x * frame.s + p.z * frame.c;
+      let gy = W && W.groundAt ? W.groundAt(wx, wz) : rec.y;
+      if (!Number.isFinite(gy)) gy = rec.y;
+      if (water && W && W.waterLevelAt) {
+        const wl = W.waterLevelAt(wx, wz);
+        if (Number.isFinite(wl) && wl > gy) gy = wl;
+      }
+      return gy - rec.y - B.yOff;
+    },
     // sign cells are reference counted per item so unused ones can be recycled (see SignAtlas)
     sign: dry
       ? () => DRY_UV
@@ -594,6 +690,7 @@ function* buildItem(rec, buckets, mode) {
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
     entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], customers: [], customersDone: false, interiorIds: [], tris: B.tris, signCells: cells,
+    anims: null, animGeos: null, useEntities: null, soaks: out.soaks.length ? out.soaks : null, big: !!rec.big,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
 }
@@ -740,6 +837,17 @@ function finalizeItem(item, chunk) {
   for (const v of item.out.vehicles) {
     toWorld(f, v.x, v.y || 0, v.z, _w);
     item.vlive.push({ spot: v, x: _w[0], y: v.y !== undefined ? _w[1] : NaN, z: _w[2], yaw: f.yaw + (v.yaw || 0), v: null, taken: false });
+  }
+  // stage 2: rotating parts and interaction points (LOD0)
+  if (item.detail) {
+    if (item.out.anims.length) {
+      try {
+        makeAnims(item, chunk, makeMesh);
+      } catch (err) {
+        reportError(err, 'landmarks', 'anims');
+      }
+    }
+    if (item.out.uses.length) makeUses(item);
   }
   // interiors
   if (G.interiors && typeof G.interiors.register === 'function') {
@@ -1050,7 +1158,17 @@ function createBodies(item) {
     }
     // `soft` colliders (konbini bollards, low kerbs) stop characters but let vehicles plough through
     let rot = f.yaw + (spec.yaw || 0);
-    if (spec.tiltZ) {
+    if (spec.q) {
+      // oriented collider: world q = qY(frame yaw) * spec.q
+      const sh = Math.sin(f.yaw * 0.5);
+      const ch = Math.cos(f.yaw * 0.5);
+      const [qx, qy, qz, qw] = spec.q;
+      _qr.x = ch * qx + sh * qz;
+      _qr.y = ch * qy + sh * qw;
+      _qr.z = ch * qz - sh * qx;
+      _qr.w = ch * qw - sh * qy;
+      rot = _qr;
+    } else if (spec.tiltZ) {
       // ramp: yaw about Y, then a tilt about the lot-frame z axis (q = qYaw * qTiltZ)
       const hy2 = rot * 0.5;
       const hz2 = spec.tiltZ * 0.5;
@@ -1408,6 +1526,8 @@ function disposeChunk(chunk) {
     releaseVehicles(item);
     releaseClerks(item);
     releaseCustomers(item);
+    disposeUses(item);
+    disposeAnims(item);
     if (item.signCells) {
       if (atlas) for (const r of item.signCells) atlas.release(r);
       item.signCells = null;
@@ -1477,14 +1597,16 @@ export const landmarks = registerSystem({
       ensureIndex();
       disposeChunk(chunk);
       const recs = byChunk.get(chunk.cx * PER_SIDE + chunk.cz);
-      if (lod < 0 || lod > 1 || !recs || !recs.length) return;
+      if (lod < 0 || lod > 2 || !recs || !recs.length) return;
+      if (lod === 2 && !recs.some((r) => GREAT_FAR.has(r.type))) return;
       const detail = lod === 0;
       const d = { lod, meshes: [], items: [], byKey: new Map() };
       chunk.data.landmarks = d;
       const buckets = new Map();
       for (const rec of recs) {
-        if (!detail && !SHELL_TYPES.has(rec.type)) continue;
-        const item = yield* buildItem(rec, buckets, detail ? 'full' : 'far');
+        if (lod === 1 && !SHELL_TYPES.has(rec.type)) continue;
+        if (lod === 2 && !GREAT_FAR.has(rec.type)) continue;
+        const item = yield* buildItem(rec, buckets, detail ? 'full' : lod === 1 ? 'far' : 'far2');
         if (item) d.items.push(item);
         yield;
       }
@@ -1510,13 +1632,16 @@ export const landmarks = registerSystem({
       }
       chunkDatas.push(d);
       if (detail) stats.built0++;
-      else stats.built1++;
+      else if (lod === 1) stats.built1++;
+      else stats.built2++;
       if (atlas) atlas.flush();
     },
     setPhysics(chunk, on) {
       const d = chunk.data ? chunk.data.landmarks : null;
       if (!d) return;
       for (const item of d.items) {
+        // big landmarks (airport, port, base …) follow the player distance instead (update)
+        if (item.big) continue;
         removeBodies(item);
         item.physicsOn = !!on;
         if (on) {
@@ -1691,6 +1816,72 @@ export const landmarks = registerSystem({
     return e ? { poi: e.poi, type: e.poi.type, kind: e.service, spot: e.spot, index: e.index, vehicle: e.vehicle, entity: e } : null;
   },
 
+  /**
+   * restrictedZones — [{id, poi, type, kind ('military' | 'prison'), name, level (suggested wanted
+   * level for trespassing), cx, cz, yaw, w, d, y0, y1, contains(x, z, y?), polygon()}] for every
+   * restricted landmark (known from startup, built or not). The police module decides what
+   * trespassing means; `inRestricted(x, z, y?)` → the first zone containing the point | null.
+   */
+  get restrictedZones() {
+    ensureIndex();
+    return zones;
+  },
+  inRestricted(x, z, y) {
+    ensureIndex();
+    for (let i = 0; i < zones.length; i++) if (zones[i].contains(x, z, y)) return zones[i];
+    return null;
+  },
+  /**
+   * uses(poiOrId) → interaction points of a built landmark [{kind, x, y, z, yaw, label}] (world);
+   * use(poiOrId, kind, index = 0) runs one as if the player had pressed it (tests, missions).
+   */
+  uses(poiOrId) {
+    const rec = byId.get(typeof poiOrId === 'string' ? poiOrId : poiOrId && poiOrId.id);
+    const item = rec && rec.item;
+    if (!item || !item.useEntities) return [];
+    return item.out.uses.map((u) => ({ kind: u.kind, x: u.wx, y: u.wy, z: u.wz, yaw: u.wyaw, label: u.label || null }));
+  },
+  use(poiOrId, kind, index) {
+    const rec = byId.get(typeof poiOrId === 'string' ? poiOrId : poiOrId && poiOrId.id);
+    const item = rec && rec.item;
+    if (!item || !item.useEntities) return false;
+    const list = item.out.uses.filter((u) => u.kind === kind);
+    const u = list[index || 0];
+    return u ? !!doUse(item, u) : false;
+  },
+  /** riding → {poi, index, y} while the player sits in a ferris-wheel gondola | null; stopRide() */
+  get riding() {
+    const r = live.ride;
+    return r ? { poi: r.item.rec.poi, index: r.index, y: G.player ? G.player.pos.y : 0, maxY: r.maxY, startY: r.startY, t: r.t } : null;
+  },
+  stopRide() {
+    endRide(false);
+  },
+  /** scenic → {poi, kind} while the binocular / telescope view is up | null; stopScenic() */
+  get scenic() {
+    const sc = live.scenic;
+    return sc ? { poi: sc.item.rec.poi, kind: sc.use.kind } : null;
+  },
+  stopScenic() {
+    endScenic();
+  },
+  /** blessed → true while a shrine / temple blessing is active (game time) */
+  get blessed() {
+    return !!(G.time && live.blessUntil > G.time.game);
+  },
+  /** anims(poiOrId) → [{kind, angle}] of a built landmark's rotating parts */
+  anims(poiOrId) {
+    const rec = byId.get(typeof poiOrId === 'string' ? poiOrId : poiOrId && poiOrId.id);
+    const item = rec && rec.item;
+    if (!item || !item.anims) return [];
+    return item.anims.map((a) => ({ kind: a.spec.kind, angle: a.angle }));
+  },
+  /** colliderSpecs(poiOrId) → lot-frame collider specs of a built landmark (tests / debugging) */
+  colliderSpecs(poiOrId) {
+    const rec = byId.get(typeof poiOrId === 'string' ? poiOrId : poiOrId && poiOrId.id);
+    return rec && rec.item ? rec.item.colliders : [];
+  },
+
   /** reset() — repair every broken pane / door / pump (rebuilds the loaded landmark chunks) */
   reset() {
     if (!brokenPanes.size && !brokenPumps.size) return false;
@@ -1724,7 +1915,13 @@ export const landmarks = registerSystem({
       for (const sh of it.out.shutters) if (sh.col) colliders++;
     }
     // `colliders` is the live count; `collidersMade` the cumulative counter
-    return Object.assign({}, stats, { byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, atlasFree: atlas ? atlas.freeH.length + atlas.freeV.length : 0, atlasRecycled: atlas ? atlas.recycled : 0, atlasUploads: atlas ? Object.assign({}, atlas.uploads) : null, brokenPanes: brokenPanes.size });
+    let anims = 0;
+    let uses = 0;
+    for (const it of active) {
+      if (it.anims) anims += it.anims.length;
+      if (it.useEntities) uses += it.useEntities.length;
+    }
+    return Object.assign({}, stats, { anims, uses, rides: live.rides, prays: live.prays, scenics: live.scenics, zones: zones.length, byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, atlasFree: atlas ? atlas.freeH.length + atlas.freeV.length : 0, atlasRecycled: atlas ? atlas.recycled : 0, atlasUploads: atlas ? Object.assign({}, atlas.uploads) : null, brokenPanes: brokenPanes.size });
   },
 
   init() {
@@ -1741,6 +1938,14 @@ export const landmarks = registerSystem({
       if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
     });
     if (G.debug && G.debug.register) G.debug.register('landmarks', () => this.stats());
+    G.events.on('player:respawn', () => {
+      if (live.ride) endRide(true);
+      if (live.scenic) endScenic();
+    });
+  },
+
+  fixedUpdate(dt) {
+    fixedLive(dt);
   },
 
   update(dt) {
@@ -1761,7 +1966,11 @@ export const landmarks = registerSystem({
       }
     }
     U.uPoolK.value = pool;
+    // obstruction-light pulse (glow ≥ 10): short bright flash ~ every 1.3 s
+    const tb = (G.time ? G.time.now : 0) % 1.3;
+    U.uBlink.value = tb < 0.35 ? Math.sin((tb / 0.35) * Math.PI) : 0;
     if (atlas) atlas.flush();
+    updateLive(dt, active);
     cullTimer -= dt;
     if (cullTimer <= 0) {
       cullTimer = 0.3;
@@ -1781,10 +1990,30 @@ export const landmarks = registerSystem({
     const doClerk = clerkTimer <= 0;
     if (doVeh) vehTimer = 0.5;
     if (doClerk) clerkTimer = 0.7;
+    const cam = G.camera ? G.camera.position : null;
     for (let i = 0; i < active.length; i++) {
       const item = active[i];
       if (item.lod !== 0) continue;
       const d2 = (item.pos.x - px) ** 2 + (item.pos.z - pz) ** 2;
+      if (item.anims) {
+        const cd2 = cam ? (item.pos.x - cam.x) ** 2 + (item.pos.z - cam.z) ** 2 : d2;
+        updateAnims(item, dt, night, cd2 < 260 * 260);
+      }
+      if (item.big && doVeh) {
+        // self-managed physics: colliders while the player is within reach of the footprint
+        const want = d2 < (item.radius + 110) ** 2;
+        if (want !== item.physicsOn) {
+          removeBodies(item);
+          item.physicsOn = want;
+          if (want) {
+            try {
+              createBodies(item);
+            } catch (err) {
+              reportError(err, 'landmarks', 'bigPhysics');
+            }
+          }
+        }
+      }
       if (d2 < 90 * 90) {
         if (item.out.doors.length) updateDoors(item, dt);
         if (item.out.shutters.length) updateShutters(item, dt);

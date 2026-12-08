@@ -141,7 +141,10 @@ class FarView {
   }
   vertex(x, y, z, nx, ny, nz, u, v, c, g) {
     const t = this.t;
-    const i = t.vertex(x, y, z, nx, ny, nz, this.u, this.v, c, this.glowBase + (g || 0) * this.glowK);
+    // glow encodings (see landmarks glowMaterial): < 0 night-only, ≥ 10 blinking beacon
+    const gg = g || 0;
+    const ge = gg < 0 ? -gg * Math.max(1, this.glowK * 2) : gg >= 10 ? 10 + this.glowBase + (gg - 10) * Math.max(1, this.glowK) : this.glowBase + gg * this.glowK;
+    const i = t.vertex(x, y, z, nx, ny, nz, this.u, this.v, c, ge);
     const cc = t.col;
     const k = this.tint;
     cc[i * 3] *= k[0];
@@ -192,6 +195,49 @@ export class Builder {
     this.colliders = [];
     this.tris = 0;
     this.tmp = [0, 0, 0];
+    // sub-frames (push / pop): `rel` = the current frame relative to the root lot frame
+    this.rel = { x: 0, z: 0, yaw: 0, c: 1, s: 0 };
+    this.stack = [];
+  }
+  /**
+   * push(x, y, z, yaw) — enter a sub-frame at a point of the current frame, rotated by yaw:
+   * every primitive, collider and `rootPoint` afterwards is given in that sub-frame until pop().
+   */
+  push(x, y, z, yaw) {
+    const r = this.rel;
+    this.stack.push([this.cx, this.cz, this.oy, this.yaw, this.c, this.s, r.x, r.z, r.yaw, r.c, r.s]);
+    const t = this.toWorld(x, y || 0, z, this.tmp);
+    this.cx = t[0];
+    this.oy = t[1];
+    this.cz = t[2];
+    this.yaw += yaw || 0;
+    this.c = Math.cos(this.yaw);
+    this.s = Math.sin(this.yaw);
+    const rx = r.x + x * r.c + z * r.s;
+    const rz = r.z - x * r.s + z * r.c;
+    r.x = rx;
+    r.z = rz;
+    r.yaw += yaw || 0;
+    r.c = Math.cos(r.yaw);
+    r.s = Math.sin(r.yaw);
+    return this;
+  }
+  pop() {
+    const f = this.stack.pop();
+    if (!f) return this;
+    [this.cx, this.cz, this.oy, this.yaw, this.c, this.s] = f;
+    const r = this.rel;
+    r.x = f[6];
+    r.z = f[7];
+    r.yaw = f[8];
+    r.c = f[9];
+    r.s = f[10];
+    return this;
+  }
+  /** rootPoint(lx, ly, lz) → {x, y, z} of a current-frame point in the root lot frame (spots, uses) */
+  rootPoint(lx, ly, lz) {
+    const r = this.rel;
+    return { x: r.x + lx * r.c + lz * r.s, y: (ly || 0) + this.yOff, z: r.z - lx * r.s + lz * r.c };
   }
   /** extra height added by a raised floor (set `oy` temporarily; records add it) */
   get yOff() {
@@ -575,6 +621,14 @@ export class Builder {
       yaw: 0,
     };
     if (extra) Object.assign(spec, extra);
+    const r = this.rel;
+    if (r.yaw !== 0 || r.x !== 0 || r.z !== 0) {
+      const lx = spec.x;
+      const lz = spec.z;
+      spec.x = r.x + lx * r.c + lz * r.s;
+      spec.z = r.z - lx * r.s + lz * r.c;
+      spec.yaw = (spec.yaw || 0) + r.yaw;
+    }
     this.colliders.push(spec);
     return spec;
   }
