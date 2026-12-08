@@ -9,6 +9,7 @@
 
 import { WHITE, col } from './lm_geom.js';
 import * as K from './lm_kit.js';
+import * as D from './lm_decor.js';
 
 const C = K.C;
 const PI = Math.PI;
@@ -743,6 +744,22 @@ function* hospital(ctx) {
     K.planter(ctx, L.x0 + 0.7, L.z0 + 0.8);
     K.planter(ctx, L.x1 - 0.7, L.z1 - 0.8);
   }
+  yield;
+  // consulting-room doors, notice board, wall screen, hanging guide sign, bins, water cooler
+  if (L.x1 - L.x0 > 13) {
+    D.wallDoor(ctx, L.x0 + 1.9, L.z0, 's', { uv: ctx.sign('診察室 1', ST.hospital), col: C.mint });
+    D.wallDoor(ctx, L.x1 - 5.4, L.z0, 's', { w: 1.5, uv: ctx.sign('処置室', ST.er), col: C.offwhite });
+  }
+  if (L.z1 - L.z0 > 9) {
+    D.noticeBoard(ctx, L.x0, 1.55, L.z0 + 3.6, 2.2, 1.0, 'e');
+    D.wallDoor(ctx, L.x1, L.z0 + 4.6, 'w', { uv: ctx.sign('薬局', ST.hospital), col: C.mint });
+    D.wallScreen(ctx, L.x1, 2.2, L.z1 - 4.6, 1.5, 'w');
+    D.wallDoor(ctx, L.x0, L.z0 + 6.4, 'e', { uv: ctx.sign('診察室 2', ST.hospital), col: C.mint });
+  }
+  D.hangingSign(ctx, 0, H - 0.6, L.z1 - 3.0, 2.6, 0.45, 's', ctx.sign('総合案内 ↑', ST.hospital), H);
+  D.bin(ctx, L.x0 + 0.45, L.z1 - 4.5);
+  D.waterCooler(ctx, L.x1 - 0.4, L.z1 - 2.6);
+  if (L.x1 > 8) D.bench(ctx, L.x1 - 0.5, L.z0 + 7.4, 2.2, 'z', { col: C.mint });
   const room = ctx.out.rooms[ctx.out.rooms.length - 1];
   room.name = rec.poi.name;
   room.preset = 'medic';
@@ -799,6 +816,14 @@ function* police_station(ctx) {
   }
   if (f.w > 16) for (let x = 5.2; x < f.x1 - 1.6; x += 2.4) for (let z = f.z0 + 5.6; z < f.z1 - 4.6; z += 2.6) K.desk(ctx, x, z, 'n', { top: C.offwhite, col: C.steel, chair: C.navy });
   K.planter(ctx, f.x1 - 0.7, f.z1 - 0.9);
+  // notice board, interview-room door, screen, bench and bin
+  if (f.d > 9) {
+    D.noticeBoard(ctx, f.x1, 1.6, f.z1 - 4.6, 2.4, 1.0, 'w');
+    D.wallScreen(ctx, f.x1, 2.3, f.z0 + 2.6, 1.3, 'w', { col: C.skyblue });
+  }
+  if (f.w > 11) D.wallDoor(ctx, f.x0 + 4.6, f.z0, 's', { uv: ctx.sign('取調室', ST.police), col: C.grey });
+  D.bench(ctx, f.x0 + 2.2, f.z1 - 1.1, 2.4, 'x', { col: C.navy });
+  D.bin(ctx, 1.9, f.z1 - 0.55, C.navy);
   yield;
   // holding corridor door at the back right
   backDoor(ctx, f.x1 - 1.2, f.z0 + 0.04, 's', C.steel);
@@ -872,6 +897,9 @@ function* fire_station(ctx) {
       ctx.out.vehicles.push({ ids: ['fire_truck'], x, z: (f.z0 + f.z1) * 0.5 + 0.5, yaw: 0, kind: 'service' });
       B.line('mark', x - bw * 0.5 + 0.3, f.z1, x - bw * 0.5 + 0.3, f.z1 + 4, 0.045, 0.12, { col: C.yellow });
       B.line('mark', x + bw * 0.5 - 0.3, f.z1, x + bw * 0.5 - 0.3, f.z1 + 4, 0.045, 0.12, { col: C.yellow });
+      // the lit bay throws light onto the apron; a flood light above each door
+      K.lightSpill(ctx, ops[i].x0 + 0.2, ops[i].x1 - 0.2, f.z1 + 0.15, 6, C.warmwhite, 0.5);
+      K.entranceLight(ctx, x, bayH + 0.12, f.z1 + 0.4, 2.2);
     }
   }
   ctx.out.spots.bay = ops.map((o) => ({ x: (o.x0 + o.x1) * 0.5, z: (f.z0 + f.z1) * 0.5, yaw: PI, kind: 'bay' }));
@@ -1066,6 +1094,9 @@ function* car_dealer(ctx) {
   K.planter(ctx, f.x0 + 0.8, f.z1 - 0.9, { pot: C.white });
   K.planter(ctx, f.x1 - 0.8, f.z0 + 0.8, { pot: C.white });
   K.poster(ctx, f.x0 + 4, 2.8, f.z0 + 0.03, 4, 1.2, 's', ctx.sign('新型 ' + (rec.poi.name || '').split(' ')[0], ST.dealer), 0.4);
+  if (f.d > 9) D.wallScreen(ctx, f.x0, 2.3, (f.z0 + f.z1) * 0.5, 2.4, 'e');
+  if (f.w > 15) D.wallDoor(ctx, f.x1 - 6.4, f.z0, 's', { uv: ctx.sign('商談室', ST.dealer), col: C.white });
+  D.bin(ctx, f.x1 - 0.5, f.z1 - 2.2, C.white);
   yield;
   // outdoor display spots on the apron
   const m = Math.min(3, Math.floor((hw * 2 - 4) / 3.2));
@@ -1133,6 +1164,7 @@ function* garageShed(ctx, paint) {
     if (ctx.detail) {
       B.line('mark', x - 1.3, f.z1, x - 1.3, f.z1 + 3.5, 0.045, 0.12, { col: C.yellow });
       B.line('mark', x + 1.3, f.z1, x + 1.3, f.z1 + 3.5, 0.045, 0.12, { col: C.yellow });
+      K.entranceLight(ctx, x, bayH + 0.02, f.z1 + 0.45, 2.6);
     }
   }
   ctx.out.spots.bay = bays;
@@ -1253,65 +1285,159 @@ function* parking(ctx) {
   fence(-hw + 0.3, -hd + 0.3, -hw + 0.3, hd - 4.5);
   fence(hw - 0.3, -hd + 0.3, hw - 0.3, hd - 4.5);
   yield;
-  // lights
-  K.lampPost(ctx, -hw + 1.2, -hd + 1.2, 6, { dx: 1.2 });
-  K.lampPost(ctx, hw - 1.2, -hd + 1.2, 6, { dx: -1.2 });
-  if (rec.d > 30) {
-    K.lampPost(ctx, -hw + 1.2, 0, 6, { dx: 1.2 });
-    K.lampPost(ctx, hw - 1.2, 0, 6, { dx: -1.2 });
+  // lights (a deck carries its own lamps on top)
+  if (!deck) {
+    K.lampPost(ctx, -hw + 1.2, -hd + 1.2, 6, { dx: 1.2 });
+    K.lampPost(ctx, hw - 1.2, -hd + 1.2, 6, { dx: -1.2 });
+    if (rec.d > 30) {
+      K.lampPost(ctx, -hw + 1.2, 0, 6, { dx: 1.2 });
+      K.lampPost(ctx, hw - 1.2, 0, 6, { dx: -1.2 });
+    }
+    return;
   }
-  if (!deck) return;
   yield;
-  // upper deck: perimeter columns, slab, parapet, stair tower, painted bays
+  // ---- upper deck: columns, slab, parapets, a drive-up ramp along the front, bays, lamps ----
   const y = 3.4;
+  const Y = y + 0.5; // deck surface
   const x0 = -hw + 0.8;
   const x1 = hw - 0.8;
   const z0 = -hd + 0.8;
   const z1 = hd - 6.5;
-  const colAt = (x, z) => {
-    B.box('concrete', x - 0.3, 0.03, z - 0.3, x + 0.3, y, z + 0.3, { col: C.concrete, tile: 2 });
-    B.collide(x - 0.3, 0, z - 0.3, x + 0.3, y, z + 0.3);
+  const cc = C.concrete;
+  const colAt = (x, z, r) => {
+    B.box('concrete', x - r, 0.03, z - r, x + r, y, z + r, { col: cc, tile: 2 });
+    B.collide(x - r, 0, z - r, x + r, y, z + r);
   };
   const nz = Math.max(1, Math.round((z1 - z0) / 7));
   for (let i = 0; i <= nz; i++) {
-    colAt(x0 + 0.3, z0 + ((z1 - z0) * i) / nz);
-    colAt(x1 - 0.3, z0 + ((z1 - z0) * i) / nz);
+    colAt(x0 + 0.3, z0 + ((z1 - z0) * i) / nz, 0.3);
+    colAt(x1 - 0.3, z0 + ((z1 - z0) * i) / nz, 0.3);
   }
   const nx = Math.max(1, Math.round((x1 - x0) / 7));
-  for (let i = 1; i < nx; i++) colAt(x0 + ((x1 - x0) * i) / nx, z0 + 0.3);
-  B.box('concrete', x0, y, z0, x1, y + 0.5, z1, { col: C.concrete, tile: 3, faces: 'nsewb' });
-  B.flat('asphalt', x0, z0, x1, z1, y + 0.5, { tile: 4 });
-  B.collide(x0, y, z0, x1, y + 0.5, z1);
-  for (const [a, b, c2, d2] of [[x0, z0, x1, z0 + 0.25], [x0, z1 - 0.25, x1, z1], [x0, z0, x0 + 0.25, z1], [x1 - 0.25, z0, x1, z1]]) {
-    B.box('concrete', a, y + 0.5, b, c2, y + 1.6, d2, { col: C.concrete, tile: 2 });
-    B.collide(a, y + 0.5, b, c2, y + 1.6, d2);
+  for (let i = 1; i < nx; i++) {
+    colAt(x0 + ((x1 - x0) * i) / nx, z0 + 0.3, 0.3);
+    colAt(x0 + ((x1 - x0) * i) / nx, z1 - 0.3, 0.3);
+  }
+  // slim columns on the bay lines of every row (between the parked cars)
+  const bayRows = Math.max(1, Math.floor((rec.d - 5) / 8));
+  const bayCols = Math.max(1, Math.floor((rec.w - 4) / 2.8));
+  for (let r = 0; r < bayRows; r++) {
+    const rz = -hd + 4 + r * 8;
+    if (rz > z1 - 2) break;
+    for (let c = 3; c < bayCols; c += 3) colAt(-(bayCols - 1) * 1.4 + c * 2.8 - 1.4, rz, 0.2);
   }
   yield;
-  // painted bays on the deck
-  const rows = Math.floor((z1 - z0 - 4) / 7);
-  const cols = Math.floor((x1 - x0 - 6) / 2.8);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) K.bayLine(ctx, x0 + 3 + 1.4 + c * 2.8, z0 + 3.5 + r * 7, 0, 5.0, 2.6, C.white);
+  B.box('concrete', x0, y, z0, x1, Y, z1, { col: cc, tile: 3, faces: 'nsewb' });
+  B.flat('asphalt', x0, z0, x1, z1, Y, { tile: 4 });
+  B.collide(x0, y, z0, x1, Y, z1);
+  // ramp geometry: landing at the front right, ramp falling towards −x along the front edge
+  const RW = 4.4;
+  const lx0 = x1 - 6.0; // landing x0 = ramp top
+  const L = Math.min(14, lx0 - (x0 + 4.5));
+  const rampOK = L >= 9;
+  const rb = lx0 - L; // ramp foot
+  const za = z1;
+  const zb = z1 + RW;
+  // parapets (the front one leaves a gap at the landing)
+  const par = (a, b, c2, d2) => {
+    B.box('concrete', a, Y, b, c2, Y + 1.1, d2, { col: cc, tile: 2 });
+    B.collide(a, Y, b, c2, Y + 1.1, d2);
+  };
+  par(x0, z0, x1, z0 + 0.25);
+  par(x0, z0, x0 + 0.25, z1);
+  par(x1 - 0.25, z0, x1, z1);
+  if (rampOK) par(x0, z1 - 0.25, lx0 + 0.3, z1);
+  else par(x0, z1 - 0.25, x1, z1);
   yield;
-  // stair tower (back right) with steps up to the deck
-  const tx = x1 - 3.4;
+  if (rampOK) {
+    // landing slab + its outer parapets + columns
+    B.box('concrete', lx0, y, za, x1, Y, zb, { col: cc, tile: 3, faces: 'nsewb' });
+    B.flat('asphalt', lx0, za, x1, zb, Y, { tile: 4 });
+    B.collide(lx0, y, za, x1, Y, zb);
+    par(lx0, zb - 0.25, x1, zb);
+    par(x1 - 0.25, za, x1, zb);
+    colAt(x1 - 0.3, zb - 0.3, 0.3);
+    colAt(lx0 + 0.3, zb - 0.3, 0.3);
+    // ramp: sloped slab (top, underside), a kerb wall on the street side, a solid web below
+    const y0r = 0.03;
+    const rise = Y - y0r;
+    const ang = Math.atan2(rise, L);
+    const sl = Math.hypot(L, rise);
+    const nxr = -Math.sin(ang);
+    const nyr = Math.cos(ang);
+    const k = 1 / 3;
+    B.quad('asphalt', [rb, y0r, zb], [lx0, Y, zb], [lx0, Y, za], [rb, y0r, za], [nxr, nyr, 0], [[0, zb * k], [sl * k, zb * k], [sl * k, za * k], [0, za * k]], WHITE, 0);
+    B.quad('concrete', [rb, y0r - 0.02, za], [lx0, y, za], [lx0, y, zb], [rb, y0r - 0.02, zb], [-nxr, -nyr, 0], [[0, 0], [sl * k, 0], [sl * k, RW * k], [0, RW * k]], cc, 0);
+    // street-side kerb wall (parallelogram, 0.9 m above the ramp) — both faces
+    const kh = 0.9;
+    for (const [zz, nzz] of [[zb, 1], [zb - 0.2, -1]]) {
+      const pts = [[rb, 0, zz], [lx0, y, zz], [lx0, Y + kh, zz], [rb, y0r + kh, zz]];
+      if (nzz < 0) pts.reverse();
+      B.quad('concrete', pts[0], pts[1], pts[2], pts[3], [0, 0, nzz], nzz > 0 ? [[0, 0], [L * k, y * k], [L * k, (Y + kh) * k], [0, kh * k]] : [[0, kh * k], [L * k, (Y + kh) * k], [L * k, y * k], [0, 0]], cc, 0);
+    }
+    B.quad('concrete', [rb, y0r + kh, zb], [lx0, Y + kh, zb], [lx0, Y + kh, zb - 0.2], [rb, y0r + kh, zb - 0.2], [nxr, nyr, 0], [[0, 0], [sl * k, 0], [sl * k, 0.07], [0, 0.07]], cc, 0);
+    B.quad('concrete', [rb, 0, zb - 0.2], [rb, 0, zb], [rb, y0r + kh, zb], [rb, y0r + kh, zb - 0.2], [-1, 0, 0], [[0, 0], [0.07, 0], [0.07, kh * k], [0, kh * k]], cc, 0);
+    // deck-side web under the ramp (closes the view into the ground floor)
+    B.quad('concrete', [lx0, 0, za], [rb, 0, za], [rb, y0r, za], [lx0, y, za], [0, 0, -1], [[0, 0], [L * k, 0], [L * k, 0], [0, y * k]], cc, 0);
+    // yellow edge stripes + arrow chevrons painted on the ramp
+    const onRamp = (x) => y0r + ((x - rb) / L) * rise + 0.02;
+    for (const zz of [za + 0.35, zb - 0.55]) B.quad('mark', [rb, onRamp(rb), zz + 0.07], [lx0, onRamp(lx0), zz + 0.07], [lx0, onRamp(lx0), zz - 0.07], [rb, onRamp(rb), zz - 0.07], [nxr, nyr, 0], [[0, 0], [1, 0], [1, 1], [0, 1]], C.yellow, 0);
+    for (let i = 1; i <= 3; i++) {
+      const ax = rb + (L * i) / 4;
+      const zm = (za + zb) * 0.5;
+      for (const sg of [-1, 1]) B.quad('mark', [ax - 0.9, onRamp(ax - 0.9), zm + sg * 0.9 + 0.09], [ax, onRamp(ax), zm + 0.09], [ax, onRamp(ax), zm - 0.09], [ax - 0.9, onRamp(ax - 0.9), zm + sg * 0.9 - 0.09], [nxr, nyr, 0], [[0, 0], [1, 0], [1, 1], [0, 1]], C.white, 0);
+    }
+    // colliders: the sloped slab, the kerb wall and the web (all tilted about the lot-frame z axis)
+    const mx = (rb + lx0) * 0.5;
+    const my = (y0r + Y) * 0.5;
+    const sx = mx - 0.15 * nxr; // slab centre: 0.15 m below the surface along its normal
+    const sy = my - 0.15 * nyr;
+    B.collide(sx - sl * 0.5, sy - 0.15, za, sx + sl * 0.5, sy + 0.15, zb, { tiltZ: ang });
+    const kx = mx + kh * 0.5 * nxr;
+    const ky = my + kh * 0.5 * nyr;
+    B.collide(kx - sl * 0.5, ky - kh * 0.5, zb - 0.2, kx + sl * 0.5, ky + kh * 0.5, zb, { tiltZ: ang });
+    for (let i = 0; i < 4; i++) {
+      // stepped blocks under the ramp so nothing drives / walks through the web
+      const xa = rb + (L * (i + 0.35)) / 4;
+      const xb2 = rb + (L * (i + 1)) / 4;
+      const top = onRamp(xa) - 0.25;
+      if (top > 0.4) B.collide(xa, 0, za, Math.min(xb2 + 0.1, lx0), top, za + 0.3);
+    }
+    K.signBoard(ctx, rb - 0.2, 2.3, (za + zb) * 0.5, 2.6, 'w', ctx.sign('2F 入口 ↑', ST.parking), { h: 0.55, depth: 0.1, backCol: C.blue });
+    B.box('metal_painted', rb - 0.26, 0.03, zb - 0.16, rb - 0.14, 2.6, zb - 0.04, { col: C.steel });
+    B.box('metal_painted', rb - 0.26, 0.03, za + 0.04, rb - 0.14, 2.6, za + 0.16, { col: C.steel });
+  }
+  yield;
+  // deck top: painted bays in rows, lamps, stair-tower head house
+  const savedOy = B.oy;
+  B.oy = B.baseOy + Y;
+  const rows = Math.max(1, Math.floor((z1 - z0 - 3) / 8));
+  const cols = Math.floor((x1 - x0 - 3) / 2.8);
+  const deckSpots = [];
+  for (let r = 0; r < rows; r++) {
+    const rz = z0 + 3.6 + r * 8;
+    if (rz + 2.6 > z1 - 0.4) break;
+    for (let c = 0; c < cols; c++) {
+      const bx = x0 + 1.5 + 1.4 + c * 2.8;
+      // keep the lane in front of the ramp landing free
+      if (rampOK && bx > lx0 - 1.5 && rz + 2.6 > z1 - 7) continue;
+      K.bayLine(ctx, bx, rz, 0, 5.0, 2.6, C.white);
+      deckSpots.push({ x: bx, y: 0, z: rz, yaw: r % 2 ? PI : 0, kind: 'deck' });
+    }
+  }
+  K.lampPost(ctx, x0 + 0.9, z0 + 0.9, 5, { dx: 1.2 });
+  K.lampPost(ctx, x1 - 0.9, z0 + 0.9, 5, { dx: -1.2 });
+  K.lampPost(ctx, x0 + 0.9, z1 - 0.9, 5, { dx: 1.2 });
+  if (rec.w > 44) K.lampPost(ctx, 0, z0 + 0.9, 5, { dz: 1.2 });
+  // head house (lift / stairs) at the back right
+  const tx = x1 - 3.6;
   const tz = z0 + 0.3;
-  B.box('concrete', tx, y + 0.5, tz, tx + 3.0, y + 3.4, tz + 3.0, { col: C.concrete, tile: 2 });
-  B.collide(tx, y + 0.5, tz, tx + 3.0, y + 3.4, tz + 3.0);
-  B.box('metal_painted', tx + 1.0, y + 0.5, tz + 2.98, tx + 2.0, y + 2.6, tz + 3.02, { col: C.blue, faces: 's' });
-  yield;
-  // open stair along the right side wall from z1-1 down towards z0 (steps 0.5 run, rise y/n)
-  const ns = Math.ceil(y / 0.34);
-  const run = Math.min(0.5, (z1 - z0 - 4) / ns);
-  for (let i = 0; i < ns; i++) {
-    const sy = (y * (i + 1)) / ns;
-    const sz = z1 - 2 - i * run;
-    B.box('concrete', x1 - 1.9, 0.03, sz - run, x1 - 0.6, sy, sz, { col: C.concrete, tile: 2 });
-    B.collide(x1 - 1.9, 0.03, sz - run, x1 - 0.6, sy, sz);
-  }
-  B.box('metal_painted', x1 - 1.95, 0.03, z1 - 2 - ns * run, x1 - 1.9, y + 1.0, z1 - 2, { col: C.steel });
-  B.collide(x1 - 2.0, 0.03, z1 - 2 - ns * run, x1 - 1.9, y + 1.0, z1 - 2);
-  K.signBoard(ctx, (x0 + x1) * 0.5, y + 1.1, z1 + 0.02, 3.0, 's', ctx.sign('2F 空車あり', ST.parking), { h: 0.6, depth: 0.1, backCol: C.blue });
-  ctx.out.spots.deck = [{ x: (x0 + x1) * 0.5, y: y + 0.5, z: (z0 + z1) * 0.5, yaw: 0, kind: 'deck' }];
+  B.boxC('concrete', tx, 0, tz, tx + 3.0, 2.9, tz + 3.0, { col: cc, tile: 2 });
+  B.box('metal_painted', tx + 1.0, 0, tz + 2.98, tx + 2.0, 2.1, tz + 3.03, { col: C.blue, faces: 's' });
+  B.box('metal_painted', tx - 0.1, 2.9, tz - 0.1, tx + 3.1, 3.05, tz + 3.1, { col: C.blue });
+  B.oy = savedOy;
+  K.signBoard(ctx, (x0 + (rampOK ? rb : x1)) * 0.5, y + 1.05, z1 + 0.02, 3.0, 's', ctx.sign('2F 空車あり', ST.parking), { h: 0.6, depth: 0.1, backCol: C.blue });
+  ctx.out.spots.deck = deckSpots.length ? deckSpots.map((d2) => ({ x: d2.x, y: Y, z: d2.z, yaw: d2.yaw, kind: 'deck' })) : [{ x: (x0 + x1) * 0.5, y: Y, z: (z0 + z1) * 0.5, yaw: 0, kind: 'deck' }];
 }
 
 // ------------------------------------------------------------------------------------------------

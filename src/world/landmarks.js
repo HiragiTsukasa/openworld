@@ -338,6 +338,7 @@ const _l = { x: 0, z: 0 };
 // building one landmark
 // ------------------------------------------------------------------------------------------------
 
+const _qr = { x: 0, y: 0, z: 0, w: 1 };
 const DRY_UV = [0, 0, 1, 1];
 DRY_UV.aspect = 4;
 const byTypeStats = {};
@@ -846,7 +847,18 @@ function createBodies(item) {
       entity = item.pumpEntities[spec.pump];
     }
     // `soft` colliders (konbini bollards, low kerbs) stop characters but let vehicles plough through
-    const c = P.addStatic(desc, { pos: { x: _w[0], y: _w[1], z: _w[2] }, rot: f.yaw + (spec.yaw || 0), entity, groups: spec.soft ? paneGroups(P) : undefined });
+    let rot = f.yaw + (spec.yaw || 0);
+    if (spec.tiltZ) {
+      // ramp: yaw about Y, then a tilt about the lot-frame z axis (q = qYaw * qTiltZ)
+      const hy2 = rot * 0.5;
+      const hz2 = spec.tiltZ * 0.5;
+      _qr.x = Math.sin(hy2) * Math.sin(hz2);
+      _qr.y = Math.cos(hz2) * Math.sin(hy2);
+      _qr.z = Math.cos(hy2) * Math.sin(hz2);
+      _qr.w = Math.cos(hy2) * Math.cos(hz2);
+      rot = _qr;
+    }
+    const c = P.addStatic(desc, { pos: { x: _w[0], y: _w[1], z: _w[2] }, rot, entity, groups: spec.soft ? paneGroups(P) : undefined });
     item.bodies.push(c);
     stats.colliders++;
     if (pump) {

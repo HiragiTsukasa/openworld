@@ -3,6 +3,7 @@
 // crash   — drives a sedan through the convenience-store glass front (shots before / after)
 // shutter — walks the player up to a mod-garage bay, shutter rolls up
 // pump    — blows up a gas-station pump
+// ramp    — drives a sedan up the ramp of the nearest parking deck (not in the default set)
 import path from 'node:path';
 
 export default async (page, h) => {
@@ -38,6 +39,87 @@ export default async (page, h) => {
       },
       { type, hr }
     );
+
+  if (acts.includes('ramp')) {
+    // largest parking lot (has a deck): drive a car up the ramp
+    const info = await h.evalG((G, hr) => {
+      G.debug.camRelease();
+      if (hr !== null) G.sky.setHour(hr);
+      let best = null;
+      for (const rec of G.landmarks.list) {
+        if (rec.type !== 'parking' || rec.w * rec.d < 1100 || Math.min(rec.w, rec.d) < 22) continue;
+        const dd = Math.hypot(rec.cx, rec.cz);
+        if (!best || dd < best.dd) best = { rec, dd };
+      }
+      if (!best) return { error: 'no deck parking' };
+      const rec = best.rec;
+      const fx = Math.sin(rec.yaw);
+      const fz = Math.cos(rec.yaw);
+      G.debug.teleport(rec.cx + fx * (rec.d * 0.5 + 6), rec.cz + fz * (rec.d * 0.5 + 6));
+      for (let i = 0; i < 8; i++) {
+        G.debug.settle(30000);
+        if (G.landmarks.get(rec.poi.id).lod === 0) break;
+        G.debug.advance(0.5, { render: false });
+      }
+      return { id: rec.poi.id, cx: rec.cx, cz: rec.cz, y: rec.y, yaw: rec.yaw, w: rec.w, d: rec.d, deck: (G.landmarks.spots(rec.poi.id).deck || []).length };
+    }, hour);
+    console.log('ramp setup ' + JSON.stringify(info));
+    if (!info.error) {
+      const c = Math.cos(info.yaw);
+      const s = Math.sin(info.yaw);
+      const W = (lx, lz) => [info.cx + lx * c + lz * s, info.cz - lx * s + lz * c];
+      const hw = info.w * 0.5;
+      const hd = info.d * 0.5;
+      const lx0 = hw - 6.8;
+      const L = Math.min(14, lx0 - (-hw + 5.3));
+      const rb = lx0 - L;
+      const zm = hd - 4.3;
+      const cam1 = W(rb - 10, hd + 9);
+      const tgt = W(lx0 - 4, hd - 6);
+      await h.evalG((G, a) => G.debug.cam(a.c[0], a.y + 7, a.c[1], a.t[0], a.y + 2, a.t[1]), { c: cam1, t: tgt, y: info.y });
+      await h.advance(0.5);
+      await shot('ramp_view');
+      const start = W(rb - 6, zm);
+      const r = await h.evalG(
+        (G, a) => {
+          const car = G.vehicles.spawn('sedan', { pos: { x: a.p[0], z: a.p[1] }, yaw: a.yaw, engineOn: true });
+          if (!car) return { error: 'no car' };
+          G.player.enterVehicle(car, 0, { instant: true });
+          G.debug.advance(0.5, { render: false });
+          const y0 = car.pos.y;
+          let maxY = y0;
+          const trace = [];
+          for (let i = 0; i < 16; i++) {
+            G.input.simulate({ throttle: car.speed !== undefined && Math.abs(car.speed) > 9 ? 0.2 : 1 });
+            G.debug.advance(0.5, { render: false });
+            maxY = Math.max(maxY, car.pos.y);
+            trace.push(+(car.pos.y - y0).toFixed(2));
+            if (car.pos.y - y0 > 3.6) break;
+          }
+          G.input.simulate({ brake: 1 });
+          G.debug.advance(1.0, { render: false });
+          G.input.simulate(null);
+          return { rise: +(car.pos.y - y0).toFixed(2), maxRise: +(maxY - y0).toFixed(2), trace, pos: [car.pos.x, car.pos.y, car.pos.z], errors: G.debug.errors.length };
+        },
+        { p: start, yaw: info.yaw + Math.PI / 2 }
+      );
+      console.log('ramp drive ' + JSON.stringify(r));
+      if (r.pos) {
+        const cam2 = W(lx0 - 12, hd - 16);
+        await h.evalG((G, a) => G.debug.cam(a.c[0], a.y, a.c[1], a.p[0], a.p[1], a.p[2]), { c: cam2, y: r.pos[1] + 5, p: r.pos });
+        await h.advance(0.4);
+        await shot('ramp_top');
+        await h.evalG((G) => {
+          const v = G.player.vehicle;
+          if (v) {
+            G.player.exitVehicle({ instant: true });
+            G.vehicles.despawn(v);
+          }
+          G.debug.camRelease();
+        });
+      }
+    }
+  }
 
   if (acts.includes('crash')) {
     const info = await setup('convenience_store', hour);

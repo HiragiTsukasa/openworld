@@ -335,6 +335,53 @@ async function run(page, h) {
     h.assert(shut.s2.every((s) => s[0] < 0.2), 'shutters close again when nobody is near');
   }
 
+  // ---- parking deck: tilted ramp collider, landing and deck spots -------------------------------------
+  const deck = await h.evalG((G) => {
+    let best = null;
+    for (const rec of G.landmarks.list) {
+      if (rec.type !== 'parking' || rec.w * rec.d < 1100 || Math.min(rec.w, rec.d) < 22) continue;
+      const dd = Math.hypot(rec.cx, rec.cz);
+      if (!best || dd < best.dd) best = { rec, dd };
+    }
+    if (!best) return { missing: true };
+    const rec = best.rec;
+    const fx = Math.sin(rec.yaw);
+    const fz = Math.cos(rec.yaw);
+    G.debug.teleport(rec.cx + fx * (rec.d * 0.5 + 5), rec.cz + fz * (rec.d * 0.5 + 5));
+    for (let i = 0; i < 6 && G.landmarks.get(rec.poi.id).lod !== 0; i++) {
+      G.debug.settle(30000);
+      G.debug.advance(0.5, { render: false });
+    }
+    G.debug.advance(0.5, { render: false });
+    const c = Math.cos(rec.yaw);
+    const s = Math.sin(rec.yaw);
+    const hw = rec.w * 0.5;
+    const hd = rec.d * 0.5;
+    const top = hw - 6.8; // ramp top (lot frame x), see lm_types.js parking()
+    const L = Math.min(14, top - (-hw + 5.3));
+    const zm = hd - 4.3;
+    const probe = (lx, lz) => {
+      const hit = G.physics.raycast({ x: rec.cx + lx * c + lz * s, y: rec.y + 12, z: rec.cz - lx * s + lz * c }, { x: 0, y: -1, z: 0 }, 30);
+      return hit ? +(hit.point.y - rec.y).toFixed(2) : null;
+    };
+    const spots = G.landmarks.spots(rec.poi.id).deck || [];
+    return {
+      id: rec.poi.id, L: +L.toFixed(1), foot: probe(top - L + 0.6, zm), mid: probe(top - L * 0.5, zm), high: probe(top - 0.6, zm), landing: probe(top + 3, zm), deck: probe(0, -2), under: probe(top - L - 3, zm),
+      deckSpots: spots.length, spotY: spots[0] ? +(spots[0].y - rec.y).toFixed(2) : null,
+      errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5),
+    };
+  });
+  h.log('deck: ' + JSON.stringify(deck));
+  if (!deck.missing) {
+    h.assert(deck.L >= 9, 'the deck has a drive-up ramp (' + deck.L + ' m)');
+    h.assert(deck.foot !== null && deck.mid !== null && deck.high !== null && deck.foot < 0.6 && Math.abs(deck.mid - 1.95) < 0.45 && deck.high > 3.2 && deck.high < 4.1, 'the ramp collider rises from the ground to the deck (' + deck.foot + ' / ' + deck.mid + ' / ' + deck.high + ')');
+    h.assertNear(deck.landing, 3.9, 0.15, 'the landing is at deck height');
+    h.assertNear(deck.deck, 3.9, 0.15, 'the deck slab has a collider');
+    h.assert(deck.under !== null && deck.under < 0.4, 'the approach to the ramp is clear (' + deck.under + ')');
+    h.assert(deck.deckSpots >= 6 && Math.abs(deck.spotY - 3.9) < 0.05, 'deck bays are exposed as spots on the deck (' + deck.deckSpots + ', y +' + deck.spotY + ')');
+    h.assert(deck.errors.length === 0, 'no errors around the deck (' + deck.errors.join('; ') + ')');
+  }
+
   // ---- gas pump explosion -------------------------------------------------------------------------------
   const pump = await h.evalG((G) => {
     const poi = G.world.poisOfType('gas_station').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];

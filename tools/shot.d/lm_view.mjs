@@ -1,5 +1,5 @@
 // Landmark viewer: node tools/shot.mjs --script tools/shot.d/lm_view.mjs [--q high] [--time 12]
-//   env LM_TYPE=convenience_store[,type...] LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z LM_HOUR=22 LM_TAG=night LM_HUD=0
+//   env LM_TYPE=convenience_store[,type...] LM_IDX=0 LM_VIEW=ext|int|door|top|front LM_OUT=/abs/dir LM_NEAR=x,z LM_HOUR=22 LM_TAG=night LM_HUD=0 LM_SORT=area (largest lot first)
 // Teleports the player in front of the n-th POI of the type (nearest to LM_NEAR, default city
 // centre), settles, places the debug camera and saves <out>/<type>_<idx>_<view>.png.
 import path from 'node:path';
@@ -22,6 +22,13 @@ async function one(page, h, type) {
   const info = await h.evalG(
     async (G, a) => {
       const pois = G.world.poisOfType(a.type).slice().sort((p, q) => Math.hypot(p.x - a.nx, p.z - a.nz) - Math.hypot(q.x - a.nx, q.z - a.nz));
+      if (a.sort === 'area') {
+        const area = (p) => {
+          const r = G.landmarks.get(p.id);
+          return r ? r.bounds.w * r.bounds.d : 0;
+        };
+        pois.sort((p, q) => area(q) - area(p));
+      }
       const poi = pois[a.idx];
       if (!poi) return { error: 'no poi ' + a.type + ' #' + a.idx + ' (have ' + pois.length + ')' };
       const rec = G.landmarks.get(poi.id);
@@ -43,7 +50,7 @@ async function one(page, h, type) {
       }
       return { poi: { id: poi.id, name: poi.name, x: poi.x, y: poi.y, z: poi.z, yaw: poi.yaw }, bounds: b, spots: r2.spots, built: r2.built, lod: r2.lod, stats: G.landmarks.stats(), errors: G.debug.errors.length };
     },
-    { type, idx, nx: near[0], nz: near[1], hour: process.env.LM_HOUR ? Number(process.env.LM_HOUR) : null }
+    { type, idx, sort: process.env.LM_SORT || '', nx: near[0], nz: near[1], hour: process.env.LM_HOUR ? Number(process.env.LM_HOUR) : null }
   );
   if (info.error) {
     console.log(info.error);

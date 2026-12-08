@@ -1,0 +1,128 @@
+// MUGEN CITY — landmark interior decor: small wall / floor pieces that make lobbies read as
+// lived-in rooms (staff doors, notice boards, wall screens, benches, bins, hanging signs).
+// Same conventions as lm_kit.js: lot-frame coordinates, `dir` = the side a piece faces
+// ('s' +z, 'n' −z, 'e' +x, 'w' −x), everything goes into the shared interior buckets.
+
+import { col } from './lm_geom.js';
+import { C, shadeRing } from './lm_kit.js';
+
+const PAPER = [0xffffff, 0xfff3b0, 0xcfe8ff, 0xffd6dc, 0xd8f5d0, 0xffe0b8].map(col);
+const CORK = col(0xb08a5a);
+const SCREEN = [col(0x2de2e6), col(0x7fb4ff), col(0xffd23f), col(0xff8fb0)];
+
+/** box on a wall: (u along the wall, y, depth out of the wall) → lot-frame box */
+function wallBox(B, key, x, z, dir, u0, y0, u1, y1, d0, d1, opts) {
+  if (dir === 's') B.box(key, x + u0, y0, z + d0, x + u1, y1, z + d1, opts);
+  else if (dir === 'n') B.box(key, x - u1, y0, z - d1, x - u0, y1, z - d0, opts);
+  else if (dir === 'e') B.box(key, x + d0, y0, z - u1, x + d1, y1, z - u0, opts);
+  else B.box(key, x - d1, y0, z + u0, x - d0, y1, z + u1, opts);
+}
+
+/**
+ * wallDoor(ctx, x, z, dir, opts) — a closed staff door on an interior wall at (x, z) facing
+ * `dir` (visual only): frame, leaf, kick plate, handle, optional lit sign cell above
+ * (opts: {w, h, col, frame, uv}).
+ */
+export function wallDoor(ctx, x, z, dir, opts) {
+  const B = ctx.B;
+  const o = opts || {};
+  const w = o.w || 0.95;
+  const h = o.h || 2.1;
+  const fc = o.frame || C.darkgrey;
+  wallBox(B, 'int_furn', x, z, dir, -w * 0.5 - 0.07, 0.04, w * 0.5 + 0.07, h + 0.07, 0, 0.035, { col: fc });
+  wallBox(B, 'int_furn', x, z, dir, -w * 0.5, 0.04, w * 0.5, h, 0.03, 0.055, { col: o.col || C.offwhite });
+  wallBox(B, 'int_furn', x, z, dir, -w * 0.5, 0.04, w * 0.5, 0.3, 0.05, 0.062, { col: C.steel });
+  wallBox(B, 'int_furn', x, z, dir, w * 0.5 - 0.16, 0.98, w * 0.5 - 0.06, 1.04, 0.05, 0.11, { col: C.chrome });
+  // narrow vision panel
+  wallBox(B, 'int_glow', x, z, dir, -0.09, 1.25, 0.09, 1.85, 0.054, 0.062, { col: C.skyblue, glow: 0.25 });
+  if (o.uv) {
+    const px = dir === 'e' ? x + 0.04 : dir === 'w' ? x - 0.04 : x;
+    const pz = dir === 's' ? z + 0.04 : dir === 'n' ? z - 0.04 : z;
+    B.panel('sign', px, h + 0.3, pz, Math.min(1.3, w + 0.3), 0.3, dir, { uvs: o.uv, glow: 0.5 });
+  }
+}
+
+/** noticeBoard(ctx, x, y, z, w, h, dir) — cork board with pinned papers, centred at (x, y, z). */
+export function noticeBoard(ctx, x, y, z, w, h, dir) {
+  const B = ctx.B;
+  const rng = ctx.rng;
+  wallBox(B, 'int_furn', x, z, dir, -w * 0.5 - 0.04, y - h * 0.5 - 0.04, w * 0.5 + 0.04, y + h * 0.5 + 0.04, 0, 0.03, { col: C.wood });
+  wallBox(B, 'int_furn', x, z, dir, -w * 0.5, y - h * 0.5, w * 0.5, y + h * 0.5, 0.02, 0.04, { col: CORK });
+  const n = Math.max(3, Math.round(w / 0.32));
+  for (let i = 0; i < n; i++) {
+    const pw = 0.2 + rng.range(0, 0.1);
+    const ph = Math.min(h - 0.14, 0.28 + rng.range(0, 0.12));
+    const u = -w * 0.5 + 0.07 + (i / n) * (w - 0.14) + rng.range(0, 0.04);
+    const v = y - h * 0.5 + 0.06 + rng.range(0, Math.max(0.01, h - ph - 0.12));
+    if (u + pw > w * 0.5 - 0.03) continue;
+    wallBox(B, 'int_furn', x, z, dir, u, v, u + pw, v + ph, 0.038, 0.046, { col: rng.pick(PAPER) });
+  }
+}
+
+/** wallScreen(ctx, x, y, z, w, dir, opts) — wall-mounted display (16:9), softly glowing. */
+export function wallScreen(ctx, x, y, z, w, dir, opts) {
+  const B = ctx.B;
+  const o = opts || {};
+  const h = w * 0.56;
+  wallBox(B, 'int_furn', x, z, dir, -w * 0.5 - 0.03, y - h * 0.5 - 0.03, w * 0.5 + 0.03, y + h * 0.5 + 0.03, 0, 0.06, { col: C.black });
+  const c = o.col || ctx.rng.pick(SCREEN);
+  wallBox(B, 'int_glow', x, z, dir, -w * 0.5, y - h * 0.5, w * 0.5, y + h * 0.5, 0.055, 0.066, { col: c, glow: o.glow || 0.7 });
+  // a few "content" bars so it does not read as a flat lamp
+  wallBox(B, 'int_glow', x, z, dir, -w * 0.42, y + h * 0.18, w * 0.1, y + h * 0.32, 0.064, 0.07, { col: C.white, glow: 0.9 });
+  wallBox(B, 'int_glow', x, z, dir, -w * 0.42, y - h * 0.3, w * 0.42, y - h * 0.22, 0.064, 0.07, { col: C.white, glow: 0.5 });
+}
+
+/** bench(ctx, x, z, len, axis, opts) — backless bench (0.45 m deep) with a collider. */
+export function bench(ctx, x, z, len, axis, opts) {
+  const B = ctx.B;
+  const o = opts || {};
+  const ax = axis === 'x';
+  const x0 = ax ? x - len * 0.5 : x - 0.225;
+  const x1 = ax ? x + len * 0.5 : x + 0.225;
+  const z0 = ax ? z - 0.225 : z - len * 0.5;
+  const z1 = ax ? z + 0.225 : z + len * 0.5;
+  B.box('int_furn', x0, 0.38, z0, x1, 0.46, z1, { col: o.col || C.wood, faces: 'nsewtb' });
+  for (const t of [0.12, 0.88]) {
+    const lx = x0 + (x1 - x0) * (ax ? t : 0.5);
+    const lz = z0 + (z1 - z0) * (ax ? 0.5 : t);
+    B.box('int_furn', lx - (ax ? 0.04 : 0.18), 0.04, lz - (ax ? 0.18 : 0.04), lx + (ax ? 0.04 : 0.18), 0.38, lz + (ax ? 0.18 : 0.04), { col: C.steel });
+  }
+  B.collide(x0, 0.04, z0, x1, 0.46, z1);
+  shadeRing(ctx, x0, z0, x1, z1, 0.047, 0.25, 0.28);
+}
+
+/** bin(ctx, x, z, colr) — waste bin (0.7 m) with a collider. */
+export function bin(ctx, x, z, colr) {
+  const B = ctx.B;
+  B.cyl('int_furn', x, 0.04, z, 0.19, 0.66, { col: colr || C.steel, segs: 10 });
+  B.cyl('int_furn', x, 0.7, z, 0.2, 0.05, { col: C.charcoal, segs: 10 });
+  B.collide(x - 0.2, 0.04, z - 0.2, x + 0.2, 0.75, z + 0.2);
+  shadeRing(ctx, x - 0.17, z - 0.17, x + 0.17, z + 0.17, 0.046, 0.2, 0.26);
+}
+
+/** hangingSign(ctx, x, y, z, w, h, dir, uv) — double-sided sign cell hung from the ceiling at height y. */
+export function hangingSign(ctx, x, y, z, w, h, dir, uv, ceil) {
+  const B = ctx.B;
+  const ax = dir === 's' || dir === 'n';
+  const top = ceil || y + h * 0.5 + 0.5;
+  for (const t of [-0.35, 0.35]) {
+    const rx = ax ? x + t * w : x;
+    const rz = ax ? z : z + t * w;
+    B.box('int_furn', rx - 0.012, y + h * 0.5, rz - 0.012, rx + 0.012, top, rz + 0.012, { col: C.steel });
+  }
+  if (ax) B.box('int_furn', x - w * 0.5 - 0.03, y - h * 0.5 - 0.03, z - 0.025, x + w * 0.5 + 0.03, y + h * 0.5 + 0.03, z + 0.025, { col: C.charcoal, faces: 'nsewtb' });
+  else B.box('int_furn', x - 0.025, y - h * 0.5 - 0.03, z - w * 0.5 - 0.03, x + 0.025, y + h * 0.5 + 0.03, z + w * 0.5 + 0.03, { col: C.charcoal, faces: 'nsewtb' });
+  const back = dir === 's' ? 'n' : dir === 'n' ? 's' : dir === 'e' ? 'w' : 'e';
+  for (const d of [dir, back]) {
+    const off = d === 's' ? [0, 0.03] : d === 'n' ? [0, -0.03] : d === 'e' ? [0.03, 0] : [-0.03, 0];
+    B.panel('sign', x + off[0], y, z + off[1], w, h, d, { uvs: uv, glow: 0.7 });
+  }
+}
+
+/** waterCooler(ctx, x, z) — floor-standing water dispenser with a blue bottle. */
+export function waterCooler(ctx, x, z) {
+  const B = ctx.B;
+  B.boxC('int_furn', x - 0.17, 0.04, z - 0.17, x + 0.17, 1.0, z + 0.17, { col: C.white });
+  B.cyl('int_glow', x, 1.0, z, 0.13, 0.36, { col: C.skyblue, glow: 0.3, segs: 10 });
+  shadeRing(ctx, x - 0.17, z - 0.17, x + 0.17, z + 0.17, 0.046, 0.2, 0.26);
+}
