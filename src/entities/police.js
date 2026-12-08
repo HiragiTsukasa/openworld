@@ -683,6 +683,8 @@ export const police = registerSystem({
     if (S.hidden === 'indoors' || S.hidden === 'bush') rate *= 1.4;
     if (S.recog < 1) rate *= 1.25;
     if (isNight()) rate *= 1.1;
+    // the first responders are still on their way: the trail does not go cold that fast
+    if (now - (S.levelT[S.level] || 0) < 12) rate *= 0.5;
     S.unseen += dt * rate;
     if (S.locked === null && S.unseen >= (COOLDOWN[S.level] || 20)) escaped();
   },

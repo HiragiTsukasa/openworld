@@ -465,8 +465,10 @@ export function placeRoadblock(opts) {
   const nCars = half > 7.5 ? 3 : 2;
   for (let i = 0; i < nCars; i++) {
     const lat = nCars === 2 ? (i ? 1 : -1) * half * 0.42 : (i - 1) * half * 0.62;
-    const cx = x + px * lat;
-    const cz = z + pz * lat;
+    // staggered along the road so the angled bodies never overlap
+    const along = i % 2 ? 2.1 : -2.1;
+    const cx = x + px * lat + dx * along;
+    const cz = z + pz * lat + dz * along;
     const yaw = Math.atan2(px, pz) + (i % 2 ? 0.42 : -0.42) + (i === 2 ? Math.PI : 0);
     let v = null;
     try {
@@ -490,13 +492,13 @@ export function placeRoadblock(opts) {
     const n = Math.ceil((half * 2 + 5) / WALL_LEN);
     for (let i = 0; i < n; i++) {
       const lat = -half - 2.5 + WALL_LEN / 2 + i * WALL_LEN;
-      addItem(rb, 'wall', x + px * lat - dx * 3.2, z + pz * lat - dz * 3.2, roadYaw);
+      addItem(rb, 'wall', x + px * lat - dx * 6.4, z + pz * lat - dz * 6.4, roadYaw);
     }
   } else {
-    const inner = half * 0.42 + 2.2;
+    const inner = (nCars === 3 ? half * 0.62 : half * 0.42) + 2.9;
     for (let lat = -half - 2.2; lat <= half + 2.21; lat += 1.95) {
       if (Math.abs(lat) < inner) continue;
-      addItem(rb, 'bar', x + px * lat - dx * 2.6, z + pz * lat - dz * 2.6, roadYaw + Math.PI + rnd(-0.06, 0.06));
+      addItem(rb, 'bar', x + px * lat - dx * 4.6, z + pz * lat - dz * 4.6, roadYaw + Math.PI + rnd(-0.06, 0.06));
     }
   }
   for (const side of [-1, 1]) {

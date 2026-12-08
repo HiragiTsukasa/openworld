@@ -12,7 +12,7 @@
 
 import * as THREE from 'three';
 import { G, reportError } from '../core/game.js';
-import { S, RESPONSE, CREW, UNIT_MIN_LEVEL, MEGA, MEGA_CAR, caps, rnd, pick, d2, cameraSees, lineOfSight, playerBody, playerSpeed, megaphone, radio, removeVehicle, isNight } from './pol_shared.js';
+import { S, RESPONSE, CREW, UNIT_MIN_LEVEL, MEGA, MEGA_FOOT, MEGA_CAR, caps, rnd, pick, d2, wrapPi, clamp, cameraSees, lineOfSight, playerBody, playerSpeed, megaphone, radio, removeVehicle, isNight } from './pol_shared.js';
 import { spawnOfficer, removeOfficer, countOnFoot } from './pol_officer.js';
 import { maybeRoadblock } from './pol_roadblock.js';
 
@@ -35,7 +35,7 @@ function newUnit(kind, def, role) {
   const u = {
     id: ++seq, kind, def, role: role || 'pursuit', v: null, driver: null, crew: [], state: 'enroute', standing: false, gone: false, recall: false,
     born: G.time.game, t: 0, thinkT: Math.random() * 0.25, fireT: rnd(2, 4), gunT: 0, burstT: 0, rocketT: rnd(4, 7), megaT: rnd(4, 9),
-    sees: false, seeT: -99, recallT: 0, leaveT: 0, wreckT: 0, stopT: 0, searchT: 0, orbitT: 0, minLevel: UNIT_MIN_LEVEL[def] || 1,
+    sees: false, seeT: -99, recallT: 0, leaveT: 0, wreckT: 0, stopT: 0, searchT: 0, orbitT: 0, alt: 0, altT: 0, slot: 0, path: null, pathI: 0, pathT: 0, gx: 0, gz: 0, approachT: 0, stuckT: 0, minLevel: UNIT_MIN_LEVEL[def] || 1,
     sx: 0, sz: 0, sweep: new THREE.Vector3(), offender: null, scene: null, level: 0,
   };
   S.units.push(u);
@@ -58,7 +58,7 @@ function findLaneSpawn(minR, maxR, preferStation) {
       const st = G.world.nearestPoi(px, pz, 'police_station');
       if (st) {
         const dd = Math.sqrt(d2(st.x, st.z, px, pz));
-        if (dd > 110 && dd < 650) {
+        if (dd > 110 && dd < 380) {
           const nl = roads.nearestLane(st.x, st.z, 70);
           if (nl && nl.lane && !cameraSees(nl.x, nl.y, nl.z, 4)) return { lane: nl.lane, s: nl.s, x: nl.x, y: nl.y, z: nl.z };
         }
@@ -166,8 +166,10 @@ function spawnCar(def, opts) {
   const heavy = def === 'tank' || def === 'apc';
   let spot = null;
   if (!o.pos) {
-    spot = findLaneSpawn(o.minR || 120, o.maxR || 230, !heavy && S.units.length < 2);
-    if (!spot) spot = findLaneSpawn(90, 300, false);
+    // tracked vehicles have no cheap far mode: they start inside the physics ring
+    const physR = physicsRadius();
+    spot = heavy ? findLaneSpawn(o.minR || 70, o.maxR || Math.max(95, physR - 35), false) : findLaneSpawn(o.minR || 120, o.maxR || 230, S.units.length < 2);
+    if (!spot) spot = heavy ? findLaneSpawn(60, Math.max(110, physR - 20), false) : findLaneSpawn(90, 300, false);
     if (!spot) return null;
   }
   const target = o.target || playerBody();
@@ -203,6 +205,15 @@ function spawnCar(def, opts) {
   u.level = level;
   u.v = v;
   u.driver = v.ai || (G.aiDrivers && G.aiDrivers.of ? G.aiDrivers.of(v) : null);
+  if (heavy && u.driver && u.driver.detach) {
+    // tracked vehicles get the police module's own driver (see armourDrive)
+    try {
+      u.driver.detach();
+    } catch (_) {
+      /* driver */
+    }
+    u.driver = null;
+  }
   v._polUnit = u;
   if (v.locked) v.locked = false;
   const crew = CREW[def] || CREW.police;
@@ -235,11 +246,12 @@ function spawnHeli(kind, opts) {
     _camF.normalize();
     for (let i = 0; i < 8; i++) {
       const a = Math.atan2(-_camF.x, -_camF.z) + rnd(-1.1, 1.1);
-      const r = rnd(240, 340);
+      // inside the physics ring: aircraft outside it are held in place by vphys
+      const r = Math.max(110, physicsRadius() * rnd(0.72, 0.92));
       const cx = P.pos.x + Math.sin(a) * r;
       const cz = P.pos.z + Math.cos(a) * r;
       const gy = G.world ? Math.max(G.world.groundAt(cx, cz), 0) : 0;
-      const cy = gy + 85;
+      const cy = gy + Math.max(85, safeAlt(cx, cz, 25, 0) + 12);
       if (cameraSees(cx, cy, cz, 8)) continue;
       x = cx;
       z = cz;
@@ -256,6 +268,13 @@ function spawnHeli(kind, opts) {
     reportError(err, 'police', 'spawn heli');
   }
   if (!v) return null;
+  // spawned in the air: rotor already at speed (vspecial has no airborne spawn option)
+  try {
+    if (v.setEngine) v.setEngine(true);
+    if (v.controller && typeof v.controller.rpm === 'number') v.controller.rpm = 1;
+  } catch (_) {
+    /* controller */
+  }
   const u = newUnit(kind, def, o.role);
   u.level = Math.max(1, o.level || S.level || 1);
   u.minLevel = kind === 'attack' ? UNIT_MIN_LEVEL.attack : UNIT_MIN_LEVEL.police_heli;
@@ -265,7 +284,13 @@ function spawnHeli(kind, opts) {
   seatCrew(u, 'pilot', kind === 'attack' ? 1 : u.level >= 3 ? 2 : 1);
   const ap = v.autopilot;
   try {
-    if (ap && ap.orbit) ap.orbit(playerBody(), kind === 'attack' ? 70 : 48, kind === 'attack' ? 42 : 36);
+    // each aircraft gets its own orbit lane (radius / height) so two never share a circle
+    let slot = 0;
+    for (let i = 0; i < S.units.length; i++) if (S.units[i] !== u && isAir(S.units[i]) && !S.units[i].standing && S.units[i].slot === slot) slot++;
+    u.slot = slot;
+    u.alt = safeAlt(P.pos.x, P.pos.z, orbitR(u), orbitAlt(u));
+    u.altT = 2;
+    if (ap && ap.orbit) ap.orbit(playerBody(), orbitR(u), u.alt);
   } catch (err) {
     reportError(err, 'police', 'autopilot');
   }
@@ -675,15 +700,22 @@ function carThink(u, dt) {
   const pOnFoot = !P.vehicle;
   const pSpeed = playerSpeed();
   // dismount near a player on foot / stopped
-  if (u.state !== 'dismount' && u.crew.length && dist < 30 && Math.abs(v.speed || 0) < 3 && (pOnFoot || pSpeed < 1.5) && (S.seen || dist < 15)) {
+  // (or a car held up in traffic within 70 m of a player on foot)
+  const held = u.stuckT > 2.5 && dist < 70 && pOnFoot;
+  const heavy = u.def === 'tank' || u.def === 'apc';
+  if (u.def !== 'tank' && u.state !== 'dismount' && u.crew.length && (dist < 30 || held) && Math.abs(v.speed || 0) < 3 && (pOnFoot || pSpeed < 1.5) && (S.seen || dist < 15 || held)) {
     u.state = 'dismount';
     u.recall = false;
     if (dr) dr.setMode('stop');
-    exitCrew(u, level >= 3 && !pOnFoot && u.def !== 'swat_van');
+    exitCrew(u, (level >= 3 && !pOnFoot && u.def !== 'swat_van') || heavy);
     if (level <= 2 && !pOnFoot) megaphone('パトカー', MEGA_CAR);
     return;
   }
   if (u.state === 'dismount') {
+    if (heavy) {
+      armedVehicleFire(u, dt, dist, target);
+      if (!dr) armourDrive(u, dt, 0, 0, true);
+    }
     // the player drives off: back into the car
     const away = !pOnFoot && pSpeed > 5 && dist > 32;
     if (away && !u.recall) {
@@ -711,8 +743,30 @@ function carThink(u, dt) {
     return;
   }
   // pursue / search
-  if (!dr) return;
-  if (S.state === 'search' && !u.sees) {
+  if (heavy && !dr) {
+    // armour: own tracked-vehicle driver (pivot turns, holds at firing distance)
+    if (S.state === 'search' && !u.sees) {
+      u.searchT -= dt;
+      if (u.state !== 'search' || u.searchT <= 0 || d2(u.gx, u.gz, v.pos.x, v.pos.z) < 15 * 15) {
+        const sa = S.search;
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * Math.max(20, sa.r * 0.7);
+        u.gx = sa.x + Math.cos(a) * r;
+        u.gz = sa.z + Math.sin(a) * r;
+        u.searchT = rnd(16, 26);
+        u.pathT = 0;
+        u.state = 'search';
+      }
+      armourDrive(u, dt, u.gx, u.gz, false);
+    } else {
+      const hold = (pOnFoot || pSpeed < 2) && ((dist < 42 && u.sees) || dist < 16);
+      if (u.state !== 'pursue') u.pathT = 0;
+      armourDrive(u, dt, P.pos.x, P.pos.z, hold);
+      u.state = 'pursue';
+    }
+  } else if (!dr) {
+    return;
+  } else if (S.state === 'search' && !u.sees) {
     u.searchT -= dt;
     if (dr.mode !== 'goto' || dr.arrived || u.searchT <= 0) {
       const sa = S.search;
@@ -727,7 +781,18 @@ function carThink(u, dt) {
       }
     }
   } else {
-    if (dr.mode !== 'pursue' || dr.target !== target) {
+    if (dist > 130 && !u.sees) {
+      // far away: drive towards the player on the road network (cheap far mode allowed)
+      u.approachT -= dt;
+      if (dr.mode !== 'goto' || dr.arrived || u.approachT <= 0) {
+        u.approachT = 3;
+        try {
+          dr.setMode('goto', { x: P.pos.x, z: P.pos.z }, { speedFactor: 1 });
+        } catch (err) {
+          reportError(err, 'police', 'approach');
+        }
+      }
+    } else if (dr.mode !== 'pursue' || dr.target !== target) {
       try {
         dr.setMode('pursue', target, { aggression: aggressionFor(level), tactic: tacticFor(u.def, level), speedFactor: 1 });
       } catch (err) {
@@ -735,6 +800,13 @@ function carThink(u, dt) {
       }
     }
     u.state = 'pursue';
+  }
+  // stuck (blocked, or parked outside the physics ring): make room for a fresh unit
+  if (Math.abs(v.speed || 0) < 1.2) u.stuckT += dt;
+  else u.stuckT = 0;
+  if (u.stuckT > 18 && dist > 55 && !cameraSees(v.pos.x, v.pos.y, v.pos.z, 3)) {
+    removeUnit(u, false);
+    return;
   }
   if (v.siren && !v.sirenOn && v.def && v.def.flags && v.def.flags.siren) v.siren(true);
   // flavour + weapons
@@ -779,11 +851,13 @@ function armedVehicleFire(u, dt, dist, target) {
   const coax = W[1];
   if (u.def === 'tank') {
     if (main && u.fireT <= 0 && dist > 22 && dist < 230) {
-      if (main.fire()) u.fireT = rnd(5.5, 8.5);
+      if (!clearShot(u, G.player.pos.x, G.player.pos.z, 11)) u.fireT = 1.2;
+      else if (main.fire()) u.fireT = rnd(5.5, 8.5);
     }
     if (coax && dist < 80 && !G.player.vehicle) burst(u, coax, dt);
   } else {
-    if (main && dist < 150 && u.fireT <= 0) {
+    if (main && dist < 150 && u.fireT <= 0 && !clearShot(u, G.player.pos.x, G.player.pos.z, 6)) u.fireT = 1;
+    else if (main && dist < 150 && u.fireT <= 0) {
       if (main.fire()) {
         u.burstT += 1;
         if (u.burstT >= 4) {
@@ -794,6 +868,37 @@ function armedVehicleFire(u, dt, dist, target) {
     }
     if (coax && dist < 70) burst(u, coax, dt);
   }
+}
+
+/** squared distance from (px, pz) to the segment a→b */
+function segD2(ax, az, bx, bz, px, pz) {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const l2 = dx * dx + dz * dz || 1;
+  const t = clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1);
+  return d2(px, pz, ax + dx * t, az + dz * t);
+}
+
+/** no friendly vehicle / officer near the impact point or in the line of fire (explosives) */
+function clearShot(u, tx, tz, r) {
+  const sx = u.v.pos.x;
+  const sz = u.v.pos.z;
+  const r2 = r * r;
+  for (let i = 0; i < S.units.length; i++) {
+    const o = S.units[i];
+    if (o === u || !o.v || o.gone || isAir(o)) continue;
+    const p = o.v.pos;
+    if (d2(p.x, p.z, tx, tz) < r2) return false;
+    if (d2(p.x, p.z, sx, sz) > 36 && segD2(sx, sz, tx, tz, p.x, p.z) < 12) return false;
+  }
+  for (let i = 0; i < S.officers.length; i++) {
+    const o = S.officers[i];
+    if (!o.alive || !o.npc || o.npc.vehicle) continue;
+    const p = o.npc.pos;
+    if (d2(p.x, p.z, tx, tz) < r2) return false;
+    if (d2(p.x, p.z, sx, sz) > 36 && segD2(sx, sz, tx, tz, p.x, p.z) < 4) return false;
+  }
+  return true;
 }
 
 /** short bursts on a held-trigger weapon */
@@ -862,16 +967,33 @@ function heliThink(u, dt) {
   const ap = v.autopilot;
   const target = playerBody();
   u.orbitT -= dt;
-  if (S.state === 'search' && !u.sees) {
+  u.altT -= dt;
+  const search = S.state === 'search' && !u.sees;
+  if (u.altT <= 0) {
+    // stay clear of the rooftops under the orbit
+    u.altT = 2;
+    const sa = S.search;
+    let alt = search ? safeAlt(sa.x, sa.z, Math.max(45, Math.min(150, sa.r * 0.55)) + u.slot * 40, 55 + u.slot * 18) : safeAlt(P.pos.x, P.pos.z, orbitR(u), orbitAlt(u)) + u.slot * 18;
+    // and the roofs under / ahead of the aircraft on its way there
+    const vel = v.velocity;
+    const gT = G.world ? G.world.groundAt(search ? sa.x : P.pos.x, search ? sa.z : P.pos.z) : 0;
+    const roof = Math.max(roofAt(v.pos.x, v.pos.z), vel ? roofAt(v.pos.x + vel.x * 3, v.pos.z + vel.z * 3) : 0);
+    if (roof > 0) alt = Math.max(alt, Math.min(230, roof - gT + 20));
+    if (Math.abs(alt - u.alt) > 4) {
+      u.alt = alt;
+      u.orbitT = 0;
+    }
+  }
+  if (search) {
     // circle the search area, sweep the light across it
     const sa = S.search;
-    const r = Math.max(45, Math.min(150, sa.r * 0.55));
+    const r = Math.max(45, Math.min(150, sa.r * 0.55)) + u.slot * 40;
     if (u.orbitT <= 0 || u.state !== 'search') {
       u.orbitT = 6;
       u.state = 'search';
       _v.set(sa.x, 0, sa.z);
       try {
-        if (ap) ap.orbit({ x: sa.x, z: sa.z }, r, 55);
+        if (ap) ap.orbit({ x: sa.x, z: sa.z }, r, u.alt || 55);
       } catch (_) {
         /* autopilot */
       }
@@ -886,7 +1008,7 @@ function heliThink(u, dt) {
       u.orbitT = 8;
       u.state = 'pursue';
       try {
-        if (ap) ap.orbit(target, u.kind === 'attack' ? 70 : 48, u.kind === 'attack' ? 42 : 36);
+        if (ap) ap.orbit(target, orbitR(u), u.alt || orbitAlt(u));
       } catch (_) {
         /* autopilot */
       }
@@ -898,7 +1020,7 @@ function heliThink(u, dt) {
   u.megaT -= dt;
   if (u.kind === 'heli' && u.megaT <= 0 && dist < 150) {
     u.megaT = rnd(13, 20);
-    megaphone('警察ヘリ', MEGA);
+    megaphone('警察ヘリ', P.vehicle ? MEGA : MEGA_FOOT);
   }
   if (!u.sees) return;
   if (u.kind === 'heli' && S.level >= 3 && dist < 130) {
@@ -927,7 +1049,8 @@ function heliThink(u, dt) {
       if (gun && dist < 160) burst(u, gun, dt);
       u.rocketT -= dt;
       if (W[0] && W[1] && u.rocketT <= 0 && dist > 35 && dist < 220) {
-        if (W[0].fire()) u.rocketT = rnd(7, 11);
+        if (!clearShot(u, P.pos.x, P.pos.z, 11)) u.rocketT = 1.5;
+        else if (W[0].fire()) u.rocketT = rnd(7, 11);
       }
     }
   }
@@ -955,6 +1078,106 @@ function footThink(u, dt) {
 // ---------------------------------------------------------------------------------------------
 // the director
 // ---------------------------------------------------------------------------------------------
+
+/** absolute roof height at a point (0 = no building) */
+function roofAt(x, z) {
+  const B = G.buildings;
+  if (!B || !B.at) return 0;
+  try {
+    const b = B.at(x, z);
+    return b && b.roofY > 0 ? b.roofY : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/** pursuit orbit radius / base height of an aircraft */
+function orbitR(u) {
+  return (u.kind === 'attack' ? 70 : 48) + u.slot * 40;
+}
+function orbitAlt(u) {
+  return (u.kind === 'attack' ? 42 : 36) + u.slot * 18;
+}
+
+/** the chunk physics ring (vehicles outside it are held) */
+function physicsRadius() {
+  const r = G.chunks && G.chunks.radii && G.chunks.radii.physics;
+  return r > 0 ? r : 160;
+}
+
+/** tracked-vehicle driver: follows a road path to (tx, tz), pivots on the spot for sharp turns */
+const _ad = { throttle: 0, brake: 0, steer: 0 };
+function armourDrive(u, dt, tx, tz, stop) {
+  const v = u.v;
+  if (!v || !v.setControls) return;
+  const sp = v.speed || 0;
+  if (stop) {
+    _ad.throttle = 0;
+    _ad.steer = 0;
+    _ad.brake = sp > 0.6 ? 1 : 0; // (held brake when slow = reverse)
+    v.setControls(_ad);
+    return;
+  }
+  u.pathT -= dt;
+  if (u.pathT <= 0) {
+    u.pathT = 3;
+    let res = null;
+    try {
+      res = G.roads && G.roads.findPath ? G.roads.findPath(v.pos.x, v.pos.z, tx, tz) : null;
+    } catch (_) {
+      res = null;
+    }
+    u.path = res && res.points && res.points.length > 1 ? res.points : null;
+    u.pathI = 1;
+  }
+  let gx = tx;
+  let gz = tz;
+  const pts = u.path;
+  if (pts) {
+    while (u.pathI < pts.length - 1 && d2(pts[u.pathI].x, pts[u.pathI].z, v.pos.x, v.pos.z) < 100) u.pathI++;
+    const q = pts[Math.min(u.pathI, pts.length - 1)];
+    if (!(u.pathI >= pts.length - 1 && d2(q.x, q.z, v.pos.x, v.pos.z) < 100)) {
+      gx = q.x;
+      gz = q.z;
+    }
+  }
+  const d = wrapPi(Math.atan2(gx - v.pos.x, gz - v.pos.z) - (v.yaw || 0));
+  const ad = Math.abs(d);
+  if (ad > 0.8) {
+    // neutral turn
+    _ad.throttle = 0;
+    _ad.brake = sp > 2 ? 1 : 0;
+    _ad.steer = d > 0 ? -1 : 1;
+  } else {
+    _ad.throttle = clamp(1.1 - ad * 1.2, 0.3, 1);
+    _ad.brake = 0;
+    _ad.steer = clamp(-d * 2.2, -1, 1);
+  }
+  v.setControls(_ad);
+}
+
+/** orbit altitude (m above the ground at x, z) that clears the roofs within r + 12 m */
+function safeAlt(x, z, r, base) {
+  const B = G.buildings;
+  if (!B || !B.at) return base;
+  const gy = G.world ? G.world.groundAt(x, z) : 0;
+  let top = 0;
+  for (let k = 0; k < 3; k++) {
+    const rr = k === 0 ? 0 : k === 1 ? r * 0.55 : r + 12;
+    const n = k === 0 ? 1 : 10;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + k * 0.3;
+      let b = null;
+      try {
+        b = B.at(x + Math.cos(a) * rr, z + Math.sin(a) * rr);
+      } catch (_) {
+        b = null;
+      }
+      if (b && b.roofY - gy > top) top = b.roofY - gy;
+    }
+  }
+  return Math.max(base, Math.min(230, top + 24));
+}
 
 /** the pursuit unit to swap out for a heavier one: over its wanted count, unseen and far first */
 function surplus(air, want) {
