@@ -4,7 +4,7 @@
 // fridges show these strips as one quad per ~0.9 m instead of a box per product.
 // Fictional packaging only: abstract marks, no real brands.
 
-export const GOODS_KINDS = ['snack', 'box', 'drink', 'cup', 'book', 'ammo', 'oil', 'parts', 'bento', 'slots'];
+export const GOODS_KINDS = ['snack', 'box', 'drink', 'cup', 'book', 'ammo', 'oil', 'parts', 'bento', 'slots', 'arms', 'rifles'];
 
 const PAL = {
   snack: ['#e53935', '#fdd835', '#fb8c00', '#43a047', '#1e88e5', '#8e24aa', '#f06292', '#00acc1', '#c0ca33', '#6d4c41'],
@@ -205,6 +205,8 @@ const SIZE = {
  */
 export function drawGoods(c, X, Y, W, H, kind, seed) {
   if (kind === 'slots') return drawSlots(c, X, Y, W, H, seed);
+  if (kind === 'arms') return drawArms(c, X, Y, W, H, seed);
+  if (kind === 'rifles') return drawRifles(c, X, Y, W, H, seed);
   let s = ((seed + 1) * 2654435761 + kind.charCodeAt(0) * 40503 + kind.length * 977) >>> 0 || 1;
   const rnd = () => {
     s ^= s << 13;
@@ -389,6 +391,173 @@ function drawSlots(c, X, Y, W, H, seed) {
     c.strokeStyle = 'rgba(255,255,255,0.35)';
     c.lineWidth = 1;
     c.strokeRect(x0 + 0.5, Y + 0.5, q - 1, H - 1);
+  }
+  c.restore();
+}
+
+// gun shop: 'arms' = showcase bed seen from above (pistols, knives, magazines, scopes on felt),
+// 'rifles' = long guns standing side by side in a wall rack (front view)
+function xs(seed) {
+  let s = ((seed + 3) * 2654435761) >>> 0 || 1;
+  return () => {
+    s ^= s << 13;
+    s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    s >>>= 0;
+    return s / 4294967296;
+  };
+}
+const METAL = ['#1b1c1f', '#2a2c30', '#3a3d42', '#55585e', '#8a8d92'];
+const GRIP = ['#1b1c1f', '#4a3424', '#6b4a30', '#3a3d42', '#5a5a3a'];
+
+function pistol(c, x, y, s, rot, metal, grip) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(rot);
+  c.fillStyle = metal;
+  c.fillRect(-s * 0.5, -s * 0.16, s, s * 0.2); // slide
+  c.fillStyle = 'rgba(255,255,255,0.18)';
+  c.fillRect(-s * 0.5, -s * 0.16, s, s * 0.05);
+  c.fillStyle = metal;
+  c.fillRect(-s * 0.18, 0.02 * s, s * 0.34, s * 0.06); // frame
+  c.beginPath();
+  c.arc(-s * 0.02, s * 0.12, s * 0.07, 0, Math.PI); // trigger guard
+  c.lineWidth = Math.max(1, s * 0.03);
+  c.strokeStyle = metal;
+  c.stroke();
+  c.fillStyle = grip;
+  c.beginPath();
+  c.moveTo(s * 0.12, s * 0.04);
+  c.lineTo(s * 0.34, s * 0.04);
+  c.lineTo(s * 0.42, s * 0.42);
+  c.lineTo(s * 0.22, s * 0.44);
+  c.fill();
+  c.restore();
+}
+function knife(c, x, y, s, rot) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(rot);
+  c.fillStyle = '#c9ced3';
+  c.beginPath();
+  c.moveTo(-s * 0.55, 0);
+  c.lineTo(0, -s * 0.07);
+  c.lineTo(0, s * 0.05);
+  c.fill();
+  c.fillStyle = '#2a2c30';
+  c.fillRect(0, -s * 0.06, s * 0.4, s * 0.11);
+  c.fillStyle = '#8a8d92';
+  c.fillRect(-s * 0.02, -s * 0.09, s * 0.04, s * 0.17);
+  c.restore();
+}
+function mag(c, x, y, s, rot, metal) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(rot);
+  c.fillStyle = metal;
+  c.fillRect(-s * 0.08, -s * 0.22, s * 0.16, s * 0.44);
+  c.fillStyle = '#c9a24a';
+  c.fillRect(-s * 0.05, -s * 0.26, s * 0.1, s * 0.05);
+  c.restore();
+}
+function tag(c, x, y, k) {
+  c.fillStyle = '#ffffff';
+  c.fillRect(x, y, 12 * k, 6 * k);
+  c.fillStyle = '#c0392b';
+  c.fillRect(x + 2 * k, y + 2.2 * k, 8 * k, 1.6 * k);
+}
+
+function drawArms(c, X, Y, W, H, seed) {
+  const rnd = xs(seed);
+  const k = H / 80;
+  c.save();
+  c.beginPath();
+  c.rect(X, Y, W, H);
+  c.clip();
+  const felt = ['#3d4a2e', '#4a1f24', '#1f2a44', '#2b2d31'][Math.floor(rnd() * 4)];
+  c.fillStyle = felt;
+  c.fillRect(X, Y, W, H);
+  // felt texture speckle
+  c.fillStyle = 'rgba(255,255,255,0.04)';
+  for (let i = 0; i < 160; i++) c.fillRect(X + rnd() * W, Y + rnd() * H, 1.2, 1.2);
+  let x = X + 18 * k;
+  while (x < X + W - 18 * k) {
+    const r = rnd();
+    const y = Y + H * (0.42 + rnd() * 0.16);
+    const m = METAL[Math.floor(rnd() * METAL.length)];
+    if (r < 0.55) {
+      pistol(c, x, y, 40 * k, (rnd() - 0.5) * 0.5, m, GRIP[Math.floor(rnd() * GRIP.length)]);
+      tag(c, x - 6 * k, Y + H - 12 * k, k);
+      x += 52 * k;
+    } else if (r < 0.8) {
+      knife(c, x, y, 44 * k, (rnd() - 0.5) * 0.4);
+      x += 30 * k;
+    } else {
+      mag(c, x, y, 40 * k, 0.2, m);
+      mag(c, x + 10 * k, y, 40 * k, 0.2, m);
+      x += 30 * k;
+    }
+  }
+  // glass reflection streak
+  const g = c.createLinearGradient(X, Y, X + W * 0.3, Y + H);
+  g.addColorStop(0, 'rgba(255,255,255,0.10)');
+  g.addColorStop(0.5, 'rgba(255,255,255,0)');
+  c.fillStyle = g;
+  c.fillRect(X, Y, W, H);
+  c.restore();
+}
+
+function drawRifles(c, X, Y, W, H, seed) {
+  const rnd = xs(seed + 11);
+  const k = H / 80;
+  c.save();
+  c.beginPath();
+  c.rect(X, Y, W, H);
+  c.clip();
+  // pegboard back
+  c.fillStyle = '#4a3424';
+  c.fillRect(X, Y, W, H);
+  c.fillStyle = 'rgba(0,0,0,0.25)';
+  for (let yy = Y + 4 * k; yy < Y + H; yy += 8 * k) for (let xx = X + 4 * k; xx < X + W; xx += 8 * k) c.fillRect(xx, yy, 1.4 * k, 1.4 * k);
+  // rail
+  c.fillStyle = '#1b1c1f';
+  c.fillRect(X, Y + H * 0.12, W, 2.5 * k);
+  c.fillRect(X, Y + H * 0.86, W, 3 * k);
+  // long guns standing (stock at the bottom), 18 px apart
+  for (let x = X + 8 * k; x < X + W - 6 * k; x += (16 + rnd() * 5) * k) {
+    const m = METAL[Math.floor(rnd() * 3)];
+    const wood = rnd() < 0.4;
+    const st = wood ? GRIP[1 + Math.floor(rnd() * 2)] : m;
+    const bw = 2.2 * k;
+    // barrel
+    c.fillStyle = m;
+    c.fillRect(x - bw * 0.5, Y + H * 0.06, bw, H * 0.5);
+    // receiver / handguard
+    c.fillStyle = wood ? st : m;
+    c.fillRect(x - 3 * k, Y + H * 0.36, 6 * k, H * 0.26);
+    c.fillStyle = m;
+    c.fillRect(x - 3.4 * k, Y + H * 0.56, 6.8 * k, H * 0.12);
+    // magazine (side) or none
+    if (!wood && rnd() < 0.7) {
+      c.fillStyle = '#1b1c1f';
+      c.fillRect(x + 3 * k, Y + H * 0.58, 4 * k, H * 0.1);
+    }
+    // scope
+    if (rnd() < 0.3) {
+      c.fillStyle = '#111214';
+      c.fillRect(x - 5.5 * k, Y + H * 0.42, 3 * k, H * 0.14);
+    }
+    // stock
+    c.fillStyle = st;
+    c.beginPath();
+    c.moveTo(x - 3 * k, Y + H * 0.68);
+    c.lineTo(x + 3 * k, Y + H * 0.68);
+    c.lineTo(x + 4.5 * k, Y + H * 0.95);
+    c.lineTo(x - 4.5 * k, Y + H * 0.95);
+    c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.15)';
+    c.fillRect(x - 3 * k, Y + H * 0.36, 1.2 * k, H * 0.58);
   }
   c.restore();
 }

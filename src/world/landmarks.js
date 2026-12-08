@@ -1201,14 +1201,13 @@ function updateClerks(item, d2) {
     const def = G.interiors.defs ? G.interiors.defs.get(id) : null;
     if (!def || !def.clerk) continue;
     if (def.clerkNpc) {
-      const n = def.clerkNpc;
-      if (!n.alive || far) {
-        if (n.alive) {
-          try {
-            G.npcs.despawn(n);
-          } catch (_err) {
-            /* ignore */
-          }
+      // a killed / fled shopkeeper is not replaced while the player is around (the shop stays
+      // unattended: `clerkNpc.alive === false`); everything is reset once the player has left
+      if (far) {
+        try {
+          G.npcs.despawn(def.clerkNpc);
+        } catch (_err) {
+          /* ignore */
         }
         def.clerkNpc = null;
       }
@@ -1236,18 +1235,15 @@ const CUSTOMERS = { convenience_store: 2, clothing_shop: 2, bank: 2, casino: 3, 
 function updateCustomers(item, d2) {
   const list = item.customers;
   const far = d2 > 80 * 80;
-  for (let i = list.length - 1; i >= 0; i--) {
-    const n = list[i];
-    if (!n.alive || far) {
-      if (n.alive) {
-        try {
-          G.npcs.despawn(n);
-        } catch (_err) {
-          /* ignore */
-        }
+  if (far) {
+    for (let i = 0; i < list.length; i++) {
+      try {
+        G.npcs.despawn(list[i]);
+      } catch (_err) {
+        /* ignore */
       }
-      list.splice(i, 1);
     }
+    list.length = 0;
   }
   if (far) item.customersDone = false;
   if (!landmarks.spawnCustomers || item.customersDone || !G.npcs || typeof G.npcs.spawn !== 'function') return;
@@ -1282,7 +1278,7 @@ function updateCustomers(item, d2) {
 function releaseCustomers(item) {
   for (const n of item.customers) {
     try {
-      if (n.alive && G.npcs) G.npcs.despawn(n);
+      if (G.npcs) G.npcs.despawn(n);
     } catch (_err) {
       /* ignore */
     }
@@ -1297,7 +1293,7 @@ function releaseClerks(item) {
     const def = G.interiors.defs.get(id);
     if (def && def.clerkNpc) {
       try {
-        if (def.clerkNpc.alive && G.npcs) G.npcs.despawn(def.clerkNpc);
+        if (G.npcs) G.npcs.despawn(def.clerkNpc);
       } catch (_err) {
         /* ignore */
       }

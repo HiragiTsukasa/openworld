@@ -558,14 +558,29 @@ export function displayCase(ctx, x, z, len, axis, o) {
   const z1 = ax ? z + hd : z + hl;
   B.box('int_furn', x0, 0.04, z0, x1, 0.78, z1, { col: q.col || C.darkwood });
   B.flat('int_glow', x0 + 0.05, z0 + 0.05, x1 - 0.05, z1 - 0.05, 0.79, { col: bright(q.bed || C.cream, 0.6) });
-  const n = Math.max(1, Math.floor(len / 0.55));
-  for (let i = 0; i < n; i++) {
-    const t = (i + 0.5) / n;
-    const ix = ax ? x0 + t * len : x;
-    const iz = ax ? z : z0 + t * len;
-    const a = ax ? 0.18 : 0.08;
-    const b = ax ? 0.08 : 0.18;
-    B.box('int_furn', ix - a, 0.8, iz - b, ix + a, 0.86, iz + b, { col: q.items ? q.items[i % q.items.length] : C.black });
+  if (q.goods) {
+    // a painted bed seen from above (one quad per ~1.6 m, u along the case)
+    const nseg = Math.max(1, Math.round(len / 1.6));
+    const sl = len / nseg;
+    for (let i = 0; i < nseg; i++) {
+      const uv = ctx.goods(q.goods, ctx.rng.int(3));
+      const a0 = (ax ? x0 : z0) + i * sl + 0.04;
+      const a1 = a0 + sl - 0.08;
+      const y = 0.8;
+      const UV = [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]];
+      if (ax) B.quad('int_print', [a0, y, z1 - 0.06], [a1, y, z1 - 0.06], [a1, y, z0 + 0.06], [a0, y, z0 + 0.06], [0, 1, 0], UV, WHITE);
+      else B.quad('int_print', [x0 + 0.06, y, a0], [x0 + 0.06, y, a1], [x1 - 0.06, y, a1], [x1 - 0.06, y, a0], [0, 1, 0], UV, WHITE);
+    }
+  } else {
+    const n = Math.max(1, Math.floor(len / 0.55));
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n;
+      const ix = ax ? x0 + t * len : x;
+      const iz = ax ? z : z0 + t * len;
+      const a = ax ? 0.18 : 0.08;
+      const b = ax ? 0.08 : 0.18;
+      B.box('int_furn', ix - a, 0.8, iz - b, ix + a, 0.86, iz + b, { col: q.items ? q.items[i % q.items.length] : C.black });
+    }
   }
   // hood: corner posts + a rim (the "glass" is left to the imagination: no transparent draw)
   for (const cx of [x0 + 0.02, x1 - 0.02]) for (const cz of [z0 + 0.02, z1 - 0.02]) B.box('int_furn', cx - 0.02, 0.78, cz - 0.02, cx + 0.02, 1.04, cz + 0.02, { col: C.chrome });

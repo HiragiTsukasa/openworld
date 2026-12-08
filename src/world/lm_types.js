@@ -280,14 +280,12 @@ function gunRack(ctx, x0, x1, z, dir) {
   const B = ctx.B;
   const zb = dir === 's' ? z + 0.06 : z - 0.06;
   B.box('int_furn', x0, 0.9, Math.min(z, zb), x1, 2.4, Math.max(z, zb), { col: C.darkwood, faces: dir });
-  const n = Math.floor((x1 - x0) / 0.42);
-  for (let i = 0; i < n; i++) {
-    const x = x0 + 0.25 + i * 0.42;
-    const zz = dir === 's' ? zb + 0.08 : zb - 0.08;
-    const barrelCol = ctx.rng.chance(0.3) ? C.darkwood : C.charcoal;
-    B.box('int_furn', x - 0.035, 1.05, zz - 0.04, x + 0.035, 2.1, zz + 0.04, { col: barrelCol });
-    B.box('int_furn', x - 0.06, 1.1, zz - 0.05, x + 0.06, 1.45, zz + 0.05, { col: C.darkwood });
-  }
+  // long guns: painted rack strips (one per ~2 m) a hand's width off the board
+  const nseg = Math.max(1, Math.round((x1 - x0) / 2.0));
+  const sl = (x1 - x0) / nseg;
+  const zz = dir === 's' ? zb + 0.05 : zb - 0.05;
+  for (let i = 0; i < nseg; i++) B.panel('int_print', x0 + (i + 0.5) * sl, 1.62, zz, sl - 0.02, 1.36, dir, { uvs: ctx.goods('rifles', ctx.rng.int(3)) });
+  B.box('int_furn', x0, 1.0, Math.min(zz, zb), x1, 1.04, Math.max(zz, zb) + 0.04, { col: C.charcoal });
 }
 
 function* gun_shop(ctx) {
@@ -343,8 +341,7 @@ function* gun_shop(ctx) {
   // showcases on the shop floor either side of the centre aisle
   {
     const len = Math.min(3.2, f.w * 0.5 - 2.9);
-    const items = [C.black, C.charcoal, col(0x6b7a3a), C.black, C.steel];
-    if (len >= 1.2) for (let z = f.z0 + 5.4; z < f.z1 - 2.4; z += 2.5) for (const sd of [-1, 1]) K.displayCase(ctx, sd * (1.2 + len * 0.5), z, len, 'x', { items, bed: col(0x7a8a5a) });
+    if (len >= 1.2) for (let z = f.z0 + 5.4; z < f.z1 - 2.4; z += 2.5) for (const sd of [-1, 1]) K.displayCase(ctx, sd * (1.2 + len * 0.5), z, len, 'x', { goods: 'arms', bed: col(0x7a8a5a) });
     if (len >= 1.2) for (let z = f.z0 + 5.4; z < f.z1 - 2.4; z += 2.5) browse(ctx, (ctx.rng.chance(0.5) ? -1 : 1) * (1.2 + len * 0.5), z + 0.95, PI);
   }
   yield;
