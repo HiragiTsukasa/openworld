@@ -330,7 +330,15 @@ function screenMaterial(tex) {
     sh.uniforms.uGlowNight = U.uGlowNight;
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uGlowBase;\nuniform float uGlowNight;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.rgb * vGlow * (uGlowBase + uGlowNight * 0.5);\ndiffuseColor.rgb *= 0.3;');
+      // same highlight handling as the signs: white reel windows held low, colours capped by hue,
+      // so bloom does not turn a small slot face into a white blob
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n{ vec3 t = totalEmissiveRadiance; float mx = max(t.r, max(t.g, t.b)); float mn = min(t.r, min(t.g, t.b));\n' +
+          'float sat = mx > 1e-4 ? (mx - mn) / mx : 0.0; float k = vGlow * (uGlowBase + uGlowNight * 0.5);\n' +
+          'k = mix(min(k, 0.4), k, smoothstep(0.12, 0.45, sat)); vec3 e = t * vColor.rgb * k;\n' +
+          'float em = max(e.r, max(e.g, e.b)); if (em > 0.7) e *= 0.7 / em; totalEmissiveRadiance = e; }\ndiffuseColor.rgb *= 0.3;'
+      );
   };
   m.customProgramCacheKey = () => 'lm-screen';
   m.name = 'landmarks:screen';
