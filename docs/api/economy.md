@@ -160,7 +160,8 @@ Stats: `jobsDone`, `jobEarnings`. Saved under `economy.jobs`.
   traffic near the player). `v.plate` holds the personal plate text.
 
 `signs`, `blipIds()`, `visit` (`{poi, clerk, bought}` or null), `refresh()`, `visitShop(poi)`,
-`leaveShop(poi)`, `reset()`.
+`leaveShop(poi)`, `reset()`, `hints` (all economy tutorial hints go through `ecoHint`; false
+under `?test=1` so queued cards never cover other scenarios' hint checks).
 
 Garage app (ガレージ): stored → deliver (courier) / sell; out → ロック / アンロック, 地図で見る; wrecked
 → 保険で修理して届ける or 保険で修理 (garage), receipt from ムゲン海上火災.

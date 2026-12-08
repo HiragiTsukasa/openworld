@@ -9,7 +9,7 @@
 
 import { G, reportError } from '../core/game.js';
 import { el, esc, onTap, injectCSS, button, icon, tabs as tabsOf, sheet } from '../ui/theme.js';
-import { yen, toast, sfx, wealthOf, nice } from './eco_util.js';
+import { yen, toast, sfx, wealthOf, nice, ecoHint } from './eco_util.js';
 import { skipHours } from './eco_property.js';
 
 // ------------------------------------------------------------------------------------------------
@@ -909,7 +909,7 @@ export const games = {
   /** openCasino(poi, {tab: 0 slots | 1 blackjack | 2 roulette}) */
   openCasino(poi, opts) {
     const ok = openGamePanel({ kind: 'casino', title: (poi && poi.name) || 'カジノ', sub: 'ゲーム内通貨のみ使用できます', icon: 'dice', poi, tab: opts && opts.tab });
-    if (ok && G.ui.hint) G.ui.hint('eco_casino', 'カジノはゲーム内のお金だけで遊べます。賭け金はチップで選びます。', { title: 'カジノ', icon: 'dice' });
+    if (ok) ecoHint('eco_casino', 'カジノはゲーム内のお金だけで遊べます。賭け金はチップで選びます。', { title: 'カジノ', icon: 'dice' });
     return ok;
   },
   openArcade(poi) {

@@ -100,6 +100,16 @@ export function gameHours() {
   return (Number(t.day) || 0) * 24 + (Number(t.hour) || 0);
 }
 
+/**
+ * ecoHint(id, text, opts) → bool: one-time tutorial hint (G.ui.hint) unless economy hints are off
+ * (`G.economy.world.hints`, false under ?test=1 so queued cards never cover other scenarios).
+ */
+export function ecoHint(id, text, opts) {
+  const w = G.economy && G.economy.world;
+  if (w && w.hints === false) return false;
+  return G.ui && G.ui.hint ? G.ui.hint(id, text, opts) : false;
+}
+
 /** notify shortcut */
 export function toast(text, type, icon, sub) {
   if (G.ui && G.ui.notify) G.ui.notify(text, { type: type || 'info', icon: icon || 'info', sub });

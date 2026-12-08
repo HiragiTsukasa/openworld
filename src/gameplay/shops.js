@@ -20,7 +20,7 @@
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { yen, toast, sfx, floatAt, entranceOf, wealthOf, isOpenAt, hoursLabel, randInt, gameHours } from './eco_util.js';
+import { yen, toast, sfx, floatAt, entranceOf, wealthOf, isOpenAt, hoursLabel, randInt, gameHours, ecoHint } from './eco_util.js';
 import { CATALOG, EXTRA_ITEMS, EXTRA_USES, GUN_TIERS, TIER_LEVEL, TIER_MISSIONS, gunTierUnlocked, deliver } from './eco_catalog.js';
 import { openDealer, openModGarage, openPaintShop, openFuel, serviceOpenFor, vehicleShop } from './eco_vehicle.js';
 import { style } from './eco_style.js';
@@ -923,7 +923,7 @@ export const shops = registerSystem({
             const src = c.tabs ? (c.tabs.find((t) => t.id === tabId) || c.tabs[0]).items : c.items;
             return src.map((it) => itemRow(type, it, poi, h));
           } });
-          if (type === 'convenience_store' && G.ui.hint) G.ui.hint('eco_konbini', '「万引き」タブでこっそり盗むこともできます。見つかると通報されます。', { title: 'コンビニ', icon: 'store' });
+          if (type === 'convenience_store') ecoHint('eco_konbini', '「万引き」タブでこっそり盗むこともできます。見つかると通報されます。', { title: 'コンビニ', icon: 'store' });
           return true;
         };
       }
@@ -933,7 +933,7 @@ export const shops = registerSystem({
     this.register({ type: 'gun_shop', name: '銃砲店', icon: 'weapon', hours: CATALOG.gun_shop.hours, open(poi) {
       const tabs = [{ id: 'weapons', label: '武器' }, { id: 'ammo', label: '弾薬' }, { id: 'armor', label: '防具' }];
       openList('gun_shop', { name: '銃砲店', icon: 'weapon', tabs }, poi, { sub: '解禁ランク ' + (gunTierUnlocked() + 1) + ' / 4', itemsFor: (t, h) => gunItems(t || 'weapons', poi, h) });
-      if (G.ui.hint) G.ui.hint('eco_guns', '射撃スキルやミッションの進行で、より強力な武器が解禁されます。', { title: '銃砲店', icon: 'weapon' });
+      ecoHint('eco_guns', '射撃スキルやミッションの進行で、より強力な武器が解禁されます。', { title: '銃砲店', icon: 'weapon' });
       return true;
     }, items: [] });
     // flat catalogue entries for buy(type, id) lookups on special shops

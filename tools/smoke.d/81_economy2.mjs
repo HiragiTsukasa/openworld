@@ -292,11 +292,26 @@ export default async (page, h) => {
     const s2 = E.world.signs.find((s) => s.poi === rest.id);
     o.signs = !!s1 && s1.open === true && !!s2 && s2.open === false;
     G.debug.setTime(14);
+    // first visit of a service type shows its tutorial hint once (hints are off under ?test=1)
+    E.world.hints = true;
+    const want = E.world.HINTS.restaurant[2];
     const v = E.world.visitShop(rest);
     G.events.emit('shop:purchase', { shop: 'restaurant', item: 'x', price: 1, poi: rest });
     o.visit = !!v && v.bought === true;
     E.world.leaveShop(rest);
     o.left = E.world.visit === null;
+    // other modules' cards may be queued ahead of ours: page through them
+    o.hint = false;
+    for (let i = 0; i < 10 && !o.hint; i++) {
+      G.debug.advance(0.05, { render: false });
+      const hc = G.ui.currentHint ? G.ui.currentHint() : null;
+      if (hc && hc.text === want) o.hint = true;
+      else if (G.ui.dismissHint) G.ui.dismissHint();
+    }
+    o.hintOnce = E.world.visitShop(rest) && !G.ui.hint('eco_svc_restaurant', 'x');
+    E.world.leaveShop(rest);
+    E.world.hints = false;
+    if (G.ui.dismissHint) G.ui.dismissHint();
     // sleeping skips time, rolls the day, pays interest and business income
     const P = E.properties;
     E.set(10000000, 'test');
@@ -316,7 +331,7 @@ export default async (page, h) => {
     return o;
   });
   h.log('life ' + JSON.stringify(life));
-  for (const k of ['signs', 'visit', 'left', 'skip', 'interest', 'income']) h.assert(life[k] === true, 'world presence: ' + k);
+  for (const k of ['signs', 'hint', 'visit', 'left', 'hintOnce', 'skip', 'interest', 'income']) h.assert(life[k] === true, 'world presence: ' + k);
 
   // ---- save migration safety --------------------------------------------------------------------------------------
   const mig = await h.evalG((G) => {

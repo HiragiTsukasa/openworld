@@ -9,7 +9,7 @@
 // Events: `job:start {job}`, `job:pickup {job}`, `job:complete {job, pay}`, `job:fail {job, reason}`.
 
 import { G, reportError } from '../core/game.js';
-import { yen, toast, sfx, poisOf, entranceOf, groundY, floatAt } from './eco_util.js';
+import { yen, toast, sfx, poisOf, entranceOf, groundY, floatAt, ecoHint } from './eco_util.js';
 
 /** job kinds: pay = (base + perM · route metres) × rank × time factor */
 export const JOB_KINDS = {
@@ -329,7 +329,7 @@ export const jobs = {
     marker(j.a, JOB_KINDS[j.kind].pickupText, j.color);
     objective(j);
     sfx('mission_start', { volume: 0.5 });
-    if (G.ui && G.ui.hint) G.ui.hint('eco_jobs', '受け取り地点へ向かい、制限時間内に届けると報酬アップ。仕事をこなすほどランクが上がり報酬が増えます。', { title: 'ムゲン便', icon: 'bag' });
+    ecoHint('eco_jobs', '受け取り地点へ向かい、制限時間内に届けると報酬アップ。仕事をこなすほどランクが上がり報酬が増えます。', { title: 'ムゲン便', icon: 'bag' });
     ev.job = j;
     G.events.emit('job:start', ev);
     return true;

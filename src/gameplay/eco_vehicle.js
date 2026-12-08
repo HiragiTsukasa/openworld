@@ -8,7 +8,7 @@
 
 import { G, reportError } from '../core/game.js';
 import { VEHICLE_DEFS } from '../entities/vehicles/defs.js';
-import { yen, toast, sfx, nice } from './eco_util.js';
+import { yen, toast, sfx, nice, ecoHint } from './eco_util.js';
 
 /** dealer price scale relative to the definitions' list prices */
 const PRICE_SCALE = 0.25;
@@ -485,7 +485,7 @@ export function openModGarage(poi, payload) {
   tabs[1].items = upgradeItems(v, poi, handle);
   tabs[2].items = paintItems(v, poi, handle);
   handle.setItems(tabs[0].items);
-  if (G.ui.hint) G.ui.hint('eco_mod', '性能タブでエンジンやニトロを取り付けよう。所有車ならガレージに保存されます。', { title: '整備工場', icon: 'wrench' });
+  ecoHint('eco_mod', '性能タブでエンジンやニトロを取り付けよう。所有車ならガレージに保存されます。', { title: '整備工場', icon: 'wrench' });
   return true;
 }
 

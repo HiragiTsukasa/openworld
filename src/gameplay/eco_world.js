@@ -13,7 +13,7 @@
 
 import * as THREE from 'three';
 import { G, reportError } from '../core/game.js';
-import { yen, toast, sfx, entranceOf, groundY, poiById } from './eco_util.js';
+import { yen, toast, sfx, entranceOf, groundY, poiById, ecoHint } from './eco_util.js';
 
 // ------------------------------------------------------------------------------------------------
 // tables
@@ -112,7 +112,7 @@ function later(sec, fn) {
 
 function hint(type) {
   const h = HINTS[type];
-  if (h && G.ui && G.ui.hint) G.ui.hint('eco_svc_' + type, h[2], { title: h[0], icon: h[1] });
+  if (h) ecoHint('eco_svc_' + type, h[2], { title: h[0], icon: h[1] });
 }
 
 function rangedDrawn() {
@@ -560,6 +560,8 @@ function updateEntranceVisits() {
 // ------------------------------------------------------------------------------------------------
 
 export const world = {
+  /** first-visit service hints (off under ?test=1 so they never cover other scenarios' hint cards) */
+  hints: true,
   /** stand signs currently placed: [{poi (id), open, x, y, z}] */
   get signs() {
     return signs.list;
@@ -600,6 +602,7 @@ export const world = {
   },
 
   init() {
+    if (G.flags && G.flags.test) this.hints = false;
     const on = (n, f) => G.events.on(n, f);
     on('interior:enter', (e) => {
       if (e && e.poi) startVisit(e.poi, e.interior);

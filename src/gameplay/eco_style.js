@@ -3,7 +3,7 @@
 // player character itself does not persist its appearance, so the look is re-applied on load.
 
 import { G, reportError } from '../core/game.js';
-import { yen, toast, sfx } from './eco_util.js';
+import { yen, toast, sfx, ecoHint } from './eco_util.js';
 
 const SLOTS = [
   { id: 'top', label: 'トップス', icon: 'shirt', base: 4800, optional: false },
@@ -239,7 +239,7 @@ export const style = {
       },
       onClose: () => disposePreview(),
     });
-    if (!homeOnly && G.ui.hint) G.ui.hint('eco_clothes', '色の変更と、一度買った服への着替えは無料です。買った服は家のワードローブでも着替えられます。', { title: 'ブティック', icon: 'shirt' });
+    if (!homeOnly) ecoHint('eco_clothes', '色の変更と、一度買った服への着替えは無料です。買った服は家のワードローブでも着替えられます。', { title: 'ブティック', icon: 'shirt' });
     return true;
   },
 

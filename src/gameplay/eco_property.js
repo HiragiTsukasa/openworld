@@ -15,7 +15,7 @@
 // `business:collect {prop, amount}`.
 
 import { G, reportError } from '../core/game.js';
-import { yen, nice, toast, sfx, poisOf, poiById, wealthOf, districtOf, entranceOf, groundY, gameHours, repAt, floatAt } from './eco_util.js';
+import { yen, nice, toast, sfx, poisOf, poiById, wealthOf, districtOf, entranceOf, groundY, gameHours, repAt, floatAt, ecoHint } from './eco_util.js';
 import { applyUpgrades, vehicleValue, vehicleDef, randomPlate, CLASS_ICON } from './eco_vehicle.js';
 
 const BUSINESS = [
@@ -1164,7 +1164,7 @@ function openHome(P, p) {
     } },
   ];
   G.ui.listPanel({ title: p.name, sub: p.district + '・セーフハウス', icon: 'home', money: false, items });
-  if (G.ui.hint) G.ui.hint('eco_home', '眠るとセーブされます。家の前に車を停めると「ガレージに入れる」で保管できます。', { title: 'セーフハウス', icon: 'home' });
+  ecoHint('eco_home', '眠るとセーブされます。家の前に車を停めると「ガレージに入れる」で保管できます。', { title: 'セーフハウス', icon: 'home' });
 }
 
 function propSpec(P, p) {
