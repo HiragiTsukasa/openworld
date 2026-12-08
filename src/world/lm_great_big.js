@@ -6,7 +6,7 @@
 import { WHITE, col } from './lm_geom.js';
 import * as K from './lm_kit.js';
 import * as S from './lm_shapes.js';
-import { P, ST, C, beacon, lampBox, postLamp, bollard } from './lm_gkit.js';
+import { P, ST, C, gy, beacon, lampBox, postLamp, bollard } from './lm_gkit.js';
 
 const PI = Math.PI;
 
@@ -107,7 +107,7 @@ function watchTower(ctx, x, z, h, yaw, concrete) {
   B.collide(x - 2, h, z - 2, x + 2, h + 2.7, z + 2);
   lampBox(ctx, x, h + 1.8, z, 1.2, 0.4, 1.2, [1.5, 1.4, 1.1], -1.2);
   if (ctx.detail) {
-    ctx.anim({ kind: 'beam', single: true, tilt: 0.12, x, y: h + 2.9, z, axis: 'y', speed: 0.35 + (Math.abs(x * 7 + z) % 10) * 0.02, phase: x * 0.1, len: 110, r0: 0.3, r1: 7, rgb: [0.5, 0.48, 0.4], yaw: yaw || 0,
+    ctx.anim({ kind: 'beam', single: true, tilt: 0.12, x, y: h + 2.9, z, axis: 'y', speed: 0.35 + (Math.abs(x * 7 + z) % 10) * 0.02, phase: x * 0.1, len: 110, r0: 0.3, r1: 7, rgb: [0.3, 0.29, 0.24], yaw: yaw || 0,
       build(Bb) {
         Bb.box('metal_painted', -0.5, -0.3, -0.3, 0.4, 0.3, 0.3, { col: P.darksteel });
         Bb.box('int_glow', 0.4, -0.25, -0.25, 0.46, 0.25, 0.25, { col: [4, 3.8, 3.2], glow: -3, faces: 'e' });
@@ -129,6 +129,19 @@ function* airport_terminal(ctx) {
   const H = 15;
   // forecourt / apron slab
   B.flat('asphalt', -hw + 0.3, -hd + 0.3, hw - 0.3, hd - 0.3, 0.02, { col: WHITE, tile: 5 });
+  // airside apron: terrain-following concrete from the lot edge to the parallel taxiway
+  if (!ctx.dry) {
+    const ax = tx + 26;
+    const cell = ctx.lod === 2 ? 48 : ctx.lod ? 24 : 12;
+    const ay = (x, z) => gy(ctx, x, z) + 0.07;
+    for (let x = -ax; x < ax - 0.01; x += cell) {
+      for (let z = -hd - 56; z < -hd + 0.2 - 0.01; z += cell) {
+        const x1 = Math.min(ax, x + cell);
+        const z1 = Math.min(-hd + 0.2, z + cell);
+        S.quad4(B, 'concrete', [x, ay(x, z1), z1], [x1, ay(x1, z1), z1], [x1, ay(x1, z), z], [x, ay(x, z), z], { col: col(0xb9bcbc), tile: 8 });
+      }
+    }
+  }
   // hall: glass curtain walls both sides, wave roof
   B.box('concrete', -tx, 0, za, tx, 0.6, zl, { col: C.concrete, faces: 'nsewt' });
   B.box('glass', -tx, 0.6, za, tx, H, zl, { col: WHITE, faces: 'nsew' });
@@ -183,26 +196,28 @@ function* airport_terminal(ctx) {
       B.box('glass', -1.62, 5.0, zEnd + 3.5, 1.62, 6.6, -0.5, { col: WHITE, faces: 'ew' });
       B.box('metal_painted', -2.4, 3.8, zEnd, 2.4, 7.6, zEnd + 3, { col: col(0xb4bbc2), faces: 'nsewtb' });
       B.box('metal_painted', -1.8, 4.6, zEnd - 0.6, 1.8, 7.2, zEnd, { col: P.darksteel, faces: 'nsewtb' });
-      B.cyl('metal_painted', 0, 0, zEnd + 1.5, 0.45, 3.8, { col: P.darksteel, segs: 8 });
-      B.box('metal_painted', -1.6, 0, zEnd + 0.6, 1.6, 0.9, zEnd + 2.4, { col: P.darksteel });
-      for (const s of [-1, 1]) B.cylZ('metal_painted', s * 1.1, 0.4, zEnd + 0.8, zEnd + 1.2, 0.4, { col: P.black, segs: 8 });
+      const wy = gy(ctx, x, za + zEnd + 1.5);
+      B.cyl('metal_painted', 0, wy, zEnd + 1.5, 0.45, 3.8 - wy, { col: P.darksteel, segs: 8 });
+      B.box('metal_painted', -1.6, wy, zEnd + 0.6, 1.6, wy + 0.9, zEnd + 2.4, { col: P.darksteel });
+      for (const s of [-1, 1]) B.cylZ('metal_painted', s * 1.1, wy + 0.4, zEnd + 0.8, zEnd + 1.2, 0.4, { col: P.black, segs: 8 });
       B.collide(-2.4, 3.8, zEnd - 0.6, 2.4, 7.6, 0);
-      B.collide(-0.5, 0, zEnd + 1, 0.5, 3.8, zEnd + 2);
-      lampBox(ctx, 0, 7.15, (zEnd + 3) * 0.5, 0.1, 0.03, 8, P.cool, -1.2);
-      // stand markings + lead-in line
-      B.line('mark', 0, zEnd - 2, 0, zEnd - 60, 0.05, 0.2, { col: C.yellow });
-      B.line('mark', -6, zEnd - 8, 6, zEnd - 8, 0.05, 0.2, { col: C.yellow });
+      B.collide(-0.5, wy, zEnd + 1, 0.5, 3.8, zEnd + 2);
+      lampBox(ctx, 0, 7.15, (zEnd + 3) * 0.5, 0.1, 0.03, 8, [1.4, 1.6, 1.8], -1.2);
       B.pop();
+      // stand markings + lead-in line (on the apron, in short terrain-following pieces)
+      for (let z = za + zEnd - 2; z > za + zEnd - 56; z -= 9) B.line('mark', x, z, x, z - 9, gy(ctx, x, z - 4.5) + 0.12, 0.25, { col: C.yellow });
+      B.line('mark', x - 6, za + zEnd - 8, x + 6, za + zEnd - 8, gy(ctx, x, za + zEnd - 8) + 0.12, 0.25, { col: C.yellow });
       ctx.spot('gate', x, 0, za - 30, PI);
     }
     // apron floodlights
-    for (const x of [-120, -42, 42, 120]) mast(ctx, x, za - 6, 22, PI);
+    for (const x of [-120, -42, 42, 120]) mast(ctx, x, za - 6, 22, PI, gy(ctx, x, za - 6));
     // ground equipment: baggage carts, tugs, cones
     for (let i = 0; i < 6; i++) {
       const x = -110 + i * 44;
       const z = za - 12;
-      for (let k = 0; k < 3; k++) B.boxC('metal_painted', x + k * 3.1, 0, z - 0.8, x + k * 3.1 + 2.6, 1.3, z + 0.8, { col: k ? col(0x9aa4aa) : P.yellow });
-      S.lathe(B, 'metal_painted', x - 3, 0, z, [[0.25, 0], [0.04, 0.7]], { segs: 6, col: col(0xff7a1a) });
+      const y = gy(ctx, x, z) + 0.07;
+      for (let k = 0; k < 3; k++) B.boxC('metal_painted', x + k * 3.1, y, z - 0.8, x + k * 3.1 + 2.6, y + 1.3, z + 0.8, { col: k ? col(0x9aa4aa) : P.yellow });
+      S.lathe(B, 'metal_painted', x - 3, y, z, [[0.25, 0], [0.04, 0.7]], { segs: 6, col: col(0xff7a1a) });
     }
   }
   yield;
@@ -527,7 +542,24 @@ function* military_base(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
-  B.flat('asphalt', -hw + 0.5, -hd + 0.5, hw - 0.5, hd - 0.5, 0.02, { col: col(0xc8c4b8), tile: 5 });
+  // ground: mown grass with concrete roads and hard standings (the layout below)
+  const bz = hd * 0.35;
+  const mz = -hd * 0.25;
+  const hx = hw - 36;
+  const hz = -hd * 0.1;
+  const jz = -hd + 46;
+  const pad = (x0, z0, x1, z1, c) => B.flat('concrete', x0, z0, x1, z1, 0.05, { col: c || col(0xb4b2aa), tile: 6 });
+  B.flat('grass', -hw + 0.5, -hd + 0.5, hw - 0.5, hd - 0.5, 0.02, { col: col(0x9aa884), tile: 8 });
+  pad(-8, -hd + 64, 8, hd - 0.5);
+  pad(-hw + 6, mz + 36, hw - 6, mz + 46);
+  pad(-hw + 6, bz - 50, -8, bz - 42);
+  pad(-hw + 8, mz - 22, -hw + 96, mz + 36, col(0xa9a79e));
+  pad(-hw + 6, bz - 46, -hw + 50, bz + 76, col(0xbab8b0));
+  pad(hw - 50, bz - 14, hw - 6, bz + 24);
+  pad(hx - 20, hz - 20, hx + 20, hz + 20, col(0xa9a79e));
+  pad(hw - 58, -hd + 22, hw - 22, jz + 46, col(0xa9a79e));
+  pad(-30, -hd + 8, 30, -hd + 64, col(0xb0aea6));
+  B.flat('asphalt', -30, -20, 30, 20, 0.06, { col: col(0xd8d4cc), tile: 5 });
   // perimeter fence with the main gate at the front
   const fx = hw - 1;
   const fz = hd - 1;
@@ -552,8 +584,7 @@ function* military_base(ctx) {
   for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) watchTower(ctx, sx * (hw - 6), sz * (hd - 6), 10, 0, false);
   yield;
   // barracks rows, HQ with flags
-  const bz = hd * 0.35;
-  for (let i = 0; i < 3; i++) barracks(ctx, -hw + 28, bz - 36 + i * 22, 40, 12);
+  for (let i = 0; i < 5; i++) barracks(ctx, -hw + 28, bz - 36 + i * 22, 40, 12);
   B.boxC('plaster', hw - 44, 0, bz - 10, hw - 12, 9, bz + 8, { col: col(0xd0cab4) });
   B.box('roof_flat', hw - 44.3, 9, bz - 10.3, hw - 11.7, 9.4, bz + 8.3, { col: col(0x5a6050) });
   if (ctx.detail) {
@@ -563,7 +594,6 @@ function* military_base(ctx) {
   }
   yield;
   // motor pool: two vehicle sheds with tanks / APCs in front, helipad, jet shelter, radar dome
-  const mz = -hd * 0.25;
   quonset(ctx, -hw + 30, mz, 26, 30, 9, col(0x6f7a58));
   quonset(ctx, -hw + 62, mz, 26, 30, 9, col(0x6f7a58));
   for (let i = 0; i < 4; i++) {
@@ -571,14 +601,11 @@ function* military_base(ctx) {
     ctx.vehicle(i < 2 ? ['tank'] : ['apc'], -hw + 22 + i * 12, NaN, mz + 24, 0, 'parked');
   }
   // helipad with a helicopter
-  const hx = hw - 36;
-  const hz = -hd * 0.1;
   B.cyl('concrete', hx, 0, hz, 13, 0.15, { col: col(0x6a6e66), segs: 20 });
   K.helipadMarking(ctx, hx, 0.17, hz, 11, {});
   ctx.vehicle(['helicopter'], hx, NaN, hz, PI * 0.5, 'parked');
   ctx.spot('helipad', hx, 0.2, hz, 0);
   // hardened aircraft shelter with a jet + taxi line
-  const jz = -hd + 46;
   B.push(hw - 40, 0, jz, 0);
   S.vault(B, 'concrete', -14, 14, -16, 16, 0, 9, { segs: ctx.lod === 2 ? 4 : 10, col: col(0x8a8c80), inner: col(0x4a4c44), ends: 'concrete', endCol: col(0x7a7c70) });
   B.box('metal_painted', -10, 0.02, 15.95, 10, 7, 16.05, { col: col(0x151714), faces: 's' });
@@ -589,7 +616,7 @@ function* military_base(ctx) {
     S.collideO(B, x0 + 2.8, 9 * (1 - ((t0 + t1) * 0.5) ** 2) - 0.2, 0, 16, 0.4, 3, PI / 2, Math.atan2(9 * (1 - t1 * t1) - 9 * (1 - t0 * t0), 5.6));
   }
   B.pop();
-  B.line('mark', hw - 40, jz + 16, hw - 40, hd - 30, 0.05, 0.25, { col: C.yellow });
+  B.line('mark', hw - 40, jz + 16, hw - 40, jz + 44, 0.07, 0.25, { col: C.yellow });
   ctx.vehicle(['jet'], hw - 40, NaN, jz + 26, 0, 'parked');
   yield;
   // radar dome on a tower + antenna mast
@@ -619,6 +646,29 @@ function* military_base(ctx) {
       S.lathe(B, 'metal_painted', x, 0, z, [[5, 0], [5, 7], [0, 8]], { segs: 14, col: col(0x6f7a58) });
       B.collide(x - 5, 0, z - 5, x + 5, 8, z + 5);
     }
+    // supply depot: olive containers + crate stacks at the back
+    const rng = ctx.rng;
+    for (let r = 0; r < 3; r++) {
+      const tiers = [];
+      for (let i = 0; i < 4; i++) tiers.push(rng.irange(1, 2));
+      for (let i = 0; i < 4; i++) {
+        const cx = -19 + i * 12.6;
+        const cz = -hd + 20 + r * 9;
+        for (let k = 0; k < tiers[i]; k++) B.box('corrugated', cx - 6.05, 0.05 + k * 2.6, cz - 1.2, cx + 6.05, 0.05 + k * 2.6 + 2.55, cz + 1.2, { col: [col(0x5f6b4a), col(0x6d6a50), col(0x4f5a44)][(i + r + k) % 3], tile: 2.6, faces: 'nsewt' });
+        B.collide(cx - 6.05, 0, cz - 1.2, cx + 6.05, tiers[i] * 2.6, cz + 1.2);
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      const x = -26 + i * 7.4;
+      const z = -hd + 52;
+      B.boxC('wood', x - 1.1, 0.05, z - 1.1, x + 1.1, 1.6, z + 1.1, { col: col(0x8a7a52) });
+      if (i % 3 === 0) B.boxC('wood', x - 0.9, 1.6, z - 0.9, x + 0.9, 2.9, z + 0.9, { col: col(0x7d6e48) });
+    }
+    // storage shed + firing range berm on the right
+    B.boxC('plaster', hw - 92, 0, bz - 52, hw - 56, 7, bz - 30, { col: col(0xc4bfa8) });
+    S.gable(B, 'corrugated', hw - 92, bz - 52, hw - 56, bz - 30, 7, 2.2, { col: col(0x55604a), over: 0.5 });
+    B.box('metal_painted', hw - 80, 0.05, bz - 30, hw - 68, 5.2, bz - 29.95, { col: col(0x3a4030), faces: 's' });
+    K.signBoard(ctx, hw - 74, 5.8, bz - 29.9, 6, 's', ctx.sign('第2倉庫', ST.green), { h: 0.9 });
   }
   ctx.spot('gate', 0, 0, fz + 6, PI);
   ctx.spot('motorpool', -hw + 40, 0, mz + 24, 0);
@@ -652,9 +702,14 @@ function* prison(ctx) {
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   const H = 7;
-  B.flat('asphalt', -hw + 0.5, -hd + 0.5, hw - 0.5, hd - 0.5, 0.02, { col: col(0xbdb8ad), tile: 5 });
   const wx = hw - 2;
   const wz = hd - 12;
+  // ground: grass inside the walls with concrete paths, asphalt car park in front
+  B.flat('grass', -hw + 0.5, -hd + 0.5, hw - 0.5, wz, 0.02, { col: col(0x9aa884), tile: 8 });
+  B.flat('asphalt', -hw + 0.5, wz, hw - 0.5, hd - 0.5, 0.02, { col: col(0xbdb8ad), tile: 5 });
+  B.flat('concrete', -4, -hd + 4, 4, wz, 0.05, { col: col(0xb8b4aa), tile: 6 });
+  B.flat('concrete', -wx + 2, -23, wx - 2, -19, 0.05, { col: col(0xb8b4aa), tile: 6 });
+  B.flat('concrete', -wx + 2, 32, wx - 2, 38, 0.05, { col: col(0xb8b4aa), tile: 6 });
   // perimeter wall (gap for the gatehouse at the front)
   const wall = (x0, z0, x1, z1) => {
     B.boxC('concrete', Math.min(x0, x1) - 0.35, 0, Math.min(z0, z1) - 0.35, Math.max(x0, x1) + 0.35, H, Math.max(z0, z1) + 0.35, { col: col(0xc9c3b6), tile: 3 });
@@ -698,6 +753,11 @@ function* prison(ctx) {
   cellBlock(ctx, hw * 0.45, iz0 + 20, 40, 14, 3);
   B.boxC('plaster', hw * 0.4 - 18, 0, wz - 28, hw * 0.4 + 18, 8, wz - 12, { col: col(0xe2ddd2) });
   B.box('roof_flat', hw * 0.4 - 18.3, 8, wz - 28.3, hw * 0.4 + 18.3, 8.4, wz - 11.7, { col: C.grey });
+  // workshops (刑務作業場) + canteen, sports field
+  B.boxC('plaster', hw * 0.45 - 22, 0, 8, hw * 0.45 + 22, 7, 28, { col: col(0xd4cec2) });
+  S.gable(B, 'corrugated', hw * 0.45 - 22, 8, hw * 0.45 + 22, 28, 7, 2.6, { col: col(0x7a8288), over: 0.4 });
+  B.boxC('plaster', -hw * 0.28 - 26, 0, 44, -hw * 0.28 + 26, 6, 60, { col: col(0xd8d2c6) });
+  B.box('roof_flat', -hw * 0.28 - 26.3, 6, 43.7, -hw * 0.28 + 26.3, 6.4, 60.3, { col: C.grey });
   if (ctx.detail) {
     // exercise yard: fenced court with basketball markings + hoops
     const yx = hw * 0.45;
@@ -712,6 +772,16 @@ function* prison(ctx) {
     }
     fence(ctx, [[yx - 20, yz - 14], [yx + 20, yz - 14], [yx + 20, yz + 14], [yx - 20, yz + 14], [yx - 20, yz - 14]], 4);
     for (let i = 0; i < 6; i++) postLamp(ctx, -hw + 20 + i * 36, wz - 6, 9);
+    // running track on the sports field
+    {
+      const fx0 = -hw * 0.28 - 4;
+      const fz0 = 82;
+      B.flat('asphalt', fx0 - 30, fz0 - 13, fx0 + 30, fz0 + 13, 0.04, { col: col(0xb0644a), tile: 4 });
+      B.flat('grass', fx0 - 24, fz0 - 7, fx0 + 24, fz0 + 7, 0.06, { col: col(0x7f9a5a), tile: 6 });
+      B.rectOutline('mark', fx0 - 27, fz0 - 10, fx0 + 27, fz0 + 10, 0.07, 0.1, { col: C.white });
+    }
+    for (let x = hw * 0.45 - 18; x <= hw * 0.45 + 18; x += 4) B.box('glass', x - 1, 2.6, 28, x + 1, 4.4, 28.05, { col: col(0x445060), faces: 's' });
+    K.signBoard(ctx, hw * 0.45, 5.4, 28.1, 8, 's', ctx.sign('刑務作業場', ST.board), { h: 1 });
     for (const [x, z] of towers) K.lightPool(ctx, x * 0.92, z * 0.92, 12, C.white, 0.3);
   }
   ctx.spot('gate', 0, 0, wz + 8, PI);

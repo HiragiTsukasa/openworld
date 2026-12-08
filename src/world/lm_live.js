@@ -53,22 +53,33 @@ function beamMaterial() {
   return beamMat;
 }
 
-/** beamGeometry(len, r0, r1) — open cone along +x (additive light beam, bright at the apex) */
+/**
+ * beamGeometry(len, r0, r1) — open cone along +x (additive light beam): bright at the apex,
+ * down to a third at 30 % of the length, black at the far end (so a camera inside the cone,
+ * or terrain cutting it, never reads as a solid white wedge)
+ */
 function beamGeometry(len, r0, r1, rgb) {
   const segs = 12;
   const pos = [];
   const colr = [];
   const idx = [];
+  const rings = [[0.3, r0, 1], [len * 0.3, r0 + (r1 - r0) * 0.3, 0.32], [len, r1, 0]];
   for (let i = 0; i <= segs; i++) {
     const a = (i / segs) * Math.PI * 2;
     const cy = Math.cos(a);
     const sz = Math.sin(a);
-    pos.push(0.3, cy * r0, sz * r0, len, cy * r1, sz * r1);
-    colr.push(rgb[0], rgb[1], rgb[2], 0, 0, 0);
+    for (const [x, r, k] of rings) {
+      pos.push(x, cy * r, sz * r);
+      colr.push(rgb[0] * k, rgb[1] * k, rgb[2] * k);
+    }
   }
+  const n = rings.length;
   for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    for (let j = 0; j < n - 1; j++) {
+      const a = i * n + j;
+      const b = (i + 1) * n + j;
+      idx.push(a, a + 1, b + 1, a, b + 1, b);
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

@@ -77,7 +77,7 @@ function* lighthouse(ctx) {
   }
   // the rotating beam (live at LOD0; LOD1 / LOD2 keep the lamp)
   ctx.anim({
-    kind: 'beam', x: 0, y: H + 1.6, z: 0, axis: 'y', speed: 0.9, len: 320, r0: 0.5, r1: 22, rgb: [0.6, 0.56, 0.42],
+    kind: 'beam', x: 0, y: H + 1.6, z: 0, axis: 'y', speed: 0.9, len: 320, r0: 0.5, r1: 22, rgb: [0.3, 0.28, 0.21], tilt: -0.035, farLive: true,
     build(Bb, lod) {
       if (lod > 0) return;
       Bb.box('metal_painted', -0.9, -0.5, -0.5, 0.9, 0.5, 0.5, { col: P.darksteel });
@@ -111,9 +111,10 @@ function* observatory(ctx) {
         const a1 = ((i + 1) / 6) * (PI / 2);
         const p = (a, s) => [s * 1.1, Math.sin(a) * 9.25, Math.cos(a) * 9.25];
         S.quad4(Bb, 'metal_painted', p(a0, -1), p(a0, 1), p(a1, 1), p(a1, -1), { col: col(0x16181b) });
+        // raised shutter rails along both slit edges
+        const q = (a, x) => [x, Math.sin(a) * 9.42, Math.cos(a) * 9.42];
+        for (const [lo, hi] of [[-1.42, -1.12], [1.12, 1.42]]) S.quad4(Bb, 'metal_painted', q(a0, lo), q(a0, hi), q(a1, hi), q(a1, lo), { col: P.steel });
       }
-      Bb.box('metal_painted', -1.25, 0, 8.6, -1.1, 9.3, 9.3, { col: P.steel });
-      Bb.box('metal_painted', 1.1, 0, 8.6, 1.25, 9.3, 9.3, { col: P.steel });
     },
   });
   B.collide(-6.5, 8.9, -8.5, 6.5, 15.5, 4.5);
@@ -702,7 +703,8 @@ function* crater(ctx) {
   // lava lake + crust plates on the crater floor, steam vents, warning signs on the rim path
   const R = 34;
   const ly = gy(ctx, 0, 0) + 0.6;
-  S.lathe(B, 'int_glow', 0, ly, 0, [[0, 0], [R, 0.05]], { segs: 28, col: [3.2, 0.9, 0.12], glow: 2.6 });
+  // (lathe profiles run inward so the faces point up)
+  S.lathe(B, 'int_glow', 0, ly, 0, [[R, 0.05], [0, 0]], { segs: 28, col: [3.2, 0.9, 0.12], glow: 2.6 });
   // crust plates (dark rock islands)
   for (let i = 0; i < (ctx.detail ? 14 : 5); i++) {
     const a = i * 2.39996;
@@ -713,7 +715,7 @@ function* crater(ctx) {
     S.lathe(B, 'concrete', x, ly - 0.2, z, [[s, 0], [s * 0.7, 0.45], [0, 0.6]], { segs: 6, col: col(0x1c1a19), flat: true });
   }
   // rim of the lake: glowing cracks then dark rock
-  S.lathe(B, 'concrete', 0, ly - 0.4, 0, [[R - 0.5, 0.5], [R + 2, 0.9], [R + 9, 0.2], [R + 14, -1.5]], { segs: 28, col: col(0x2a2624), flat: true });
+  S.lathe(B, 'concrete', 0, ly - 0.4, 0, [[R + 14, -1.5], [R + 9, 0.2], [R + 2, 0.9], [R - 0.5, 0.5]], { segs: 28, col: col(0x2a2624), flat: true });
   ctx.hazard(-R, -R, R, R, ly + 1.5);
   if (ctx.detail) {
     for (let i = 0; i < 5; i++) {
@@ -790,17 +792,22 @@ function* ruins(ctx) {
 function* isle_pier(ctx) {
   const { B } = ctx;
   const top = deckTop(ctx, -4);
-  deck(ctx, -2, -6, 2, 34, top, { key: 'wood', col: P.plank, pitch: 5, pilesX: [-1.7, 1.7], pileKey: 'wood', pileCol: P.cedar });
+  // runs out past the surf line into ~5 m of water (shallow water reads as sand)
+  const L = 50;
+  deck(ctx, -2, -6, 2, L, top, { key: 'wood', col: P.plank, pitch: 5, pilesX: [-1.7, 1.7], pileKey: 'wood', pileCol: P.cedar });
+  deck(ctx, -2, L - 8, 6, L, top, { key: 'wood', col: P.plank, pitch: 5, pilesX: [-1.7, 5.7], pileKey: 'wood', pileCol: P.cedar });
   const g0 = gy(ctx, 0, -8);
   if (top - g0 > 0.3) S.stairs(B, 'concrete', -2, 2, -10, -6, g0, top, { col: C.concrete });
   if (ctx.detail) {
-    rail(ctx, [[-2, -6], [-2, 34], [2, 34], [2, -6]], top, 1.0, { col: P.white });
-    for (const z of [6, 20, 32]) bollard(ctx, 1.6, top, z);
-    lampBox(ctx, -1.7, top + 2.6, 33, 0.15, 0.2, 0.15, P.greenHot, 1.5);
-    B.cyl('metal_painted', -1.7, top, 33, 0.06, 2.4, { col: P.white, segs: 6 });
+    rail(ctx, [[-2, -6], [-2, L], [6, L]], top, 1.0, { col: P.white });
+    for (const z of [10, 24, 38]) bollard(ctx, 1.6, top, z);
+    for (const z of [L - 7, L - 1]) bollard(ctx, 5.6, top, z);
+    lampBox(ctx, -1.7, top + 2.6, L - 1, 0.15, 0.2, 0.15, P.greenHot, 1.5);
+    B.cyl('metal_painted', -1.7, top, L - 1, 0.06, 2.4, { col: P.white, segs: 6 });
+    for (const z of [8, 28]) postLamp(ctx, -1.7, z, 3.2, { y: top, pool: false });
   }
-  ctx.vehicle(['speedboat'], 5, -ctx.rec.y, 24, PI, 'parked');
-  ctx.spot('jetty', 0, top, 30, 0);
+  ctx.vehicle(['speedboat'], 9.5, -ctx.rec.y, L - 6, PI, 'parked');
+  ctx.spot('jetty', 2, top, L - 4, 0);
 }
 
 function* airfield(ctx) {
@@ -809,13 +816,14 @@ function* airfield(ctx) {
   const half = (d.width || 45) * 0.5 + 1.5;
   const L = rec.d;
   const end = d.end || 0; // -1: first piece (threshold at −z), 1: last piece
-  const big = ctx.lod === 2 ? 2.2 : ctx.lod === 1 ? 1.2 : 1;
+  // lamps grow with distance so the rows still read at night from afar (bloom does the rest)
+  const big = ctx.lod === 2 ? 7 : ctx.lod === 1 ? 3.5 : 2.4;
   const step = ctx.lod === 2 ? 60 : 30;
   for (let z = -L / 2 + 10; z <= L / 2 - 5; z += step) {
     for (const x of [-half, half]) {
       const y = gy(ctx, x, z);
       if (ctx.detail) B.cyl('metal_painted', x, y, z, 0.08, 0.35, { col: P.steel, segs: 4 });
-      lampBox(ctx, x, y + 0.42, z, 0.14 * big, 0.08 * big, 0.14 * big, [2.6, 2.4, 1.6], -2.5);
+      lampBox(ctx, x, y + 0.3 + 0.08 * big, z, 0.14 * big, 0.08 * big, 0.14 * big, [2.6, 2.4, 1.6], -3.5);
     }
   }
   if (end) {
@@ -855,6 +863,12 @@ export function virtualPois(W) {
     for (const [dx, dz] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) if (R.isOnRoad(x + dx, z + dz)) return true;
     return false;
   };
+  const densityOf = (x, z) => {
+    const V = G.vegetation;
+    if (!V || !V.densityAt) return 0;
+    const d = V.densityAt(x, z);
+    return Number.isFinite(d) ? d : 0;
+  };
   const add = (id, type, name, x, z, yaw, data, y) => out.push({ id: 'lmv_' + id, type, name, x, y: y !== undefined ? y : groundOf(x, z), z, yaw: yaw || 0, data: data || {}, virtual: true, district: null });
   const sites = W.sites || {};
   // wind turbines along the eastern ridge of the main range
@@ -870,17 +884,21 @@ export function virtualPois(W) {
       let best = -Infinity;
       let px = bx;
       let pz = bz;
-      for (let o = -90; o <= 90; o += 15) {
+      for (let o = -120; o <= 120; o += 15) {
         const x = bx + o * 0.36;
         const z = bz + o * 0.93;
+        // high ground in a clearing (natural tree cover would swallow the tower base)
         const h = W.heightAt(x, z);
-        if (h > best && !W.isWater(x, z) && !onRoad(x, z, 14)) {
-          best = h;
+        let dens = 0;
+        for (const [ex, ez] of [[0, 0], [8, 0], [-8, 0], [0, 8], [0, -8]]) dens = Math.max(dens, densityOf(x + ex, z + ez));
+        const score = h - dens * 260;
+        if (score > best && h > 30 && !W.isWater(x, z) && !onRoad(x, z, 14)) {
+          best = score;
           px = x;
           pz = z;
         }
       }
-      if (best > 30) add('turbine_' + k++, 'wind_turbine', '無限風の丘 風車', px, pz, Math.PI * 0.85);
+      if (best > -Infinity) add('turbine_' + k++, 'wind_turbine', '無限風の丘 風車', px, pz, Math.PI * 0.85);
     }
   }
   // radio telescope on the summit plateau
@@ -935,13 +953,17 @@ export function virtualPois(W) {
   if (sites.lighthouse) {
     const L = sites.lighthouse;
     let best = null;
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2;
-      for (let r = 40; r < 400; r += 6) {
+    // shoreline per direction; prefer a short walk from the lighthouse with deep water at the
+    // jetty head (30 m out), so the boat floats and the deck does not end on a sand flat
+    for (let i = 0; i < 36; i++) {
+      const a = (i / 36) * Math.PI * 2;
+      for (let r = 30; r < 420; r += 4) {
         const x = L.x + Math.sin(a) * r;
         const z = L.z + Math.cos(a) * r;
-        if (W.heightAt(x, z) < 0.6) {
-          if (!best || r < best.r) best = { r, a, x: L.x + Math.sin(a) * (r - 6), z: L.z + Math.cos(a) * (r - 6) };
+        if (W.heightAt(x, z) < 0.25) {
+          const depth = -W.heightAt(L.x + Math.sin(a) * (r + 30), L.z + Math.cos(a) * (r + 30));
+          const score = r + (depth < 2 ? 400 + (2 - depth) * 100 : 0);
+          if (!best || score < best.score) best = { score, r, a, x: L.x + Math.sin(a) * (r - 4), z: L.z + Math.cos(a) * (r - 4) };
           break;
         }
       }
@@ -981,7 +1003,7 @@ export const GREAT_BUILDERS = Object.assign({}, SMALL_BUILDERS, CIVIC_BUILDERS, 
 export const GREAT_LOTLESS = {
   lighthouse: [36, 36], observatory: [46, 46], radio_tower: [28, 28], viewpoint: [16, 12], stunt_jump: [8, 22], race_start: [36, 16],
   pier: [24, 300], marina: [120, 150], boat_dock: [30, 90], wind_turbine: [10, 10], radio_telescope: [36, 36], crater: [100, 100],
-  shipwreck: [16, 60], ruins: [32, 32], isle_pier: [8, 80], airfield: [110, 300], container_port: [300, 130],
+  shipwreck: [16, 60], ruins: [32, 32], isle_pier: [16, 110], airfield: [110, 300], container_port: [300, 130],
   shrine: [26, 44], temple: [34, 40], dam: [250, 60],
 };
 

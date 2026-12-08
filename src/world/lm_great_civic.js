@@ -960,12 +960,18 @@ function* dam(ctx) {
     B.box('concrete', -half, yR, z - (z < 0 ? 0 : 0.5), half, yR + 1.1, z + (z < 0 ? 0.5 : 0), { col: col(0xd6d1c8), tile: 2 });
     B.collide(-half, yR, z - (z < 0 ? 0 : 0.5), half, yR + 1.1, z + (z < 0 ? 0.5 : 0));
   }
+  // the road bridges the spillway on a slab; gate piers + hoist beam stand on the reservoir side
+  B.box('concrete', -14.5, yR - 1.1, zu, 14.5, yR, zd, { col: col(0xcfcac0), faces: 'nsewb' });
+  const zg0 = zu - 6;
+  const zg1 = zu - 0.6;
   if (ctx.lod !== 2) {
     for (let x = -14; x <= 14; x += 7) {
-      B.box('concrete', x - 1, crest - 1.6 - 6, zu - 1.5, x + 1, yR + 6, zd - 1, { col: concrete });
-      B.collide(x - 1, crest - 8, zu - 1.5, x + 1, yR + 6, zd - 1);
+      B.box('concrete', x - 1, crest - 1.6 - 6, zg0, x + 1, yR + 6, zg1, { col: concrete });
+      B.collide(x - 1, crest - 8, zg0, x + 1, yR + 6, zg1);
     }
-    B.box('concrete', -15, yR + 6, zu - 1.5, 15, yR + 8.5, zd - 1, { col: col(0xd6d1c8) });
+    B.box('concrete', -15, yR + 6, zg0, 15, yR + 8.5, zg1, { col: col(0xd6d1c8) });
+    // steel radial gates between the piers
+    for (let x = -10.5; x <= 10.5; x += 7) B.box('metal_painted', x - 2.5, crest - 1.6 - 3, zg0 + 1.5, x + 2.5, crest - 0.3, zg0 + 2.1, { col: col(0x4d6b7a), faces: 'nsewt' });
   }
   if (ctx.detail) {
     for (let x = -half + 10; x < half; x += 24) {
@@ -973,7 +979,7 @@ function* dam(ctx) {
       lampBox(ctx, x, yR + 0.15, zd - 1.6, 1.6, 0.01, 1.6, [0.4, 0.33, 0.22], -1);
     }
     for (const s of [-1, 1]) K.signBoard(ctx, s * (half - 6), yR + 2.6, zd + 0.02, 5, 's', ctx.sign(rec.name, ST.board), { h: 1.1 });
-    K.signBoard(ctx, 0, yR + 7.25, zd - 0.98, 12, 's', ctx.sign('ムゲンダム 1978', ST.boardW), { h: 1.6 });
+    K.signBoard(ctx, 0, yR + 7.25, zg1 + 0.02, 12, 's', ctx.sign('ムゲンダム 1978', ST.boardW), { h: 1.6 });
     // control house at the east end
     B.push(half - 6, yR + 0.12, zd + 6, 0);
     B.boxC('plaster', -4, 0, -3, 4, 3.6, 3, { col: col(0xe0dcd2) });

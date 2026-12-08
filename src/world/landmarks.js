@@ -594,6 +594,13 @@ function* buildItem(rec, buckets, mode) {
         } finally {
           B.pop();
         }
+        // `farLive` parts (the lighthouse beam) keep turning at LOD1, with no geometry of their own
+        if (spec.farLive && ctx.lod === 1) {
+          s.build = () => {};
+          s.gondola = null;
+          bakeAnim(s, GLOW_KEYS);
+          out.anims.push(s);
+        }
         return;
       }
       bakeAnim(s, GLOW_KEYS);
@@ -852,8 +859,8 @@ function finalizeItem(item, chunk) {
     toWorld(f, v.x, v.y || 0, v.z, _w);
     item.vlive.push({ spot: v, x: _w[0], y: v.y !== undefined ? _w[1] : NaN, z: _w[2], yaw: f.yaw + (v.yaw || 0), v: null, taken: false });
   }
-  // stage 2: rotating parts and interaction points (LOD0)
-  if (item.detail) {
+  // stage 2: rotating parts and interaction points (LOD0; `farLive` parts also at LOD1)
+  if (item.detail || item.out.anims.length) {
     if (item.out.anims.length) {
       try {
         makeAnims(item, chunk, makeMesh);
@@ -2008,7 +2015,11 @@ export const landmarks = registerSystem({
     const cam = G.camera ? G.camera.position : null;
     for (let i = 0; i < active.length; i++) {
       const item = active[i];
-      if (item.lod !== 0) continue;
+      if (item.lod !== 0) {
+        // far shells only carry `farLive` parts (lighthouse beam)
+        if (item.anims) updateAnims(item, dt, night, false);
+        continue;
+      }
       const d2 = (item.pos.x - px) ** 2 + (item.pos.z - pz) ** 2;
       if (item.anims || item.out.fx.length) {
         const cd2 = cam ? (item.pos.x - cam.x) ** 2 + (item.pos.z - cam.z) ** 2 : d2;
