@@ -84,6 +84,10 @@ Every report becomes an *incident* (pooled, max 24). Who learns about it:
     'witness'`). Killing or scaring the caller first stops the call. A phone report starts a
     *search* around the crime scene, not a pursuit.
   - glass broken by the player trips a shop alarm 4.5–6.5 s later (`by: 'alarm'`, floor 1).
+  - an explosion is always heard and called in at once (`by: 'alarm'`): a search at the blast.
+  - a witness report needs the incident on record (registered through `reportCrime` / the
+    listeners); a bare `crime` event emitted by someone else, or one from before a reset, is
+    dropped.
   - otherwise the incident expires unnoticed after 22 s (`stats().unnoticed`).
 - The same deed reported twice (combat's own report + an event listener, or several witnesses)
   merges into one incident: same victim and crime group, or same type within 10 m, within 1.6 s
@@ -168,7 +172,8 @@ near the impact point or in the line of fire.
   player is in a car), remount and follow when the player drives off.
 - Crew in a car fire from the windows at level ≥ 3.
 - A downed officer: radio line, colleagues provoked, `police:officerDown {npc, byPlayer, killer}`.
-- NPC crimes: nearby officers deal with the offender; otherwise a cruiser is dispatched.
+- NPC crimes: nearby officers deal with the offender; for serious ones (murder, gunfire,
+  explosion, robbery, arson, attacks on cops) a cruiser is dispatched otherwise.
 
 ## Roadblocks
 

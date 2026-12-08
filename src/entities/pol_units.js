@@ -517,6 +517,9 @@ export function npcResponse(inc, how) {
     }
   }
   if (near || S.level > 0) return;
+  // a cruiser is only dispatched for serious NPC crimes (scuffles are left to officers nearby)
+  const ty = inc.type;
+  if (ty !== 'murder' && ty !== 'gunfire' && ty !== 'explosion' && ty !== 'robbery' && ty !== 'arson' && ty !== 'copAssault' && ty !== 'copKill') return;
   const now = G.time.game;
   if (now - D.npcT < (how === 'witness' ? 25 : 45)) return;
   const P = G.player;

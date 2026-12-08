@@ -242,8 +242,13 @@ export function registerCrime(type, pos, opts) {
       if (G.police && G.police._npcCrime) G.police._npcCrime(inc, 'witness');
       return inc;
     }
-    let inc = findIncident(type, x, z, o.victim || null, 40, 45);
-    if (!inc) inc = addIncident(type, x, y, z, severity, o.victim, inst || P, false);
+    const inc = findIncident(type, x, z, o.victim || null, 40, 45);
+    if (!inc) {
+      // no such incident on record (it was never registered here, e.g. a bare `crime` event
+      // emitted by a test or scene, or the state was reset since): nothing to report
+      S.stats.stale = (S.stats.stale || 0) + 1;
+      return null;
+    }
     if (inc.known) {
       // a second caller: the police take it a little more seriously
       if (G.police && G.police._know && severity > 0) G.police._know(type, severity * 0.2, 'witness', p, 0);
@@ -293,6 +298,10 @@ export function registerCrime(type, pos, opts) {
   if (eye || (S.level > 0 && S.seen)) {
     if (eye && eye.kind === 'patrol' && G.police && G.police._adoptPatrol) G.police._adoptPatrol(eye.eye);
     know(inc, 'cop', eye ? eye.eye : null, o.floor || 0);
+  } else if (type === 'explosion') {
+    // a blast is heard blocks away: it is always called in at once — the police search the
+    // scene (they do not know who did it or where they went)
+    know(inc, 'alarm', null, 0);
   }
   return inc;
 }
