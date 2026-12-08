@@ -5,20 +5,22 @@
 // shots through G.combat.npcFire at a per-weapon trigger discipline (FIRE table). Low wanted
 // levels: approach, 「動くな!」, taser a runner, pull the player out of a stopped car, arrest after
 // ARREST_TIME s within reach (G.player.arrest()). From level 3 (or when threatened): lethal force
-// with distance bands, flanking, strafing, chasing on foot, search sweeps, giving up on
-// unreachable targets. Officers ride in their unit's vehicle and get in / out of it.
+// with distance bands, cover behind the unit's car, flanking, strafing, chasing on foot, search
+// sweeps, giving up on unreachable targets. Officers ride in their unit's vehicle and get in / out.
 
 import { G, reportError } from '../core/game.js';
-import { S, OFFICER, FIRE, rnd, pick, d2, wrapPi, shout, radio, lineOfSight, isNight, cameraSees } from './pol_shared.js';
+import { S, OFFICER, FIRE, rnd, pick, d2, wrapPi, shout, lineOfSight, isNight, cameraSees, radio, playerSpeed } from './pol_shared.js';
 
 export const ARREST_TIME = 3.2;
 const THINK = 0.2;
 const fireOpts = { skill: 0.6, spreadMul: 1.3 };
 const gotoOpts = { run: true, stopDist: 1.5, path: false };
 const _goal = { x: 0, y: NaN, z: 0 };
+const scriptedOpts = { react: false };
 
 let arrestPrompt = false;
 const arrestEvent = { officer: null, t: 0, total: ARREST_TIME };
+const downEvent = { npc: null, byPlayer: false, killer: null };
 
 export class Officer {
   constructor(npc, kind, unit, seat) {
@@ -31,9 +33,10 @@ export class Officer {
     this.weapon = '';
     this.handle = null;
     this.aiming = false;
+    this.aimAt = null;
     this.reaim = 0;
     this.thinkT = Math.random() * THINK;
-    this.fireT = rnd(0.6, 1.4);
+    this.fireT = rnd(0.8, 1.6);
     this.burst = 0;
     this.sees = false;
     this.seeT = -99;
@@ -41,7 +44,7 @@ export class Officer {
     this.goalZ = NaN;
     this.goalT = 0;
     this.side = Math.random() < 0.5 ? -1 : 1;
-    this.strafeT = rnd(2, 4);
+    this.strafeT = rnd(2.5, 5);
     this.arrestT = 0;
     this.pullT = 0;
     this.shoutT = 0;
@@ -55,8 +58,8 @@ export class Officer {
     this.guard = null; // {x, z} roadblock post
     this.bestDist = Infinity;
     this.progressT = 0;
-    this.holdT = 0;
     this.npcTarget = null; // an NPC offender this officer deals with
+    this.mountT = 0; // trying to get back into the unit's car
     this.born = G.time.game;
   }
 
@@ -88,6 +91,8 @@ export class Officer {
   }
 
   setAiming(on) {
+    on = !!on;
+    if (on && this.aimAt) this.npc.aimTarget = this.aimAt;
     if (on === this.aiming) return;
     this.aiming = on;
     if (this.handle && this.handle.setAiming) this.handle.setAiming(on);
@@ -96,6 +101,7 @@ export class Officer {
   /** run / walk to a point (re-issues goTo only when the goal moved) */
   moveTo(x, z, run, stopDist) {
     const n = this.npc;
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     const moved = !Number.isFinite(this.goalX) || d2(x, z, this.goalX, this.goalZ) > 4 || n.behavior !== 'goto' || G.time.game - this.goalT > 2.5;
     if (!moved) return;
     this.goalX = x;
@@ -119,7 +125,11 @@ export class Officer {
     const n = this.npc;
     this.goalX = NaN;
     if (n.behavior !== 'scripted') {
-      n.setBehavior('scripted', { react: false });
+      try {
+        n.setBehavior('scripted', scriptedOpts);
+      } catch (err) {
+        reportError(err, 'police', 'hold');
+      }
       this.reaim = 2;
     }
   }
@@ -168,25 +178,23 @@ export class Officer {
     const f = FIRE[this.weapon] || FIRE.pistol;
     fireOpts.skill = n.skill || this.def.skill;
     fireOpts.spreadMul = S.level >= 5 ? 1.05 : S.level >= 3 ? 1.2 : 1.4;
-    let ok = false;
     try {
-      ok = G.combat && G.combat.npcFire ? G.combat.npcFire(n, tgt, this.weapon, fireOpts) : false;
+      if (G.combat && G.combat.npcFire) G.combat.npcFire(n, tgt, this.weapon, fireOpts);
     } catch (err) {
       reportError(err, 'police', 'npcFire');
     }
-    if (n.character && n.character.recoil) n.character.recoil(this.weapon === 'rifle' ? 0.5 : 0.8);
     this.burst--;
     this.fireT = this.burst > 0 ? f.gap : rnd(f.pause[0], f.pause[1]);
     if (this.burst <= 0 && Math.random() < 0.12) shout(n, this.weapon === 'taser' ? 'stop' : 'fire');
-    return ok;
   }
 
   /** start a burst if the trigger is ready */
   trigger(tgt) {
+    this.aimAt = tgt;
+    this.npc.aimTarget = tgt;
     if (this.burst > 0 || this.fireT > 0) return;
     const f = FIRE[this.weapon] || FIRE.pistol;
     this.burst = f.burst;
-    this.aimAt = tgt;
   }
 
   think(dt) {
@@ -194,21 +202,26 @@ export class Officer {
     const P = G.player;
     if (n.vehicle) {
       this.mode = 'ride';
+      this.mountT = 0;
       this.sees = seesPlayer(this);
       if (this.sees) this.seeT = G.time.game;
       return;
     }
-    if (n.state === 'ragdoll' || n.state === 'getup' || n.state === 'injured' || (n.stunnedUntil && n.stunnedUntil > G.time.now)) {
+    if (n.state === 'ragdoll' || n.state === 'getup' || n.state === 'injured' || n.state === 'dead' || (n.stunnedUntil && n.stunnedUntil > G.time.now)) {
       this.burst = 0;
+      this.arrestT = 0;
       return;
     }
-    // stand down → back to the car / walk away (units module despawns us out of view)
-    if (S.level <= 0 || S.ignore || this.unit && this.unit.standing) {
+    const u = this.unit;
+    // stand down → back to the car / walk away (the units module despawns us out of view)
+    if ((S.level <= 0 && !this.npcTarget) || (u && u.standing)) {
       this.standDown(dt);
       return;
     }
-    if (this.npcTarget) {
-      if (this.dealWithNpc(dt)) return;
+    if (this.npcTarget && this.dealWithNpc(dt)) return;
+    if (S.level <= 0 || S.ignore) {
+      this.standDown(dt);
+      return;
     }
     if (!P || !P.pos || P.state === 'dead' || P.state === 'busted') {
       this.burst = 0;
@@ -218,16 +231,20 @@ export class Officer {
     }
     this.sees = seesPlayer(this);
     if (this.sees) this.seeT = G.time.game;
+    // the unit wants its crew back in the car (the player drove off)
+    if (u && u.recall && u.v && u.v.alive !== false && !u.v.wrecked && this.mount(dt)) return;
     const recent = G.time.game - this.seeT < 1.5;
     const tp = P.pos;
     const dist = Math.sqrt(d2(tp.x, tp.z, n.pos.x, n.pos.z));
     // guards at a roadblock hold their post until the player comes close
-    if (this.guard && dist > 70 && !recent) {
+    if (this.guard && dist > 60 && !(recent && dist < 90)) {
       this.burst = 0;
       if (d2(n.pos.x, n.pos.z, this.guard.x, this.guard.z) > 9) this.moveTo(this.guard.x, this.guard.z, false, 1);
       else {
         this.hold();
         this.mode = 'guard';
+        this.aimAt = P;
+        this.setWeapon(this.def.weapon, S.level >= 3 && recent);
         this.faceTo(tp.x, tp.z, 0.3);
       }
       return;
@@ -238,30 +255,56 @@ export class Officer {
     else this.arrest(dist, recent, dt);
   }
 
+  /** walk back to the unit's car and get in; → true while busy with it */
+  mount(dt) {
+    const n = this.npc;
+    const v = this.unit.v;
+    const dd = d2(v.pos.x, v.pos.z, n.pos.x, n.pos.z);
+    if (dd > 60 * 60) return false;
+    this.mountT += dt;
+    if (this.mountT > 14) return false; // could not get in: stay on foot
+    this.mode = 'mount';
+    this.burst = 0;
+    this.setAiming(false);
+    if (n.behavior !== 'enterVehicle' || this.mountT < dt * 1.5) {
+      let seat = this.seat >= 0 && v.seats && v.seats[this.seat] && !v.seats[this.seat].occupant ? this.seat : -1;
+      if (seat < 0 && typeof v.freeSeat === 'function') seat = v.freeSeat(false);
+      if (seat >= 0) {
+        this.seat = seat;
+        try {
+          n.enterVehicle(v, seat, { walk: true, run: true });
+        } catch (err) {
+          reportError(err, 'police', 'mount');
+        }
+      } else return false;
+    }
+    return true;
+  }
+
   // ---- low levels: stop, taser, pull out, arrest ---------------------------------------------
   arrest(dist, recent, dt) {
     const n = this.npc;
     const P = G.player;
     const tp = P.pos;
     const v = P.vehicle;
-    const pSpeed = v ? Math.abs(v.speed || 0) : Math.hypot(P.velocity ? P.velocity.x : 0, P.velocity ? P.velocity.z : 0);
+    const pSpeed = playerSpeed();
     this.mode = 'arrest';
     this.aimAt = P;
     if (!recent && dist > 8) {
       // go where the player was last seen
       this.arrestT = 0;
       this.setWeapon(this.def.soft || this.def.weapon, false);
-      this.moveTo(S.lastKnown.x, S.lastKnown.z, true, 2.5);
       if (d2(n.pos.x, n.pos.z, S.lastKnown.x, S.lastKnown.z) < 16) this.sweep();
+      else this.moveTo(S.lastKnown.x, S.lastKnown.z, true, 2.5);
       return;
     }
-    if (!this.stopShout && dist < 16) {
+    if (!this.stopShout && dist < 18) {
       this.stopShout = true;
       shout(n, v ? 'out' : P.aiming ? 'drop' : 'stop');
-      if (G.ui && G.ui.subtitle) G.ui.subtitle(v ? '「車から降りろ! 両手を見せるんだ!」' : '「動くな! 警察だ!」', { speaker: this.def.name, duration: 2.4 });
+      if (G.ui && G.ui.subtitle) G.ui.subtitle(v ? '「車から降りろ! 両手を見せるんだ!」' : '「動くな! 警察だ!」', { speaker: this.def.speaker, duration: 2.4 });
     }
     // taser a runner
-    if (this.def.soft === 'taser' && !v && dist < 9.5 && dist > 2.2 && pSpeed > 2.2 && this.sees && this.fireT <= 0) {
+    if (this.def.soft === 'taser' && !v && dist < 9.5 && dist > 2.2 && pSpeed > 2.2 && this.sees) {
       this.setWeapon('taser', true);
       this.hold();
       this.mode = 'hold';
@@ -270,7 +313,6 @@ export class Officer {
     }
     if (dist > 3.2) {
       this.burst = 0;
-      this.mode = 'arrest';
       this.setWeapon(this.def.soft || this.def.weapon, false);
       this.moveTo(tp.x, tp.z, dist > 5, 2.4);
       this.arrestT = Math.max(0, this.arrestT - dt * 2);
@@ -293,6 +335,13 @@ export class Officer {
           } catch (err) {
             reportError(err, 'police', 'pull out');
           }
+          if (P.vehicle === null || P.vehicle === undefined) {
+            try {
+              if (P.ragdoll) P.ragdoll({ duration: 1.2 });
+            } catch (_) {
+              /* player busy */
+            }
+          }
         }
       } else this.pullT = 0;
       return;
@@ -307,7 +356,6 @@ export class Officer {
       }
     } else this.arrestT = Math.max(0, this.arrestT - dt * 1.5);
     arrestEvent.officer = this;
-    arrestEvent.t = this.arrestT;
     S.arrestT = Math.max(S.arrestT, this.arrestT);
     if (this.arrestT >= ARREST_TIME && (P.state === 'foot' || P.state === 'ragdoll' || P.state === 'swim')) {
       this.arrestT = 0;
@@ -324,10 +372,11 @@ export class Officer {
     const f = FIRE[weapon] || FIRE.pistol;
     const tgt = P.vehicle && P.vehicle.alive !== false ? P.vehicle : P;
     this.arrestT = 0;
+    this.aimAt = tgt;
     if (!recent) {
       this.burst = 0;
       this.setWeapon(weapon, false);
-      if (G.time.game - this.seeT < 8) {
+      if (G.time.game - this.seeT < 8 && d2(n.pos.x, n.pos.z, S.lastKnown.x, S.lastKnown.z) > 36) {
         // last seen spot, flanking a little
         const ox = Math.cos(n.yaw) * this.side * 6;
         const oz = -Math.sin(n.yaw) * this.side * 6;
@@ -336,7 +385,7 @@ export class Officer {
       } else this.sweep();
       return;
     }
-    // a moving car: chase on foot only at close range, shoot it from level 3
+    // a moving car: shoot it only from level 3
     const fast = P.vehicle && Math.abs(P.vehicle.speed || 0) > 7;
     const maxD = f.range * (fast ? 0.6 : 0.72);
     const minD = Math.min(14, f.range * 0.22);
@@ -365,9 +414,8 @@ export class Officer {
       const az = n.pos.z - tp.z;
       const al = Math.hypot(ax, az) || 1;
       const want = Math.max(minD + 4, maxD * 0.6);
-      const px = tp.x + (ax / al) * want + (-az / al) * this.side * Math.min(10, dist * 0.25);
-      const pz = tp.z + (az / al) * want + (ax / al) * this.side * Math.min(10, dist * 0.25);
-      this.moveTo(px, pz, true, 2);
+      const lat = this.side * Math.min(10, dist * 0.25);
+      this.moveTo(tp.x + (ax / al) * want + (-az / al) * lat, tp.z + (az / al) * want + (ax / al) * lat, true, 2);
       this.mode = 'chase';
       if (dist < 25 && this.shoutT <= 0) {
         this.shoutT = 5;
@@ -382,10 +430,12 @@ export class Officer {
       this.mode = 'hold';
       return;
     }
-    // strafe / reposition now and then (cover-ish): sidestep across the line of fire
+    // cover-ish: use the unit's car as cover when it is close and between us and the player
+    if (this.coverMove(dist, minD)) return;
+    // strafe / reposition now and then: sidestep across the line of fire
     this.strafeT -= dt;
     if (this.strafeT <= 0 && dist > minD) {
-      this.strafeT = rnd(3, 6);
+      this.strafeT = rnd(3.5, 6.5);
       const ax = n.pos.x - tp.x;
       const az = n.pos.z - tp.z;
       const al = Math.hypot(ax, az) || 1;
@@ -412,19 +462,45 @@ export class Officer {
     this.trigger(tgt);
   }
 
+  /** move behind the unit's car (relative to the player) once per engagement; → true while moving */
+  coverMove(dist, minD) {
+    const n = this.npc;
+    const u = this.unit;
+    const v = u && u.v;
+    if (!v || v.alive === false || v.wrecked || v.driver === G.player || dist < minD || dist > 60) return false;
+    if (this.mode === 'cover' && n.behavior === 'goto') return true;
+    if (this.coverDone) return false;
+    if (d2(v.pos.x, v.pos.z, n.pos.x, n.pos.z) > 22 * 22 || Math.abs(v.speed || 0) > 1.5) return false;
+    const tp = G.player.pos;
+    const ax = v.pos.x - tp.x;
+    const az = v.pos.z - tp.z;
+    const al = Math.hypot(ax, az) || 1;
+    const back = (v.halfWidth || 1) + 1.6;
+    const cx = v.pos.x + (ax / al) * back + (-az / al) * this.side * 1.4;
+    const cz = v.pos.z + (az / al) * back + (ax / al) * this.side * 1.4;
+    this.coverDone = true;
+    if (d2(cx, cz, n.pos.x, n.pos.z) < 2.5) return false;
+    this.moveTo(cx, cz, true, 0.6);
+    this.mode = 'cover';
+    this.setWeapon(this.def.weapon, false);
+    return true;
+  }
+
   /** sweep the search area: random points inside it */
   sweep() {
     const n = this.npc;
     const sa = S.search;
     this.mode = 'search';
     this.setAiming(false);
-    if (!Number.isFinite(this.goalX) || d2(n.pos.x, n.pos.z, this.goalX, this.goalZ) < 9 || G.time.game - this.goalT > 12) {
-      const r = sa.active ? sa.r * 0.8 : 25;
+    this.coverDone = false;
+    if (!Number.isFinite(this.goalX) || d2(n.pos.x, n.pos.z, this.goalX, this.goalZ) < 9 || G.time.game - this.goalT > 12 || n.behavior !== 'goto') {
+      const r = sa.active ? Math.min(sa.r * 0.8, 90) : 25;
       const cx = sa.active ? sa.x : S.lastKnown.x;
       const cz = sa.active ? sa.z : S.lastKnown.z;
       const a = Math.random() * Math.PI * 2;
       const rr = Math.sqrt(Math.random()) * r;
       this.goalT = 0;
+      this.goalX = NaN;
       this.moveTo(cx + Math.cos(a) * rr, cz + Math.sin(a) * rr, Math.random() < 0.5, 2);
       if (Math.random() < 0.2) shout(n, 'lost');
     }
@@ -439,8 +515,8 @@ export class Officer {
     this.mode = 'leave';
     const u = this.unit;
     const v = u && u.v;
-    if (v && v.alive !== false && !v.wrecked && !u.gone && d2(v.pos.x, v.pos.z, n.pos.x, n.pos.z) < 70 * 70) {
-      if (n.behavior !== 'enterVehicle' || this.standT > 25) {
+    if (v && v.alive !== false && !v.wrecked && !u.gone && v.driver !== G.player && d2(v.pos.x, v.pos.z, n.pos.x, n.pos.z) < 70 * 70 && this.standT < 25) {
+      if (n.behavior !== 'enterVehicle') {
         let seat = this.seat >= 0 && v.seats && v.seats[this.seat] && !v.seats[this.seat].occupant ? this.seat : -1;
         if (seat < 0 && typeof v.freeSeat === 'function') seat = v.freeSeat(false);
         if (seat >= 0) {
@@ -456,7 +532,7 @@ export class Officer {
     }
     // no car: walk away from the player
     const P = G.player;
-    if (P && P.pos && !Number.isFinite(this.goalX)) {
+    if (P && P.pos && (!Number.isFinite(this.goalX) || n.behavior !== 'goto')) {
       const ax = n.pos.x - P.pos.x;
       const az = n.pos.z - P.pos.z;
       const al = Math.hypot(ax, az) || 1;
@@ -464,22 +540,36 @@ export class Officer {
     }
   }
 
-  /** an NPC offender (fight, mugging): stop it, arrest-ish, shoot when it shoots back */
+  /** an NPC offender (fight, mugging): stop it, shoot when it is armed and fights on */
   dealWithNpc() {
     const n = this.npc;
     const t = this.npcTarget;
-    if (!t || t.alive === false || t.state === 'dead' || d2(t.pos.x, t.pos.z, n.pos.x, n.pos.z) > 70 * 70 || (S.level > 0 && G.time.game - S.seenT < 10)) {
+    if (!t || t.alive === false || t.state === 'dead' || d2(t.pos.x, t.pos.z, n.pos.x, n.pos.z) > 80 * 80 || (S.level > 0 && G.time.game - S.seenT < 10)) {
       this.npcTarget = null;
       return false;
     }
     this.mode = 'npc';
-    if (n.behavior !== 'attack') {
+    const dist = Math.sqrt(d2(t.pos.x, t.pos.z, n.pos.x, n.pos.z));
+    this.aimAt = t;
+    if (dist > 14) {
+      this.setWeapon(this.def.weapon, false);
+      this.moveTo(t.pos.x, t.pos.z, true, 6);
+      return true;
+    }
+    if (this.shoutT <= 0) {
+      this.shoutT = 4;
       shout(n, 'civ');
-      try {
-        n.attack(t);
-      } catch (err) {
-        reportError(err, 'police', 'attack npc');
-      }
+    }
+    const armed = t.weapon === 'pistol' || t.weapon === 'rifle' || t.weapon === 'smg' || t.state === 'attack';
+    this.hold();
+    this.mode = 'hold';
+    if (armed && (t.state === 'attack' || t.behavior === 'attack')) {
+      this.setWeapon(this.def.weapon, true);
+      this.trigger(t);
+    } else {
+      // unarmed / calm: point the gun, then taser it
+      this.setWeapon(this.def.soft || this.def.weapon, true);
+      if (this.def.soft && dist < 9) this.trigger(t);
     }
     return true;
   }
@@ -500,12 +590,12 @@ export function seesPlayer(off) {
   const dz = tp.z - oz;
   const dd = dx * dx + dz * dz;
   const air = v && v.def && v.def.class === 'heli';
-  let range = air ? 190 : v ? 70 : isNight() && !P.vehicle ? 40 : 56;
+  let range = air ? 190 : v ? 75 : isNight() && !P.vehicle ? 40 : 58;
   range *= S.vis * S.recog;
   if (dd > range * range) return false;
   if (!v && dd > 12 * 12 && G.time.game - off.seeT > 2) {
     const a = Math.abs(wrapPi(Math.atan2(dx, dz) - n.yaw));
-    if (a > 1.35) return false;
+    if (a > 1.4) return false;
   }
   const oy = v ? v.pos.y + (air ? -1 : 1.5) : n.pos.y + 1.6;
   return lineOfSight(ox, oy, oz, tp.x, tp.y + 1.2, tp.z, v ? v.body : null);
@@ -523,8 +613,9 @@ function doArrest(off) {
   const P = G.player;
   if (!P || typeof P.arrest !== 'function') return;
   let ok = false;
+  const level = S.level;
   try {
-    ok = P.arrest();
+    ok = P.arrest() !== false;
   } catch (err) {
     reportError(err, 'police', 'arrest');
   }
@@ -533,7 +624,7 @@ function doArrest(off) {
   radio('arrest', P.pos.x, P.pos.z, null, true);
   if (G.stats && G.stats.inc) G.stats.inc('police_arrests', 1);
   if (S.episodeMax >= 3 && G.news && G.news.post) G.news.post('大規模追跡の末、容疑者を逮捕。けが人の有無を確認中', 'crime');
-  G.events.emit('police:arrest', { officer: off.npc, level: S.level });
+  G.events.emit('police:arrest', { officer: off.npc, level });
 }
 
 function onOfficerDown(off) {
@@ -541,7 +632,8 @@ function onOfficerDown(off) {
   off.burst = 0;
   const n = off.npc;
   const hit = n._lastHit;
-  const byPlayer = !!(hit && G.player && (hit.instigator === G.player || hit.instigator === G.player.vehicle));
+  const inst = hit && hit.instigator;
+  const byPlayer = !!(inst && G.player && (inst === G.player || inst === G.player.vehicle));
   S.copsDown++;
   if (G.time.game - S.downLineT > 8) {
     S.downLineT = G.time.game;
@@ -553,9 +645,14 @@ function onOfficerDown(off) {
     if (o === off || !o.alive) continue;
     if (d2(o.npc.pos.x, o.npc.pos.z, n.pos.x, n.pos.z) > 60 * 60) continue;
     if (byPlayer) o.provoked = true;
-    else if (hit && hit.instigator && hit.instigator.type === 'npc' && hit.instigator.alive) o.npcTarget = hit.instigator;
+    else if (inst && inst.type === 'npc' && inst.alive) o.npcTarget = inst;
+    if (Math.random() < 0.4) shout(o.npc, 'down');
   }
-  G.events.emit('police:officerDown', { npc: n, byPlayer });
+  if (G.stats && G.stats.inc && byPlayer) G.stats.inc('police_killed', 1);
+  downEvent.npc = n;
+  downEvent.byPlayer = byPlayer;
+  downEvent.killer = inst || null;
+  G.events.emit('police:officerDown', downEvent);
 }
 
 /** spawn an officer on foot (pos) or seated (vehicle + seat) */
@@ -570,9 +667,10 @@ export function spawnOfficer(kind, opts) {
       yaw: o.yaw || 0,
       preset: def.preset,
       faction: def.faction,
-      weapon: 'pistol',
+      weapon: def.weapon === 'pistol' ? 'pistol' : null,
       health: def.health,
       name: def.name,
+      seed: (Math.random() * 1e9) | 0,
       traits: { brave: 1, lawful: 1, aggr: 0.45, curious: 0.2, drunk: 0 },
       persistent: true,
       behavior: 'scripted',
@@ -586,20 +684,22 @@ export function spawnOfficer(kind, opts) {
     reportError(err, 'police', 'spawnOfficer');
   }
   if (!npc) return null;
-  if (o.vehicle && npc.vehicle !== o.vehicle) {
-    // the seat was refused (taken): keep the officer on foot next to the car
-    if (!npc.vehicle && o.vehicle.pos) npc.pos.set(npc.pos.x, npc.pos.y, npc.pos.z);
-  }
   npc.armor = def.armor;
   npc.skill = def.skill;
   npc.maxHealth = def.health;
   npc.health = def.health;
+  npc.displayName = def.name;
   const off = new Officer(npc, kind, o.unit || null, o.seat);
   npc._pol = off;
-  off.setWeapon(def.soft && S.level <= 2 ? def.soft : def.weapon, false);
+  if (!npc.vehicle) off.setWeapon(def.soft && S.level <= 2 ? def.soft : def.weapon, false);
+  else {
+    off.weapon = '';
+    npc.weapon = def.weapon;
+  }
+  if (o.guard) off.guard = { x: o.guard.x, z: o.guard.z };
   S.officers.push(off);
-  const key = kind === 'officer' ? 'foot' : kind;
-  S.stats.spawned[key] = (S.stats.spawned[key] || 0) + 1;
+  S.stats.spawned[kind] = (S.stats.spawned[kind] || 0) + 1;
+  if (!o.vehicle) S.stats.spawned.foot++;
   return off;
 }
 
@@ -623,14 +723,32 @@ export function removeOfficer(off) {
   if (i >= 0) S.officers.splice(i, 1);
 }
 
+/** when the officer's weapon model should show: on foot only (seated ones keep it stowed) */
+function syncSeated(o) {
+  const n = o.npc;
+  if (n.vehicle && o.weapon) {
+    try {
+      if (G.weapons && G.weapons.detachFrom) G.weapons.detachFrom(n);
+    } catch (_) {
+      /* gone */
+    }
+    o.weapon = '';
+    o.handle = null;
+    o.aiming = false;
+  } else if (!n.vehicle && !o.weapon && n.alive) {
+    o.setWeapon(o.def.soft && S.level <= 2 && !o.provoked ? o.def.soft : o.def.weapon, false);
+  }
+}
+
 /** per fixed tick: officer AI, cleanup of the dead / left-behind */
 export function officersTick(dt) {
   S.arrestT = 0;
   const P = G.player;
+  const list = G.npcs ? G.npcs.list : null;
   for (let i = S.officers.length - 1; i >= 0; i--) {
     const o = S.officers[i];
     const n = o.npc;
-    if (!n || o.gone || (G.npcs && G.npcs.list.indexOf(n) < 0 && !n.alive)) {
+    if (!n || o.gone || (list && list.indexOf(n) < 0)) {
       if (!o.gone) {
         o.gone = true;
         if (n) n._pol = null;
@@ -638,14 +756,17 @@ export function officersTick(dt) {
       S.officers.splice(i, 1);
       continue;
     }
+    if (n.alive) syncSeated(o);
     o.tick(dt);
     // cleanup: corpses / stood-down officers out of view or far
     if (!P || !P.pos) continue;
     const far2 = d2(n.pos.x, n.pos.z, P.pos.x, P.pos.z);
-    const rideHome = n.vehicle && o.unit && o.unit.gone;
+    const u = o.unit;
+    const rideHome = n.vehicle && (!u || u.gone);
     const leaving = o.mode === 'leave' && !n.vehicle;
-    if (rideHome || (o.dead && (o.deadT > 90 || (o.deadT > 20 && far2 > 40 * 40 && !cameraSees(n.pos.x, n.pos.y, n.pos.z, 1)))) ||
-      (leaving && ((far2 > 45 * 45 && !cameraSees(n.pos.x, n.pos.y, n.pos.z, 1)) || o.standT > 32)) ||
+    if (rideHome ||
+      (o.dead && (o.deadT > 90 || (o.deadT > 20 && far2 > 40 * 40 && !cameraSees(n.pos.x, n.pos.y, n.pos.z, 1)))) ||
+      (leaving && ((far2 > 45 * 45 && !cameraSees(n.pos.x, n.pos.y, n.pos.z, 1)) || o.standT > 40)) ||
       (!n.vehicle && far2 > 420 * 420 && !cameraSees(n.pos.x, n.pos.y, n.pos.z, 1))) {
       removeOfficer(o);
     }
