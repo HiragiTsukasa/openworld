@@ -26,7 +26,7 @@ const CSS = `
   background:linear-gradient(135deg,#FF3D71,#a3267f 55%,#2DE2E6);box-shadow:0 6px 18px rgba(255,61,113,.35)}
 .sbx-hero .t{font:900 18px/1.1 var(--mg-font)}
 .sbx-hero .s{font-size:11.5px;color:var(--mg-dim);margin-top:3px}
-.sbx-hero .used{margin-left:auto;flex:none;display:flex;align-items:center;gap:4px;height:24px;padding:0 9px;border-radius:12px;
+.sbx-hero .used{margin-top:5px;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:10px;
   font:800 10.5px var(--mg-font);color:#FF3D71;background:rgba(255,61,113,.14);box-shadow:inset 0 0 0 1px rgba(255,61,113,.4)}
 .sbx-app>.mg-tabs{flex:none;margin:0 -2px 6px;padding-bottom:6px}
 .sbx-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 2px 16px;-webkit-overflow-scrolling:touch;touch-action:pan-y}
@@ -1011,8 +1011,8 @@ function render(container) {
   injectCSS('sbx-app', CSS);
   const root = el('div', { class: 'sbx-app' });
   const hero = el('div', { class: 'sbx-hero', html:
-    '<div class="ic">' + icon('sparkle', 26) + '</div><div><div class="t">サンドボックス</div><div class="s">なんでも出せる・変えられる</div></div>' +
-    (sb.used ? '<div class="used">' + icon('sparkle', 12) + 'サンドボックス使用</div>' : '') });
+    '<div class="ic">' + icon('sparkle', 26) + '</div><div><div class="t">サンドボックス</div><div class="s">なんでも出せる・変えられる</div>' +
+    (sb.used ? '<div class="used">' + icon('sparkle', 12) + 'サンドボックス使用</div>' : '') + '</div>' });
   root.appendChild(hero);
   const body = el('div', { class: 'sbx-body mg-scroll' });
   const draw = (i) => {

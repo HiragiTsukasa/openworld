@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { boomboxModel, portalModel, pulseRing, magnetModel } from './sbx_gd_models.js';
 
+const EXPLOSIVE_PROPS = ['explosive_barrel', 'gas_canister'];
+
 const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 const _d = new THREE.Vector3();
@@ -36,6 +38,7 @@ function camAim(p, maxDist, groups) {
 }
 function hostile(n) {
   if (!n || !n.alive) return false;
+  if (n.hired || (n.sbxMode && n.sbxMode !== 'hostile')) return n.target === G.player;
   if (n.sbxMode === 'hostile' || n.faction === 'police' || n.faction === 'swat' || n.faction === 'military') return true;
   if (n.target && n.target === G.player) return true;
   return typeof n.faction === 'string' && n.faction.indexOf('gang') === 0;
@@ -90,14 +93,15 @@ export function scan(p) {
       add({ pos: k.pos, icon: k.kind === 'money' ? 'yen' : k.kind === 'weapon' ? 'weapon' : k.kind === 'health' ? 'heart' : 'gift', color: '#FFD23F', height: 1.2 });
     }
   }
-  const ph = G.physics;
-  if (ph && ph.overlapSphere) {
-    ph.overlapSphere(p.pos, 50, (c, e) => {
-      if (e && e.type === 'prop' && e.def && e.def.brk === 'explode' && !e.broken) {
+  if (G.props && G.props.query) {
+    for (const k of EXPLOSIVE_PROPS) {
+      const list = G.props.query(p.pos, 50, k) || [];
+      for (const e of list) {
+        if (!e || e.broken || e.alive === false) continue;
         res.explosives++;
         if (res.explosives <= 6) add({ entity: e, icon: 'fire', color: '#FF7A45', height: 1.6 });
       }
-    });
+    }
   }
   SC.markT = 8;
   SC.last = res;

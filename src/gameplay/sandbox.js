@@ -199,6 +199,12 @@ export function removeEntity(e) {
     if (e.sbxBoombox && G.gadgets && G.gadgets.removeBoombox) return G.gadgets.removeBoombox(e);
     if (e.type === 'prop' && G.props) {
       if (typeof G.props.remove === 'function') return G.props.remove(e) !== false;
+      // free (spawned) props: release quietly — breaking an explosive barrel would blow up
+      if (e.rec && e.rec.free && typeof G.props._removeFree === 'function') {
+        if (G.particles && e.pos) G.particles.emit('dust', e.pos, { count: 5 });
+        G.props._removeFree(e.rec);
+        return true;
+      }
       if (G.destruction && G.destruction.break) return G.destruction.break(e, { type: 'explosion', instigator: G.player || null }) !== false;
     }
     if (e.type === 'structure' && G.destruction && G.destruction.break) return G.destruction.break(e, { type: 'explosion' }) !== false;

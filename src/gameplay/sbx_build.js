@@ -368,13 +368,20 @@ const CSS = `
  border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:flex;gap:8px;align-items:center;pointer-events:none}
 .sbx-info b{color:var(--mg-cyan);font-weight:800}
 .sbx-info i{font-style:normal;color:var(--mg-yellow)}
-.sbx-cross{position:absolute;left:50%;top:46%;width:26px;height:26px;margin:-13px 0 0 -13px;pointer-events:none;z-index:2;
+.sbx-cross{position:absolute;left:50%;top:34%;width:26px;height:26px;margin:-13px 0 0 -13px;pointer-events:none;z-index:2;
  border:2px solid rgba(45,226,230,.9);border-radius:50%;box-shadow:0 0 10px rgba(45,226,230,.6)}
 .sbx-cross::after{content:"";position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:#fff}
 `;
 
 const castOpts = { groups: 0, excludeBody: null };
 const DOWN = { x: 0, y: -1, z: 0 };
+const AIM_NDC_Y = 0.32; // matches .sbx-cross top:34%
+const LOOK_DOWN = 0.36; // camera pitch while placing, so the cross lands on nearby ground
+
+function lookDown() {
+  const rig = G.cameraRig;
+  if (rig && rig.mode !== 'free' && Number.isFinite(rig.pitch) && rig.pitch < LOOK_DOWN) rig.pitch = LOOK_DOWN;
+}
 
 export const placer = {
   active: false,
@@ -410,7 +417,8 @@ export const placer = {
     this._makeGhost();
     this._buildDom();
     this._bindKeys(true);
-    if (G.ui && G.ui.hint) G.ui.hint('sbx_build', 'カメラの中心にゴーストが表示されます。「設置」で置き、「回転」「拡大」で調整。', { title: 'ビルドモード', icon: 'block' });
+    lookDown();
+    if (G.ui && G.ui.hint) G.ui.hint('sbx_build', 'カメラの中心にゴーストが表示されます。「設置」で置き、「回転」「拡大」で調整。', { title: 'ビルドモード', icon: 'block', duration: 5 });
     G.events.emit('sandbox:build', { active: true });
     return true;
   },
@@ -429,6 +437,7 @@ export const placer = {
     this._makeGhost();
     this._buildDom();
     this._bindKeys(true);
+    lookDown();
     return true;
   },
 
@@ -552,10 +561,10 @@ export const placer = {
       this.stop();
       return;
     }
-    // ray from the camera through the screen centre (slightly above the middle, like the cross)
+    // ray from the camera through the cross (upper third: the tool bar covers the middle)
     cam.updateMatrixWorld();
     _v.setFromMatrixPosition(cam.matrixWorld);
-    _v2.set(0, 0.08, 0.5).unproject(cam).sub(_v).normalize();
+    _v2.set(0, AIM_NDC_Y, 0.5).unproject(cam).sub(_v).normalize();
     castOpts.groups = G.physics.GROUPS.TERRAIN | G.physics.GROUPS.STATIC;
     castOpts.excludeBody = pl.body || null;
     const maxD = this.mode === 'build' ? 70 : 45;
