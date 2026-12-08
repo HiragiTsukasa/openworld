@@ -312,8 +312,9 @@ const EFFECTS = {
               G.entities.query(pl.pos, 45, (e) => (e.type === 'vehicle' || e.type === 'npc') && e.alive !== false && e !== v && !e.sbxInvader, _near);
               if (_near.length) u.target = _near[(Math.random() * _near.length) | 0];
             }
-            if (!u.target && Math.random() < 0.3) u.target = pl;
-            u.ray = 1.6;
+            // the player is a rare target (one ship at a time, short bursts) so the show lasts
+            if (!u.target && Math.random() < 0.12 && !st.list.some((o) => o !== u && o.target === pl)) u.target = pl;
+            u.ray = u.target === pl ? 0.7 : 1.6;
           }
           if (u.ray > 0 && u.target && v.weapons && v.weapons[0]) {
             if (v.weaponSet && v.weaponSet.setAimTarget) v.weaponSet.setAimTarget(u.target);

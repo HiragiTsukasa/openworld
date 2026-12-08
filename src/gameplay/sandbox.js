@@ -24,7 +24,7 @@ import { PIECES, PIECE_IDS } from './sbx_pieces.js';
 import { pieces, placer } from './sbx_build.js';
 import { chaos, aimPoint } from './sbx_chaos.js';
 import { inspector } from './sbx_inspect.js';
-import { registerCreativeApp } from './sbx_app.js';
+import { registerCreativeApp, appTab, openCatalog, APP_TABS } from './sbx_app.js';
 import { flyState } from './sbx_fly.js';
 
 export const CHEATS = {
@@ -711,6 +711,20 @@ export const sandbox = registerSystem({
   act(action, e) {
     this.markUsed();
     return inspector.act(action, e);
+  },
+
+  /** openApp(tab?) — opens the クリエイティブ phone app (tab: spawn|world|player|gadget|teleport|chaos|build|inspect) */
+  openApp(tab) {
+    if (tab) appTab(tab);
+    if (!G.phone) return false;
+    if (G.phone.isOpen && G.phone.app && G.phone.app.id === 'creative') G.phone.refresh();
+    else G.phone.open('creative');
+    return true;
+  },
+  appTabs: APP_TABS,
+  /** openCatalog('vehicles'|'people'|'animals'|'stunt'|'props'|'structures'|'weapons'|'items') — spawn list panel */
+  openCatalog(kind) {
+    return openCatalog(kind);
   },
 
   setInspectMode(on) {

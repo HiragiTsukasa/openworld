@@ -292,7 +292,7 @@ function openVehicles() {
     byClass[cls].map((d) => ({
       id: d.id,
       label: d.name,
-      sub: (d.maker ? d.maker + ' ' : '') + (CLASS_LABEL[d.class] || ''),
+      sub: Math.round(d.maxSpeed || 0) + ' km/h · ' + (d.seats || 1) + '人乗り',
       icon: CLASS_ICON[d.class] || 'car',
       iconColor: CYAN,
       desc: (CLASS_LABEL[d.class] || '') + ' · ' + (d.seats || 1) + '人乗り' + (d.class === 'boat' ? ' · 近くの水辺に出現' : ''),
@@ -836,7 +836,8 @@ function tabGadgets(body) {
         sb.markUsed();
         gd.equip(it.id, { grant: true });
         closePhone();
-        if (G.ui && G.ui.hint) G.ui.hint(it.name + ':' + (it.hint || it.desc || ''), { duration: 4 });
+        if (gd._tutorial) gd._tutorial(it.id);
+        notify(it.name + 'を装備した', it.icon, 'good');
       },
     });
   }
@@ -940,7 +941,7 @@ function tabChaos(body) {
 function tabBuild(body) {
   const st = sb.pieces.stats();
   const s = el('div', { class: 'sbx-stat', html:
-    '<div><b>' + st.count + '</b><span>配置したパーツ</span></div><div><b>' + st.live + '</b><span>表示中</span></div><div><b>' + PIECE_IDS.length + '</b><span>パーツの種類</span></div>' });
+    '<div><b>' + st.total + '</b><span>配置したパーツ</span></div><div><b>' + st.live + '</b><span>表示中</span></div><div><b>' + PIECE_IDS.length + '</b><span>パーツの種類</span></div>' });
   body.appendChild(s);
   sec(body, 'ビルドモード');
   big(body, { icon: 'ramp', label: 'ビルドを始める', sub: 'グリッドに合わせてパーツを置く・回す・拡大する', action: () => sb.build.start(placer.kind || 'ramp') });
@@ -961,7 +962,7 @@ function tabBuild(body) {
         refresh();
       };
       if (G.ui.confirm) {
-        Promise.resolve(G.ui.confirm({ title: 'パーツを全部消す', text: '配置したパーツ ' + st.count + ' 個をすべて削除します。', confirmLabel: '消す', danger: true }))
+        Promise.resolve(G.ui.confirm({ title: 'パーツを全部消す', text: '配置したパーツ ' + st.total + ' 個をすべて削除します。', confirmLabel: '消す', danger: true }))
           .then((ok) => ok && doClear())
           .catch(() => {});
       } else doClear();
@@ -1007,7 +1008,7 @@ function render(container) {
   injectCSS('sbx-app', CSS);
   const root = el('div', { class: 'sbx-app' });
   const hero = el('div', { class: 'sbx-hero', html:
-    '<div class="ic">' + icon('sparkle', 26) + '</div><div><div class="t">クリエイティブ</div><div class="s">なんでも出せる・変えられる</div></div>' +
+    '<div class="ic">' + icon('sparkle', 26) + '</div><div><div class="t">サンドボックス</div><div class="s">なんでも出せる・変えられる</div></div>' +
     (sb.used ? '<div class="used">' + icon('sparkle', 12) + 'サンドボックス使用</div>' : '') });
   root.appendChild(hero);
   const body = el('div', { class: 'sbx-body mg-scroll' });
@@ -1025,6 +1026,8 @@ function render(container) {
   root.appendChild(t.node);
   root.appendChild(body);
   container.appendChild(root);
+  const act = t.node.children[tabIndex];
+  if (act) t.node.scrollLeft = Math.max(0, act.offsetLeft - 28);
   refresh = () => {
     const y = body.scrollTop;
     draw(tabIndex);
@@ -1046,6 +1049,16 @@ export function registerCreativeApp(sandbox) {
     fill: true,
     render,
   });
+  return true;
+}
+
+/** openCatalog(kind) — opens one spawn catalogue panel */
+export function openCatalog(kind) {
+  if (!sb) return false;
+  const f = { vehicles: openVehicles, people: openPeople, animals: openAnimals, stunt: () => openProps(0), props: () => openProps(1), structures: () => openProps(2), weapons: openWeapons, items: openItems }[kind];
+  if (!f) return false;
+  if (G.phone && G.phone.isOpen) G.phone.close();
+  f();
   return true;
 }
 
