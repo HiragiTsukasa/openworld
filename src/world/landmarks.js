@@ -371,7 +371,18 @@ function signMaterial(tex) {
     sh.uniforms.uSignK = U.uSignK;
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uSignK;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.rgb * (vGlow * uSignK);');
+      .replace(
+        '#include <emissivemap_fragment>',
+        // near-white texels (light-box backgrounds, white letters) are held low and coloured ones get
+        // a hue-preserving cap, so the night exposure / bloom do not bleach the lettering; neon cells
+        // (vGlow > 1.25, see lm_kit litGlow) keep the full boost
+        '#include <emissivemap_fragment>\n{ vec3 t = totalEmissiveRadiance; float mx = max(t.r, max(t.g, t.b)); float mn = min(t.r, min(t.g, t.b));\n' +
+          'float sat = mx > 1e-4 ? (mx - mn) / mx : 0.0; float g = vGlow; bool neon = g > 1.25; if (neon) g /= 1.5;\n' +
+          'float k = g * uSignK; vec3 e;\n' +
+          'if (neon) e = t * vColor.rgb * k; else { k = mix(min(k, 0.38), k, smoothstep(0.12, 0.45, sat));\n' +
+          'e = t * vColor.rgb * k; float em = max(e.r, max(e.g, e.b)); if (em > 0.55) e *= 0.55 / em; }\n' +
+          'totalEmissiveRadiance = e; }'
+      );
   };
   m.customProgramCacheKey = () => 'lm-sign';
   m.name = 'landmarks:sign';

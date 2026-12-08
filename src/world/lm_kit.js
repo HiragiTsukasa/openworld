@@ -128,6 +128,7 @@ export class SignAtlas {
     }
     // lit (back-lit / neon) cells glow at night; printed boards only catch a little light
     r.lit = typeof st === 'object' ? !!(st.lit || st.base === 'neon') : st === 'neon' || st === 'lightbox';
+    r.neon = typeof st === 'object' ? st.base === 'neon' : st === 'neon';
     this.cells.set(key, r);
     this._mark(r);
     return r;
@@ -1095,7 +1096,8 @@ export function fascia(ctx, x0, x1, y0, y1, z, opts) {
 }
 
 /** night glow of a sign cell: back-lit cells 1, printed boards 0.4 */
-const litGlow = (uv) => (uv && uv.lit === false ? 0.4 : 1);
+// glow > 1.25 marks a neon cell for the sign shader (full night boost, no highlight cap)
+const litGlow = (uv) => (uv && uv.lit === false ? 0.4 : uv && uv.neon ? 1.5 : 1);
 
 /** signBoard(ctx, x, y, z, w, dir, uv, opts) — backed sign board (board depth 0.12) with the cell's aspect. */
 export function signBoard(ctx, x, y, z, w, dir, uv, opts) {

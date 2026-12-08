@@ -82,6 +82,10 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
   (`texSubImage2D` of the cell + mipmap regeneration) instead of re-sending the whole canvas;
   more than 32 new cells in one frame fall back to a full upload (`stats().atlasUploads =
   {full, cells}`).
+- Sign glow at night: light-box cells (lit, non-neon) get a capped emission (near-white texels
+  low, coloured texels with a hue-preserving cap) so night exposure and bloom keep the lettering
+  readable; neon cells (`style.base === 'neon'`, flagged through vertex glow 1.5) keep the full
+  `tune.signNight` boost.
 - Lighting without real lights: interiors use a shader model (outdoor ambient / sun scaled down,
   a shaped emissive fill), ceiling lamps are HDR emissive, signs glow by `G.sky.nightFactor`,
   fronts throw baked light pools / spill onto the forecourt at night. One real `PointLight`
