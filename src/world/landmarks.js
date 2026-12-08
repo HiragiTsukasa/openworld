@@ -26,9 +26,9 @@ import { TYPE_BUILDERS, LOTLESS_SIZE, SHELL_TYPES } from './lm_types.js';
 const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const PER_SIDE = CONFIG.CHUNKS_PER_SIDE || 64;
-const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_shade', 'ext_pool']);
-const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_print', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
-const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_print', 'int_glow', 'int_shade']);
+const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_screen', 'int_shade', 'ext_pool']);
+const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_print', 'int_screen', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
+const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_print', 'int_screen', 'int_glow', 'int_shade']);
 const PANE_FILTER = ['CHARACTER', 'PLAYER', 'PROP', 'DEBRIS', 'RAGDOLL', 'PROJECTILE'];
 const PUMP_IMPULSE = 2600;
 
@@ -321,6 +321,22 @@ function glowMaterial() {
   return m;
 }
 
+/** glowing printed screens (slot machines, menu boards): atlas texel x vertex colour x the glow level */
+function screenMaterial(tex) {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.4, metalness: 0 });
+  m.onBeforeCompile = (sh) => {
+    glowPatch(sh);
+    sh.uniforms.uGlowBase = U.uGlowBase;
+    sh.uniforms.uGlowNight = U.uGlowNight;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uGlowBase;\nuniform float uGlowNight;\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.rgb * vGlow * (uGlowBase + uGlowNight * 0.5);\ndiffuseColor.rgb *= 0.3;');
+  };
+  m.customProgramCacheKey = () => 'lm-screen';
+  m.name = 'landmarks:screen';
+  return m;
+}
+
 /** soft contact shadows / baked AO: black, alpha from the per-vertex aGlow attribute */
 function shadeMaterial() {
   const m = new THREE.MeshBasicMaterial({ color: 0x05060a, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
@@ -379,6 +395,7 @@ function ensureMaterials() {
     int_wall: interiorMaterial(null),
     int_furn: interiorMaterial(null),
     int_print: interiorMaterial(null, atlas.texture),
+    int_screen: screenMaterial(atlas.texture),
     int_glow: glowMaterial(),
     int_shade: shadeMaterial(),
     ext_pool: poolMaterial(),
@@ -1338,6 +1355,7 @@ function disposeChunk(chunk) {
   delete chunk.data.landmarks;
 }
 
+const CULL_WITH_FURN = ['int_shade', 'int_print', 'int_screen'];
 /** hide interior furniture + contact shadows of chunks whose interiors are far from the camera */
 function cullInteriors() {
   const cam = G.camera;
@@ -1352,10 +1370,10 @@ function cullInteriors() {
     const show = dist < (furn.visible ? INT_HIDE : INT_HIDE - 12);
     if (furn.visible !== show) {
       furn.visible = show;
-      const shade = d.byKey.get('int_shade');
-      if (shade) shade.visible = show;
-      const print = d.byKey.get('int_print');
-      if (print) print.visible = show;
+      for (let k = 0; k < CULL_WITH_FURN.length; k++) {
+        const m = d.byKey.get(CULL_WITH_FURN[k]);
+        if (m) m.visible = show;
+      }
     }
   }
 }

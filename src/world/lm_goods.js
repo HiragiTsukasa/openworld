@@ -4,7 +4,7 @@
 // fridges show these strips as one quad per ~0.9 m instead of a box per product.
 // Fictional packaging only: abstract marks, no real brands.
 
-export const GOODS_KINDS = ['snack', 'box', 'drink', 'cup', 'book', 'ammo', 'oil', 'parts', 'bento'];
+export const GOODS_KINDS = ['snack', 'box', 'drink', 'cup', 'book', 'ammo', 'oil', 'parts', 'bento', 'slots'];
 
 const PAL = {
   snack: ['#e53935', '#fdd835', '#fb8c00', '#43a047', '#1e88e5', '#8e24aa', '#f06292', '#00acc1', '#c0ca33', '#6d4c41'],
@@ -204,6 +204,7 @@ const SIZE = {
  * (kind, seed).
  */
 export function drawGoods(c, X, Y, W, H, kind, seed) {
+  if (kind === 'slots') return drawSlots(c, X, Y, W, H, seed);
   let s = ((seed + 1) * 2654435761 + kind.charCodeAt(0) * 40503 + kind.length * 977) >>> 0 || 1;
   const rnd = () => {
     s ^= s << 13;
@@ -257,5 +258,137 @@ export function drawGoods(c, X, Y, W, H, kind, seed) {
   g.addColorStop(1, 'rgba(0,0,0,0)');
   c.fillStyle = g;
   c.fillRect(X, Y, W, H * 0.4);
+  c.restore();
+}
+
+// slot-machine faces: four square screens per cell (each machine uses a quarter of the uv rect)
+const SLOT_BG = ['#3a0d5c', '#0d2a5c', '#5c0d24', '#0d4a3a', '#4a3a0d'];
+const SLOT_TITLE = ['#ffd23f', '#2de2e6', '#ff3d71', '#ffffff'];
+const SLOT_NAMES = ['ムゲン', 'BIG7', '福の神', 'ネオン', 'JACKPOT'];
+const SYMS = ['7', 'BAR', 'bell', 'cherry', 'star', 'gem'];
+
+function symbol(c, kind, x, y, s) {
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  switch (kind) {
+    case '7':
+      c.fillStyle = '#e53935';
+      c.font = 'bold ' + Math.round(s * 0.9) + 'px sans-serif';
+      c.fillText('7', x, y + s * 0.04);
+      break;
+    case 'BAR':
+      c.fillStyle = '#151517';
+      c.fillRect(x - s * 0.4, y - s * 0.16, s * 0.8, s * 0.32);
+      c.fillStyle = '#ffffff';
+      c.font = 'bold ' + Math.round(s * 0.24) + 'px sans-serif';
+      c.fillText('BAR', x, y + 1);
+      break;
+    case 'bell':
+      c.fillStyle = '#ffd23f';
+      c.beginPath();
+      c.moveTo(x - s * 0.34, y + s * 0.26);
+      c.quadraticCurveTo(x - s * 0.3, y - s * 0.36, x, y - s * 0.36);
+      c.quadraticCurveTo(x + s * 0.3, y - s * 0.36, x + s * 0.34, y + s * 0.26);
+      c.fill();
+      c.fillRect(x - s * 0.06, y + s * 0.22, s * 0.12, s * 0.12);
+      break;
+    case 'cherry':
+      c.strokeStyle = '#2e7d32';
+      c.lineWidth = Math.max(1, s * 0.06);
+      c.beginPath();
+      c.moveTo(x - s * 0.18, y + s * 0.08);
+      c.lineTo(x + s * 0.06, y - s * 0.34);
+      c.lineTo(x + s * 0.2, y + s * 0.1);
+      c.stroke();
+      c.fillStyle = '#d81b60';
+      c.beginPath();
+      c.arc(x - s * 0.18, y + s * 0.18, s * 0.17, 0, Math.PI * 2);
+      c.fill();
+      c.beginPath();
+      c.arc(x + s * 0.2, y + s * 0.2, s * 0.17, 0, Math.PI * 2);
+      c.fill();
+      break;
+    case 'star': {
+      c.fillStyle = '#2de2e6';
+      c.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 ? s * 0.16 : s * 0.38;
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+      }
+      c.fill();
+      break;
+    }
+    default:
+      c.fillStyle = '#8e24aa';
+      c.beginPath();
+      c.moveTo(x, y - s * 0.36);
+      c.lineTo(x + s * 0.32, y - s * 0.08);
+      c.lineTo(x, y + s * 0.36);
+      c.lineTo(x - s * 0.32, y - s * 0.08);
+      c.fill();
+  }
+}
+
+function drawSlots(c, X, Y, W, H, seed) {
+  let s = ((seed + 7) * 2246822519) >>> 0 || 1;
+  const rnd = () => {
+    s ^= s << 13;
+    s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    s >>>= 0;
+    return s / 4294967296;
+  };
+  c.save();
+  c.beginPath();
+  c.rect(X, Y, W, H);
+  c.clip();
+  const q = W / 4;
+  for (let i = 0; i < 4; i++) {
+    const x0 = X + i * q;
+    const bg = SLOT_BG[Math.floor(rnd() * SLOT_BG.length)];
+    const g = c.createLinearGradient(0, Y, 0, Y + H);
+    g.addColorStop(0, bg);
+    g.addColorStop(1, '#05040a');
+    c.fillStyle = g;
+    c.fillRect(x0, Y, q, H);
+    // title
+    c.fillStyle = SLOT_TITLE[Math.floor(rnd() * SLOT_TITLE.length)];
+    c.font = 'bold ' + Math.round(H * 0.15) + 'px sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(SLOT_NAMES[Math.floor(rnd() * SLOT_NAMES.length)], x0 + q * 0.5, Y + H * 0.13);
+    // reel window: three reels behind a gold frame
+    const rx = x0 + q * 0.08;
+    const ry = Y + H * 0.27;
+    const rw = q * 0.84;
+    const rh = H * 0.48;
+    c.fillStyle = '#c9a24a';
+    c.fillRect(rx - 2, ry - 2, rw + 4, rh + 4);
+    for (let k = 0; k < 3; k++) {
+      const cx = rx + (k + 0.5) * (rw / 3);
+      const rg = c.createLinearGradient(0, ry, 0, ry + rh);
+      rg.addColorStop(0, '#9a9a9a');
+      rg.addColorStop(0.5, '#ffffff');
+      rg.addColorStop(1, '#9a9a9a');
+      c.fillStyle = rg;
+      c.fillRect(rx + k * (rw / 3) + 0.5, ry, rw / 3 - 1, rh);
+      symbol(c, SYMS[Math.floor(rnd() * SYMS.length)], cx, ry + rh * 0.5, Math.min(rw / 3, rh) * 0.9);
+    }
+    // payline + credit meter
+    c.fillStyle = 'rgba(255,61,113,0.8)';
+    c.fillRect(rx, ry + rh * 0.5 - 0.6, rw, 1.2);
+    c.fillStyle = '#111111';
+    c.fillRect(x0 + q * 0.12, Y + H * 0.8, q * 0.76, H * 0.12);
+    c.fillStyle = '#ff5252';
+    c.font = 'bold ' + Math.round(H * 0.1) + 'px monospace';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(String(100 + Math.floor(rnd() * 9900)), x0 + q * 0.5, Y + H * 0.865);
+    c.strokeStyle = 'rgba(255,255,255,0.35)';
+    c.lineWidth = 1;
+    c.strokeRect(x0 + 0.5, Y + 0.5, q - 1, H - 1);
+  }
   c.restore();
 }

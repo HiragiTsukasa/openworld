@@ -524,6 +524,13 @@ function* bank(ctx) {
   K.planter(ctx, f.x0 + 0.75, f.z1 - 0.9);
   if (f.w > 12) K.planter(ctx, 3.4, f.z1 - 0.9);
   yield;
+  // carpet runner door -> tellers, number display over the windows, ticket machine
+  B.flat('int_furn', -1.0, f.z0 + 3.2, 1.0, f.z1 - 0.4, 0.045, { col: col(0x4a1420) });
+  B.flat('int_furn', -1.08, f.z0 + 3.12, 1.08, f.z1 - 0.32, 0.043, { col: C.gold });
+  D.wallScreen(ctx, 0, 2.75, f.z0, Math.min(2.4, f.w * 0.2), 's', { col: C.navy, glow: 0.9 });
+  B.boxC('int_furn', 2.2, 0.04, f.z1 - 1.6, 2.7, 1.35, f.z1 - 1.2, { col: C.offwhite });
+  B.panel('int_glow', 2.45, 1.1, f.z1 - 1.19, 0.34, 0.24, 's', { col: C.skyblue, glow: 1 });
+  B.box('int_furn', 2.33, 0.9, f.z1 - 1.21, 2.57, 0.94, f.z1 - 1.17, { col: C.charcoal });
   // waiting chairs
   K.chairRow(ctx, f.x0 + 3.4, f.z1 - 3.0, 4, 'x', { col: C.green, facing: 'n' });
   if (f.w > 14) K.chairRow(ctx, f.x1 - 5.5, f.z1 - 3.0, 4, 'x', { col: C.green, facing: 'n' });
@@ -544,7 +551,10 @@ function slotMachine(ctx, x, z, dir) {
   const dz = dir === 's' ? 1 : -1;
   B.box('int_furn', x - 0.3, 0.04, z - 0.3, x + 0.3, 1.1, z + 0.3, { col: C.black });
   B.box('int_furn', x - 0.3, 1.1, z - 0.3, x + 0.3, 1.9, z + 0.3 - (dz > 0 ? 0.12 : 0), { col: c });
-  B.panel('int_glow', x, 1.5, z + dz * 0.31, 0.5, 0.5, dir, { col: C.cyan, glow: 1.2 });
+  const uv = ctx.goods('slots', ctx.rng.int(3));
+  const q = ctx.rng.int(4);
+  const du = (uv[2] - uv[0]) / 4;
+  B.panel('int_screen', x, 1.5, z + dz * 0.31, 0.5, 0.5, dir, { uvs: [uv[0] + q * du, uv[1], uv[0] + (q + 1) * du, uv[3]], glow: 1.4 });
   B.box('int_glow', x - 0.3, 1.9, z - 0.3, x + 0.3, 2.05, z + 0.3, { col: c, glow: 1.6 });
   B.collide(x - 0.3, 0.04, z - 0.3, x + 0.3, 2.05, z + 0.3);
 }
@@ -617,6 +627,13 @@ function* casino(ctx) {
         B.cyl('int_furn', x + Math.cos(a) * 1.4, 0.04, z + Math.sin(a) * 1.4, 0.22, 0.5, { col: C.carpet, segs: 8 });
       }
     }
+  }
+  yield;
+  // neon strips along the walls under the ceiling
+  for (const [y, c] of [[H - 0.35, C.neonpink], [H - 0.55, C.neoncyan]]) {
+    B.box('int_glow', f.x0 + 0.02, y, f.z0 + 0.3, f.x0 + 0.08, y + 0.06, f.z1 - 0.6, { col: c, glow: 2.2, faces: 'e' });
+    B.box('int_glow', f.x1 - 0.08, y, f.z0 + 0.3, f.x1 - 0.02, y + 0.06, f.z1 - 0.6, { col: c, glow: 2.2, faces: 'w' });
+    B.box('int_glow', f.x0 + 0.3, y, f.z0 + 0.02, f.x1 - 0.3, y + 0.06, f.z0 + 0.08, { col: c, glow: 2.2, faces: 's' });
   }
   yield;
   // cashier counter near the entrance (right)
