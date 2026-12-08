@@ -717,5 +717,6 @@ export class Run {
     this.clearMarks();
     this.setObjective('', '');
     if (G.ui && G.ui.objective) safe(() => G.ui.objective(null), 'objClear');
+    if (G.ui && G.ui.subtitle) safe(() => G.ui.subtitle(null), 'subClear');
   }
 }

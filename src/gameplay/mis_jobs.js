@@ -38,7 +38,12 @@ function poiSpotAny(types, from, min, max, dist) {
       return s;
     }
   }
-  return null;
+  // remote places: the nearest one beyond `min`, whatever the distance
+  const p = poiNear(order[0], from.x, from.z, { min, fallback: false }) || poiNear(order[0], from.x, from.z, {});
+  if (!p) return null;
+  const s = poiFront(p, dist == null ? 3 : dist);
+  s.name = p.name;
+  return s;
 }
 
 function sea(s, depth, maxR) {
@@ -293,7 +298,7 @@ const JOBS = [
         const k = 'b' + i;
         run.pos[k] = kerb(poiFront(best, 2)) || poiFront(best, 2);
         total += bd;
-        steps.push({ type: 'hold', target: k, radius: 9, duration: 3, stop: 1, icon: 'bus', label: 'バス停「' + (best.name || '停留所') + '」で停車(' + (i + 1) + '/' + n + ')', time: Math.round(bd / 6 + 45), timeFail: '時刻表から大幅に遅れた', say: ['', pick(['「次は〜終点…じゃなかった」', '「ご乗車ありがとうございます」', '「お降りの際は足元にご注意ください」'])] });
+        steps.push({ type: 'hold', target: k, radius: 12, duration: 3, stop: 2.2, icon: 'bus', label: 'バス停「' + (best.name || '停留所') + '」で停車(' + (i + 1) + '/' + n + ')', time: Math.round(bd / 6 + 45), timeFail: '時刻表から大幅に遅れた', say: ['', pick(['「次は〜終点…じゃなかった」', '「ご乗車ありがとうございます」', '「お降りの際は足元にご注意ください」'])] });
         from = best;
       }
       return { label: n + '停留所', minutes: (total / 9 + n * 18) / 60, steps, tip: () => 0 };
@@ -713,7 +718,7 @@ export const jobs = {
     if (!def || !sys || sys.run || sys.active) return false;
     const run = new Run({ id: 'job_' + id, kind: 'job', name: def.name, steps: [] }, sys, { level: 1 });
     sys.run = run;
-    const w = { def, run, level: 1, rank: rankOf(id), streak: 0, best: 0, tasks: 0, taskN: 0, earned: 0, fails: 0, none: 0, gap: 0.6, away: 0, task: null, veh: null, t: 0 };
+    const w = { def, run, level: 1, rank: rankOf(id), streak: 0, best: 0, tasks: 0, taskN: 0, earned: 0, fails: 0, none: 0, gap: 0, away: 0, task: null, veh: null, t: 0 };
     sys.work = w;
     let v = o.vehicle && o.vehicle.def && def.vehicles.includes(o.vehicle.def.id) ? o.vehicle : null;
     if (!v && G.player && G.player.vehicle && G.player.vehicle.def && def.vehicles.includes(G.player.vehicle.def.id)) v = G.player.vehicle;
@@ -806,7 +811,7 @@ export const jobs = {
     }
     const inJob = !!(P && P.vehicle && P.vehicle.def && w.def.vehicles.includes(P.vehicle.def.id));
     if (inJob && P.vehicle !== v) w.veh = P.vehicle;
-    const entering = run.step && run.step.type === 'enter';
+    const entering = (run.step && run.step.type === 'enter') || w.taskN === 0;
     if (!inJob && !entering) {
       w.away += dt;
       if (w.away > 0.1 && w.away < 0.1 + dt * 1.5) run.say('', '仕事の車に戻ろう(25秒でシフト終了)', 3);
@@ -815,10 +820,17 @@ export const jobs = {
         return;
       }
     } else w.away = 0;
+    if (w.taskN === 0) {
+      nextTask(sys);
+      return;
+    }
     if (w.gap > 0) {
       w.gap -= dt;
       run.setObjective(w.def.name + ': 次の依頼を待っています…', (w.streak > 1 ? 'コンボ ×' + (1 + Math.min(10, w.streak - 1) * 0.1).toFixed(1) + ' ・ ' : '') + '稼ぎ ' + yen(w.earned));
-      if (w.gap <= 0) nextTask(sys);
+      if (w.gap <= 0) {
+        w.gap = 0;
+        nextTask(sys);
+      }
       return;
     }
     if (!run.step) return;

@@ -14,6 +14,7 @@ const ROLES = ['contact', 'racer', 'detective', 'smuggler', 'boss', 'elder'];
 const MEDAL_COL = ['#7d8597', '#C9824B', '#C9D1DC', '#FFD23F'];
 const givers = {}; // role → {def, npc, ent, poi, bubbleT}
 let scanT = 0;
+let defT = 0;
 
 function charOf(role) {
   return CHARS[ROLE_CHAR[role]] || null;
@@ -109,6 +110,18 @@ export function refreshWorld(sys) {
 
 export function tickWorld(sys, dt) {
   jobs.frame(sys, dt);
+  // availability can change outside complete() / load (debug, tests): recheck now and then
+  defT -= dt;
+  if (defT <= 0) {
+    defT = 2;
+    for (const r of ROLES) {
+      const g = givers[r];
+      if (g && g.def !== nextFor(sys, r)) {
+        refreshWorld(sys);
+        break;
+      }
+    }
+  }
   scanT -= dt;
   if (scanT > 0) return;
   scanT = 0.5;

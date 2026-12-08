@@ -88,7 +88,7 @@ export const STORY = [
     setup(run) {
       const h = home();
       const sh = poiNear('safehouse', h.x, h.z, { max: 120 });
-      run.pos.home = sh ? poiFront(sh, 2) : h;
+      run.pos.home = sh ? poiFront(sh, 3.6) : h;
       run.pos.ken = gspot('contact', 3);
       const shop = poiSpot('convenience_store', h, 220, 1400, 3);
       run.pos.shop = shop || offset(h, 300, 0);
