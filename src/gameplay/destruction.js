@@ -466,9 +466,9 @@ function onDamage(e) {
 }
 
 function onPropBreak(e) {
-  // building shop windows (buildings.js breaks its own panes and emits this without a kind)
+  // building shop windows (buildings.js breaks its own panes; our own events carry `material`)
   const p = e && e.prop;
-  if (!p || e.kind !== undefined || !(p.w > 0) || !(p.h > 0) || p.nx === undefined || !e.pos) return;
+  if (!p || e.material !== undefined || p.type !== undefined || !(p.w > 0) || !(p.h > 0) || p.nx === undefined || !e.pos) return;
   _dopts.dir = e.info && e.info.dir && Number.isFinite(e.info.dir.x) ? e.info.dir : _n.set(p.nx, 0, p.nz);
   _dopts.spread = Math.min(1, Math.max(p.w, p.h) * 0.35);
   _dopts.size = 1.1;

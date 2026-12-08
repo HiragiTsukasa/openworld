@@ -69,7 +69,17 @@ export default async (page, h) => {
     let maxD = 0;
     for (const c of G.fire.cells) maxD = Math.max(maxD, Math.hypot(c.x - s.x, c.z - s.z));
     const hot = G.fire.cells.reduce((a, c) => (c.heat > a.heat ? c : a), G.fire.cells[0]);
-    return { st, maxD, heat: hot ? G.fire.heatAt({ x: hot.x, y: hot.y + 0.5, z: hot.z }) : 0, stim: window.__fr.stim, burntOrigin: G.fire.fuelAt(s.x, s.z) };
+    // how far the burning front reaches down / up the wind from where it was lit
+    const wd = G.weather.windDir;
+    const wz = wd.z !== undefined ? wd.z : wd.y;
+    let down = 0;
+    let up = 0;
+    for (const c of G.fire.cells) {
+      const a = (c.x - s.x) * wd.x + (c.z - s.z) * wz;
+      if (a > down) down = a;
+      if (-a > up) up = -a;
+    }
+    return { st, maxD, down, up, wind: G.weather.windSpeed, heat: hot ? G.fire.heatAt({ x: hot.x, y: hot.y + 0.5, z: hot.z }) : 0, stim: window.__fr.stim, burntOrigin: G.fire.fuelAt(s.x, s.z) };
   }, stage);
   h.log('grass fire after 14 s: ' + JSON.stringify(spread.st));
   h.assert(spread.st.cells >= 8, 'the grass fire spread (' + spread.st.cells + ' cells)');
@@ -80,6 +90,7 @@ export default async (page, h) => {
   h.assert(spread.stim >= 3, "periodic 'fire' stimuli (" + spread.stim + ')');
   h.assert(spread.st.flames > 0 && spread.st.flames <= spread.st.flameCap, 'flame instances within their buffer');
   h.assert(spread.st.simMs < 2, 'fire simulation cost ' + spread.st.simMs.toFixed(3) + ' ms / tick');
+  h.assert(spread.wind < 1.5 || spread.down > spread.up, 'the front runs further downwind (' + spread.down.toFixed(1) + ' m) than upwind (' + spread.up.toFixed(1) + ' m) at ' + spread.wind.toFixed(1) + ' m/s');
 
   // ---- entity ignition + extinguish(entity) ---------------------------------------------------------
   const ent = await h.evalG((G, s) => {
@@ -101,10 +112,14 @@ export default async (page, h) => {
 
   // ---- rain extinguishes --------------------------------------------------------------------------
   const before = await h.evalG((G) => {
+    // the first cells burn out behind the front and leave charred ground
+    for (let i = 0; i < 16 && G.fire.stats().chars === 0; i++) G.debug.advance(1, { render: false });
+    const chars = G.fire.stats().chars;
     G.weather.set('rain', { instant: true });
-    return { cells: G.fire.cellCount, rain: G.weather.rainIntensity };
+    return { cells: G.fire.cellCount, rain: G.weather.rainIntensity, chars };
   });
   h.assert(before.cells > 0, 'still burning before the rain');
+  h.assert(before.chars > 0, 'burnt-out cells leave charred ground (' + before.chars + ' patches)');
   let rained = null;
   for (let i = 0; i < 10; i++) {
     await h.advance(4, { render: false });
@@ -232,6 +247,41 @@ export default async (page, h) => {
   h.assert(trail.reached > 0 && trail.reached <= 6, 'the flame runs along the 22 m trail to the car (' + trail.reached + ' s)');
   h.assert(trail.wrecked && trail.boom >= 1, 'the leaking car exploded (' + trail.t + ' s)');
 
+  // ---- lightning starts a wildfire on dry land, never on wet ---------------------------------------------
+  const bolt = await h.evalG((G, s) => {
+    G.fire.clear(true);
+    G.weather.set('clear', { instant: true });
+    G.weather.wetness = 0;
+    G.debug.advance(0.1, { render: false });
+    const pl = G.player.pos;
+    // an unburnt, dry spot with fuel within reach of the player
+    let spot = null;
+    for (let r = 20; r <= 300 && !spot; r += 20) {
+      for (let a = 0; a < 6.28 && !spot; a += 0.4) {
+        const x = pl.x + Math.cos(a) * r;
+        const z = pl.z + Math.sin(a) * r;
+        if (G.fire.fuelAt(x, z) > 0.25 && !G.world.isWater(x, z)) spot = { x, z };
+      }
+    }
+    if (!spot) return { skipped: true };
+    const dx = spot.x - pl.x;
+    const dz = spot.z - pl.z;
+    const dist = Math.hypot(dx, dz);
+    const ev = { dir: { x: dx / dist, y: 0.6, z: dz / dist }, distance: dist };
+    let tries = 0;
+    while (tries < 12 && G.fire.cellCount === 0) {
+      tries++;
+      G.events.emit('weather:lightning', ev);
+    }
+    const lit = G.fire.at({ x: spot.x, y: G.world.groundAt(spot.x, spot.z), z: spot.z }, 3);
+    const cells = G.fire.cellCount;
+    G.fire.clear(true);
+    return { tries, lit, cells, dist, chars: G.fire.stats().chars };
+  }, stage);
+  h.log('lightning: ' + JSON.stringify(bolt));
+  h.assert(bolt.skipped || (bolt.lit && bolt.cells > 0), 'a lightning strike on dry grass starts a fire');
+  h.assert(bolt.skipped || bolt.chars === 0, 'clear(true) wipes the burnt ground');
+
   // ---- destruction --------------------------------------------------------------------------------------
   const dst = await h.evalG((G) => {
     const D = G.destruction;
@@ -251,6 +301,12 @@ export default async (page, h) => {
     const miss = D.rayGlass({ x: o.x, y: o.y + 8, z: o.z }, { x: rw.fx, y: 0, z: rw.fz }, 20, null);
     C.fire(G.player, 'pistol', o, { x: rw.fx, y: 0, z: rw.fz }, { spread: 0 });
     res.glass = { handle: !!hd, miss, broke, flag: hd.broken, ev: L.breaks.slice(b0), key: D.isBroken('smoke:pane'), again: D.registerGlass(pane).broken, alarm: D.stats().alarms };
+    // a building's shop window (buildings.js breaks its own panes and announces them)
+    const sw = rw.at(12, 8);
+    const d0 = D.stats();
+    G.events.emit('prop:break', { prop: { x: sw.x, y: sw.y + 1.5, z: sw.z, w: 3, h: 2, nx: rw.fz, nz: -rw.fx, broken: true }, kind: 'glass', pos: { x: sw.x, y: sw.y + 1.5, z: sw.z }, info: { type: 'bullet', instigator: G.player } });
+    const d1 = D.stats();
+    res.shop = { broken: d1.broken - d0.broken, shards: d1.instances - d0.instances, alarms: d1.alarms };
     // a prop crate
     const cp = rw.at(10, 5);
     const crate = G.props && G.props.spawn ? G.props.spawn('crate', { x: cp.x, y: NaN, z: cp.z }, 0, { dynamic: true }) : null;
@@ -298,6 +354,7 @@ export default async (page, h) => {
   h.assert(dst.glass.miss === 0 && dst.glass.broke === 1 && dst.glass.flag, 'a bullet breaks the registered pane it passes through (not one it misses)');
   h.assert(dst.glass.ev.length === 1 && dst.glass.ev[0].kind === 'glass' && dst.glass.ev[0].hasPos, 'prop:break {kind: glass} for the pane');
   h.assert(dst.glass.key && dst.glass.again, 'broken panes stay broken for the session (key)');
+  h.assert(dst.shop.broken === 1 && dst.shop.shards > 0 && dst.shop.alarms >= 1, 'a broken shop window of a building gets shards and an alarm (' + JSON.stringify(dst.shop) + ')');
   h.assert(dst.glass.alarm === 1, 'shop glass rings an alarm');
   h.assert(dst.crate.spawned && dst.crate.broken, 'a prop crate breaks');
   h.assert(dst.crate.ev.length === 1 && dst.crate.ev[0].kind === 'crate' && dst.crate.ev[0].material === 'wood', "prop:break carries the prop kind ('crate') and the material: " + JSON.stringify(dst.crate.ev));

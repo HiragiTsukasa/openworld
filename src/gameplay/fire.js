@@ -23,11 +23,13 @@
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { createFlameField } from './fire_fx.js';
+import { createFlameField, createCharField } from './fire_fx.js';
 
 const CELL = 2;
 const KOFF = 8192;
 const CELL_CAPS = { low: 56, medium: 100, high: 160, ultra: 240 };
+const CHAR_CAPS = { low: 280, medium: 480, high: 800, ultra: 1200 }; // burnt-ground patches (ring)
+const VEG_BLOCK = 4; // cells per side of a vegetation char block (8 m)
 const PROXIES = { low: 1, medium: 2, high: 2, ultra: 3 };
 const MAX_HEARTHS = 28;
 const MAX_ENTITY_FIRES = 28;
@@ -73,11 +75,13 @@ const GRASS_SMOKE = [2.3, 2.2, 2.05]; // grass burns with paler smoke than fuel 
 const env = { rain: 0, wet: 0, wx: 0.7, wz: 0.3, wind: 2, dry: 1 };
 
 let flames = null;
+let chars = null;
 let cap = CELL_CAPS.high;
 let now = 0;
 let tick = 0;
 let fuelMisses = 0;
 let vegT = 0;
+let strikeT = 0;
 let smokeAcc = 0;
 let emberAcc = 0;
 let puffAcc = 0;
@@ -353,6 +357,20 @@ function scorchWall(c) {
   G.decals.add('scorch', _v2, hit.normal, 2.4 + c.seed * 1.4, { exact: true, life: 400, opacity: 0.85 });
 }
 
+/** a charcoal patch on the terrain where a vegetation cell burnt out */
+function charGround(c) {
+  if (!chars) return;
+  const W = G.world;
+  let nx = 0;
+  let nz = 0;
+  if (W && W.heightAt) {
+    nx = (W.heightAt(c.x - 1, c.z) - W.heightAt(c.x + 1, c.z)) * 0.5;
+    nz = (W.heightAt(c.x, c.z - 1) - W.heightAt(c.x, c.z + 1)) * 0.5;
+    if (!(nx === nx) || !(nz === nz)) nx = nz = 0;
+  }
+  chars.add(c.x, c.y + 0.05, c.z, 3.5 + c.seed * 1.4, c.seed * 6.283, nx, 1, nz);
+}
+
 function cellOut(c, burnt, silent) {
   if (!c.alive) return;
   c.alive = false;
@@ -369,14 +387,15 @@ function cellOut(c, burnt, silent) {
     blocked.set(c.key, c.contained ? now + 20 : Infinity);
     if (!c.elevated && !c.far) {
       if (c.kind === 1) {
-        // vegetation chars per 6 m block (bounded G.vegetation.burnAt calls)
-        const bx = Math.floor(c.cx / 3);
-        const bz = Math.floor(c.cz / 3);
+        // vegetation chars per 8 m block (bounded G.vegetation.burnAt calls)
+        const bx = Math.floor(c.cx / VEG_BLOCK);
+        const bz = Math.floor(c.cz / VEG_BLOCK);
         const bk = keyOf(bx, bz);
         if (!vegBlocks.has(bk) && vegQueue.length < 90) {
           vegBlocks.add(bk);
-          vegQueue.push((bx * 3 + 1.5) * CELL, (bz * 3 + 1.5) * CELL, c.tall);
+          vegQueue.push((bx + 0.5) * VEG_BLOCK * CELL, (bz + 0.5) * VEG_BLOCK * CELL, c.tall);
         }
+        charGround(c);
       } else if (G.decals && G.decals.add && !silent) {
         G.decals.add('scorch', _v.set(c.x, c.y + 0.04, c.z), UP, 2.3 + c.seed * 1.3, { life: 300, opacity: 0.8 });
       }
@@ -990,7 +1009,7 @@ function addSpill(x, z, leak) {
   const key = keyOf(cx, cz);
   const y = groundY(x, z);
   if (isWater(x, z, y)) return false;
-  if (G.decals && G.decals.add) G.decals.add('oil', _v.set(x, y + 0.03, z), UP, 1.5 + Math.random() * 0.6, { life: 150, opacity: 0.85 });
+  if (G.decals && G.decals.add) G.decals.add('oil', _v.set(x + (Math.random() - 0.5) * 0.5, y + 0.03, z + (Math.random() - 0.5) * 0.5), UP, 2.1 + Math.random() * 0.9, { life: 150, opacity: 0.85 });
   const s = spills.get(key);
   if (s) {
     s.x = x;
@@ -1214,6 +1233,25 @@ function updateFx(dt) {
   }
 }
 
+/** a lightning strike near the player can start a wildfire where the land is dry enough */
+function onLightning(e) {
+  const pl = G.player && G.player.pos;
+  if (!pl || !e || !e.dir || !(e.distance > 0) || e.distance > DROP_DIST - 40 || now < strikeT) return;
+  const dz = e.dir.z !== undefined ? e.dir.z : e.dir.y || 0;
+  const l = Math.hypot(e.dir.x, dz);
+  if (!(l > 1e-3)) return;
+  const x = pl.x + (e.dir.x / l) * e.distance;
+  const z = pl.z + (dz / l) * e.distance;
+  const y = groundY(x, z);
+  if (!Number.isFinite(y) || isWater(x, z, y)) return;
+  const f = fire.fuelAt(x, z);
+  if (f < 0.15 || Math.random() > 0.1 + fire.risk(x, z) * 1.3) return;
+  strikeT = now + 25;
+  _v2.set(x, y, z);
+  if (G.particles) G.particles.emit('spark', _v2, { count: 14, scale: 1.4 });
+  igniteGround(_v2, { size: 1.5, instigator: null });
+}
+
 // ---- system ----------------------------------------------------------------------------------------
 
 function sampleEnv() {
@@ -1241,6 +1279,11 @@ function buildFlames() {
   if (flames) flames.dispose();
   flames = createFlameField(cap * 4 + 16);
   if (G.scene) G.scene.add(flames.mesh);
+  // the burnt ground survives a quality change (only its ring size follows the first level seen)
+  if (!chars) {
+    chars = createCharField(CHAR_CAPS[G.quality ? G.quality.level : 'high'] || CHAR_CAPS.high);
+    if (G.scene) G.scene.add(chars.mesh);
+  }
 }
 
 function onDamage(e) {
@@ -1317,6 +1360,13 @@ export const fire = registerSystem({
     });
     on('vehicle:destroyed', (e) => {
       if (e && e.vehicle) leaks.delete(e.vehicle);
+    });
+    on('weather:lightning', (e) => {
+      try {
+        onLightning(e);
+      } catch (err) {
+        reportError(err, 'fire', 'lightning-event');
+      }
     });
     on('game:new', () => this.clear(true));
     if (G.debug && G.debug.register) G.debug.register('fireStats', () => this.stats());
@@ -1531,6 +1581,7 @@ export const fire = registerSystem({
       blocked: blocked.size,
       flames: flames ? flames.count : 0,
       flameCap: flames ? flames.cap : 0,
+      chars: chars ? chars.count : 0,
       proxies: proxies.reduce((n, p) => n + (p.handle ? 1 : 0), 0),
       wind: env.wind,
       rain: env.rain,
@@ -1553,6 +1604,8 @@ export const fire = registerSystem({
       spills.clear();
       fuelCache.clear();
       vegBlocks.clear();
+      if (chars) chars.clear();
+      strikeT = 0;
     }
     if (flames) {
       flames.begin();
@@ -1592,7 +1645,7 @@ export const fire = registerSystem({
         const V = G.vegetation;
         if (V && V.burnAt) {
           try {
-            V.burnAt(_v.set(x, groundY(x, z), z), 3.6);
+            V.burnAt(_v.set(x, groundY(x, z), z), 6);
             if (tall > 0.3 && V.breakAt && Math.random() < 0.14) V.breakAt(_v, 2.4, { type: 'fire', pos: _v });
           } catch (err) {
             reportError(err, 'fire', 'vegetation');

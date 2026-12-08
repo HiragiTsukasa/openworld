@@ -27,6 +27,81 @@ const REST_CAPS = { low: 30, medium: 60, high: 110, ultra: 160 };
 const CAPACITY = 640;
 const GLASS_CAPACITY = 48;
 const BURNT = new THREE.Color(0x1b1714);
+const KIND_INDEX = { wood: 0, metal: 1, concrete: 2, glass: 3, plastic: 4, cardboard: 5 };
+
+// Surface detail for the one piece material: every instance carries its material kind, the
+// shader works in the box's own metres (grain along the longer side of a face, board seams,
+// worn metal edges, concrete speckle, sign-board rims, cardboard fluting + tape) and darkens
+// the rim of every face so the boxes read as bevelled solids.
+const DETAIL_PARS = /* glsl */ `
+varying vec3 vDstP;
+varying vec3 vDstH;
+varying vec3 vDstN;
+varying float vDstK;
+float dstHash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float dstNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(dstHash(i), dstHash(i + vec2(1.0, 0.0)), f.x), mix(dstHash(i + vec2(0.0, 1.0)), dstHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+`;
+const DETAIL_FRAG = /* glsl */ `
+float dstRough = 0.0;
+float dstMetal = 0.06;
+{
+  vec3 an = abs(vDstN);
+  vec2 fp;
+  vec2 fh;
+  if (an.x > 0.5) { fp = vDstP.zy; fh = vDstH.zy; }
+  else if (an.y > 0.5) { fp = vDstP.xz; fh = vDstH.xz; }
+  else { fp = vDstP.xy; fh = vDstH.xy; }
+  float edge = min(fh.x - abs(fp.x), fh.y - abs(fp.y));
+  float rim = 1.0 - smoothstep(0.0, 0.016, edge);
+  vec2 g = fh.x >= fh.y ? fp : fp.yx;   // x along the longer side, y across
+  vec2 gh = fh.x >= fh.y ? fh : fh.yx;
+  float seed = dot(vDstH, vec3(37.1, 17.3, 53.7));
+  float n1 = dstNoise(g * vec2(1.6, 30.0) + seed);
+  float n2 = dstNoise(fp * 7.0 + seed);
+  vec3 c = diffuseColor.rgb;
+  if (vDstK < 0.5) {
+    c *= 0.84 + 0.26 * n1;
+    c *= 0.94 + 0.12 * dstNoise(g * vec2(0.6, 4.0) + seed * 1.7);
+    if (gh.y > 0.17) {
+      float seam = abs(fract(g.y / 0.14 + 0.5) - 0.5) * 0.14;
+      c *= 1.0 - 0.5 * (1.0 - smoothstep(0.0, 0.007, seam));
+      c *= 0.93 + 0.14 * dstHash(vec2(floor(g.y / 0.14 + 0.5), seed));
+    }
+    c *= 1.0 - 0.25 * rim;
+    dstRough = 0.05 * n1;
+  } else if (vDstK < 1.5) {
+    c *= 0.9 + 0.12 * dstNoise(g * vec2(2.5, 70.0) + seed);
+    c *= 1.0 - 0.2 * smoothstep(0.55, 0.85, n2);
+    c = mix(c, c * 1.3 + 0.05, rim * 0.55);
+    dstRough = -0.36 + 0.28 * n2;
+    dstMetal = 0.8;
+  } else if (vDstK < 2.5) {
+    c *= 0.84 + 0.22 * n2 + 0.1 * dstNoise(fp * 46.0 + seed);
+    c *= 1.0 - 0.2 * rim;
+    dstRough = 0.1;
+  } else if (vDstK < 4.5) {
+    if (min(fh.x, fh.y) > 0.2) c = mix(c, vec3(0.92), 1.0 - smoothstep(0.035, 0.045, edge));
+    c *= 0.96 + 0.06 * n2;
+    dstRough = -0.34;
+  } else {
+    c *= 0.92 + 0.1 * dstNoise(g * vec2(1.5, 110.0) + seed);
+    c *= 0.95 + 0.08 * n2;
+    if (gh.y > 0.1) c = mix(c, c * 1.16 + vec3(0.05, 0.04, 0.02), (1.0 - smoothstep(0.028, 0.034, abs(g.y))) * 0.75);
+    c *= 1.0 - 0.22 * rim;
+    dstRough = 0.1;
+  }
+  diffuseColor.rgb = c;
+}
+`;
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -81,6 +156,25 @@ export function createPieces() {
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.setColorAt(0, _c.set(0xffffff));
   mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  // per-instance material kind (its own geometry: the glass mesh shares the plain box)
+  const kindAttr = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY), 1);
+  kindAttr.setUsage(THREE.DynamicDrawUsage);
+  mesh.geometry = geo.clone();
+  mesh.geometry.setAttribute('iKind', kindAttr);
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float iKind;\nvarying vec3 vDstP;\nvarying vec3 vDstH;\nvarying vec3 vDstN;\nvarying float vDstK;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n#ifdef USE_INSTANCING\n  vDstH = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));\n#else\n  vDstH = vec3(1.0);\n#endif\n  vDstP = position * vDstH;\n  vDstN = normal;\n  vDstK = iKind;'
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + DETAIL_PARS)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + DETAIL_FRAG)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = clamp(roughnessFactor + dstRough, 0.08, 1.0);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n  metalnessFactor = dstMetal;');
+  };
+  mat.customProgramCacheKey = () => 'destruction.pieces.detail';
 
   const glassMat = new THREE.MeshStandardMaterial({ name: 'destruction.glass', color: 0x9fd4e2, roughness: 0.05, metalness: 0.55, transparent: true, opacity: 0.46, depthWrite: false, envMapIntensity: 1.6 });
   const glassMesh = new THREE.InstancedMesh(geo, glassMat, GLASS_CAPACITY);
@@ -122,6 +216,8 @@ export function createPieces() {
     if (p.glass || p.slot < 0) return;
     mesh.setColorAt(p.slot, _c.setHex(p.color));
     mesh.instanceColor.needsUpdate = true;
+    kindAttr.array[p.slot] = KIND_INDEX[p.material] || 0;
+    kindAttr.needsUpdate = true;
   }
 
   function removeBody(p) {
@@ -153,10 +249,7 @@ export function createPieces() {
         list[slot] = last;
         last.slot = slot;
         write(last);
-        if (!p.glass) {
-          mesh.setColorAt(slot, _c.setHex(last.color));
-          mesh.instanceColor.needsUpdate = true;
-        }
+        if (!p.glass) writeColor(last);
       }
       target.count = list.length;
       target.visible = list.length > 0;
@@ -392,6 +485,7 @@ export function createPieces() {
       for (let i = glassItems.length - 1; i >= 0; i--) free(glassItems[i]);
       if (mesh.parent) mesh.parent.remove(mesh);
       if (glassMesh.parent) glassMesh.parent.remove(glassMesh);
+      mesh.geometry.dispose();
       geo.dispose();
       mat.dispose();
       glassMat.dispose();
