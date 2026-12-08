@@ -27,8 +27,8 @@ const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const PER_SIDE = CONFIG.CHUNKS_PER_SIDE || 64;
 const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_shade', 'ext_pool']);
-const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
-const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_glow', 'int_shade']);
+const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_print', 'int_glow', 'int_floor', 'int_shade', 'ext_pool', 'asphalt', 'concrete_ground']);
+const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_print', 'int_glow', 'int_shade']);
 const PANE_FILTER = ['CHARACTER', 'PLAYER', 'PROP', 'DEBRIS', 'RAGDOLL', 'PROJECTILE'];
 const PUMP_IMPULSE = 2600;
 
@@ -259,8 +259,9 @@ function glowPatch(sh) {
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
 }
 
-function interiorMaterial(texKey) {
+function interiorMaterial(texKey, map) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
+  if (map) m.map = map;
   if (texKey && G.textures && G.textures.getSet) {
     try {
       const s = G.textures.getSet(texKey);
@@ -300,8 +301,8 @@ function interiorMaterial(texKey) {
         '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= uIntAmb;\nreflectedLight.indirectSpecular *= uIntAmb;\nreflectedLight.directDiffuse *= uIntDir;\nreflectedLight.directSpecular *= uIntDir;'
       );
   };
-  m.customProgramCacheKey = () => 'lm-int-' + (texKey ? 'tex' : 'flat');
-  m.name = 'landmarks:' + (texKey || 'furniture');
+  m.customProgramCacheKey = () => 'lm-int-' + (texKey ? 'tex' : map ? 'print' : 'flat');
+  m.name = 'landmarks:' + (texKey || (map ? 'print' : 'furniture'));
   return m;
 }
 
@@ -377,6 +378,7 @@ function ensureMaterials() {
     int_floor: interiorMaterial('tiles'),
     int_wall: interiorMaterial(null),
     int_furn: interiorMaterial(null),
+    int_print: interiorMaterial(null, atlas.texture),
     int_glow: glowMaterial(),
     int_shade: shadeMaterial(),
     ext_pool: poolMaterial(),
@@ -471,6 +473,16 @@ function* buildItem(rec, buckets, mode) {
       ? () => DRY_UV
       : (t, s) => {
           const r = atlas.sign(t, s);
+          if (r.key !== undefined && !cells.has(r)) {
+            cells.add(r);
+            atlas.retain(r);
+          }
+          return r;
+        },
+    goods: dry
+      ? () => DRY_UV
+      : (kind, v) => {
+          const r = atlas.goods(kind, v);
           if (r.key !== undefined && !cells.has(r)) {
             cells.add(r);
             atlas.retain(r);
@@ -1342,6 +1354,8 @@ function cullInteriors() {
       furn.visible = show;
       const shade = d.byKey.get('int_shade');
       if (shade) shade.visible = show;
+      const print = d.byKey.get('int_print');
+      if (print) print.visible = show;
     }
   }
 }

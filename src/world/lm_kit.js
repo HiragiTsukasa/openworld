@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { col, WHITE, dirYaw } from './lm_geom.js';
+import { drawGoods } from './lm_goods.js';
 
 // ------------------------------------------------------------------------------------------------
 // sign atlas: one canvas for every landmark sign (cells drawn with G.textures.makeSign)
@@ -127,6 +128,32 @@ export class SignAtlas {
     return r;
   }
   /**
+   * goods(kind, variant) → uv rect of a painted shelf strip (lm_goods.js kinds: snack, box,
+   * drink, cup, book, ammo, oil, parts, bento). Cached and reference counted like signs.
+   */
+  goods(kind, variant) {
+    const key = 'goods:' + kind + ':' + (variant | 0);
+    let r = this.cells.get(key);
+    if (r) return r;
+    r = this._alloc(false) || this._recycle(false);
+    if (!r) return this.white;
+    r.key = key;
+    r.vertical = false;
+    r.users = 0;
+    r.free = false;
+    r.lit = false;
+    this.drawn++;
+    try {
+      drawGoods(this.ctx, r.px, r.py, r.pw, r.ph, kind, variant | 0);
+    } catch (_e) {
+      this.ctx.fillStyle = '#d5d8db';
+      this.ctx.fillRect(r.px, r.py, r.pw, r.ph);
+    }
+    this.cells.set(key, r);
+    this.dirty = true;
+    return r;
+  }
+  /**
    * retain(cell) / release(cell) — reference counting for sign cells (the rects `sign()` returns).
    * A cell nobody uses any more stays valid (a later `sign()` of the same text revives it) until
    * the atlas runs out of fresh cells; then the oldest unused cell is redrawn for the new text.
@@ -178,6 +205,7 @@ export const C = {
   cream: col(0xe8e3d7), pink: col(0xf3b7c6), purple: col(0x7a3e8e), floor: col(0xe9e9e4), marble: col(0xe8e4dc), carpet: col(0x9b1b30),
   felt: col(0x1f7a4d), shelf: col(0xd8d8d2), ceiling: col(0xf5f5f2), lamp: col(0xfff4dc), ivory: col(0xf0e8dc), tyre: col(0x1a1a1c),
   asphalt: col(0x5a5b5d), concrete: col(0xa9a59d), warmwhite: col(0xffe9c4), neonpink: col(0xff4fa3), neoncyan: col(0x4ff0f4),
+  stock: col(0x4a4c52),
 };
 /** bright(rgb, k) → HDR copy of a linear colour triple (light sources) */
 export function bright(c, k) {
@@ -647,7 +675,19 @@ export function counter(ctx, x, z, w, dir, opts) {
   return { clerk, cust };
 }
 
-/** shelfUnit(ctx, x, z, len, dir, opts) — gondola shelf along x (dir 's'/'n' faces) or z, with products. */
+const GOODS_VARIANTS = 3;
+const GONDOLA_MIX = ['snack', 'box', 'cup', 'snack', 'book', 'box', 'snack'];
+/** goods kind of shelf level l: opts.goods as a kind, a list (per level), or the konbini mix */
+function goodsKind(g, rng, l) {
+  if (typeof g === 'string') return g;
+  if (Array.isArray(g) && g.length) return g[l % g.length];
+  return GONDOLA_MIX[rng.int(GONDOLA_MIX.length)];
+}
+
+/**
+ * shelfUnit(ctx, x, z, len, axis, opts) — gondola shelf along x ('x': faces n / s) or z, stocked
+ * with painted goods strips (opts.goods: kind | [kind per level]; default a konbini mix).
+ */
 export function shelfUnit(ctx, x, z, len, axis, opts) {
   const B = ctx.B;
   const o = opts || {};
@@ -657,7 +697,6 @@ export function shelfUnit(ctx, x, z, len, axis, opts) {
   const levels = o.levels || 4;
   const both = o.both !== false;
   const sc = o.col || C.shelf;
-  const palette = o.palette || PRODUCT_COLORS;
   const ax = axis === 'x';
   const x0 = ax ? x - len * 0.5 : x - depth * 0.5;
   const x1 = ax ? x + len * 0.5 : x + depth * 0.5;
@@ -672,26 +711,28 @@ export function shelfUnit(ctx, x, z, len, axis, opts) {
   for (let l = 0; l < levels; l++) {
     const y = 0.2 + (l * (h - 0.25)) / levels;
     B.box('int_furn', x0, y, z0, x1, y + 0.04, z1, { col: sc, faces: 'nsewtb' });
-    // products: rows of small boxes per side
+    // goods: one painted strip per ~0.9 m and side (sign atlas, interior shading) in front of a
+    // dark block that gives the stock its depth
+    const gap = (h - 0.25) / levels;
+    const ph = Math.min(0.3, gap - 0.05);
+    const pd = depth * 0.5 - 0.06;
+    const kind = goodsKind(o.goods, rng, l);
     const sides = both ? [-1, 1] : [o.side || 1];
     for (const side of sides) {
-      let p = 0;
-      const n = Math.max(2, Math.floor(len / 0.32));
-      const pw = len / n;
-      for (let i = 0; i < n; i++) {
-        if (rng.chance(0.08)) continue;
-        const c = palette[(rng.int(1000) + p++) % palette.length];
-        const ph = 0.12 + rng.range(0, 0.16);
-        const pd = depth * 0.5 - 0.06;
-        if (ax) {
-          const px = x0 + i * pw + 0.02;
-          const za = side > 0 ? z + 0.03 : z - 0.03 - pd;
-          B.box('int_furn', px, y + 0.04, za, px + pw - 0.04, y + 0.04 + ph, za + pd, { col: c, faces: 'nsewt' });
-        } else {
-          const pz = z0 + i * pw + 0.02;
-          const xa = side > 0 ? x + 0.03 : x - 0.03 - pd;
-          B.box('int_furn', xa, y + 0.04, pz, xa + pd, y + 0.04 + ph, pz + pw - 0.04, { col: c, faces: 'nsewt' });
-        }
+      const nseg = Math.max(1, Math.round(len / 0.9));
+      const sw = len / nseg;
+      const v0 = rng.int(GOODS_VARIANTS);
+      const yc = y + 0.04 + ph * 0.5;
+      if (ax) {
+        const za = side > 0 ? z + 0.03 : z - 0.03 - pd;
+        B.box('int_furn', x0 + 0.02, y + 0.04, za, x1 - 0.02, y + 0.04 + ph * 0.55, za + pd, { col: C.stock, faces: 't' });
+        const zf = side > 0 ? za + pd : za;
+        for (let i = 0; i < nseg; i++) B.panel('int_print', x0 + (i + 0.5) * sw, yc, zf, sw - 0.02, ph, side > 0 ? 's' : 'n', { uvs: ctx.goods(kind, (v0 + i) % GOODS_VARIANTS) });
+      } else {
+        const xa = side > 0 ? x + 0.03 : x - 0.03 - pd;
+        B.box('int_furn', xa, y + 0.04, z0 + 0.02, xa + pd, y + 0.04 + ph * 0.55, z1 - 0.02, { col: C.stock, faces: 't' });
+        const xf = side > 0 ? xa + pd : xa;
+        for (let i = 0; i < nseg; i++) B.panel('int_print', xf, yc, z0 + (i + 0.5) * sw, sw - 0.02, ph, side > 0 ? 'e' : 'w', { uvs: ctx.goods(kind, (v0 + i) % GOODS_VARIANTS) });
       }
     }
   }
@@ -729,11 +770,9 @@ export function fridgeWall(ctx, x0, x1, z, dir, opts) {
     for (let l = 0; l < 4; l++) {
       const y = 0.3 + l * 0.42;
       B.box('int_furn', fx0 + 0.05, y, za + 0.1, fx0 + w - 0.05, y + 0.03, zb - 0.1, { col: C.chrome });
-      for (let k = 0; k < 4; k++) {
-        const c = ctx.rng.pick(PRODUCT_COLORS);
-        const bx = fx0 + 0.1 + k * ((w - 0.2) / 4);
-        B.box('int_furn', bx, y + 0.03, (za + zb) * 0.5 - 0.15, bx + (w - 0.2) / 4 - 0.05, y + 0.3, (za + zb) * 0.5 + 0.15, { col: c, faces: dir === 's' ? 'swet' : 'nwet' });
-      }
+      const zm = (za + zb) * 0.5;
+      B.box('int_furn', fx0 + 0.08, y + 0.03, zm - 0.15, fx0 + w - 0.08, y + 0.2, zm + 0.15, { col: C.stock, faces: 't' });
+      B.panel('int_print', fx0 + w * 0.5, y + 0.03 + 0.17, dir === 's' ? zm + 0.15 : zm - 0.15, w - 0.16, 0.34, dir, { uvs: ctx.goods(l === 0 && o.bento ? 'bento' : 'drink', ctx.rng.int(GOODS_VARIANTS)) });
     }
     // glass door + frame
     pane(ctx, fx0 + w * 0.5, (h - 0.2) * 0.5 + 0.1, bz, w - 0.08, h - 0.4, dir, { col: C.white });

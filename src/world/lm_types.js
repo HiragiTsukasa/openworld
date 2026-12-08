@@ -241,7 +241,7 @@ function* convenience_store(ctx) {
   K.pane(ctx, cx - 0.75, 1.3, f.z1 - 2.3, 0.85, 0.45, 's', { col: C.white });
   yield;
   // fridge wall at the back
-  K.fridgeWall(ctx, f.x0 + 0.4, f.x1 - 0.4, f.z0 + 0.3, 's');
+  K.fridgeWall(ctx, f.x0 + 0.4, f.x1 - 0.4, f.z0 + 0.3, 's', { bento: true });
   yield;
   // aisles
   const za = f.z0 + 1.9;
@@ -256,7 +256,7 @@ function* convenience_store(ctx) {
   yield;
   // magazine rack along the front glass (right of the door)
   const mx0 = r.door.x + 1.5;
-  if (f.x1 - 0.5 - mx0 > 2) K.shelfUnit(ctx, (mx0 + f.x1 - 0.5) * 0.5, f.z1 - 0.7, f.x1 - 0.5 - mx0, 'x', { h: 1.15, levels: 3, both: false, side: -1, depth: 0.5 });
+  if (f.x1 - 0.5 - mx0 > 2) K.shelfUnit(ctx, (mx0 + f.x1 - 0.5) * 0.5, f.z1 - 0.7, f.x1 - 0.5 - mx0, 'x', { h: 1.15, levels: 3, both: false, side: -1, depth: 0.5, goods: 'book' });
   yield;
   // poster by the door
   K.poster(ctx, r.door.x + 2.4, 2.4, f.z1 - 0.2, 1.4, 0.5, 'n', ctx.sign('おでん ¥120', { base: 'shop', bg: 0xffffff, fg: 0xc0392b }), 0);
@@ -328,9 +328,8 @@ function* gun_shop(ctx) {
   K.pane(ctx, 0, 1.2, f.z0 + 2.95, Math.min(f.w - 2.5, 5), 0.3, 's', { col: C.white });
   yield;
   // side shelves with ammo boxes (olive / yellow palette)
-  const ammo = [col(0x6b7a3a), col(0xf2c41d), col(0x4a4a4a), col(0x8d6e63), col(0xc0392b)];
-  K.shelfUnit(ctx, f.x0 + 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: 1, depth: 0.5, palette: ammo });
-  K.shelfUnit(ctx, f.x1 - 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: -1, depth: 0.5, palette: ammo });
+  K.shelfUnit(ctx, f.x0 + 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: 1, depth: 0.5, goods: 'ammo' });
+  K.shelfUnit(ctx, f.x1 - 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: -1, depth: 0.5, goods: 'ammo' });
   yield;
   // showcases on the shop floor either side of the centre aisle
   {
@@ -1038,10 +1037,10 @@ function* gas_station(ctx) {
       const fx1 = Math.min(k.x1 - 1.1, fx0 + 4.2);
       if (fx1 - fx0 > 1.4) K.fridgeWall(ctx, fx0, fx1, k.z0 + 0.3, 's');
       const sx1 = Math.min(-0.6, k.x1 - 1.0);
-      if (sx1 - (k.x0 + 0.5) > 1.2) K.shelfUnit(ctx, (k.x0 + 0.5 + sx1) * 0.5, k.z0 + 0.35, sx1 - (k.x0 + 0.5), 'x', { h: 1.5, levels: 4, both: false, side: 1, depth: 0.45 });
+      if (sx1 - (k.x0 + 0.5) > 1.2) K.shelfUnit(ctx, (k.x0 + 0.5 + sx1) * 0.5, k.z0 + 0.35, sx1 - (k.x0 + 0.5), 'x', { h: 1.5, levels: 4, both: false, side: 1, depth: 0.45, goods: ['cup', 'snack', 'box', 'snack'] });
     }
     K.poster(ctx, Math.max(k.x0 + 1.6, -4.4), 2.45, k.z0 + 0.04, 2.2, 0.55, 's', ctx.sign('洗車 ¥800〜', ST.price), 0.5);
-    K.shelfUnit(ctx, k.x1 - 0.5, (k.z0 + 1.5 + k.z1 - 1.2) * 0.5, k.z1 - 1.2 - (k.z0 + 1.5), 'z', { h: 1.6, levels: 4, both: false, side: -1, depth: 0.5, palette: [col(0x1f5fb8), col(0xffd23f), col(0xffffff), col(0x151517), col(0xe53935)] });
+    K.shelfUnit(ctx, k.x1 - 0.5, (k.z0 + 1.5 + k.z1 - 1.2) * 0.5, k.z1 - 1.2 - (k.z0 + 1.5), 'z', { h: 1.6, levels: 4, both: false, side: -1, depth: 0.5, goods: 'oil' });
     K.entranceLight(ctx, -1.5, H - 0.05, k.z1 + 0.5, 2.2);
     const room = ctx.out.rooms[ctx.out.rooms.length - 1];
     room.name = rec.poi.name;
@@ -1196,8 +1195,7 @@ function* garageShed(ctx, paint) {
   }
   yield;
   // tool wall + workbench + tyre stacks
-  const tools = [col(0xc0392b), col(0x2b2d31), col(0xffd23f), col(0x8d949a), col(0x1f5fb8)];
-  K.shelfUnit(ctx, (f.x0 + 0.5 + (office ? officeX0 - 0.5 : f.x1 - 0.5)) * 0.5, f.z0 + 0.6, (office ? officeX0 : f.x1) - f.x0 - 1.0, 'x', { h: 2.0, levels: 4, both: false, side: 1, depth: 0.6, palette: tools, col: C.darkgrey });
+  K.shelfUnit(ctx, (f.x0 + 0.5 + (office ? officeX0 - 0.5 : f.x1 - 0.5)) * 0.5, f.z0 + 0.6, (office ? officeX0 : f.x1) - f.x0 - 1.0, 'x', { h: 2.0, levels: 4, both: false, side: 1, depth: 0.6, goods: 'parts', col: C.darkgrey });
   for (let i = 0; i < 3; i++) {
     const x = f.x0 + 1.0;
     const z = f.z0 + 2.5 + i * 1.0;
