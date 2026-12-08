@@ -20,9 +20,9 @@
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { yen, toast, sfx, floatAt, entranceOf, poiById, wealthOf, isOpenAt, hoursLabel, randInt, groundY } from './eco_util.js';
+import { yen, toast, sfx, floatAt, entranceOf, wealthOf, isOpenAt, hoursLabel, randInt, gameHours } from './eco_util.js';
 import { CATALOG, EXTRA_ITEMS, EXTRA_USES, GUN_TIERS, TIER_LEVEL, TIER_MISSIONS, gunTierUnlocked, deliver } from './eco_catalog.js';
-import { openDealer, openModGarage, openPaintShop, openFuel, serviceOpenFor } from './eco_vehicle.js';
+import { openDealer, openModGarage, openPaintShop, openFuel, serviceOpenFor, vehicleShop } from './eco_vehicle.js';
 import { style } from './eco_style.js';
 import { games } from './eco_games.js';
 
@@ -210,15 +210,19 @@ function gunItems(tab, poi, handle) {
   return out;
 }
 
-function hospitalItems(poi, handle) {
+function hospitalRaw() {
   const p = G.player;
   const missing = p ? Math.max(0, p.maxHealth - p.health) : 0;
   return [
-    itemRow('hospital', { id: 'treat', label: missing > 0.5 ? '治療を受ける' : '治療の必要なし', sub: '体力を全回復(体力 ' + Math.round(p ? p.health : 0) + ')', icon: 'heart', price: missing > 0.5 ? 400 + Math.round(missing * 25) : undefined, disabled: missing <= 0.5, give: { health: 1000 } }, poi, handle),
-    itemRow('hospital', { id: 'checkup', label: '酔い覚まし点滴', sub: '酔いがさめる', icon: 'medkit', price: 3000, sober: 2 }, poi, handle),
-    itemRow('hospital', { id: 'vitamin', label: 'ビタミン注射', sub: 'スタミナ無限(120秒)・回復', icon: 'bolt', price: 6000, buff: { name: 'stamina', duration: 120 }, eat: 20 }, poi, handle),
-    itemRow('hospital', { id: 'medkit', label: '救急キット', sub: '体力 60 回復', icon: 'medkit', price: 1200, give: { item: 'medkit', n: 1 }, maxQty: 5 }, poi, handle),
+    { id: 'treat', label: missing > 0.5 ? '治療を受ける' : '治療の必要なし', sub: '体力を全回復(体力 ' + Math.round(p ? p.health : 0) + ')', icon: 'heart', price: missing > 0.5 ? 400 + Math.round(missing * 25) : undefined, disabled: missing <= 0.5, give: { health: 1000 } },
+    { id: 'checkup', label: '酔い覚まし点滴', sub: '酔いがさめる', icon: 'medkit', price: 3000, sober: 2 },
+    { id: 'vitamin', label: 'ビタミン注射', sub: 'スタミナ無限(120秒)・回復', icon: 'bolt', price: 6000, buff: { name: 'stamina', duration: 120 }, eat: 20 },
+    { id: 'medkit', label: '救急キット', sub: '体力 60 回復', icon: 'medkit', price: 1200, give: { item: 'medkit', n: 1 }, maxQty: 5 },
   ];
+}
+
+function hospitalItems(poi, handle) {
+  return hospitalRaw().map((it) => itemRow('hospital', it, poi, handle));
 }
 
 function policeItems(poi, handle) {
@@ -286,10 +290,10 @@ function lootItems(type, poi, handle) {
   const src = def.tabs ? def.tabs.flatMap((t) => t.items) : def.items || [];
   const out = [];
   const key = poi ? poi.id : type;
-  if (!(robCooldown.get(key) > (G.time ? G.time.game : 0))) {
+  if (!(robCooldown.get(key) > gameHours())) {
     out.push({ id: 'register', label: 'レジの金を奪う', sub: '無人の店から盗む(犯罪)', icon: 'cash', iconColor: '#FFD23F', value: '奪う', detail: false, action: () => {
       const amt = Math.round(registerTotal(poi) * 0.6);
-      robCooldown.set(key, (G.time ? G.time.game : 0) + 1440);
+      robCooldown.set(key, gameHours() + 24);
       G.economy.add(amt, 'robbery:register');
       sfx('register');
       floatAt(G.player.pos, '+' + yen(amt), 'money');
@@ -500,18 +504,21 @@ function findAimedClerk(p) {
   return null;
 }
 
-function startRobbery(npc) {
+function startRobbery(npc, force) {
   const poi = npc.workplace;
-  const now = G.time.game;
+  const now = gameHours();
   if ((robCooldown.get(poi.id) || -1e9) > now) {
-    if (G.ui && G.ui.speechBubble) G.ui.speechBubble(npc, 'レジは空っぽです…!', 2.5, { force: true });
-    robCooldown.set(poi.id, Math.max(robCooldown.get(poi.id), now));
+    const t = G.time.now;
+    if (!(npc._ecoRefuse > t - 6)) {
+      npc._ecoRefuse = t;
+      if (G.ui && G.ui.speechBubble) G.ui.speechBubble(npc, 'レジは空っぽです…!', 2.5, { force: true });
+    }
     return;
   }
   const total = registerTotal(poi);
   const bank = poi.type === 'bank';
-  rob = { npc, poi, t: 0, chunkT: 0, paid: 0, chunks: 0, total, alarmAt: bank ? 2 : 3.5 - (G.stats ? G.stats.perk('stealth') : 0) * 2, alarm: null, lost: 0, bank };
-  robCooldown.set(poi.id, now + (bank ? 2880 : 1440));
+  rob = { npc, poi, t: 0, chunkT: 0, paid: 0, chunks: 0, total, alarmAt: bank ? 2 : 3.5 - (G.stats ? G.stats.perk('stealth') : 0) * 2, alarm: null, lost: 0, bank, force: !!force };
+  robCooldown.set(poi.id, now + (bank ? 48 : 24));
   if (G.ui && G.ui.speechBubble) G.ui.speechBubble(npc, bank ? 'お、お金は渡します…!' : 'う、撃たないで!', 2.5, { force: true, style: 'shout' });
   if (npc.setBehavior) {
     try {
@@ -563,7 +570,7 @@ function updateRobbery(dt) {
     endRobbery('abort');
     return;
   }
-  const holding = p.aiming && rangedWeapon() && aimedAt(p, n);
+  const holding = r.force || (p.aiming && rangedWeapon() && aimedAt(p, n));
   if (!holding) {
     r.lost += dt;
     if (r.lost > 2) endRobbery('abort');
@@ -611,6 +618,8 @@ export const shops = registerSystem({
   CATALOG,
   style,
   games,
+  /** programmatic dealer / mod garage / paint actions (see eco_vehicle.js) */
+  vehicles: vehicleShop,
 
   /** register({type, name, icon, items | tabs | open(poi, payload), hours, onBuy}) — adds / replaces. */
   register(def) {
@@ -766,9 +775,12 @@ export const shops = registerSystem({
     return rob ? { poi: rob.poi, paid: rob.paid, total: rob.total, t: rob.t, bank: rob.bank, alarm: !!rob.alarm } : null;
   },
 
-  /** startRobbery(npc) — tests / missions: begin a hold-up on a clerk NPC (needs npc.workplace) */
-  startRobbery(npc) {
-    if (!rob && npc && npc.workplace) startRobbery(npc);
+  /**
+   * startRobbery(npc, {scripted}) — missions / tests: begin a hold-up on a clerk NPC (needs
+   * npc.workplace). `scripted` keeps it running without the player aiming.
+   */
+  startRobbery(npc, opts) {
+    if (!rob && npc && npc.workplace) startRobbery(npc, !!(opts && opts.scripted));
     return !!rob;
   },
 
@@ -879,7 +891,7 @@ export const shops = registerSystem({
       }
       return orig.call(self, type, id);
     })(this.findItem);
-    this.register({ type: 'hospital', name: '病院', icon: 'hospital', open(poi) {
+    this.register({ type: 'hospital', name: '病院', icon: 'hospital', items: () => hospitalRaw(), open(poi) {
       openList('hospital', { name: '病院', icon: 'hospital' }, poi, { title: poi ? poi.name : '病院', sub: '受付', itemsFor: (_t, h) => hospitalItems(poi, h) });
       return true;
     } });

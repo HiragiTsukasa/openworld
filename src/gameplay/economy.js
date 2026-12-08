@@ -23,7 +23,6 @@ const LEDGER_MAX = 60;
 const ATM_HACK_SEC = 3.2;
 const ATM_HACK_COOLDOWN = 600; // s of game time per ATM
 
-const changeEvent = { money: 0, delta: 0, reason: '' };
 const ledger = [];
 const flow = { income: Object.create(null), spend: Object.create(null) };
 const atmCooldown = new Map();
@@ -50,10 +49,8 @@ function record(delta, reason, money) {
 
 function emit(self, delta, reason) {
   record(delta, reason, self.money);
-  changeEvent.money = self.money;
-  changeEvent.delta = delta;
-  changeEvent.reason = reason || '';
-  G.events.emit('money:change', changeEvent);
+  // fresh payload: listeners may change money (achievement rewards) inside the emit
+  G.events.emit('money:change', { money: self.money, delta, reason: reason || '' });
 }
 
 /** Japanese label for a ledger reason */
@@ -301,14 +298,15 @@ export const economy = registerSystem({
         E.hackAtm(ent);
       } }] });
     }
-    const handle = G.ui.listPanel({
+    let handle = null;
+    handle = G.ui.listPanel({
       title: 'ムゲン銀行 ATM',
       sub: '残高 ' + yen(E.bank) + '・手数料無料',
       icon: 'bank',
       money: true,
       tabs,
       onTab: (tab) => {
-        if (tab.id === 'w' || tab.id === 'd') handle.setItems(mk(tab.id));
+        if (handle && (tab.id === 'w' || tab.id === 'd')) handle.setItems(mk(tab.id));
       },
     });
     return true;

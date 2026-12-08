@@ -201,8 +201,7 @@ export function openDealer(poi, kind) {
   const colorOf = {};
   const item = (id) => {
     const d = VEHICLE_DEFS[id];
-    let price = vehicleValue(id);
-    if (G.economy && G.economy.price) price = G.economy.price(price, { poi, kind: d.class === 'heli' || d.class === 'plane' ? 'aircraft' : undefined, noRep: true });
+    const price = dealerPrice(id, poi);
     const owned = P ? P.ownsModel(id) : 0;
     const col = colorOf[id] !== undefined ? colorOf[id] : (d.colors && d.colors[0]) || 0xb9bec6;
     colorOf[id] = col;
@@ -231,6 +230,14 @@ export function openDealer(poi, kind) {
     onClose: disposePreview,
   });
   return true;
+}
+
+/** dealerPrice(id, poi) → what a dealer asks for a vehicle model */
+export function dealerPrice(id, poi) {
+  const d = VEHICLE_DEFS[id];
+  let price = vehicleValue(id);
+  if (d && G.economy && G.economy.price) price = G.economy.price(price, { poi, kind: d.class === 'heli' || d.class === 'plane' ? 'aircraft' : undefined, noRep: true });
+  return price;
 }
 
 function buyVehicle(id, price, color, poi) {
@@ -540,3 +547,35 @@ export function serviceOpenFor() {
 }
 
 export { yen as _yen, CLASS_LABEL, CLASS_ICON };
+
+/**
+ * Programmatic shop actions (missions, phone, tests) — the same paths the panels use.
+ * buy(id, {poi, color}) → bool, upgrade(v, kind, {poi}) → bool (next level), respray(v, paintId,
+ * {poi, paintShop}) → bool, repair(v, {poi}) → bool, repairCost(v, poi) → ¥.
+ */
+export const vehicleShop = {
+  price: dealerPrice,
+  buy(id, opts) {
+    const d = VEHICLE_DEFS[id];
+    if (!d) return false;
+    const poi = (opts && opts.poi) || null;
+    const col = opts && opts.color !== undefined ? opts.color : (d.colors && d.colors[0]) || 0xb9bec6;
+    return buyVehicle(id, dealerPrice(id, poi), col, poi);
+  },
+  upgrade(v, kind, opts) {
+    if (!v || !v.def || !UPGRADES[kind]) return false;
+    const cur = currentUp(v)[kind] | 0;
+    const it = upgradeItems(v, (opts && opts.poi) || null, null).find((x) => x.id === kind + (cur + 1));
+    return it ? it.action() === true : false;
+  },
+  respray(v, paintId, opts) {
+    if (!v || !v.def) return false;
+    const it = paintItems(v, (opts && opts.poi) || null, null, opts || null).find((x) => x.id === 'paint_' + paintId);
+    return it ? it.action() === true : false;
+  },
+  repair(v, opts) {
+    if (!v || !v.def || repairCost(v, (opts && opts.poi) || null) <= 0) return false;
+    return repairItems(v, (opts && opts.poi) || null, null)[0].action() === true;
+  },
+  repairCost,
+};
