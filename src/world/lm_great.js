@@ -635,6 +635,7 @@ function* wind_turbine(ctx) {
     B.box('metal_painted', -0.5, 0.4, 1.9, 0.5, 2.6, 2.0, { col: P.darksteel, faces: 's' });
     lampBox(ctx, 0, 2.9, 2.1, 0.12, 0.06, 0.06, P.lamp, -1.2);
   }
+  ctx.spot('door', 0, 0.4, 3.2, PI);
 }
 
 function* radio_telescope(ctx) {
@@ -696,6 +697,8 @@ function* radio_telescope(ctx) {
     sign(ctx, '電波望遠鏡 観測所', ST.board, 0, 2.5, 2.65, 3.4, 's');
     B.pop();
   }
+  ctx.spot('door', 12, 0.4, 9.5, PI);
+  ctx.spot('dish', 0, 0.4, 0, 0);
 }
 
 function* crater(ctx) {
@@ -847,6 +850,9 @@ function* airfield(ctx) {
       lampBox(ctx, x, y + 0.6, z - end * 0.62, 0.5 * big, 0.2 * big, 0.04, i < 2 ? P.redHot : P.whiteHot, -3);
     }
   }
+  // spots: runway centre line at the piece centre (+ the threshold on the end pieces)
+  ctx.spot('runway', 0, gy(ctx, 0, 0), 0, 0);
+  if (end) ctx.spot('threshold', 0, gy(ctx, 0, end < 0 ? -L / 2 + 6 : L / 2 - 6), end < 0 ? -L / 2 + 6 : L / 2 - 6, end < 0 ? 0 : PI);
   yield;
 }
 

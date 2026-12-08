@@ -119,7 +119,7 @@ function* ferris_wheel(ctx) {
   // the wheel (live at LOD0, baked into the far shell)
   const NG = 32;
   ctx.anim({
-    kind: 'ferris', x: 0, y: HC, z: ZC, axis: 'z', speed: -0.011, phase: 0.05,
+    kind: 'ferris', x: 0, y: HC, z: ZC, axis: 'z', speed: -0.03, phase: 0.05,
     build(Bb, lod) {
       const segs = lod === 2 ? 24 : 64;
       for (const z of [-1.5, 1.5]) {
