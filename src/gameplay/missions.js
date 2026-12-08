@@ -505,7 +505,12 @@ export const missions = registerSystem({
     for (const d of STORY) this.register(d);
     jobs.init(this);
     G.save.register('missions', {
-      save: () => ({ v: 2, completed: Array.from(completed), best: bestRec, flags: this.flags, jobs: jobs.save() }),
+      save: () => {
+        // copies: a snapshot must not change when the live state does (collect → reset → apply)
+        const best = {};
+        for (const k of Object.keys(bestRec)) best[k] = { medal: bestRec[k].medal, time: bestRec[k].time };
+        return { v: 2, completed: Array.from(completed), best, flags: Object.assign({}, this.flags), jobs: jobs.save() };
+      },
       load: (d) => {
         completed.clear();
         for (const k of Object.keys(bestRec)) delete bestRec[k];

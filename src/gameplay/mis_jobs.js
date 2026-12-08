@@ -875,7 +875,9 @@ export const jobs = {
   },
 
   save() {
-    return { stats };
+    const out = {};
+    for (const k of Object.keys(stats)) out[k] = Object.assign({}, stats[k]);
+    return { stats: out };
   },
   load(d) {
     stats = {};
