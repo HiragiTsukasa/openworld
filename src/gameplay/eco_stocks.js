@@ -17,6 +17,9 @@ import { yen, yenSigned, toast, sfx } from './eco_util.js';
 const TICK = 12; // s of game time per price step
 const HIST = 64;
 const FEE = 0.005; // 0.5 % commission per trade (min ¥50)
+const SHORT_FEE = 0.025; // selling within SHORT_H game hours of the last buy (anti pump-and-dump)
+const SHORT_H = 1;
+const POSITION_CAP = 30000000; // max market value held per ticker (bounded manipulation)
 
 /** id, name, sector, base price, volatility per tick, brand (vehicle name prefix) */
 const DEFS = [
@@ -38,7 +41,12 @@ const DEFS = [
 
 const tickers = DEFS.map((d) => ({ id: d.id, name: d.name, sector: d.sector, base: d.base, vol: d.vol, brand: d.brand || null, price: d.base, prev: d.base, open: d.base, hist: [], pending: 0, note: '' }));
 const byId = new Map(tickers.map((t) => [t.id, t]));
-const holdings = new Map(); // id → {shares, cost}
+const holdings = new Map(); // id → {shares, cost, at (game hour of the last buy)}
+
+function hoursNow() {
+  const T = G.time;
+  return T ? T.day * 24 + T.hour : 0;
+}
 let clock = 0;
 const tradeEv = { id: '', shares: 0, price: 0, side: '' };
 const moveEv = { id: '', pct: 0, why: '' };
@@ -162,11 +170,14 @@ export const stocks = {
     if (!t || n <= 0) return { ok: false, cost: 0, text: '無効な注文です' };
     const gross = t.price * n;
     const cost = gross + this.fee(gross);
+    const held = holdings.get(id);
+    if ((held ? held.shares * t.price : 0) + gross > POSITION_CAP) return { ok: false, cost, text: '1銘柄の保有上限(¥' + POSITION_CAP.toLocaleString('ja-JP') + ')を超えます' };
     const E = G.economy;
     if (!E || !E.spend(cost, 'stock:buy')) return { ok: false, cost, text: 'お金が足りません' };
     const h = holdings.get(id) || { shares: 0, cost: 0 };
     h.shares += n;
     h.cost += cost;
+    h.at = hoursNow();
     holdings.set(id, h);
     // a big order nudges the price
     if (gross > 200000) this.shock(id, Math.min(0.03, gross / 2e7), '大口の買い注文');
@@ -186,7 +197,8 @@ export const stocks = {
     const n = Math.min(Math.floor(Number(shares) || 0), h ? h.shares : 0);
     if (!t || n <= 0) return { ok: false, proceeds: 0, profit: 0, text: '保有株がありません' };
     const gross = t.price * n;
-    const proceeds = gross - this.fee(gross);
+    const short = Number.isFinite(h.at) && hoursNow() - h.at < SHORT_H;
+    const proceeds = gross - (short ? Math.max(this.fee(gross), Math.round(gross * SHORT_FEE)) : this.fee(gross));
     const basis = (h.cost * n) / h.shares;
     h.shares -= n;
     h.cost -= basis;

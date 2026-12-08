@@ -33,6 +33,7 @@ const BIZ_CAP_HOURS = 36;
 const SPAWN_R = 120;
 const DESPAWN_R = 210;
 const DELIVERY_FEE = 500;
+const DELIVERY_TIMEOUT = 75; // s before the courier is "teleported" to the kerb (stuck / far)
 
 const props = new Map(); // id → property record
 let built = false;
@@ -42,7 +43,7 @@ const stash = Object.create(null);
 let uidSeq = 1;
 let lastH = null;
 let scanT = 0;
-let delivery = null; // {uid, v, t}
+let delivery = null; // {uid, v, t, phase: 'drive' | 'ready', target}
 const spotCache = new Map();
 
 function home() {
@@ -85,13 +86,14 @@ function build() {
     const w = wealthOf(p);
     const water = nearWater(p);
     const heli = w >= 0.72;
-    let price = nice(280000 + Math.pow(w, 1.4) * 9200000);
+    // balance: a bedsit ≈ 1 h of jobs, a family flat 1.5–2.5 h, hillside villas are long-term goals
+    let price = nice(850000 + Math.pow(w, 1.6) * 16000000);
     let slots = 3 + Math.round(w * 4);
     if (heli) {
-      price = nice(price * 1.5);
+      price = nice(price * 1.6 + 6000000);
       slots += 2;
     }
-    if (water) price = nice(price * 1.2);
+    if (water) price = nice(price * 1.25);
     if (id === homeId) {
       price = 0;
       slots = 3;
@@ -517,12 +519,20 @@ export const properties = {
       return null;
     }
     if (rec.live && playerIn(rec.live)) return rec.live;
+    if (delivery && delivery.phase === 'drive') {
+      toast('別の車を配送中です', 'bad', 'car');
+      return null;
+    }
     if (!(opts && opts.free) && !G.economy.pay(DELIVERY_FEE, 'delivery')) return null;
     despawnRecord(rec);
     const def = vehicleDef(rec.id);
     const at = (opts && opts.near) || pl.pos;
     let pos = null;
     const cap = capability(def);
+    if (cap === 'road' && !(opts && opts.instant) && this.courier !== false) {
+      const cv = courierDelivery(rec, def, at);
+      if (cv) return cv;
+    }
     if (cap === 'road' && G.roads && G.roads.randomLaneNear) {
       const r = G.roads.randomLaneNear(at.x, at.z, 14, 55);
       if (r) pos = { x: r.x, y: r.y, z: r.z, yaw: Number.isFinite(r.yaw) ? r.yaw : Math.atan2(r.dx || 0, r.dz || 1) };
@@ -540,7 +550,8 @@ export const properties = {
     const v = spawnRecord(rec, pos);
     if (!v) return null;
     rec.state = 'out';
-    delivery = { uid: rec.uid, v, t: 0 };
+    endDelivery();
+    delivery = { uid: rec.uid, v, t: 0, phase: 'ready', target: pos };
     if (G.ui && G.ui.minimap && G.ui.minimap.addBlip) G.ui.minimap.addBlip({ id: 'eco_delivery', entity: v, icon: CLASS_ICON[def.class] || 'car', color: '#2DE2E6', label: def.name, route: true, edge: true });
     sfx('ui_notify');
     toast(def.name + ' を近くに届けた', 'good', 'car', 'GPS に表示中');
@@ -549,19 +560,32 @@ export const properties = {
   },
 
   /** insure(uid) → bool: pays the insurance (5 % of the value, min ¥5,000) for a wrecked record */
-  insure(uid) {
+  insure(uid, opts) {
     const rec = garage.find((r) => r.uid === uid);
     if (!rec || rec.state !== 'wrecked') return false;
     const fee = this.insuranceFee(rec);
     if (!G.economy.pay(fee, 'insurance')) return false;
     rec.state = 'stored';
-    toast(vehicleDef(rec.id).name + ' が修理されてガレージに戻った', 'good', 'shield');
+    rec.live = null;
+    if (G.stats) G.stats.inc('insuranceClaims', 1);
+    if (G.economy.receipt) G.economy.receipt({ shop: 'ムゲン海上火災 保険', lines: [{ label: vehicleDef(rec.id).name + ' 修理', qty: 1, price: fee }], total: fee, icon: 'shield' });
+    toast(vehicleDef(rec.id).name + ' が修理されてガレージに戻った', 'good', 'shield', opts && opts.deliver ? '近くに届けます' : '');
+    if (opts && opts.deliver) this.deliver(uid, { free: true });
     return true;
   },
 
+  /** insurance fee for a wrecked record: 8 % of the value (min ¥8,000, max ¥2.5M) */
   insuranceFee(rec) {
-    return Math.max(5000, nice((vehicleValue(rec.id) || 200000) * 0.05));
+    return Math.min(2500000, Math.max(8000, nice((vehicleValue(rec.id) || 200000) * 0.08)));
   },
+
+  /** delivery → {uid, phase: 'drive' | 'ready', t, vehicle, courier} of the running courier / last drop | null */
+  get delivery() {
+    return delivery ? { uid: delivery.uid, phase: delivery.phase, t: delivery.t, vehicle: delivery.v, courier: !!delivery.courier } : null;
+  },
+
+  /** set false to place delivered vehicles instantly (no NPC courier) */
+  courier: true,
 
   /** sellVehicle(uid) → yen received (50 % of the value + 30 % of upgrades) */
   sellVehicle(uid) {
@@ -704,8 +728,7 @@ export const properties = {
     }
     uidSeq = 1;
     lastH = gameHours();
-    delivery = null;
-    if (G.ui && G.ui.minimap && G.ui.minimap.removeBlip) G.ui.minimap.removeBlip('eco_delivery');
+    endDelivery();
   },
 
   init() {
@@ -760,7 +783,13 @@ export const properties = {
     scanT += dt;
     if (delivery) {
       delivery.t += dt;
-      if (delivery.t > 180 || !delivery.v || delivery.v.alive === false) endDelivery();
+      try {
+        if (delivery.phase === 'drive') updateCourier(delivery);
+        else if (delivery.t > 180 || !delivery.v || delivery.v.alive === false) endDelivery();
+      } catch (err) {
+        reportError(err, 'economy', 'courier');
+        endDelivery();
+      }
     }
     if (scanT < 1) return;
     scanT = 0;
@@ -842,8 +871,111 @@ export const properties = {
 };
 
 function endDelivery() {
+  const d = delivery;
   delivery = null;
   if (G.ui && G.ui.minimap && G.ui.minimap.removeBlip) G.ui.minimap.removeBlip('eco_delivery');
+  if (d && d.phase === 'drive' && d.v && d.v.alive !== false) handOver(d, true);
+}
+
+/** the courier NPC drives a road vehicle from 140–260 m away to the kerb next to `at` */
+function courierDelivery(rec, def, at) {
+  const T = G.traffic;
+  const R = G.roads;
+  if (!T || !T.spawnAI || !R || !R.randomLaneNear || !R.nearestLane) return null;
+  const tgt = R.nearestLane(at.x, at.z, 60);
+  if (!tgt) return null;
+  let start = null;
+  for (let i = 0; i < 4 && !start; i++) start = R.randomLaneNear(tgt.x, tgt.z, 140, 260);
+  if (!start) return null;
+  let v = null;
+  try {
+    v = T.spawnAI(rec.id, { lane: start.lane, s: start.s, mode: 'goto', target: { x: tgt.x, z: tgt.z }, dest: { x: tgt.x, z: tgt.z }, keep: true, persistent: true, ambient: false, occupants: true, speedFactor: 0.85, aggression: 0.15, color: rec.color, rail: false, onArrive: () => {
+      if (delivery && delivery.v === v && delivery.phase === 'drive') handOver(delivery, false);
+    } });
+  } catch (err) {
+    reportError(err, 'economy', 'courier.spawn');
+  }
+  if (!v) return null;
+  v.ownedUid = rec.uid;
+  v.locked = false;
+  applyUpgrades(v, Object.assign({}, rec.upgrades || {}, { color: rec.color, plate: rec.plate }));
+  rec.live = v;
+  rec.state = 'out';
+  endDelivery();
+  delivery = { uid: rec.uid, v, t: 0, phase: 'drive', courier: true, target: { x: tgt.x, y: tgt.y, z: tgt.z } };
+  if (G.ui && G.ui.minimap && G.ui.minimap.addBlip) G.ui.minimap.addBlip({ id: 'eco_delivery', entity: v, icon: CLASS_ICON[def.class] || 'car', color: '#2DE2E6', label: def.name + '(配送中)', route: true, edge: true, blink: true });
+  sfx('ui_notify');
+  toast(def.name + ' を配送中', 'info', 'car', 'スタッフが運転して届けます(GPS に表示)');
+  G.events.emit('garage:deliver', { record: rec, vehicle: v, courier: true });
+  return v;
+}
+
+function updateCourier(d) {
+  const v = d.v;
+  if (!v || v.alive === false || v.wrecked) {
+    delivery = null;
+    if (G.ui && G.ui.minimap && G.ui.minimap.removeBlip) G.ui.minimap.removeBlip('eco_delivery');
+    return;
+  }
+  const pl = G.player;
+  if (pl && pl.vehicle === v) {
+    handOver(d, false);
+    return;
+  }
+  const near = pl && pl.pos && (v.pos.x - pl.pos.x) ** 2 + (v.pos.z - pl.pos.z) ** 2 < 14 * 14 && Math.abs(v.speed || 0) < 3;
+  if (near || d.t > DELIVERY_TIMEOUT || (!v.ai && d.t > 2)) handOver(d, d.t > DELIVERY_TIMEOUT || !v.ai);
+}
+
+/** the courier parks, gets out, says a line and walks off; `snap` = place the car at the kerb first */
+function handOver(d, snap) {
+  const v = d.v;
+  d.phase = 'ready';
+  d.t = 0;
+  if (!v || v.alive === false) return;
+  if (snap && d.target && v.setTransform && !playerIn(v)) {
+    const R = G.roads;
+    const n = R && R.nearestLane ? R.nearestLane(d.target.x, d.target.z, 40) : null;
+    let yaw = v.yaw || 0;
+    if (n && n.lane && R.lanePoint) {
+      const lp = R.lanePoint(n.lane, n.s, {});
+      if (lp && Number.isFinite(lp.dx)) yaw = Math.atan2(lp.dx, lp.dz);
+    }
+    v.setTransform(d.target.x, NaN, d.target.z, yaw);
+  }
+  let npc = v.driver && v.driver.type !== 'player' ? v.driver : null;
+  try {
+    if (npc) {
+      if (typeof npc.exitVehicle === 'function') npc.exitVehicle({});
+      else v.exit(npc, {});
+      if (v.seatOf && v.seatOf(npc) >= 0) v.exit(npc, { instant: true });
+      if (v.seatOf && v.seatOf(npc) >= 0) npc = null;
+    }
+  } catch (err) {
+    reportError(err, 'economy', 'courier.exit');
+    npc = null;
+  }
+  try {
+    const drv = G.aiDrivers && G.aiDrivers.of ? G.aiDrivers.of(v) : v.ai;
+    if (drv && drv.detach) drv.detach();
+  } catch (err) {
+    reportError(err, 'economy', 'courier.detach');
+  }
+  if (v.setControls && !playerIn(v)) v.setControls({ throttle: 0, brake: 1, handbrake: 1, steer: 0 });
+  v.locked = false;
+  if (npc && npc.alive !== false) {
+    if (G.ui && G.ui.speechBubble) G.ui.speechBubble(npc, 'お待たせしました!キーはつけたままです', 3);
+    try {
+      if (npc.setBehavior) npc.setBehavior('wander');
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  const def = v.def || {};
+  if (G.ui && G.ui.minimap && G.ui.minimap.addBlip) G.ui.minimap.addBlip({ id: 'eco_delivery', entity: v, icon: CLASS_ICON[def.class] || 'car', color: '#2DE2E6', label: (def.name || '') + '(到着)', route: true, edge: true });
+  if (!playerIn(v)) {
+    sfx('ui_notify');
+    toast((def.name || '車') + ' が到着しました', 'good', 'car', 'ナンバー ' + (v.plate || ''));
+  }
 }
 
 /** skipHours(h) — jumps the clock forward (day roll-over included); business income accrues */
@@ -859,6 +991,19 @@ export function skipHours(h) {
     }
   }
   T.setHour(total % 24);
+  // after a skip the weather is whatever the schedule says for the new hour (no long blend)
+  const Wt = G.weather;
+  try {
+    if (Wt && Wt.auto && Wt.scheduledAt && Wt.set) {
+      const want = Wt.scheduledAt(T.day * 24 + T.hour);
+      if (want && want !== Wt.current) Wt.set(want, { instant: true });
+    }
+  } catch (err) {
+    reportError(err, 'economy', 'skip.weather');
+  }
+  // the market kept trading while the player slept
+  const St = G.economy && G.economy.stocks;
+  if (St && St.step) for (let i = 0, n = Math.min(24, Math.round(h * 2)); i < n; i++) St.step();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1084,13 +1229,31 @@ function registerApps(P) {
         const def = vehicleDef(r.id);
         nav.push({ title: def ? def.name : r.id, render: (c, n2) => {
           const actions = [];
-          if (r.state === 'wrecked') actions.push({ label: '保険で修理 ' + yen(P.insuranceFee(r)), icon: 'shield', action: () => {
-            P.insure(r.uid);
-            (n2 || nav).back && (n2 || nav).back();
-          } });
-          else actions.push({ label: '近くに届けてもらう ' + yen(DELIVERY_FEE), icon: 'car', action: () => {
+          if (r.state === 'wrecked') {
+            actions.push({ label: '保険で修理して届ける ' + yen(P.insuranceFee(r)), icon: 'shield', disabled: !G.economy.canAfford(P.insuranceFee(r)), action: () => {
+              if (P.insure(r.uid, { deliver: true }) && G.phone && G.phone.close) G.phone.close();
+            } });
+            actions.push({ label: '保険で修理(ガレージ保管)', icon: 'parking', variant: 'glass', disabled: !G.economy.canAfford(P.insuranceFee(r)), action: () => {
+              P.insure(r.uid);
+              (n2 || nav).back && (n2 || nav).back();
+            } });
+          } else actions.push({ label: '近くに届けてもらう ' + yen(DELIVERY_FEE), icon: 'car', action: () => {
             if (P.deliver(r.uid) && G.phone && G.phone.close) G.phone.close();
           } });
+          if (r.live && r.live.alive !== false && !r.live.wrecked) {
+            const v = r.live;
+            actions.push({ label: v.locked ? 'アンロック' : 'ロックする', icon: v.locked ? 'unlock' : 'lock', variant: 'glass', action: () => {
+              v.locked = !v.locked;
+              if (!v.locked && v.alarmActive && v.stopAlarm) v.stopAlarm();
+              sfx('ui_tap', { pos: v.pos, volume: 0.6, pitch: v.locked ? 1.8 : 1.4 });
+              toast(v.locked ? 'ロックしました' : 'ロックを解除しました', 'info', v.locked ? 'lock' : 'unlock', r.plate || '');
+              (n2 || nav).refresh && (n2 || nav).refresh();
+            } });
+            actions.push({ label: '地図で見る', icon: 'map', variant: 'glass', action: () => {
+              if (G.phone && G.phone.close) G.phone.close();
+              if (G.minimap && G.minimap.open) G.minimap.open({ focus: { x: v.pos.x, z: v.pos.z }, zoom: 2 });
+            } });
+          }
           actions.push({ label: '売却する', icon: 'cash', variant: 'danger', action: () => {
             const got = P.sellVehicle(r.uid);
             if (got > 0) toast(def.name + ' を ' + yen(got) + ' で売却した', 'money', 'cash');

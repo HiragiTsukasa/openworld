@@ -307,7 +307,7 @@ export default async (page, h) => {
     const m1 = E.money;
     const price2 = t.price;
     const s = St.sell('HSN', n);
-    const sellOk = s.ok && s.proceeds === price2 * n - St.fee(price2 * n) && E.money === m1 + s.proceeds && !(St.holding('HSN') && St.holding('HSN').shares > 0);
+    const sellOk = s.ok && s.proceeds === price2 * n - Math.max(St.fee(price2 * n), Math.round(price2 * n * 0.025)) && E.money === m1 + s.proceeds && !(St.holding('HSN') && St.holding('HSN').shares > 0);
     const over = St.buy('HSN', 1e9).ok === false;
     return { moved, shocked, buyOk, sellOk, over, trades: G.stats.get('stockTrades') };
   });

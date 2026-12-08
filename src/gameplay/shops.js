@@ -145,6 +145,7 @@ function openList(type, def, poi, opts) {
   if (tabs) for (const t of tabs) t.items = build(t.id);
   handle.refreshItems = () => handle.h && handle.h.setItems(build(cur));
   const title = o.title || (poi && poi.name) || def.name || 'ショップ';
+  const token = ++shops._token;
   const h = G.ui.listPanel({
     title,
     sub: o.sub || (def.hours ? hoursLabel(def.hours) : undefined),
@@ -160,7 +161,11 @@ function openList(type, def, poi, opts) {
     onPreview: o.onPreview,
     previewOpts: o.previewOpts,
     onClose: () => {
-      shops.current = null;
+      // a later open() may already own `current` (panels replace each other)
+      if (shops._token === token) {
+        shops.current = null;
+        shops._openPoi = null;
+      }
       if (typeof o.onClose === 'function') o.onClose();
     },
   });
@@ -320,11 +325,21 @@ function reportTheft(poi, severity) {
   G.events.emit('stimulus', { kind: 'theft', pos: p ? p.pos : pos, radius: 12, intensity: 0.5, source: p });
 }
 
+/** hold-up haul bounds (see the balance table in docs/api/economy.md) */
+const ROB_BASE = { bank: 260000, casino: 120000, gun_shop: 30000, convenience_store: 14000, gas_station: 11000, bar: 16000, restaurant: 10000, pawn_shop: 26000, clothing_shop: 18000, hotel: 18000, arcade: 8000, barber: 6000, gym: 7000 };
+const ROB_RECENT_H = 24; // game hours a hold-up keeps the island "on alert"
+const BANK_GLOBAL_H = 24; // one bank job per game day, island-wide
+const robRecent = []; // game hours of recent hold-ups (diminishing returns)
+
 function registerTotal(poi) {
   const t = poi ? poi.type : 'convenience_store';
   const w = poi ? wealthOf(poi) : 0.5;
-  const base = { bank: 420000, casino: 160000, gun_shop: 36000, convenience_store: 16000, gas_station: 12000, bar: 18000, restaurant: 11000, pawn_shop: 30000, clothing_shop: 22000, hotel: 20000, arcade: 9000, barber: 7000, gym: 8000 }[t] || 10000;
-  return Math.round((base * (0.7 + 0.6 * w) * (0.8 + Math.random() * 0.4)) / 100) * 100;
+  const base = ROB_BASE[t] || 9000;
+  const now = gameHours();
+  while (robRecent.length && robRecent[0] < now - ROB_RECENT_H) robRecent.shift();
+  // every hold-up in the last game day makes registers emptier / cash locked away: ×1/(1+0.35n)
+  const alert = 1 / (1 + 0.35 * robRecent.length);
+  return Math.max(1000, Math.round((base * (0.75 + 0.5 * w) * (0.85 + Math.random() * 0.3) * alert) / 100) * 100);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -493,8 +508,19 @@ function startRobbery(npc, force) {
     }
     return;
   }
-  const total = registerTotal(poi);
   const bank = poi.type === 'bank';
+  if (bank && shops._bankAt > now - BANK_GLOBAL_H) {
+    const t = G.time.now;
+    if (!(npc._ecoRefuse > t - 6)) {
+      npc._ecoRefuse = t;
+      if (G.ui && G.ui.speechBubble) G.ui.speechBubble(npc, '金庫は時間錠でロック中です…!', 2.5, { force: true });
+      toast('銀行は厳戒態勢だ(' + Math.ceil(shops._bankAt + BANK_GLOBAL_H - now) + '時間後に解除)', 'bad', 'bank');
+    }
+    return;
+  }
+  const total = registerTotal(poi);
+  robRecent.push(now);
+  if (bank) shops._bankAt = now;
   rob = { npc, poi, t: 0, chunkT: 0, paid: 0, chunks: 0, total, alarmAt: bank ? 2 : 3.5 - (G.stats ? G.stats.perk('stealth') : 0) * 2, alarm: null, lost: 0, bank, force: !!force };
   robCooldown.set(poi.id, now + (bank ? 48 : 24));
   if (G.ui && G.ui.speechBubble) G.ui.speechBubble(npc, bank ? 'お、お金は渡します…!' : 'う、撃たないで!', 2.5, { force: true, style: 'shout' });
@@ -593,6 +619,13 @@ export const shops = registerSystem({
   current: null,
   /** spawn greeter NPCs at shop entrances (off in ?test=1 for deterministic scenarios) */
   spawnClerks: true,
+  /** game hour of the last bank hold-up (island-wide bank cooldown) */
+  _bankAt: -1e9,
+  /** the POI whose screen is open (null for type-only opens) */
+  _openPoi: null,
+  _opening: false,
+  _token: 0,
+  _refuseT: new Map(),
   CATALOG,
   style,
   games,
@@ -651,7 +684,8 @@ export const shops = registerSystem({
       reportError(err, 'shops', 'onBuy:' + type);
     }
     sfx(total > 0 ? 'register' : 'ui_buy', { volume: 0.7 });
-    if (G.ui) G.ui.notify((item.label || item.id) + (qty > 1 ? ' ×' + qty : '') + (item.eat || item.drink ? ' をいただいた' : ' を購入した'), { type: 'good', icon: item.icon || 'cart' });
+    if (total > 0 && G.economy && G.economy.receipt) G.economy.receipt({ shop: shop.name, poi: o.poi && typeof o.poi === 'object' ? o.poi : null, lines: [{ label: (item.label || item.id) + (item.eat || item.drink ? '(いただきます)' : ''), qty, price: unit }], total, icon: item.icon || 'cart' });
+    else if (G.ui) G.ui.notify((item.label || item.id) + (qty > 1 ? ' ×' + qty : '') + ' を受け取った', { type: 'good', icon: item.icon || 'cart' });
     if (G.stats) G.stats.inc('purchases', 1);
     G.events.emit('shop:purchase', { shop: type, item: item.id, price: total, poi: o.poi || null });
     return true;
@@ -709,6 +743,7 @@ export const shops = registerSystem({
    */
   open(poiOrType, payload) {
     if (!G.ui || !G.ui.listPanel) return false;
+    if (this._opening) return false; // re-entrant open from inside a shop's own open()
     const poi = poiOrType && typeof poiOrType === 'object' ? poiOrType : null;
     const type = shopTypeOf(poiOrType);
     const def = types.get(type);
@@ -716,6 +751,8 @@ export const shops = registerSystem({
       if (type) toast('この店はまだ準備中', 'info', 'cart');
       return false;
     }
+    if (poi && !payload && this.refuse(poi)) return false;
+    this._opening = true;
     try {
       // unattended (dead clerk) → loot
       const clerk = poi ? clerkOf(poi) : null;
@@ -729,6 +766,7 @@ export const shops = registerSystem({
         return false;
       }
       this.current = def;
+      this._openPoi = poi;
       G.events.emit('shop:open', { poi, type });
       if (typeof def.open === 'function') {
         const r = def.open(poi, payload);
@@ -740,7 +778,47 @@ export const shops = registerSystem({
     } catch (err) {
       reportError(err, 'shops', 'open:' + type);
       return false;
+    } finally {
+      this._opening = false;
     }
+  },
+
+  /**
+   * refuse(poi) → true when the shop turns the player away right now (a walk-in counter, not a
+   * vehicle service): wanted (the clerk refuses; at ★2+ also calls the police, which tells them
+   * where the player is) or still sitting in a vehicle. Police stations, hospitals and the
+   * paint / mod garages always serve (fines, treatment, losing the police).
+   */
+  refuse(poi) {
+    const t = poi && poi.type;
+    if (!t || t === 'police_station' || t === 'hospital' || t === 'paint_shop' || t === 'mod_garage' || t === 'safehouse' || t === 'atm') return false;
+    const pl = G.player;
+    const clerk = clerkOf(poi);
+    const attended = !clerk || clerk.alive !== false;
+    if (!attended) return false; // unattended: loot screen
+    const lvl = G.police && Number.isFinite(G.police.level) ? G.police.level : 0;
+    if (lvl >= 1) {
+      const now = G.time ? G.time.now : 0;
+      const last = this._refuseT.get(poi.id) || -1e9;
+      if (clerk && G.ui && G.ui.speechBubble) G.ui.speechBubble(clerk, lvl >= 2 ? 'け、警察を呼びます!' : '手配中の方はお断りしています', 2.6, { force: true, style: lvl >= 2 ? 'shout' : undefined });
+      toast(lvl >= 2 ? '店員に通報された!' : '手配中は店に断られる', 'bad', 'police', '手配度を下げてから来よう');
+      sfx('ui_error');
+      if (lvl >= 2 && now - last > 30 && G.police && G.police.reportCrime) {
+        this._refuseT.set(poi.id, now);
+        const pos = (pl && pl.pos) || { x: poi.x, y: poi.y, z: poi.z };
+        try {
+          G.police.reportCrime('trespass', pos, { severity: 0.25, direct: true, instigator: pl });
+        } catch (err) {
+          reportError(err, 'shops', 'refuse.report');
+        }
+      }
+      return true;
+    }
+    if (pl && pl.vehicle && t !== 'gas_station' && t !== 'car_dealer' && t !== 'hangar' && t !== 'helipad' && t !== 'marina') {
+      toast('車を降りてから入ろう', 'info', 'car');
+      return true;
+    }
+    return false;
   },
 
   /** openWardrobe({home, poi}) — the player's wardrobe (owned clothes free) */
@@ -803,12 +881,17 @@ export const shops = registerSystem({
     G.events.on('debug:resetState', () => {
       if (rob) endRobbery('abort');
       robCooldown.clear();
+      robRecent.length = 0;
+      this._bankAt = -1e9;
+      this._refuseT.clear();
       this._lostDay = null;
       style.reset();
       games.reset();
     });
     G.events.on('game:new', () => {
       robCooldown.clear();
+      robRecent.length = 0;
+      this._bankAt = -1e9;
       style.reset();
     });
     G.save.register('shops', {
@@ -934,6 +1017,10 @@ export const shops = registerSystem({
   },
 
   update(dt) {
+    if (this.current && G.ui && !G.ui.panelOpen && !this._opening) {
+      this.current = null;
+      this._openPoi = null;
+    }
     scanT += dt;
     if (scanT >= 0.5) {
       scanT = 0;

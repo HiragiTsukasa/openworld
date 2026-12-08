@@ -61,7 +61,18 @@ export function vehicleDef(id) {
 export function vehicleValue(id) {
   const d = VEHICLE_DEFS[id];
   if (!d || !(d.price > 0)) return 0;
-  return nice(d.price * PRICE_SCALE);
+  return nice(priceCurve(d.price));
+}
+
+/**
+ * priceCurve(listPrice) → dealer yen. 25 % of the def list price up to ¥2M list (kei car ≈ ¥370k
+ * ≈ 20 min of jobs), compressed above so supercars (≈ ¥6M), helicopters (≈ ¥12M) and jets
+ * (≈ ¥96M) stay long-term goals instead of a lifetime of play.
+ */
+export function priceCurve(p) {
+  const KNEE = 2000000;
+  if (p <= KNEE) return p * PRICE_SCALE;
+  return KNEE * PRICE_SCALE * Math.pow(p / KNEE, 0.85);
 }
 
 function factor(id) {
@@ -259,7 +270,8 @@ function buyVehicle(id, price, color, poi) {
     G.stats.inc('purchases', 1);
   }
   sfx('register');
-  toast(d.name + ' を購入した', 'good', 'car', 'ガレージに登録しました');
+  if (E.receipt) E.receipt({ shop: d.class === 'boat' ? 'マリンショップ' : d.class === 'heli' || d.class === 'plane' ? '航空機販売' : 'カーディーラー', poi: poi && typeof poi === 'object' ? poi : null, lines: [{ label: d.name, qty: 1, price }], total: price, icon: CLASS_ICON[d.class] || 'car' });
+  toast(d.name + ' を購入した', 'good', 'car', 'ナンバー ' + (rec ? rec.plate : '') + '・ガレージに登録しました');
   if (G.ui && G.ui.closePanel) G.ui.closePanel();
   if (rec && P.deliver) P.deliver(rec.uid, { free: true, near: poi });
   G.events.emit('shop:purchase', { shop: 'car_dealer', item: id, price, poi });

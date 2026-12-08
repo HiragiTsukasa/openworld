@@ -46,20 +46,41 @@ function casinoStat(betAmt, win) {
   else if (win < betAmt) S.inc('casinoLost', betAmt - win);
 }
 
+/** house limit: net casino winnings per game day are capped (balance: no infinite money) */
+export const CASINO_DAY_CAP = 3000000;
+const house = { day: -1, net: 0 };
+
+function houseDay() {
+  const d = G.time ? G.time.day : 0;
+  if (house.day !== d) {
+    house.day = d;
+    house.net = 0;
+  }
+  return house;
+}
+
 function takeBet(n, what) {
   const E = G.economy;
   if (!E || !(n > 0)) return false;
+  const h = houseDay();
+  if (what !== 'arcade' && h.net >= CASINO_DAY_CAP) {
+    sfx('ui_error');
+    toast('本日の勝ち額の上限に達しました', 'info', 'dice', 'また明日お越しください');
+    return false;
+  }
   if (!E.spend(n, 'casino:' + what)) {
     sfx('ui_error');
     toast(E.check(n).text || 'お金が足りない', 'bad', 'wallet');
     return false;
   }
   sfx('coin', { volume: 0.5 });
+  if (what !== 'arcade') h.net -= n;
   return true;
 }
 
 function payWin(n, what) {
   if (n > 0) {
+    if (what !== 'arcade') houseDay().net += n;
     G.economy.add(n, 'casino:' + what);
     sfx('money', { volume: 0.7 });
   }
@@ -984,5 +1005,13 @@ export const games = {
   reset() {
     jobs.length = 0;
     blackjack.hand = null;
+    house.day = -1;
+    house.net = 0;
+  },
+
+  /** house → {day, net, cap}: today's net casino winnings vs the daily cap */
+  get house() {
+    houseDay();
+    return { day: house.day, net: house.net, cap: CASINO_DAY_CAP };
   },
 };

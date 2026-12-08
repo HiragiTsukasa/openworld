@@ -16,12 +16,25 @@ import { yen, yenSigned, toast, sfx, floatAt, repAt, wealthOf, gameHours } from 
 import { properties } from './eco_property.js';
 import { stocks } from './eco_stocks.js';
 import { buffs } from './eco_buffs.js';
+import { jobs } from './eco_jobs.js';
+import { world as ecoWorld } from './eco_world.js';
 
 const START_MONEY = 5000;
 const INTEREST_DAILY = 0.002; // 0.2 % per game day
 const LEDGER_MAX = 60;
 const ATM_HACK_SEC = 3.2;
 const ATM_HACK_COOLDOWN = 600; // s of game time per ATM
+/** wallet / bank ceiling: ¥999,999,999,999 (HUD width, float-exact integers) */
+export const MONEY_MAX = 999999999999;
+/** death / arrest penalties (see docs/api/economy.md, balance table) */
+const PENALTY = {
+  hospital: { rate: 0.06, min: 1000, max: 120000 },
+  arrest: { rate: 0.05, min: 2000, max: 200000, perLevel: 4000 },
+};
+
+function clampMoney(v) {
+  return v > MONEY_MAX ? MONEY_MAX : v < 0 ? 0 : v;
+}
 
 const ledger = [];
 const flow = { income: Object.create(null), spend: Object.create(null) };
@@ -61,6 +74,7 @@ const REASON_LABEL = {
   stock: '株', interest: '利息', achievement: '実績報酬', stunt: 'スタント', mission: 'ミッション', pickup: '拾得', rummage: 'ゴミあさり',
   fine: '罰金', bribe: '賄賂', death: '治療費', busted: '罰金', hotel: 'ホテル', gym: 'ジム', barber: '床屋', clothes: '服',
   food: '飲食', bar: 'バー', wardrobe: '服', fasttravel: '移動', delivery: '配送', insurance: '保険',
+  job: 'アルバイト', refund: '返金', hire: '雇用', gift: 'プレゼント', vehicle: '車両', sandbox: 'クリエイティブ',
 };
 
 export function reasonLabel(reason) {
@@ -83,7 +97,10 @@ export const economy = registerSystem({
   properties,
   stocks,
   buffs,
+  jobs,
+  world: ecoWorld,
   reasonLabel,
+  MONEY_MAX,
 
   // ---- wallet ------------------------------------------------------------------------------------
 
@@ -94,10 +111,12 @@ export const economy = registerSystem({
    * @returns {number}
    */
   add(n, reason) {
-    const v = Math.round(Number(n) || 0);
+    const num = Number(n);
+    if (!Number.isFinite(num)) return this.money;
+    const v = Math.round(num);
     if (v === 0) return this.money;
     const before = this.money;
-    this.money = Math.max(0, before + v);
+    this.money = clampMoney(before + v);
     if (this.money !== before) emit(this, this.money - before, reason);
     return this.money;
   },
@@ -150,7 +169,7 @@ export const economy = registerSystem({
 
   /** set(n, reason?) — sets the cash directly (cheats, new game, tests). */
   set(n, reason) {
-    const v = Math.max(0, Math.round(Number(n) || 0));
+    const v = clampMoney(Math.round(Number(n) || 0));
     const delta = v - this.money;
     if (delta === 0) return;
     this.money = v;
@@ -210,7 +229,8 @@ export const economy = registerSystem({
 
   /** deposit(n) → bool: cash → bank. n = 'all' deposits everything. */
   deposit(n) {
-    const v = n === 'all' ? this.money : Math.round(Number(n) || 0);
+    let v = n === 'all' ? this.money : Math.round(Number(n) || 0);
+    v = Math.min(v, MONEY_MAX - this.bank);
     if (!(v > 0) || !this.spend(v, 'bank:deposit')) return false;
     this.bank += v;
     G.events.emit('bank:change', { balance: this.bank, delta: v });
@@ -219,8 +239,9 @@ export const economy = registerSystem({
 
   /** withdraw(n) → bool: bank → cash. n = 'all' withdraws everything. */
   withdraw(n) {
-    const v = n === 'all' ? this.bank : Math.round(Number(n) || 0);
-    if (!(v > 0) || v > this.bank) return false;
+    let v = n === 'all' ? this.bank : Math.round(Number(n) || 0);
+    if (n === 'all') v = Math.min(v, MONEY_MAX - this.money);
+    if (!(v > 0) || v > this.bank || this.money + v > MONEY_MAX) return false;
     this.bank -= v;
     this.add(v, 'bank:withdraw');
     G.events.emit('bank:change', { balance: this.bank, delta: -v });
@@ -231,7 +252,7 @@ export const economy = registerSystem({
   payInterest(days = 1) {
     const d = Math.max(0, Math.floor(days));
     if (!d || this.bank <= 0) return 0;
-    const gain = Math.floor(this.bank * (Math.pow(1 + this.interestRate, d) - 1));
+    const gain = Math.min(MONEY_MAX - this.bank, Math.floor(this.bank * (Math.pow(1 + this.interestRate, d) - 1)));
     if (gain <= 0) return 0;
     this.bank += gain;
     record(gain, 'interest', this.money);
@@ -252,6 +273,42 @@ export const economy = registerSystem({
   /** flow() → {income: {category: yen}, spend: {category: yen}} since the start of the game */
   flow() {
     return { income: Object.assign({}, flow.income), spend: Object.assign({}, flow.spend) };
+  },
+
+  // ---- penalties / receipts ------------------------------------------------------------------------
+
+  /**
+   * penaltyFor(kind: 'hospital' | 'arrest', level?) → yen the player would pay now: a share of the
+   * cash on hand with a floor and a ceiling (never more than the cash; the bank is safe).
+   * Arrest adds ¥4,000 per wanted level (level defaults to G.police.level).
+   */
+  penaltyFor(kind, level) {
+    const P = PENALTY[kind] || PENALTY.hospital;
+    let fee = this.money * P.rate + (P.perLevel ? P.perLevel * Math.max(0, Number.isFinite(level) ? level : G.police ? G.police.level | 0 : 0) : 0);
+    fee = Math.max(P.min, Math.min(P.max, fee));
+    fee = fee < 10000 ? Math.round(fee / 100) * 100 : Math.round(fee / 1000) * 1000;
+    return Math.min(this.money, fee);
+  },
+
+  /** chargePenalty(kind, level?) → yen charged (reason 'hospital' | 'fine'); player.js death / arrest flow */
+  chargePenalty(kind, level) {
+    const fee = this.penaltyFor(kind, level);
+    if (fee > 0 && this.spend(fee, kind === 'arrest' ? 'fine' : 'hospital')) return fee;
+    return 0;
+  },
+
+  /**
+   * receipt({shop, poi, lines:[{label, qty, price}], total, icon}) — 領収書 toast (lands in the
+   * phone's notification shade): shop name, item summary, total and the balance after.
+   */
+  receipt(r) {
+    if (!r || !G.ui || !G.ui.notify) return;
+    const lines = Array.isArray(r.lines) ? r.lines : [];
+    const what = lines.length ? lines.map((l) => (l.label || '') + (l.qty > 1 ? ' ×' + l.qty : '')).join('・') : '';
+    const shop = (r.poi && r.poi.name) || r.shop || 'ご利用店';
+    const total = Number.isFinite(r.total) ? r.total : lines.reduce((a, l) => a + (l.price || 0) * (l.qty || 1), 0);
+    G.ui.notify('領収書 ' + yen(total) + (what ? '  ' + what : ''), { type: 'money', icon: r.icon || 'tag', sub: shop + '・残高 ' + yen(this.money), duration: 3.2, sound: false });
+    G.events.emit('economy:receipt', { shop, poi: r.poi || null, total, lines });
   },
 
   // ---- ATM ---------------------------------------------------------------------------------------
@@ -377,6 +434,8 @@ export const economy = registerSystem({
     properties.reset();
     stocks.reset();
     buffs.reset();
+    jobs.reset();
+    ecoWorld.reset();
   },
 
   init() {
@@ -390,26 +449,40 @@ export const economy = registerSystem({
         properties: properties.save(),
         stocks: stocks.save(),
         buffs: buffs.save(),
+        jobs: jobs.save(),
       }),
       load: (d) => {
         if (!d) return;
         if (Number.isFinite(d.money)) this.set(d.money, 'load');
-        this.bank = Number.isFinite(d.bank) ? Math.max(0, Math.round(d.bank)) : 0;
+        this.bank = Number.isFinite(d.bank) ? clampMoney(Math.round(d.bank)) : 0;
         ledger.length = 0;
-        if (Array.isArray(d.ledger)) for (const r of d.ledger) if (r && Number.isFinite(r.delta)) ledger.push(r);
+        if (Array.isArray(d.ledger)) for (const r of d.ledger) if (r && Number.isFinite(r.delta) && ledger.length < LEDGER_MAX) ledger.push(r);
         for (const k in flow.income) delete flow.income[k];
         for (const k in flow.spend) delete flow.spend[k];
-        if (d.flow) {
-          Object.assign(flow.income, d.flow.income || {});
-          Object.assign(flow.spend, d.flow.spend || {});
+        if (d.flow && typeof d.flow === 'object') {
+          for (const k in d.flow.income || {}) if (Number.isFinite(d.flow.income[k])) flow.income[k] = d.flow.income[k];
+          for (const k in d.flow.spend || {}) if (Number.isFinite(d.flow.spend[k])) flow.spend[k] = d.flow.spend[k];
         }
         if (Number.isFinite(d.lastDay)) this._lastDay = d.lastDay;
         try {
           properties.load(d.properties || null);
+        } catch (err) {
+          reportError(err, 'economy', 'load.properties');
+        }
+        try {
           stocks.load(d.stocks || null);
+        } catch (err) {
+          reportError(err, 'economy', 'load.stocks');
+        }
+        try {
           buffs.load(d.buffs || null);
         } catch (err) {
-          reportError(err, 'economy', 'load');
+          reportError(err, 'economy', 'load.buffs');
+        }
+        try {
+          jobs.load(d.jobs || null);
+        } catch (err) {
+          reportError(err, 'economy', 'load.jobs');
         }
       },
     });
@@ -418,6 +491,8 @@ export const economy = registerSystem({
       properties.reset();
       stocks.reset();
       buffs.reset();
+      jobs.reset();
+      ecoWorld.reset();
       hack = null;
       atmCooldown.clear();
     });
@@ -430,6 +505,8 @@ export const economy = registerSystem({
     properties.init(this);
     stocks.init(this);
     buffs.init(this);
+    jobs.init(this);
+    ecoWorld.init(this);
     if (G.debug && G.debug.register) {
       G.debug.register('money', (n) => this.set(n, 'debug'));
       G.debug.register('economy', () => ({ money: this.money, bank: this.bank, netWorth: this.netWorth(), owned: properties.ownedIds(), garage: properties.garageList().length, stocks: stocks.holdingsList().length, buffs: buffs.list() }));
@@ -440,6 +517,8 @@ export const economy = registerSystem({
     this._lastDay = G.time.day;
     properties.start();
     stocks.start();
+    jobs.start();
+    ecoWorld.start();
     try {
       registerBankApp(this);
     } catch (err) {
@@ -452,6 +531,8 @@ export const economy = registerSystem({
     properties.update(dt);
     stocks.update(dt);
     buffs.update(dt);
+    jobs.update(dt);
+    ecoWorld.update(dt);
   },
 
   lateUpdate(dt) {
