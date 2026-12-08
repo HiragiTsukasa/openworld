@@ -1022,4 +1022,4 @@ export const GREAT_SHELL = new Set(Object.keys(GREAT_BUILDERS));
 export const GREAT_FAR = new Set(['ferris_wheel', 'stadium', 'airport_terminal', 'hangar', 'radio_tower', 'lighthouse', 'observatory', 'military_base', 'prison', 'dam', 'train_station', 'temple', 'container_port', 'wind_turbine', 'radio_telescope', 'airfield', 'crater']);
 
 /** restricted landmarks → police zones */
-export const ZONE_TYPES = { military_base: { kind: 'military', level: 3, margin: 12 }, prison: { kind: 'prison', level: 2, margin: 6 } };
+export const ZONE_TYPES = { military_base: { kind: 'military', level: 4, margin: 12 }, prison: { kind: 'prison', level: 2, margin: 6 } };

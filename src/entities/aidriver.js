@@ -2101,8 +2101,10 @@ class Driver {
     }
     // reverse with the wheel turned away from the target direction
     this.recT = 1.4 + Math.random() * 0.8;
-    const tx = this.direct ? this.dTarget.x : this.cur.walk(10, _q).x;
-    const tz = this.direct ? this.dTarget.z : _q.z;
+    // the cursor can be invalid (no lane element, e.g. off the network): aim straight ahead then
+    const wq = this.direct ? this.dTarget : this.cur.valid ? this.cur.walk(10, _q) : null;
+    const tx = wq ? wq.x : v.pos.x + Math.sin(v.yaw);
+    const tz = wq ? wq.z : v.pos.z + Math.cos(v.yaw);
     const ang = wrapPi(Math.atan2(tx - v.pos.x, tz - v.pos.z) - v.yaw);
     this.recSteer = ang > 0 ? 0.8 : -0.8; // target left → reverse turning right
     if (this.cur.valid && !this.direct) this.acquire(25);

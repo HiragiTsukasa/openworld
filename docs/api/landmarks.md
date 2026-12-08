@@ -195,7 +195,7 @@ approach lights, PAPI; lamps grow with LOD so the rows read at night from afar).
   `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `worstSignMs`, `customers`, `byType`,
   `records`, `atlasCells`, `atlasFree`, `atlasRecycled`, `atlasUploads`, `brokenPanes`); also `G.debug.landmarks()`.
 - Stage 2:
-  - `restrictedZones` → `[{id, poi, type, kind ('military' | 'prison'), name, level (3 / 2),
+  - `restrictedZones` → `[{id, poi, type, kind ('military' | 'prison'), name, level (4 / 2),
     cx, cz, yaw, w, d, y0, y1, contains(x, z, y?), polygon() → [{x, z}] x4}]` (lot + margin);
     `inRestricted(x, z, y?)` → zone | null. For police (wanted level on entry) and map overlays.
   - `uses(poiOrId)` → `[{kind, x, y, z, yaw, label}]` of a built landmark; `use(poiOrId, kind,
