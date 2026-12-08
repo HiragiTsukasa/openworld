@@ -79,7 +79,13 @@ async function one(page, h, type) {
       else {
         const tx = clerk ? clerk.x : dx + lx * 6;
         const tz = clerk ? clerk.z : dz + lz * 6;
-        cam = [dx + lx * 3.5, dy + 1.8, dz + lz * 3.5, tx, dy + 1.1, tz];
+        void tx;
+        void tz;
+        // from a front corner of the room, looking diagonally across the floor
+        const off = Number(process.env.LM_OFF || 2.6);
+        const cx = Math.cos(yaw);
+        const cz = -Math.sin(yaw);
+        cam = [dx + lx * 1.4 + cx * off, dy + 2.25, dz + lz * 1.4 + cz * off, dx + lx * 9 - cx * off * 1.4, dy + 0.6, dz + lz * 9 - cz * off * 1.4];
       }
       // walk the player in through the door so the interior tracking is exercised
       await h.evalG((G, a) => G.debug.teleport(a.x, a.z), { x: dx + lx * 2.5, z: dz + lz * 2.5 });

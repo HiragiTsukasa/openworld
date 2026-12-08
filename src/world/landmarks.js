@@ -975,7 +975,7 @@ function updateClerks(item, d2) {
     }
     if (!near || def.clerkFailed) continue;
     try {
-      const n = G.npcs.spawn({ pos: { x: def.clerk.x, y: def.clerk.y, z: def.clerk.z }, yaw: def.clerk.yaw, preset: def.preset || 'clerk', behavior: 'idle', seed: hashString(def.id) });
+      const n = G.npcs.spawn({ pos: { x: def.clerk.x, y: def.clerk.y, z: def.clerk.z }, yaw: def.clerk.yaw, preset: def.preset || 'clerk', behavior: 'idle', persistent: true, seed: hashString(def.id) });
       if (n) {
         def.clerkNpc = n;
         n.isClerk = true;
@@ -1138,8 +1138,8 @@ export const landmarks = registerSystem({
   /** spawn display / service vehicles near landmarks (default: off in test mode) */
   spawnVehicles: true,
   /** look tuning: interior emissive fill, sign back-light and glow strength by day / night */
-  tune: { poolNight: 1,
-    fillDay: 0.46, fillNight: 0.55, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 1.98, glowDay: 0.85, glowNight: 1.4 },
+  tune: { poolNight: 0.8,
+    fillDay: 0.46, fillNight: 0.3, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 1.3, glowDay: 0.85, glowNight: 1.4 },
 
   provider: {
     name: 'landmarks',

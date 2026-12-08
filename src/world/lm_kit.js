@@ -319,18 +319,31 @@ export function lightPool(ctx, x, z, r, colour, k) {
   const B = ctx.B;
   const c = colour || C.warmwhite;
   const a = k === undefined ? 0.5 : k;
-  const segs = 10;
+  const segs = 12;
   const up = [0, 1, 0];
   const y0 = ctx.groundY(x, z);
+  const ri = r * 0.42;
+  const am = a * 0.36;
   for (let i = 0; i < segs; i++) {
     const a0 = (i / segs) * Math.PI * 2;
     const a1 = ((i + 1) / segs) * Math.PI * 2;
-    const x0 = x + Math.cos(a0) * r;
-    const z0 = z + Math.sin(a0) * r;
-    const x1 = x + Math.cos(a1) * r;
-    const z1 = z + Math.sin(a1) * r;
-    // degenerate quad (triangle fan slice): centre twice
-    B.quadA('ext_pool', [x, y0, z], [x1, ctx.groundY(x1, z1), z1], [x0, ctx.groundY(x0, z0), z0], [x, y0, z], up, a, 0, 0, a, c);
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+    const xi0 = x + c0 * ri;
+    const zi0 = z + s0 * ri;
+    const xi1 = x + c1 * ri;
+    const zi1 = z + s1 * ri;
+    const xo0 = x + c0 * r;
+    const zo0 = z + s0 * r;
+    const xo1 = x + c1 * r;
+    const zo1 = z + s1 * r;
+    const yi0 = ctx.groundY(xi0, zi0);
+    const yi1 = ctx.groundY(xi1, zi1);
+    // hot core (triangle-fan slice as a degenerate quad), then a soft skirt fading to nothing
+    B.quadA('ext_pool', [x, y0, z], [xi1, yi1, zi1], [xi0, yi0, zi0], [x, y0, z], up, a, am, am, a, c);
+    B.quadA('ext_pool', [xi0, yi0, zi0], [xi1, yi1, zi1], [xo1, ctx.groundY(xo1, zo1), zo1], [xo0, ctx.groundY(xo0, zo0), zo0], up, am, am, 0, 0, c);
   }
 }
 
@@ -447,6 +460,114 @@ export function shutter(ctx, x, z, w, h, dir, opts) {
   const rec = { x, y: h * 0.5 + B.yOff, z, w, h, dir, kind: "shutter", col: o.col || C.steel, id: ctx.out.shutters.length, open: o.open || false, fixed: !!o.fixed, yOff: B.yOff };
   ctx.out.shutters.push(rec);
   return rec;
+}
+
+/** planter(ctx, x, z, opts) — a potted plant (square pot, bushy top to ~1.6 m) with a collider. */
+export function planter(ctx, x, z, o) {
+  const B = ctx.B;
+  const q = o || {};
+  const s = q.s || 0.38;
+  const h = q.h || 1.6;
+  B.boxC('int_furn', x - s, 0.04, z - s, x + s, 0.5, z + s, { col: q.pot || C.darkgrey });
+  B.box('int_furn', x - s * 0.85, 0.5, z - s * 0.85, x + s * 0.85, h * 0.72, z + s * 0.85, { col: C.green });
+  B.box('int_furn', x - s * 0.55, h * 0.72, z - s * 0.55, x + s * 0.55, h, z + s * 0.55, { col: col(0x2a9d5c) });
+  shadeRing(ctx, x - s, z - s, x + s, z + s, 0.045, 0.3, 0.3);
+}
+
+/**
+ * displayCase(ctx, x, z, len, axis, opts) — a waist-high showcase: plinth, lit bed with a row of
+ * items, chrome hood frame. opts: {col, bed, items: [rgb…], depth}.
+ */
+export function displayCase(ctx, x, z, len, axis, o) {
+  const B = ctx.B;
+  const q = o || {};
+  const ax = axis === 'x';
+  const hl = len * 0.5;
+  const hd = (q.depth || 0.7) * 0.5;
+  const x0 = ax ? x - hl : x - hd;
+  const x1 = ax ? x + hl : x + hd;
+  const z0 = ax ? z - hd : z - hl;
+  const z1 = ax ? z + hd : z + hl;
+  B.box('int_furn', x0, 0.04, z0, x1, 0.78, z1, { col: q.col || C.darkwood });
+  B.flat('int_glow', x0 + 0.05, z0 + 0.05, x1 - 0.05, z1 - 0.05, 0.79, { col: bright(q.bed || C.cream, 0.6) });
+  const n = Math.max(1, Math.floor(len / 0.55));
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n;
+    const ix = ax ? x0 + t * len : x;
+    const iz = ax ? z : z0 + t * len;
+    const a = ax ? 0.18 : 0.08;
+    const b = ax ? 0.08 : 0.18;
+    B.box('int_furn', ix - a, 0.8, iz - b, ix + a, 0.86, iz + b, { col: q.items ? q.items[i % q.items.length] : C.black });
+  }
+  // hood: corner posts + a rim (the "glass" is left to the imagination: no transparent draw)
+  for (const cx of [x0 + 0.02, x1 - 0.02]) for (const cz of [z0 + 0.02, z1 - 0.02]) B.box('int_furn', cx - 0.02, 0.78, cz - 0.02, cx + 0.02, 1.04, cz + 0.02, { col: C.chrome });
+  B.box('int_furn', x0, 1.02, z0, x1, 1.05, z0 + 0.04, { col: C.chrome, faces: 'nsewtb' });
+  B.box('int_furn', x0, 1.02, z1 - 0.04, x1, 1.05, z1, { col: C.chrome, faces: 'nsewtb' });
+  B.box('int_furn', x0, 1.02, z0, x0 + 0.04, 1.05, z1, { col: C.chrome, faces: 'nsewtb' });
+  B.box('int_furn', x1 - 0.04, 1.02, z0, x1, 1.05, z1, { col: C.chrome, faces: 'nsewtb' });
+  B.collide(x0, 0.04, z0, x1, 1.05, z1);
+  shadeRing(ctx, x0, z0, x1, z1, 0.045, 0.35, 0.34);
+}
+
+/**
+ * desk(ctx, x, z, dir, opts) — office desk (1.4 × 0.72 m) with a monitor and a chair on the
+ * `dir` side ('n' | 's' | 'e' | 'w'). opts: {col, top, chair}.
+ */
+export function desk(ctx, x, z, dir, o) {
+  const B = ctx.B;
+  const q = o || {};
+  const ax = dir === 'n' || dir === 's';
+  const sg = dir === 'n' || dir === 'w' ? -1 : 1;
+  const hw = ax ? 0.7 : 0.36;
+  const hd = ax ? 0.36 : 0.7;
+  B.box('int_furn', x - hw, 0.7, z - hd, x + hw, 0.75, z + hd, { col: q.top || C.wood, faces: 'nsewtb' });
+  B.box('int_furn', x - hw + 0.05, 0.04, z - hd + 0.05, x + hw - 0.05, 0.7, z + hd - 0.05, { col: q.col || C.grey });
+  B.collide(x - hw, 0.04, z - hd, x + hw, 0.75, z + hd);
+  if (ax) {
+    B.box('int_furn', x - 0.25, 0.78, z - sg * 0.14 - 0.02, x + 0.25, 1.12, z - sg * 0.14 + 0.02, { col: C.black });
+    B.panel('int_glow', x, 0.95, z - sg * 0.14 + sg * 0.025, 0.44, 0.28, sg > 0 ? 's' : 'n', { col: C.skyblue, glow: 0.6 });
+  } else {
+    B.box('int_furn', x - sg * 0.14 - 0.02, 0.78, z - 0.25, x - sg * 0.14 + 0.02, 1.12, z + 0.25, { col: C.black });
+    B.panel('int_glow', x - sg * 0.14 + sg * 0.025, 0.95, z, 0.44, 0.28, sg > 0 ? 'e' : 'w', { col: C.skyblue, glow: 0.6 });
+  }
+  const cx = ax ? x : x + sg * 0.78;
+  const cz = ax ? z + sg * 0.78 : z;
+  const cc = q.chair || C.charcoal;
+  B.box('int_furn', cx - 0.22, 0.3, cz - 0.22, cx + 0.22, 0.46, cz + 0.22, { col: cc, faces: 'nsewtb' });
+  B.box('int_furn', cx - 0.04, 0.04, cz - 0.04, cx + 0.04, 0.3, cz + 0.04, { col: C.chrome });
+  if (ax) B.box('int_furn', cx - 0.22, 0.46, cz + sg * 0.17, cx + 0.22, 0.95, cz + sg * 0.22, { col: cc });
+  else B.box('int_furn', cx + sg * 0.17, 0.46, cz - 0.22, cx + sg * 0.22, 0.95, cz + 0.22, { col: cc });
+  shadeRing(ctx, x - hw, z - hd, x + hw, z + hd, 0.045, 0.3, 0.3);
+}
+
+/** ropeLine(ctx, pts, opts) — queue stanchions at pts [[x, z]…] joined by ropes (axis-aligned runs). */
+export function ropeLine(ctx, pts, o) {
+  const B = ctx.B;
+  const q = o || {};
+  for (let i = 0; i < pts.length; i++) {
+    const [x, z] = pts[i];
+    B.cyl('int_furn', x, 0.04, z, 0.16, 0.03, { col: q.col || C.gold, segs: 8 });
+    B.cyl('int_furn', x, 0.04, z, 0.035, 0.95, { col: q.col || C.gold, segs: 6 });
+    if (i === 0) continue;
+    const [px, pz] = pts[i - 1];
+    B.box('int_furn', Math.min(x, px) - 0.015, 0.84, Math.min(z, pz) - 0.015, Math.max(x, px) + 0.015, 0.88, Math.max(z, pz) + 0.015, { col: q.rope || C.carpet, faces: 'nsewtb' });
+  }
+}
+
+/** bars(ctx, x0, z0, x1, z1, h, opts) — a run of vertical steel bars (cell front) with a collider. */
+export function bars(ctx, x0, z0, x1, z1, h, o) {
+  const B = ctx.B;
+  const q = o || {};
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const n = Math.max(2, Math.round(len / 0.16));
+  const c = q.col || C.darkgrey;
+  for (let i = 0; i <= n; i++) {
+    const x = x0 + ((x1 - x0) * i) / n;
+    const z = z0 + ((z1 - z0) * i) / n;
+    B.box('int_furn', x - 0.018, 0.04, z - 0.018, x + 0.018, h, z + 0.018, { col: c, faces: 'nsew' });
+  }
+  for (const y of [0.1, h * 0.5, h - 0.06]) B.box('int_furn', Math.min(x0, x1) - 0.03, y, Math.min(z0, z1) - 0.03, Math.max(x0, x1) + 0.03, y + 0.05, Math.max(z0, z1) + 0.03, { col: c, faces: 'nsewtb' });
+  B.collide(Math.min(x0, x1) - 0.04, 0.04, Math.min(z0, z1) - 0.04, Math.max(x0, x1) + 0.04, h, Math.max(z0, z1) + 0.04);
 }
 
 /**
@@ -832,7 +953,20 @@ export function canopy(ctx, c) {
     B.box('metal_painted', c.x0 - 0.02, c.y + th * 0.3, c.z0 - 0.02, c.x1 + 0.02, c.y + th * 0.3 + bh, c.z1 + 0.02, { col: c.bandCol, faces: 'nsew' });
   }
   // underside: lit panel at night
-  B.ceiling(c.lit ? 'int_glow' : 'metal_painted', c.x0 + 0.3, c.z0 + 0.3, c.x1 - 0.3, c.z1 - 0.3, c.y, { col: c.underCol || C.white, glow: c.lit ? 0.9 : 0 });
+  B.ceiling('metal_painted', c.x0 + 0.3, c.z0 + 0.3, c.x1 - 0.3, c.z1 - 0.3, c.y, { col: c.underCol || C.white });
+  if (c.lit) {
+    // recessed downlights and the pools they throw on the forecourt
+    const n = Math.max(1, Math.round((c.x1 - c.x0) / 5.5));
+    const m = c.z1 - c.z0 > 9 ? 2 : 1;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < m; j++) {
+        const lx = c.x0 + ((i + 0.5) / n) * (c.x1 - c.x0);
+        const lz = c.z0 + ((j + 0.5) / m) * (c.z1 - c.z0);
+        B.ceiling('int_glow', lx - 0.7, lz - 0.28, lx + 0.7, lz + 0.28, c.y - 0.02, { col: bright(c.lightCol || C.lamp, 2.2) });
+        lightPool(ctx, lx, lz, Math.min(6.5, c.y * 1.15), c.lightCol || C.warmwhite, 0.34);
+      }
+    }
+  }
   B.ceiling('metal_painted', c.x0, c.z0, c.x1, c.z1, c.y + 0.01, { col: cc });
   B.collide(c.x0, c.y, c.z0, c.x1, c.y + th, c.z1);
   for (const [x, z] of c.cols || []) {
@@ -886,7 +1020,7 @@ export function lampPost(ctx, x, z, h, opts) {
   B.box('metal_painted', x + dx - 0.35, h - 0.25, z + dz - 0.2, x + dx + 0.35, h, z + dz + 0.2, { col: o.col || C.steel, faces: 'nsewt' });
   B.ceiling('int_glow', x + dx - 0.3, z + dz - 0.15, x + dx + 0.3, z + dz + 0.15, h - 0.25, { col: C.warmwhite, glow: 1.4 });
   ctx.out.lights.push({ x: x + dx, y: h - 0.3, z: z + dz, r: 11, col: 0xffe9c4 });
-  lightPool(ctx, x + dx, z + dz, Math.min(9, h * 1.25), C.warmwhite, 0.5);
+  lightPool(ctx, x + dx, z + dz, Math.min(8, h * 1.1), C.warmwhite, 0.4);
 }
 
 /** entranceLight(ctx, x, y, z, dir) — small down-light over a door, lit at night. */

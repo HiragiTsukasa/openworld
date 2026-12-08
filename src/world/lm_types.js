@@ -189,6 +189,7 @@ function* convenience_store(ctx) {
   yield;
   // apron + bays
   site(ctx, f, {});
+  yield;
   if (setback >= 4) {
     if (ctx.detail) {
       const n = Math.max(2, Math.floor((f.w - 1) / 2.6));
@@ -287,6 +288,7 @@ function* gun_shop(ctx) {
   const roofY = 4.2;
   const wallCol = C.charcoal;
   site(ctx, f, { key: 'concrete', col: C.concrete, tile: 2.5 });
+  yield;
   B.box('brick', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, roofY, f.z1 - 0.2, { col: C.grey, tile: 2.2, faces: 'new' });
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
@@ -329,6 +331,13 @@ function* gun_shop(ctx) {
   K.shelfUnit(ctx, f.x0 + 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: 1, depth: 0.5, palette: ammo });
   K.shelfUnit(ctx, f.x1 - 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: -1, depth: 0.5, palette: ammo });
   yield;
+  // showcases on the shop floor either side of the centre aisle
+  {
+    const len = Math.min(3.2, f.w * 0.5 - 2.9);
+    const items = [C.black, C.charcoal, col(0x6b7a3a), C.black, C.steel];
+    if (len >= 1.2) for (let z = f.z0 + 5.4; z < f.z1 - 2.4; z += 2.5) for (const sd of [-1, 1]) K.displayCase(ctx, sd * (1.2 + len * 0.5), z, len, 'x', { items, bed: col(0x7a8a5a) });
+  }
+  yield;
   // target poster
   K.poster(ctx, f.x1 - 1.2, 1.9, f.z0 + 0.03, 0.9, 1.2, 's', ctx.sign('的', { base: 'shop', bg: 0xffffff, fg: 0xc0392b, border: 0x151517, w: 64, h: 64 }), 0);
   const room = ctx.out.rooms[ctx.out.rooms.length - 1];
@@ -348,6 +357,7 @@ function* clothing_shop(ctx) {
   const roofY = 4.6;
   const accent = rng.chance(0.5) ? C.coral : rng.chance(0.5) ? C.navy : C.mint;
   site(ctx, f, { key: 'concrete', col: C.concrete, tile: 2.5 });
+  yield;
   B.box('plaster', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, roofY, f.z1 - 0.2, { col: C.white, tile: 2.4, faces: 'new' });
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
@@ -389,6 +399,23 @@ function* clothing_shop(ctx) {
   B.boxC('int_furn', tx - 1.0, 0.04, (zr0 + zr1) * 0.5 - 0.6, tx + 1.0, 0.8, (zr0 + zr1) * 0.5 + 0.6, { col: C.darkwood });
   for (let i = 0; i < 6; i++) B.box('int_furn', tx - 0.9 + (i % 3) * 0.6, 0.8, (zr0 + zr1) * 0.5 - 0.5 + Math.floor(i / 3) * 0.55, tx - 0.4 + (i % 3) * 0.6, 0.98, (zr0 + zr1) * 0.5 - 0.05 + Math.floor(i / 3) * 0.55, { col: rng.pick(K.CLOTH_COLORS) });
   yield;
+  // wide shops: more islands (racks / podiums with mannequins) either side
+  for (let i = 0, x = 4.6; x < f.w * 0.5 - 2.2; x += 3.4, i++) {
+    for (const sd of [-1, 1]) {
+      const zc = (zr0 + 3.2 + zr1) * 0.5;
+      if ((i + (sd > 0 ? 1 : 0)) % 2 === 0) K.clothesRack(ctx, sd * x, zc, zr1 - zr0 - 3.2, 'z');
+      else {
+        B.boxC('int_furn', sd * x - 0.9, 0.04, zc - 1.5, sd * x + 0.9, 0.42, zc + 1.5, { col: C.offwhite });
+        const oy0 = B.oy;
+        B.oy = oy0 + 0.38;
+        K.mannequin(ctx, sd * x - 0.35, zc - 0.8, rng.range(-0.5, 0.5));
+        K.mannequin(ctx, sd * x + 0.3, zc + 0.7, rng.range(2.6, 3.6));
+        B.oy = oy0;
+        K.shadeRing(ctx, sd * x - 0.9, zc - 1.5, sd * x + 0.9, zc + 1.5, 0.045, 0.35, 0.32);
+      }
+    }
+    yield;
+  }
   // fitting booths at the back + counter
   K.fittingBooth(ctx, f.x1 - 1.4, f.z0 + 0.9, { curtain: accent });
   if (f.w > 8) K.fittingBooth(ctx, f.x1 - 2.8, f.z0 + 0.9, { curtain: accent });
@@ -415,6 +442,7 @@ function* bank(ctx) {
   yield;
   // forecourt + steps
   site(ctx, f, { key: 'concrete', col: C.concrete, tile: 2.5 });
+  yield;
   if (set > 3) K.steps(ctx, f.x0 - 0.5, f.x1 + 0.5, f.z1 + 1.2, 2, 0.16, 0.4);
   yield;
   // ground floor shell (walls of the lobby are drawn by room()); upper storeys in office facade
@@ -479,6 +507,20 @@ function* bank(ctx) {
     B.boxC('int_furn', f.x1 - 0.75, 0.04, z - 0.4, f.x1 - 0.02, 1.5, z + 0.4, { col: C.offwhite });
     B.panel('int_glow', f.x1 - 0.76, 1.2, z, 0.5, 0.35, 'w', { col: C.cyan, glow: 1 });
   }
+  yield;
+  // queue ropes towards the tellers, consultation desks on the left, planters
+  if (f.d > 10) {
+    const qz0 = f.z0 + 4.6;
+    const qz1 = Math.min(f.z1 - 4.4, qz0 + 4.5);
+    for (const qx of [-1.3, 1.3]) {
+      const pts = [];
+      for (let z = qz0; z <= qz1 + 0.01; z += 1.5) pts.push([qx, z]);
+      K.ropeLine(ctx, pts);
+    }
+  }
+  if (f.w > 14) for (let z = f.z0 + 5.2; z < f.z1 - 5.5; z += 2.8) K.desk(ctx, f.x0 + 2.0, z, 'w', { top: C.darkwood, col: C.cream });
+  K.planter(ctx, f.x0 + 0.75, f.z1 - 0.9);
+  if (f.w > 12) K.planter(ctx, 3.4, f.z1 - 0.9);
   yield;
   // waiting chairs
   K.chairRow(ctx, f.x0 + 3.4, f.z1 - 3.0, 4, 'x', { col: C.green, facing: 'n' });
@@ -685,6 +727,22 @@ function* hospital(ctx) {
     B.boxC('int_furn', px - 0.45, 0.04, L.z1 - 1.6, px + 0.45, 0.5, L.z1 - 0.7, { col: C.darkgrey });
     B.box('int_furn', px - 0.4, 0.5, L.z1 - 1.55, px + 0.4, 1.6, L.z1 - 0.75, { col: C.green });
   }
+  // lobby columns, a gurney by the ER corridor, more plants
+  if (L.x1 - L.x0 > 16) for (const px of [L.x0 * 0.5, L.x1 * 0.5]) {
+    B.boxC('int_wall', px - 0.3, 0.04, (L.z0 + L.z1) * 0.5 + 0.7, px + 0.3, H, (L.z0 + L.z1) * 0.5 + 1.3, { col: C.offwhite, tile: 2.4 });
+    K.shadeRing(ctx, px - 0.3, (L.z0 + L.z1) * 0.5 + 0.7, px + 0.3, (L.z0 + L.z1) * 0.5 + 1.3, 0.045, 0.4, 0.34);
+  }
+  {
+    const gx = L.x1 - 2.6;
+    const gz = L.z0 + 1.4;
+    B.box('int_furn', gx - 1.0, 0.62, gz - 0.38, gx + 1.0, 0.8, gz + 0.38, { col: C.white, faces: 'nsewtb' });
+    B.box('int_furn', gx + 0.55, 0.8, gz - 0.3, gx + 0.95, 0.9, gz + 0.3, { col: C.skyblue });
+    for (const sx of [-0.9, 0.9]) for (const sz of [-0.32, 0.32]) B.box('int_furn', gx + sx - 0.025, 0.04, gz + sz - 0.025, gx + sx + 0.025, 0.62, gz + sz + 0.025, { col: C.chrome });
+    B.collide(gx - 1.0, 0.04, gz - 0.38, gx + 1.0, 0.9, gz + 0.38);
+    K.shadeRing(ctx, gx - 1.0, gz - 0.38, gx + 1.0, gz + 0.38, 0.045, 0.3, 0.26);
+    K.planter(ctx, L.x0 + 0.7, L.z0 + 0.8);
+    K.planter(ctx, L.x1 - 0.7, L.z1 - 0.8);
+  }
   const room = ctx.out.rooms[ctx.out.rooms.length - 1];
   room.name = rec.poi.name;
   room.preset = 'medic';
@@ -705,6 +763,7 @@ function* police_station(ctx) {
   const floors = big ? 2 : 1;
   const top = H + 0.4 + floors * 3.4;
   site(ctx, f, {});
+  yield;
   B.box('concrete', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, H + 0.4, f.z1 - 0.2, { col: C.grey, tile: 2.5, faces: 'new' });
   K.massing(ctx, { x0: f.x0 - 0.3, x1: f.x1 + 0.3, z0: f.z0 - 0.3, z1: f.z1 + 0.05, y0: H + 0.4, y1: top, fac: 'facade_office_3', col: WHITE, parapet: 0.7, parapetCol: C.grey, roofCol: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, H + 0.42, f.z1 + 0.05);
@@ -726,6 +785,20 @@ function* police_station(ctx) {
   K.pane(ctx, -1.0, 1.75, f.z0 + 2.7, Math.min(5, f.w - 3) - 0.1, 1.2, 's', { col: C.white });
   K.poster(ctx, f.x0 + 2.2, 2.3, f.z0 + 0.03, 2.4, 0.9, 's', ctx.sign('指名手配', { base: 'shop', bg: 0xf4f1e8, fg: 0x151517, border: 0xc0392b }), 0);
   K.chairRow(ctx, f.x1 - 2.4, f.z1 - 2.2, 3, 'x', { col: C.navy, facing: 'n' });
+  yield;
+  // holding cell on the left wall, duty desks on the right, plants
+  if (f.d > 10.5 && f.w > 11) {
+    const cz0 = f.z0 + 4.2;
+    const cz1 = Math.min(f.z1 - 3.2, cz0 + 3.6);
+    const cx1 = f.x0 + 2.7;
+    K.bars(ctx, cx1, cz0, cx1, cz1, 2.3);
+    K.bars(ctx, f.x0 + 0.05, cz0, cx1, cz0, 2.3);
+    K.bars(ctx, f.x0 + 0.05, cz1, cx1, cz1, 2.3);
+    B.box('int_furn', f.x0 + 0.1, 0.4, cz0 + 0.3, f.x0 + 0.65, 0.48, cz1 - 0.3, { col: C.steel, faces: 'nsewtb' });
+    K.poster(ctx, f.x0 + 0.03, 2.55, (cz0 + cz1) * 0.5, 1.6, 0.4, 'e', ctx.sign('留置場', { base: 'shop', bg: 0x1d3b6e, fg: 0xffffff }), 0);
+  }
+  if (f.w > 16) for (let x = 5.2; x < f.x1 - 1.6; x += 2.4) for (let z = f.z0 + 5.6; z < f.z1 - 4.6; z += 2.6) K.desk(ctx, x, z, 'n', { top: C.offwhite, col: C.steel, chair: C.navy });
+  K.planter(ctx, f.x1 - 0.7, f.z1 - 0.9);
   yield;
   // holding corridor door at the back right
   backDoor(ctx, f.x1 - 1.2, f.z0 + 0.04, 's', C.steel);
@@ -989,6 +1062,9 @@ function* car_dealer(ctx) {
   // sales desk + chairs + poster
   K.counter(ctx, f.x1 - 3.0, f.z0 + 2.2, 3.4, 's', { col: C.white, topCol: C.skyblue, h: 0.8, depth: 0.9 });
   K.chairRow(ctx, f.x1 - 3.0, f.z0 + 4.0, 3, 'x', { col: C.navy, facing: 'n' });
+  if (f.d > 11) for (let x = f.x0 + 2.2; x < f.x1 - 7.5; x += 3.6) K.desk(ctx, x, f.z0 + 1.7, 'n', { top: C.white, col: C.skyblue, chair: C.navy });
+  K.planter(ctx, f.x0 + 0.8, f.z1 - 0.9, { pot: C.white });
+  K.planter(ctx, f.x1 - 0.8, f.z0 + 0.8, { pot: C.white });
   K.poster(ctx, f.x0 + 4, 2.8, f.z0 + 0.03, 4, 1.2, 's', ctx.sign('新型 ' + (rec.poi.name || '').split(' ')[0], ST.dealer), 0.4);
   yield;
   // outdoor display spots on the apron

@@ -78,7 +78,7 @@ export const interiors = registerSystem({
   },
   /** real-light intensity (day / night) for the current interior; 0 disables the light */
   lightDay: 26,
-  lightNight: 60,
+  lightNight: 40,
 
   /** register(def) — see the header; replaces an existing id. */
   register(def) {
