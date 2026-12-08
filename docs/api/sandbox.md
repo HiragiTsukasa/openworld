@@ -259,7 +259,8 @@ G.photo.look              // {filter, exposure, vignette, fov, roll, dof, focus,
                           //  hidePlayer, frame, stickers, date, grid, hour, weather, timeMode, selfie}
 G.photo.setLook(partial) / setFilter(id) / setPose(id) / focusAt(screenX, screenY)
 G.photo.addSticker(id, x, y) / editSticker(i, {scale, rot, x, y}) / removeSticker(i) / clearStickers()  // ≤ 8
-G.photo.shoot() → shot | null   // alias capture(); {id, url (JPEG data URL), thumb, w, h, time, day, hour, filter, frame, mean, std, subjects}
+G.photo.shoot() → count | 0      // the shutter; the shot is G.photo.lastShot
+G.photo.capture() → shot | null // {id, url (JPEG data URL), thumb, w, h, time, day, hour, filter, frame, mean, std, subjects}
 G.photo.gallery / lastShot / count            // ≤ 10 shots in memory, 3 thumbnails saved
 G.photo.subjectsInFrame({range, minCoverage, types}) → [{entity, poi, type, kind, name, dist, coverage, screen, centered}]
   // visible people / animals / vehicles / props / toys / POIs, occlusion-tested (missions: 'photograph X')

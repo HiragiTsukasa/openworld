@@ -14,7 +14,7 @@
 //
 //   G.photo.enter(opts) → bool, exit(), toggle(), active, look, setLook(partial), setFilter(id),
 //   setPose(id), addSticker(id, x, y), editSticker(i, {scale, rot, x, y}), removeSticker(i),
-//   clearStickers(), focusAt(screenX, screenY), shoot() → shot | null (alias capture), gallery,
+//   clearStickers(), focusAt(screenX, screenY), shoot() → count | 0, capture() → shot | null, gallery,
 //   lastShot, count, subjectsInFrame(opts) → [{entity, poi, type, kind, name, dist, coverage, screen, centered}]
 //   G.photo.replay (instant replay, pho_replay.js), setAutoCinema(on), autoCinema
 // Events: `photo:enter {}`, `photo:exit {}`, `photo:shot {count, shot, subjects}`.
@@ -578,8 +578,13 @@ export const photo = registerSystem({
 
   // ---- capture ---------------------------------------------------------------------------------------
 
-  /** shoot() → shot {id, url, thumb, w, h, time, filter, frame, mean, std, subjects} | null */
+  /** shoot() → photo count after the shot (0 = failed); the shot itself is lastShot */
   shoot() {
+    return this.capture() ? this.count : 0;
+  },
+
+  /** capture() → shot {id, url, thumb, w, h, time, day, hour, filter, frame, mean, std, subjects} | null */
+  capture() {
     const R = G.renderer;
     if (!R || !R.three) return null;
     try {
@@ -664,11 +669,6 @@ export const photo = registerSystem({
       reportError(err, 'photo', 'shoot');
       return null;
     }
-  },
-
-  /** capture() — alias of shoot() */
-  capture() {
-    return this.shoot();
   },
 
   // ---- photo detection -------------------------------------------------------------------------------

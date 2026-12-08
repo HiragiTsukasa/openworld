@@ -84,7 +84,8 @@ export default async (page, h) => {
     G.debug.advance(0.2);
     const subj = G.photo.subjectsInFrame();
     const sn = subj.find((s) => s.entity === npc);
-    const shot = G.photo.shoot();
+    const shotN = G.photo.shoot();
+    const shot = shotN > 0 ? G.photo.lastShot : null;
     const back = document.querySelector('.pho-over [data-act="back"]');
     if (back) back.click();
     G.photo.exit();

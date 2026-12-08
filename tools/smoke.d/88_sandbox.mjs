@@ -550,13 +550,15 @@ export default async (page, h) => {
     const pt = GD.stats().tools.portal;
     out.portals = pt.a && pt.b;
     GD.equip('magnet');
-    for (let i = 0; i < 3; i++) S.spawn('prop', 'crate', { pos: A.at(5 + i, 1) });
+    const crates = [];
+    for (let i = 0; i < 3; i++) crates.push(S.spawn('prop', 'crate', { pos: A.at(5 + i, 1) }));
     G.debug.advance(0.3, { render: false });
     GD.use();
     G.debug.advance(0.6, { render: false });
     out.magnetHeld = GD.stats().tools.magnet.held;
     GD.unequip();
     out.magnetOff = GD.stats().tools.magnet.on;
+    for (const c of crates) if (c) S.remove(c); // dropped crates would block the skate lane
     for (const id of ['skates', 'hoverboard']) {
       window.__sbxHome();
       GD.equip(id);
