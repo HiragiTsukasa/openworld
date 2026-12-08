@@ -463,9 +463,20 @@ function* buildItem(rec, buckets, mode) {
   const far = mode === 'far' && atlas ? { uv: [(atlas.white[0] + atlas.white[2]) * 0.5, (atlas.white[1] + atlas.white[3]) * 0.5] } : null;
   const B = new Builder(buckets, frame, GLOW_KEYS, { dry, far });
   const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {} };
+  const cells = dry ? null : new Set();
   const ctx = {
     B, rec, rng: new RNG(rec.seed), detail, dry, out,
-    sign: dry ? () => DRY_UV : (t, s) => atlas.sign(t, s),
+    // sign cells are reference counted per item so unused ones can be recycled (see SignAtlas)
+    sign: dry
+      ? () => DRY_UV
+      : (t, s) => {
+          const r = atlas.sign(t, s);
+          if (r.key !== undefined && !cells.has(r)) {
+            cells.add(r);
+            atlas.retain(r);
+          }
+          return r;
+        },
     facade: (k) => {
       if (!dry) materialFor('fac:' + k);
       return 'fac:' + k;
@@ -530,7 +541,7 @@ function* buildItem(rec, buckets, mode) {
   if (dry) return null;
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
-    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
+    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris, signCells: cells,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
 }
@@ -1260,6 +1271,10 @@ function disposeChunk(chunk) {
     removeBodies(item);
     releaseVehicles(item);
     releaseClerks(item);
+    if (item.signCells) {
+      if (atlas) for (const r of item.signCells) atlas.release(r);
+      item.signCells = null;
+    }
     if (G.interiors && G.interiors.unregister) for (const id of item.interiorIds) G.interiors.unregister(id);
     if (shopEntity && shopEntity.landmark === item) closeShop();
     if (serviceEntity && serviceEntity.landmark === item) closeService();
@@ -1385,6 +1400,10 @@ export const landmarks = registerSystem({
     return m;
   },
   LANDMARK_POI_TYPES,
+  /** the sign atlas (SignAtlas | null until the first landmark is built): `sign`, `retain`, `release` */
+  get atlas() {
+    return atlas;
+  },
 
   /**
    * get(poiOrId) → {poi, type, name, bounds {cx, cz, y, yaw, w, d}, spots, built, interiors} | null.
@@ -1563,7 +1582,7 @@ export const landmarks = registerSystem({
       for (const sh of it.out.shutters) if (sh.col) colliders++;
     }
     // `colliders` is the live count; `collidersMade` the cumulative counter
-    return Object.assign({}, stats, { byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, brokenPanes: brokenPanes.size });
+    return Object.assign({}, stats, { byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, atlasFree: atlas ? atlas.freeH.length + atlas.freeV.length : 0, atlasRecycled: atlas ? atlas.recycled : 0, brokenPanes: brokenPanes.size });
   },
 
   init() {

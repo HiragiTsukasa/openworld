@@ -43,6 +43,10 @@ export class SignAtlas {
     this.vcols = Math.floor(this.w / (VCELL_W * k));
     this.vrow0 = this.rows * CELL_H * k;
     this.nextV = 0;
+    // released cells (no live user), oldest first — recycled when the atlas is full
+    this.freeH = [];
+    this.freeV = [];
+    this.recycled = 0;
     this.dirty = false;
     // a plain white cell (unlit prints use it with vertex colours)
     this.white = this.solid(0xffffff);
@@ -95,8 +99,12 @@ export class SignAtlas {
     let r = this.cells.get(key);
     if (r) return r;
     const vertical = typeof st === "object" ? !!(st.vertical || st.base === "vertical" || st.base === "banner" || st.base === "wood") : st === "vertical" || st === "banner" || st === "wood";
-    r = this._alloc(vertical);
+    r = this._alloc(vertical) || this._recycle(vertical);
     if (!r) return this.white;
+    r.key = key;
+    r.vertical = vertical;
+    r.users = 0;
+    r.free = false;
     try {
       const tex = G.textures && G.textures.makeSign ? G.textures.makeSign(text, st) : null;
       const img = tex && tex.image;
@@ -114,6 +122,35 @@ export class SignAtlas {
     this.cells.set(key, r);
     this.dirty = true;
     return r;
+  }
+  /**
+   * retain(cell) / release(cell) — reference counting for sign cells (the rects `sign()` returns).
+   * A cell nobody uses any more stays valid (a later `sign()` of the same text revives it) until
+   * the atlas runs out of fresh cells; then the oldest unused cell is redrawn for the new text.
+   * Cells that were never retained are never recycled.
+   */
+  retain(r) {
+    if (!r || r.key === undefined) return;
+    r.users = (r.users || 0) + 1;
+  }
+  release(r) {
+    if (!r || r.key === undefined || !r.users) return;
+    if (--r.users === 0 && !r.free) {
+      r.free = true;
+      (r.vertical ? this.freeV : this.freeH).push(r);
+    }
+  }
+  _recycle(vertical) {
+    const list = vertical ? this.freeV : this.freeH;
+    while (list.length) {
+      const old = list.shift();
+      old.free = false;
+      if (old.users > 0 || this.cells.get(old.key) !== old) continue; // revived meanwhile
+      this.cells.delete(old.key);
+      this.recycled++;
+      return this._rect(old.px, old.py, old.pw, old.ph);
+    }
+    return null;
   }
   /** upload the canvas if it changed (call once per frame at most) */
   flush() {

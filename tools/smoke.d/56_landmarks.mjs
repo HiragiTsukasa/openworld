@@ -502,6 +502,33 @@ async function run(page, h) {
   h.assert(pump.n0 >= 2 && pump.ok && pump.broken >= 1, 'explodePump blows a pump (' + pump.broken + '/' + pump.n0 + ')');
   h.assert(pump.errors.length === 0, 'no errors from the explosion (' + pump.errors.join('; ') + ')');
 
+  // ---- sign atlas: unused cells are recycled when the atlas is full, live ones are kept ------------------
+  const atl = await h.evalG((G) => {
+    const A = G.landmarks.atlas;
+    if (!A) return { missing: true };
+    const live = [...A.cells.values()].filter((r) => r.users > 0);
+    const cap = A.cols * A.rows;
+    let white = 0;
+    let last = null;
+    for (let i = 0; i < cap + 40; i++) {
+      const r = A.sign('試験 ' + i, 'shop');
+      if (r === A.white) white++;
+      A.retain(r);
+      A.release(r);
+      last = r;
+    }
+    const kept = live.filter((r) => A.cells.get(r.key) === r && r.users > 0).length;
+    const again = A.sign('試験 ' + (cap + 39), 'shop');
+    A.flush();
+    return { cap, live: live.length, kept, white, recycled: A.recycled, cells: A.cells.size, same: again === last, errors: G.debug.errors.length };
+  });
+  h.log('atlas: ' + JSON.stringify(atl));
+  if (!atl.missing) {
+    h.assert(atl.white === 0 && atl.recycled >= 40, 'a full sign atlas recycles unused cells instead of going blank (' + atl.white + ' blank, ' + atl.recycled + ' recycled)');
+    h.assert(atl.kept === atl.live && atl.live > 0, 'cells of live landmarks are never recycled (' + atl.kept + '/' + atl.live + ')');
+    h.assert(atl.cells <= atl.cap + 30 && atl.same, 'the cell map stays bounded and a cached text is reused (' + atl.cells + ' cells)');
+  }
+
   // ---- memory plateau over a round trip --------------------------------------------------------------
   const mem = await h.evalG((G) => {
     const spots = ['hospital', 'casino', 'convenience_store', 'fire_station'].map((t) => G.world.poisOfType(t).slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0]).filter(Boolean);
