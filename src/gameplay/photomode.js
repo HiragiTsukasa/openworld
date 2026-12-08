@@ -62,6 +62,9 @@ const S = {
   ui: null,
   restoreInput: null,
   prevMode: 'follow',
+  rigYaw: 0,
+  rigPitch: 0,
+  rigFov: 60,
   wasPaused: false,
   slow: null,
   freeSpeed: 10,
@@ -158,6 +161,9 @@ export const photo = registerSystem({
       if (ui.panelOpen) ui.closePanel();
       this.active = true;
       S.prevMode = rig.mode;
+      S.rigYaw = rig.yaw;
+      S.rigPitch = rig.pitch;
+      S.rigFov = rig.fov;
       S.wasPaused = G.time.paused;
       S.restoreInput = G.input.pushContext('photo');
       rig.setMode('photo');
@@ -281,7 +287,14 @@ export const photo = registerSystem({
       f.speed = S.freeSpeed;
       f.roll = 0;
       const pm = S.prevMode;
-      rig.setMode(p && p.vehicle ? 'vehicle' : pm === 'photo' || pm === 'free' || pm === 'cinematic' || pm === 'aim' ? 'follow' : pm);
+      const mode = p && p.vehicle ? 'vehicle' : pm === 'photo' || pm === 'free' || pm === 'cinematic' || pm === 'aim' ? 'follow' : pm;
+      rig.setMode(mode);
+      // the orbit and lens exactly as they were (no zoom ease-back after the shot)
+      if (mode === pm) {
+        rig.yaw = S.rigYaw;
+        rig.pitch = S.rigPitch;
+      }
+      if (Number.isFinite(S.rigFov)) rig.fov = S.rigFov;
     }, 'camera');
     safe(() => {
       if (G.hud && G.hud.setVisible) G.hud.setVisible(S.hud);
