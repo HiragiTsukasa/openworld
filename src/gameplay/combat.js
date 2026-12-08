@@ -16,6 +16,7 @@
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { aimFor, canSee, hitChance, lastAim } from './cmb_ai.js';
+import * as feel from './cmb_feel.js';
 
 const _v = new THREE.Vector3();
 const _d = new THREE.Vector3();
@@ -34,6 +35,7 @@ const fireEvent = { weapon: '', shooter: null, origin: null, dir: null };
 const explosionEvent = { pos: null, radius: 0, damage: 0, instigator: null, source: null };
 /** shared hit result of fire(): copy what you keep */
 const HIT = { point: new THREE.Vector3(), normal: new THREE.Vector3(), distance: 0, entity: null, zone: '', body: null, hits: 0 };
+const glassInfo = { type: 'bullet', source: null, instigator: null, point: null, dir: null, impulse: 40, weapon: '' };
 const hitInfo = { type: 'bullet', source: null, instigator: null, point: HIT.point, dir: null, impulse: 0, weapon: '', zone: '', mul: 1 };
 const meleeInfo = { type: 'melee', source: null, instigator: null, point: null, dir: null, impulse: 0, weapon: 'fist', zone: 'torso', mul: 1 };
 const expInfo = { type: 'explosion', source: null, instigator: null, point: null, dir: null, impulse: 0, weapon: '', zone: '', mul: 1 };
@@ -340,6 +342,7 @@ export const combat = registerSystem({
         G.props.breakAll(center, radius * 0.6, breakInfo);
       }
       if (G.fx && G.fx.explosion) G.fx.explosion(center, size, { fire: o.fire ? 4 : 0 });
+      feel.explosionFeel(center, size, radius, force);
       explosionEvent.pos = center;
       explosionEvent.radius = radius;
       explosionEvent.damage = damage;
@@ -445,7 +448,19 @@ export const combat = registerSystem({
     if (out.length) {
       playAt(weapon === 'fist' ? 'punch' : weapon === 'bat' ? 'hit_wood' : 'hit_body', attacker.pos, 0.9, weapon === 'fist' ? 1 : 0.9);
       emitStimulus('melee', attacker.pos, 16, 0.6, attacker);
-      if (attacker === G.player && G.input && G.input.vibrate) G.input.vibrate(12);
+      if (attacker === G.player) {
+        if (G.input && G.input.vibrate) G.input.vibrate(12);
+        let killed = false;
+        let live = false;
+        for (let i = 0; i < out.length; i++) {
+          if (isLiving(out[i])) {
+            live = true;
+            if (out[i].alive === false) killed = true;
+          }
+        }
+        if (live) feel.meleeFeel(weapon, o.charged || 0, killed, blade);
+        else if (G.fx && G.fx.shake) G.fx.shake(0.05);
+      }
     } else emitStimulus('melee', attacker.pos, 8, 0.25, attacker);
     if (boosted && out.length) {
       _p.set(attacker.pos.x + fx * 1.4, attacker.pos.y + 1, attacker.pos.z + fz * 1.4);
@@ -713,11 +728,16 @@ export const combat = registerSystem({
     });
     G.events.on('game:new', () => {
       pendingExplosions.length = 0;
+      feel.reset();
       stunFx.length = 0;
       for (const r of thrown) if (r.off) r.off();
       thrown.length = 0;
     });
     if (G.debug && G.debug.register) G.debug.register('combatStats', () => this.stats());
+  },
+
+  update() {
+    feel.tick(G.time.realDt);
   },
 
   fixedUpdate(dt) {
@@ -814,6 +834,13 @@ function hitscan(self, shooter, def, origin, dir, o) {
     let traceEnd = null;
     while (segments-- > 0 && left > 0.05) {
       const hit = G.physics.raycast(_p, _v, left, rayOpts);
+      if (!def.paint && !def.stun && G.destruction && G.destruction.rayGlass) {
+        glassInfo.source = shooter || null;
+        glassInfo.instigator = shooter && shooter.type === 'vehicle' ? shooter.driver || shooter : shooter || null;
+        glassInfo.dir = _v;
+        glassInfo.weapon = def.id;
+        G.destruction.rayGlass(_p, _v, hit ? hit.distance : Math.min(left, 150), glassInfo);
+      }
       if (!hit) {
         if (!traceEnd) traceEnd = _e.copy(_p).addScaledVector(_v, Math.min(left, 300));
         break;
@@ -856,6 +883,12 @@ function hitscan(self, shooter, def, origin, dir, o) {
       const kind = def.paint ? 'paint' : impactKindFor(e, hit.point, hit.body);
       if (G.fx && G.fx.impact) G.fx.impact(kind, hit.point, hit.normal, { dir: _v, decal: !def.paint, sound: true, scale: def.cls === 'sniper' ? 1.3 : def.cls === 'shotgun' ? 0.7 : 1, color: def.paint ? PAINT[paintIndex % PAINT.length] : undefined });
       if (def.stun > 0 && G.fx && G.fx.tracer) G.fx.tracer(fxOrigin || _o, hit.point, { color: 0x9ff7ff, width: 0.03 });
+      if (!def.paint && !def.stun && !isLiving(e)) {
+        // heavy rounds chip masonry; any round lights spilled fuel
+        const heavy = def.cls === 'sniper' ? 1 : def.cls === 'rifle' || def.cls === 'heavy' ? 0.3 : def.cls === 'shotgun' ? 0.12 : 0;
+        if (heavy > 0 && kind === 'concrete' && (!e || e.type === 'structure') && Math.random() < heavy && G.destruction && G.destruction.chip) G.destruction.chip(hit.point, hit.normal, 'concrete', def.cls === 'sniper' ? 1.5 : 1);
+        if (G.fire && G.fire.spark) G.fire.spark(hit.point, shooter && shooter.type === 'vehicle' ? shooter.driver || shooter : shooter || null, 0);
+      }
       // ricochet on hard surfaces at grazing angles
       if (!def.paint && !def.stun && (kind === 'concrete' || kind === 'metal') && !isLiving(e)) {
         const cos = -_v.dot(hit.normal);
@@ -888,6 +921,7 @@ function hitscan(self, shooter, def, origin, dir, o) {
   rayOpts.excludeBody = null;
   if (!mounted) {
     if (isPlayer && G.input && G.input.vibrate) G.input.vibrate(def.cls === 'sniper' || def.cls === 'shotgun' ? 18 : 6);
+    if (isPlayer) feel.shotFeel(def);
     self.announceShot(shooter, def.id, origin, dir, def.noise, def.cls === 'sniper' ? 2 : 1);
   }
   return found ? HIT : null;

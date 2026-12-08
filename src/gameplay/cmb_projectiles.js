@@ -329,11 +329,11 @@ function shatter(p, point, other) {
   if (G.particles) G.particles.emit('fire', point, { count: 18, scale: 1.4, speed: 1.6 });
   if (G.fire && G.fire.ignite) {
     const size = p.def && p.def.explosive ? 1.2 : 1.6;
-    G.fire.ignite(point.clone(), { size, instigator: inst, duration: 22 });
+    G.fire.ignite(point.clone(), { size, instigator: inst, fuel: 22 });
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + Math.random();
       _v.set(point.x + Math.cos(a) * 1.3, point.y + 0.1, point.z + Math.sin(a) * 1.3);
-      G.fire.ignite(_v.clone(), { size: size * 0.7, instigator: inst, duration: 16 });
+      G.fire.ignite(_v.clone(), { size: size * 0.7, instigator: inst, fuel: 16 });
     }
     if (other && other.flammable && other.alive !== false) G.fire.ignite(other, { size: 0.8, instigator: inst });
   }

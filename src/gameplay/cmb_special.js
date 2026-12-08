@@ -401,6 +401,8 @@ const JET = { def: null, shooter: null, emitter: null, idle: 0, loop: null, grou
 const JET_PRESET = { flamethrower: 'flame_jet', water_gun: 'water_jet', fire_extinguisher: 'steam' };
 const JET_COLOR = { fire_extinguisher: 0xf4f6f8 };
 
+const _jetRay = { excludeBody: null };
+const DOWN = new THREE.Vector3(0, -1, 0);
 function jetFilter(e) {
   return e && e.alive !== false && e !== JET.shooter && e.type !== 'projectile' && e.type !== 'pickup' && (typeof e.takeDamage === 'function' || e.body || e.onFire || e.flammable);
 }
@@ -466,10 +468,17 @@ export const jets = {
     JET.groundT -= 1 / Math.max(1, def.rate || 12);
     if (JET.groundT <= 0 && G.physics && G.physics.raycast) {
       JET.groundT = 0.3;
-      const hit = G.physics.raycast(origin, JET.dir, range, { excludeBody: shooter && shooter.body ? shooter.body : null });
+      _jetRay.excludeBody = shooter && shooter.body ? shooter.body : null;
+      let hit = G.physics.raycast(origin, JET.dir, range, _jetRay);
+      if (!hit) {
+        // a level jet still comes down somewhere: the stream arcs, the flame licks the ground
+        _v.copy(origin).addScaledVector(JET.dir, range * (def.fire ? 0.7 : 0.8));
+        hit = G.physics.raycast(_v, DOWN, def.fire ? 2.4 : 4.5, _jetRay);
+      }
       if (hit) {
-        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point.clone(), { size: 0.9, instigator: shooter, duration: 7 });
-        if (def.extinguish && G.fire && G.fire.extinguish) G.fire.extinguish(hit.point, def.id === 'fire_extinguisher' ? 3.5 : 2.5);
+        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point, { size: 0.9, instigator: shooter, fuel: 7, normal: hit.normal });
+        // water soaks a spot in about three ticks, foam smothers almost at once
+        if (def.extinguish && G.fire && G.fire.extinguish) G.fire.extinguish(hit.point, def.id === 'fire_extinguisher' ? 3.5 : 2.5, def.id === 'fire_extinguisher' ? 0.8 : 0.45);
         if (def.water && G.decals) G.decals.add('water', hit.point, hit.normal, 1.2 + Math.random(), { life: 25 });
         if (def.id === 'fire_extinguisher' && G.decals) G.decals.add('water', hit.point, hit.normal, 1.0, { life: 12, color: 0xf0f3f5 });
         if (def.water && G.particles && hit.normal.y > 0.5) G.particles.emit('splash', hit.point, { count: 4, scale: 0.4 });

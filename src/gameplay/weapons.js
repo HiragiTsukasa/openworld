@@ -145,6 +145,18 @@ function muzzleWorld(out) {
   }
   return null;
 }
+/**
+ * launchOrigin(p, out) — where a shot leaves the weapon: the muzzle while the weapon is up, the
+ * shoulder line while it still hangs at rest (the first hip shot would otherwise start at the
+ * player's feet: a rocket fired from there hits the ground two steps ahead). Call after playerAim.
+ */
+function launchOrigin(p, out) {
+  const mz = muzzleWorld(out);
+  if (mz && mz.y > p.pos.y + 0.85 * (p.scale || 1)) return mz;
+  out.copy(_origin).addScaledVector(_dir, 0.55);
+  out.y -= 0.12;
+  return out;
+}
 function playSound(name, pos, volume, pitch) {
   if (G.audio && G.audio.play) G.audio.play(name, { pos, volume: volume === undefined ? 1 : volume, pitch: pitch === undefined ? 1 : pitch });
 }
@@ -718,7 +730,7 @@ function shoot(p, def, inv) {
   const crouch = G.input && G.input.btn('crouch').down ? 0.6 : 1;
   const hip = p.aiming ? 1 : 1.8;
   fireOpts.spread = (def.spread + S.bloom + moving * 0.012) * hip * crouch;
-  fireOpts.fxOrigin = muzzleWorld(_v);
+  fireOpts.fxOrigin = launchOrigin(p, _v);
   fireOpts.bloom = S.bloom;
   fireOpts.charge = 0;
   if (def.type === 'launcher') {
@@ -746,7 +758,7 @@ function emitFire(def, shooter, origin, dir, noise, severity) {
 
 function jetTick(p, def) {
   playerAim(p, _origin, _dir);
-  const o = muzzleWorld(_v) || _origin;
+  const o = launchOrigin(p, _v);
   return jets.tick(p, def, o, _dir, _origin);
 }
 
