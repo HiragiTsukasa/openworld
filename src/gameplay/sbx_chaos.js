@@ -603,7 +603,7 @@ const EFFECTS = {
       if (G.physics && G.physics.overlapSphere) {
         G.physics.overlapSphere(c, R * grow, (col) => {
           const b = col.parent();
-          if (b && b.isDynamic() && !st.bodies.has(b)) st.bodies.add(b);
+          if (b && b.isDynamic() && st.bodies.size < 48 && !st.bodies.has(b)) st.bodies.add(b);
         });
       }
       st.bodies.forEach((b) => {
@@ -937,6 +937,7 @@ export const chaos = {
         meteors: st.meteors ? st.meteors.length : 0,
         queue: st.queue ? st.queue.length : 0,
         held: st.held ? st.held.length : 0,
+        bodies: st.bodies ? st.bodies.size : 0,
         kaiju: !!st.k,
       };
     }

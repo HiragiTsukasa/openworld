@@ -116,6 +116,7 @@ const ANIMAL_ICON = { pigeon: 'wing', seagull: 'wing', shark: 'boat' };
 let sb = null; // G.sandbox
 let tabIndex = 0;
 let pendingDispose = [];
+let backToApp = false; // catalogue opened from the app → dismissing it returns to the app
 
 function c() {
   return G.ui.c;
@@ -135,7 +136,8 @@ function closePhone() {
   if (G.phone && G.phone.isOpen) G.phone.close();
 }
 function reopen() {
-  // back to the app after a catalogue panel was dismissed without choosing
+  // back to the app after a catalogue panel (opened from the app) was dismissed without choosing
+  if (!backToApp) return;
   setTimeout(() => {
     try {
       if (G.ui && !G.ui.panelOpen && !placer.active && G.phone && !G.phone.isOpen) G.phone.open('creative');
@@ -1005,6 +1007,7 @@ const RENDER = { spawn: tabSpawn, world: tabWorld, player: tabPlayer, gadget: ta
 let refresh = () => {};
 
 function render(container) {
+  backToApp = true;
   injectCSS('sbx-app', CSS);
   const root = el('div', { class: 'sbx-app' });
   const hero = el('div', { class: 'sbx-hero', html:
@@ -1058,6 +1061,7 @@ export function openCatalog(kind) {
   const f = { vehicles: openVehicles, people: openPeople, animals: openAnimals, stunt: () => openProps(0), props: () => openProps(1), structures: () => openProps(2), weapons: openWeapons, items: openItems }[kind];
   if (!f) return false;
   if (G.phone && G.phone.isOpen) G.phone.close();
+  backToApp = false;
   f();
   return true;
 }

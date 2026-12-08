@@ -48,7 +48,7 @@ export const CHEATS = {
   lowGravity: { label: '低重力', sub: '月面の重力', icon: 'moon', group: 'world' },
   slowMotion: { label: 'スローモーション', sub: '', icon: 'timer', group: 'world' },
 };
-const ABILITY = { infiniteStamina: 'infiniteStamina', infiniteOxygen: 'infiniteOxygen', superJump: 'superJump', superSpeed: 'superSpeed', explosivePunch: 'explosivePunch', noFallDamage: 'noFallDamage' };
+const ABILITY = { infiniteStamina: 'infiniteStamina', infiniteOxygen: 'infiniteOxygen', superJump: 'superJump', superSpeed: 'superSpeed', explosivePunch: 'explosivePunch', noFallDamage: 'noFallDamage', superStrength: 'superStrength' };
 
 export const NPC_PRESETS = [
   ['civilian_m', '通行人(男性)'], ['civilian_f', '通行人(女性)'], ['business_m', '会社員'], ['business_f', 'OL'],
@@ -717,7 +717,7 @@ export const sandbox = registerSystem({
   openApp(tab) {
     if (tab) appTab(tab);
     if (!G.phone) return false;
-    if (G.phone.isOpen && G.phone.app && G.phone.app.id === 'creative') G.phone.refresh();
+    if (G.phone.isOpen && G.phone.app === 'creative' && G.phone.refresh) G.phone.refresh();
     else G.phone.open('creative');
     return true;
   },
