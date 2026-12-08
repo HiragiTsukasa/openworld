@@ -135,7 +135,8 @@ export default async (page, h) => {
     res.bAfter1 = G.fire.at(b, 1);
     res.soft2 = G.fire.extinguish(b, 3, 0.45) + G.fire.extinguish(b, 3, 0.45);
     res.bAfter3 = G.fire.at(b, 1);
-    res.reignite = !!G.fire.ignite(b, { size: 1 }) && G.fire.cells.some((c) => c.kind === 1);
+    G.fire.ignite(b, { size: 1 });
+    res.reignite = G.fire.cells.some((c) => c.kind === 1 && Math.hypot(c.x - b.x, c.z - b.z) < 1.6);
     G.fire.clear(true);
     return res;
   }, stage);
@@ -144,6 +145,31 @@ export default async (page, h) => {
   h.assert(ext.soft1 === 0 && ext.bAfter1, 'one weak dose (strength 0.45) does not put a fire out');
   h.assert(ext.soft2 >= 1 && !ext.bAfter3, 'three doses do');
   h.assert(!ext.reignite, 'soaked ground does not take as vegetation fire again right away');
+
+  // ---- a fire truck on the scene hoses the flames -------------------------------------------------------
+  const truck = await h.evalG((G, s) => {
+    G.fire.clear(true);
+    G.debug.advance(0.2, { render: false });
+    const fx = s.x + 6;
+    const fz = s.z - 16;
+    G.fire.ignite({ x: fx, y: NaN, z: fz }, { size: 1.6 });
+    G.debug.advance(8, { render: false });
+    const c0 = G.fire.cellCount;
+    const tz = fz - 20;
+    const v = G.vehicles.spawn('fire_truck', { pos: { x: fx, y: G.world.groundAt(fx, tz) + 1.2, z: tz }, yaw: 0 });
+    let t = 0;
+    while (t < 40 && G.fire.cellCount > 0) {
+      G.debug.advance(0.5, { render: false });
+      t += 0.5;
+    }
+    const res = { c0, t, cells: G.fire.cellCount, spawned: !!v, truckFire: v ? !!v.onFire : null };
+    if (v) G.vehicles.despawn(v);
+    G.fire.clear(true);
+    return res;
+  }, stage);
+  h.log('fire truck: ' + JSON.stringify(truck));
+  h.assert(truck.spawned && truck.c0 >= 8, 'a fire is burning next to a fire truck (' + truck.c0 + ' cells)');
+  h.assert(truck.cells === 0 && !truck.truckFire, 'the fire truck put it out with its monitor (' + truck.t + ' s)');
 
   // ---- stage B: asphalt (the runway) ------------------------------------------------------------------
   const road = await h.evalG((G) => {

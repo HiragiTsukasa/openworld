@@ -82,8 +82,8 @@ export function explosionFeel(center, size, radius, force) {
       if (mat && Number.isFinite(gy) && Math.abs(center.y - gy) < Math.max(1.5, radius * 0.35)) {
         _dopts.dir = UP;
         _dopts.spread = Math.min(1.6, 0.5 + size * 0.5);
-        _dopts.size = 1.1 + Math.min(0.6, size * 0.25);
-        D.spawnDebris(center, mat, Math.round(3 + Math.min(4, size * 2)), force > 0 ? force * 0.5 : 2500, _dopts);
+        _dopts.size = 0.75 + Math.min(0.4, size * 0.15);
+        D.spawnDebris(center, mat, Math.round(2 + Math.min(4, size * 1.5)), force > 0 ? force * 0.5 : 2500, _dopts);
       }
     }
   } else if (d > 90) {

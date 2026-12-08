@@ -71,6 +71,17 @@ export const STRUCTS = {
         p.push(pc(q[0], cy, q[1], h, h, t, 'wood', d, { ry }));
         p.push(pc(cx, cy + h - t, cz, h, t, h, 'wood', c, { ry }));
         p.push(pc(cx, cy - h + t, cz, h, t, h, 'wood', d, { ry }));
+        // corner posts and a batten on two sides: reads as a crate, not a brown cube
+        const b2 = pick(WOOD_DARK, rnd);
+        const e = h - 0.004;
+        for (let i = 0; i < 4; i++) {
+          q = at(i & 1 ? e : -e, i & 2 ? e : -e);
+          p.push(pc(q[0], cy, q[1], 0.042, h + 0.012, 0.042, 'wood', b2, { ry }));
+        }
+        q = at(0, h + 0.006);
+        p.push(pc(q[0], cy, q[1], h - 0.05, 0.055, 0.014, 'wood', b2, { ry }));
+        q = at(h + 0.006, 0);
+        p.push(pc(q[0], cy, q[1], 0.014, 0.055, h - 0.05, 'wood', b2, { ry }));
         col.push(box(cx, cy, cz, h, h, h));
       };
       crate(-0.45, 0.4, 0, 0.12);

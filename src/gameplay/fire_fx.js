@@ -40,7 +40,7 @@ void main() {
     vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), camUp, tilt * 0.8));
     float y = uv.y;
     float sway = sin(uTime * 3.1 + iData.z * 40.0 + y * 2.0) * 0.06 * y;
-    wp += right * (position.x * iData.x + sway * iData.x) + up * (y * iData.y);
+    wp += right * (position.x * iData.x + sway * iData.x) + up * ((y - 0.07) * iData.y);
     // wind lean (bends the tip downwind)
     float lean = min(0.9, length(uWind.xz) * 0.055) * y * y * iData.y;
     wp.xz += normalize(uWind.xz + vec2(1e-4)) * lean;
@@ -89,7 +89,9 @@ void main() {
   float hf = clamp(1.0 - x * x, 0.0, 1.0);
   // density: full at the base, eroded by the noise more and more towards the tip
   float dens = hf * (1.22 - y * 1.2) + (n - 0.5) * (0.7 + 2.0 * y);
-  dens *= smoothstep(0.0, 0.05, y);
+  dens *= smoothstep(0.02, 0.15, y);
+  // never reach the quad's own edges (tall flames would show them as straight cuts)
+  dens *= smoothstep(0.5, 0.36, abs(uv.x - 0.5)) * (1.0 - smoothstep(0.82, 1.0, y));
   float a = smoothstep(0.1, 0.26, dens);
   float tt = clamp((dens - 0.12) * (0.55 + 0.5 * n2), 0.0, 1.0);
   // ramp: deep red → orange → yellow → pale core

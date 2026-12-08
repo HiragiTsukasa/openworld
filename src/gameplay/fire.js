@@ -58,6 +58,9 @@ const vegBlocks = new Set();
 const heatOf = new WeakMap(); // entity → {h, t}
 const proxies = [];
 const _near = [];
+const _trucks = [];
+const monitorOpts = { dir: null, count: 10, speed: 1.5, scale: 1.6 };
+const STEAM_OPTS = { count: 3, scale: 1.4 };
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
@@ -78,6 +81,8 @@ let vegT = 0;
 let smokeAcc = 0;
 let emberAcc = 0;
 let puffAcc = 0;
+let plumeAcc = 0;
+const plumeOpts = { count: 2, scale: 3, life: 2, speed: 1.5 };
 let proxyT = 0;
 let simMs = 0;
 let fxMs = 0;
@@ -199,7 +204,7 @@ function makeHearth(x, y, z, size, instigator, quiet) {
     _ext: 0,
     _news: false,
     _crime: false,
-    _disp: false,
+    _dispT: 0,
     extinguish() {
       putOutHearth(f, false);
     },
@@ -531,6 +536,57 @@ function heatEntity(e, c, source) {
   else deal(e, 3 * k, source, inst, _v3);
 }
 
+function hotCellOf(f) {
+  let best = null;
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (c.owner === f && (!best || c.heat > best.heat)) best = c;
+  }
+  return best;
+}
+
+function isFireTruck(e) {
+  return e.type === 'vehicle' && e.alive !== false && !e.wrecked && e.def && e.def.id === 'fire_truck';
+}
+
+/** fire trucks standing at a fire hose the nearest flames (roof monitor: one spot per tick each) */
+function truckMonitors(f) {
+  G.entities.query(f.pos, f.radius + 36, isFireTruck, _trucks);
+  for (let k = 0; k < _trucks.length; k++) {
+    const v = _trucks[k];
+    if (v.velocity && v.velocity.x * v.velocity.x + v.velocity.z * v.velocity.z > 16) continue;
+    let best = null;
+    let bd = 36 * 36;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      const dx = c.x - v.pos.x;
+      const dz = c.z - v.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bd) {
+        bd = d2;
+        best = c;
+      }
+    }
+    if (!best) continue;
+    _v2.set(best.x, best.y, best.z);
+    const P = G.particles;
+    if (P && P.emit) {
+      _v.set(v.pos.x, v.pos.y + 3.2, v.pos.z);
+      _v3.set(best.x - _v.x, 0, best.z - _v.z);
+      const d = Math.max(1, _v3.length());
+      _v3.multiplyScalar(1 / d);
+      _v3.y = 0.35 + d * 0.012;
+      _v3.normalize();
+      monitorOpts.dir = _v3;
+      monitorOpts.speed = clamp(0.8 + d * 0.05, 1, 2.6);
+      P.emit('water_jet', _v, monitorOpts);
+      P.emit('steam', _v2, STEAM_OPTS);
+    }
+    fire.extinguish(_v2, 3.2, 1);
+  }
+  _trucks.length = 0;
+}
+
 function tickHearth(f) {
   // centroid / extent from the per-tick sums
   if (f._sn > 0) {
@@ -562,17 +618,24 @@ function tickHearth(f) {
     f._crime = true;
     if (f.instigator && f.instigator === G.player && G.police && G.police.reportCrime) G.police.reportCrime('arson', f.pos, { instigator: f.instigator, severity: 1 });
   }
-  if (f.cells >= 10 && !f._disp) {
-    f._disp = true;
-    const T = G.traffic;
-    if (T && typeof T.dispatch === 'function' && T.ambient !== false) {
-      try {
-        T.dispatch('fire', f.pos, { target: f });
-      } catch (err) {
-        reportError(err, 'fire', 'dispatch');
+  // the fire brigade: called once the fire is big and again while it keeps burning (the front
+  // moves on from where they were first sent); a truck on the scene works it with its monitor
+  if (f.cells >= 10) {
+    f._dispT -= 0.5;
+    if (f._dispT <= 0) {
+      f._dispT = 35;
+      const T = G.traffic;
+      if (T && typeof T.dispatch === 'function' && T.ambient !== false) {
+        try {
+          const c = hotCellOf(f);
+          T.dispatch('fire', c ? _v.set(c.x, c.y, c.z) : f.pos, { target: f });
+        } catch (err) {
+          reportError(err, 'fire', 'dispatch');
+        }
       }
     }
   }
+  truckMonitors(f);
   if (f.total >= 28 && !f._news) {
     f._news = true;
     if (G.news && G.news.post) {
@@ -1094,6 +1157,21 @@ function updateFx(dt) {
       P.emit(c.wet > 0.3 ? 'steam' : 'smoke_column', _v.set(c.x, c.y + 0.9 + c.tall, c.z), smokeOpts);
     }
     if (smokeAcc > 3) smokeAcc = 3;
+    // one tall plume over the biggest fire: the landmark you see from the other side of town
+    plumeAcc += dt * (low ? 0.5 : 1.1);
+    if (plumeAcc >= 1) {
+      plumeAcc = 0;
+      let big = null;
+      for (let i = 0; i < hearths.length; i++) if (hearths[i].cells >= 14 && (!big || hearths[i].cells > big.cells)) big = hearths[i];
+      if (big) {
+        const k = Math.sqrt(big.cells);
+        plumeOpts.scale = clamp(1.6 + k * 0.28, 2.4, 5);
+        plumeOpts.life = clamp(1.3 + k * 0.12, 1.6, 2.6);
+        plumeOpts.speed = 1.5;
+        plumeOpts.count = low ? 1 : 2;
+        P.emit('smoke_column', _v.set(big.pos.x + (Math.random() - 0.5) * big.radius, big.pos.y + 2.5, big.pos.z + (Math.random() - 0.5) * big.radius), plumeOpts);
+      }
+    }
     // embers and warm near smoke
     emberAcc += dt * Math.min(5, 0.8 + nearCells * 0.07) * (1 + Math.min(1, env.wind / 10));
     if (emberAcc >= 1) {

@@ -195,8 +195,11 @@ function detach(st, it, info, boost) {
     _d.normalize();
   } else if (pt && (type === 'explosion' || !(info && info.dir))) {
     _d.set(pc.pos.x - pt.x, pc.pos.y - pt.y + 0.3, pc.pos.z - pt.z);
-    if (_d.lengthSq() < 1e-4) _d.set(0, 1, 0);
-    _d.normalize();
+    const dist = _d.length();
+    if (dist < 0.01) _d.set(0, 1, 0);
+    else _d.multiplyScalar(1 / dist);
+    // a blast throws what is next to it and merely topples the far end (rubble stays on the scene)
+    if (type === 'explosion') sp = clamp(9.5 - dist * 1.6, 2.2, 9) * (boost || 1);
   } else if (info && info.dir && Number.isFinite(info.dir.x)) _d.copy(info.dir);
   else _d.set(rnd() - 0.5, 0.2, rnd() - 0.5).normalize();
   const k = sp * (0.55 + rnd() * 0.6);
@@ -322,7 +325,9 @@ class Structure {
   /** full collapse (called through G.destruction.break) */
   onBreak(info) {
     if (!this.alive) return false;
-    for (let i = 0; i < this.items.length; i++) detach(this, this.items[i], info, 1);
+    // the big pieces first: they get the debris bodies when one blast frees more than the budget
+    const order = this.items.slice().sort((a, b) => b.spec.hx * b.spec.hy * b.spec.hz - a.spec.hx * a.spec.hy * a.spec.hz);
+    for (let i = 0; i < order.length; i++) detach(this, order[i], info, 1);
     removeColliders(this);
     this.alive = false;
     this.onFire = false;

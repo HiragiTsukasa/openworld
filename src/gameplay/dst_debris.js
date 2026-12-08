@@ -82,7 +82,7 @@ export function createPieces() {
   mesh.setColorAt(0, _c.set(0xffffff));
   mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
 
-  const glassMat = new THREE.MeshStandardMaterial({ name: 'destruction.glass', color: 0xa9dbe6, roughness: 0.06, metalness: 0.35, transparent: true, opacity: 0.34, depthWrite: false, envMapIntensity: 1.4 });
+  const glassMat = new THREE.MeshStandardMaterial({ name: 'destruction.glass', color: 0x9fd4e2, roughness: 0.05, metalness: 0.55, transparent: true, opacity: 0.46, depthWrite: false, envMapIntensity: 1.6 });
   const glassMesh = new THREE.InstancedMesh(geo, glassMat, GLASS_CAPACITY);
   glassMesh.name = 'destruction.glass';
   glassMesh.count = 0;
@@ -208,14 +208,27 @@ export function createPieces() {
 
   /**
    * toDebris(piece, vel, ang, life=9) → true. The piece gets a dynamic body (cuboid of its own
-   * size) and flies; at the body cap the oldest flying chunk is put to rest first.
+   * size) and flies. At the body cap the oldest chunk that has had its flight makes room (it stays
+   * as rubble when it lies still, else it is gone); when every body is brand new (one blast
+   * released more pieces than the budget) the call returns false and the caller drops the piece.
    */
   function toDebris(p, vel, ang, life) {
     if (!p || !p.alive || p.glass) return false;
     const P = G.physics;
     if (!P || !P.addBody || !P.RAPIER) return false;
     if (p.body) return true;
-    while (dynamic.length >= bodyCap) settle(dynamic[0], true);
+    while (dynamic.length >= bodyCap) {
+      const old = dynamic[0];
+      if (old.age < 0.6) return false;
+      let slow = true;
+      try {
+        const lv = old.body && old.body.linvel ? old.body.linvel() : null;
+        slow = !lv || lv.x * lv.x + lv.y * lv.y + lv.z * lv.z < 2;
+      } catch (_) {
+        slow = true;
+      }
+      settle(old, slow);
+    }
     let i = resting.indexOf(p);
     if (i >= 0) resting.splice(i, 1);
     const R = P.RAPIER;
