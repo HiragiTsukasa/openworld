@@ -1,10 +1,11 @@
-# Combat — `G.combat` (76), `G.weapons` (76.5), `G.inventory` (77)
+# Combat — `G.combat` (76), `G.weapons` (76.5), `G.inventory` (77), `G.fire` (78), `G.destruction` (79)
 
 Stage 1 of the combat module: weapons, the combat core and the inventory. Source JSDoc is the
 ground truth for signatures. Smoke coverage: `tools/smoke.d/76_combat.mjs` (definitions, inventory
 + save round-trip, hitscan zones / pellets / falloff, rockets, grenade fuse, explosion falloff, taser,
 gravity gun, paint, lock-on rules, pickups, weapon wheel, every weapon through `G.weapons.use` and
-the real trigger, NPC aim model, TTK table). `fire.js` / `destruction.js` are stage 2.
+the real trigger, NPC aim model, TTK table). Stage 2 (fire propagation, destruction, combat feel)
+is documented from "Fire" down; its smoke coverage is `tools/smoke.d/78_fire.mjs`.
 
 | file | role |
 |---|---|
@@ -16,6 +17,12 @@ the real trigger, NPC aim model, TTK table). `fire.js` / `destruction.js` are st
 | `src/gameplay/cmb_special.js` | gravity gun (`G.weapons.gravity`), flame / water / foam jets (`G.weapons.jets`) |
 | `src/gameplay/cmb_pickups.js` | world pickups (`G.weapons.pickups`) |
 | `src/gameplay/cmb_ai.js` | NPC shooter model (`aimFor`, `canSee`, `hitChance`) |
+| `src/gameplay/cmb_feel.js` | hit-stop, slow-motion beat, delayed / layered blast sound, per-weapon shake, ground chunks |
+| `src/gameplay/fire.js` | `G.fire`: burning ground cells, entity fires, fuel spills / leaks, heat, extinguishing |
+| `src/gameplay/fire_fx.js` | the flame field (one instanced shader mesh for every ground flame + ground glow) |
+| `src/gameplay/destruction.js` | `G.destruction`: break, breakable / glass registries, structures, debris, chips, part detachment |
+| `src/gameplay/dst_debris.js` | `MATERIALS`, the pooled piece / debris instances (bodies in group DEBRIS) |
+| `src/gameplay/dst_structs.js` | pre-fractured structure kinds (`STRUCTS`) |
 
 ## Weapon definitions (`G.weapons.defs[id]`, `G.weapons.get(id)`)
 
@@ -205,6 +212,93 @@ model's `gripL` marker slid back along the gun whenever it is beyond the support
 leaves characters on their offscreen LOD (no hand IK) — step `advance(1/60, {render: true})` a few
 frames before a pose screenshot.
 
+## Fire — `G.fire` (order 78)
+
+Fire is a world system on a 2 m ground grid. A *hearth* is one connected burning area (entity
+`type: 'fire'`, `ground: true`, `pos` = centroid, `radius` ≤ 14, `cells`, `total`, `instigator`,
+`extinguish()`); a burning entity gets an *entity fire* (`ground: false`, `target`). Both are in
+`G.fire.list` and in the entity registry (`G.entities.byType('fire')`).
+
+| member | |
+|---|---|
+| `ignite(pos \| entity, {size=1, instigator, fuel, duration, normal, quiet})` → fire \| null | Ground: lights the cell under `pos` (joins a neighbouring hearth); `size ≥ 1.4` splashes onto the 4 neighbours, `≥ 2.2` onto 8 (molotov pools); `fuel` = seconds the igniter's own fuel burns where the ground has none (default 5 + 3 × size; molotov 22, flamethrower 7) — on vegetation or a spill the ground takes over and the fire spreads; an explicit `duration` makes a *contained* fire that burns exactly that long on any ground and spreads nowhere (scripted fires, camp fires); `normal` of a wall leaves soot and a short flame; water → steam, null. Entity: calls the entity's own `ignite({instigator, fromFire: true, type: 'fire'})` first (vehicles start their fuse, NPCs panic, props burn), trees char through vegetation and light the ground; structures → null. |
+| `extinguish(fire \| entity \| pos, radius=2, strength=1)` → n | A fire / burning entity goes out whole. A position soaks everything within `radius`: `strength ≥ 1` kills at once (cannon, water drop, hydrant), less accumulates (the water gun's 0.45 ≈ 3 ticks per spot, foam 0.8); soaked ground cannot re-ignite for 20 s. |
+| `at(pos, radius=0)` → boolean | anything burning within `radius` of `pos` |
+| `heatAt(pos)` → 0..1.6 | flame heat at a point (0 outside ~3 m of a burning cell) |
+| `fuelAt(x, z)` → 0..1 | what the ground would feed a fire (0: asphalt, concrete, sand, rock, water, burnt, soaked) |
+| `risk(x, z)` → 0..1 | wildfire risk now: biome dryness × weather (rain / wet ground ≈ 0, dry wind high) |
+| `spill(pos, {radius=1.2})`, `trail(from, to)` → n | fuel on the ground (oil decals, ≤ 160 cells): lights from any flame, `spark`, explosion or burning neighbour and races along on any surface (a 22 m trail in ~3 s) |
+| `leak(vehicle, {length=45, duration=30, instigator})`, `leaking(vehicle)` | a punctured tank drips a trail while the vehicle moves; fire reaching a leaking vehicle ignites it and it explodes ~1 s later. Bullets into the rear lower third of a vehicle start a leak 45 % of the time. |
+| `spark(pos, instigator, chance=1)` → fire \| null | lights spilled fuel at `pos` (bullet impacts call it with chance 0 = fuel only) |
+| `list`, `cells`, `cellCount`, `cap`, `stats()`, `clear(resetBurnt)` | live fires, burning cells, budget, counters (`G.debug.fireStats()`), reset |
+
+Behaviour:
+
+* **Fuel**: `G.world.surfaceAt` base (grass 0.46, wood 0.8, dirt 0.1, mud 0.03, everything paved 0)
+  + `G.vegetation.fuelAt × 0.75`, × biome dryness. A cell burns `6 + 11 × fuel` s; every ~1.2 s it
+  tries its 8 neighbours with probability `0.09 × fuel^0.6 × wind × dryness` (faster downwind,
+  slower upwind, by `G.weather.windSpeed` / `windDir`); above 5.5 m/s embers spot a few cells
+  ahead. Burnt cells never burn again this session; behind the front the vegetation is charred
+  per 6 m block through `G.vegetation.burnAt` (≤ 1 call / 0.3 s).
+* **Budget**: active cells ≤ 56 / 100 / 160 / 240 (low … ultra). At the cap the most burnt-out
+  cell makes room, so a wildfire becomes a moving front instead of stalling. Cells beyond 150 m
+  from the player tick at quarter rate, beyond 460 m they are dropped (so are their fires).
+  ≤ 28 hearths, ≤ 28 entity fires. Measured cost: 0.01–0.05 ms per tick, the same per frame for
+  the flame field, ~100–140 soft + ~130 glow particles at the cap on `high`.
+* **Rendering**: one instanced shader mesh draws every ground flame (≤ 4 billboards per cell +
+  a ground glow, premultiplied, HDR, night-exposure compensated) — no particle emitters per cell.
+  Smoke columns, embers and a tall plume over the biggest fire come from `G.particles` through
+  rate budgets; light flicker and the fire loop use ≤ 3 `G.fx.attachFire` anchors on the hottest
+  cells near the camera.
+* **Heat**: everything standing in flames takes `fire` damage through `G.combat.dealDamage`
+  every 0.5 s; wooden props catch after ~1 s, the living (NPCs, animals, the player) after ~3 s
+  in the flames — running through a fire burns but does not set alight; heat cools off again
+  outside. Once ignited NPCs / animals panic, vehicles start their fuse, the player burns for
+  3.5 s, props char and break. Buildings only get soot decals.
+* **Out**: rain (a 160-cell wildfire is out in ~15 s of steady rain), water bodies, `extinguish()`
+  — which is what hydrant jets (props), fire crews (traffic) and the water gun / extinguisher call
+  — and fire trucks: a `fire_truck` standing within 36 m hoses the nearest flames with its monitor.
+* **Explosions** light spilled fuel within 0.8 × radius; only incendiary blasts
+  (`G.combat.explode(…, {fire: true})`, molotovs, burning wrecks) light the ground itself.
+* **Consequences**: stimulus `'fire'` every 2.5 s per hearth, crime `arson` when a fire the player
+  started reaches 6 cells, `G.traffic.dispatch('fire', …)` at 10 cells, `G.news.post` at 28.
+
+Events: `fire:start {fire, pos}`, `fire:out {fire, pos}` (not for `quiet` fires).
+
+## Destruction — `G.destruction` (order 79)
+
+| member | |
+|---|---|
+| `break(target, info)` → boolean | The one way things break. Vehicles → `explode`; the entity's own `onBreak(info)` (props, structures, vegetation) or the registered config decides what happens; then debris by material, sound, `'vandalism'` stimulus, chain explosion for explosive breakables, session key, and **`prop:break {prop, kind, material, pos, info}`** with `kind = target._prop ? target.kind : material`. |
+| `registerBreakable(entity, {material, hp, debris, key, explosive: {radius, damage, force, fire}, onBreak(info, entity)})` → boolean | Gives any entity `material`, `health` and a `takeDamage` (when it has none) that breaks it at 0 hp; bullets are scaled by the material (`materials[m].bulletMul`, 1 for explosives). `false` + `entity.broken = true` when `key` was broken earlier this session. Also `unregister(entity)`, `damage(entity, amount, info)`. |
+| `registerGlass({pos \| x,y,z, w, h, nx, nz \| yaw, key, entity, alarm, onBreak(info, pane)})` → handle `{pane, broken, remove()}` | A pane somebody else draws: bullets (`rayGlass`, called by hitscan for every segment), blasts (1.6 × radius) and `breakGlassAt(point, radius, info)` break it with shards, sound, `'vandalism'` and — with `alarm` — a 7 s alarm loop + `'alarm'` stimuli (≤ 2 alarms). `breakGlassAt` also forwards to `G.buildings.breakGlass`. |
+| `spawn(kind, pos, yaw, {key})` → structure \| null | A pre-fractured set piece (entity `type: 'prop'`, `_dst`, colliders, `takeDamage`, `ignite`): planks / panels come off one by one where it is hit as it weakens, panes shatter where they are shot (the bullet stops in the pane, the frame stands; a frame without glass is an opening), at 0 hp everything collapses. `kinds` lists them; ≤ 28 alive. |
+| `spawnDebris(pos, material, count, impulse, {dir, spread, size, color, velocity, life})` → n | Pooled dynamic chunks (≤ 14 per call, nothing beyond 90 m from the player). |
+| `chip(point, normal, material='concrete', scale)` | crack decal + a few chunks (≤ 6 / s): heavy rounds on concrete |
+| `detachPart(vehicle, object3d, {impulse, dir, life, mass, onRemove})` → record \| null | Takes a vehicle part out of its model and lets it tumble as a body (≤ 10 at a time); also on `vehicle:detach {vehicle, part, …}`. |
+| `isBroken(key)`, `markBroken(key)`, `stats()`, `clear(forget)`, `materials`, `structures` | session state (≤ 4000 keys, FIFO), counters (`G.debug.destructionStats()`) |
+
+Materials: `wood`, `metal`, `concrete`, `glass`, `plastic`, `cardboard` — each with debris shape
+and colours, density, break / impact sounds, particle preset, bullet multiplier, flammability.
+
+Budget: every intact structure piece, flying chunk and resting bit of rubble is one instance of a
+single `InstancedMesh` (640 instances, panes in a second transparent one). Dynamic bodies (group
+`DEBRIS`: collide with the world and vehicles only) ≤ 14 / 24 / 40 / 60 by quality; a chunk that
+lies still loses its body and stays as rubble (≤ 30 / 60 / 110 / 160) until it shrinks away. When
+one blast frees more pieces than the budget, the biggest pieces get the bodies and the rest goes
+up in dust.
+
+## Combat feel (`cmb_feel.js`, cosmetic only)
+
+* big explosions near the player: 0.45× slow motion for 0.1–0.25 s (≤ once per 3 s), haptics,
+  debris clatter 0.3–0.5 s later, real chunks of the ground it hit; beyond 90 m the boom arrives
+  late (distance / 343 m/s) and dull. `G.fx.explosion` keeps the flash, scorch, light and shake.
+* melee that connects: shake by weight / charge, 2–5 frames of hit-stop on heavy hits and kills.
+* per-weapon recoil shake for the player's shots; snipers and heavy rounds chip concrete; bullets
+  shatter registered glass on their way; a shot from a weapon still hanging at rest starts from
+  the shoulder line, not from the muzzle at the player's feet; level water / foam / flame jets
+  come down on the ground ahead instead of ending in mid-air.
+
 ## Requests to other modules
 
 * **npc / police**: give armed NPCs `weapon`, `skill`, `aimTarget` and call `G.weapons.use(npc)`
@@ -215,5 +309,23 @@ frames before a pose screenshot.
 * **engine (debug)**: a `G.debug.advance(s, {renderEach: true})` option would keep characters on
   their full LOD (hand IK, hand targets) during scripted screenshots instead of the per-frame loop
   test scripts need today.
-* **destruction (stage 2)**: `prop:break` kind field per the merged notes; fire spread through
-  `G.vegetation.fuelAt / burnAt`.
+* **props / buildings / landmarks**: street furniture built with `brk: 'none'` (fences, bus
+  shelters, billboards, phone booths) cannot be broken from here. Either register it
+  (`G.destruction.registerBreakable(entity, {material, hp, key})`, panes through
+  `registerGlass({pos, w, h, nx, nz, key, alarm, onBreak})`) or place the ready-made set pieces
+  (`G.destruction.spawn(kind, pos, yaw, {key})`: wood_fence, crate_stack, cardboard_pile,
+  glass_panel, shop_front, scaffold, shed, kiosk, billboard, sign, concrete_barrier).
+* **vphys**: call `G.destruction.detachPart(vehicle, object3d, {impulse, dir})` (or emit
+  `vehicle:detach {vehicle, part, impulse, dir}`) when a bumper / door / hood comes off, so the part
+  becomes pooled debris instead of vanishing. `G.fx.attachFire(model.group, …)` follows
+  `matrixWorld`, which is stale in frames that are not rendered (headless `debug.advance`): the
+  engine fire then burns at the world origin until the next render.
+* **vspecial**: helicopter water drops / fire-truck cannons driven by the player can call
+  `G.fire.extinguish(pos, radius, strength)`; a `fire_truck` standing within 36 m of a fire already
+  hoses it by itself.
+* **traffic**: `dispatch('fire', pos, {target: fireEntity})` is repeated every 35 s while a fire
+  keeps ≥ 10 cells, with `pos` on the hottest cell; crews that follow `target.pos` (the centroid of
+  the burning area) instead of the first `pos` stay with a moving front.
+* **npc**: `G.fire.heatAt(pos)` / `G.fire.at(pos, r)` for path costs and bystander distance.
+* **sandbox**: `G.destruction.spawn`, `G.fire.spill / trail / ignite` are ready for the spawner.
+* **props**: `src/world/props.js` has a duplicate `_shove` key (esbuild warning).

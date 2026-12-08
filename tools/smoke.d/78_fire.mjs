@@ -1,4 +1,4 @@
-// Fire + destruction scenario (combat module, stage 2 — docs/api/fire.md, destruction.md):
+// Fire + destruction scenario (combat module, stage 2 — docs/api/combat.md):
 // ignite → spreads on grass → rain puts it out; pools on asphalt burn but never spread; the
 // extinguish API (instant and accumulated); entity ignition; a lit fuel trail runs to a leaking
 // car and blows it up; registered glass / props / pre-fractured structures break with events and

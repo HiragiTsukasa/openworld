@@ -476,7 +476,7 @@ export const jets = {
         hit = G.physics.raycast(_v, DOWN, def.fire ? 2.4 : 4.5, _jetRay);
       }
       if (hit) {
-        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point, { size: 0.9, instigator: shooter, duration: 7, normal: hit.normal });
+        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point, { size: 0.9, instigator: shooter, fuel: 7, normal: hit.normal });
         // water soaks a spot in about three ticks, foam smothers almost at once
         if (def.extinguish && G.fire && G.fire.extinguish) G.fire.extinguish(hit.point, def.id === 'fire_extinguisher' ? 3.5 : 2.5, def.id === 'fire_extinguisher' ? 0.8 : 0.45);
         if (def.water && G.decals) G.decals.add('water', hit.point, hit.normal, 1.2 + Math.random(), { life: 25 });

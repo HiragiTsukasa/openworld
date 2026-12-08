@@ -5,12 +5,12 @@
 //     their fuel from G.world.surfaceAt / biomeAt + G.vegetation.fuelAt (grass, forest floor, crops
 //     and wooden decks burn and spread with the wind; asphalt / concrete / sand / rock / snow / water
 //     never do), from fuel spills (trails burn at ~8 m/s) or from the igniter itself (molotov pools
-//     burn on any ground for their `duration` and do not spread on bare ground).
+//     burn on any ground for their own `fuel` seconds and do not spread on bare ground).
 //   * ENTITY fires: a 'fire' entity following a burning entity (NPC / animal / prop / vehicle /
 //     player). Vehicles draw their own flames and run their own fuse; everything else gets
 //     G.fx.attachFire and burn damage from here.
 //
-//   G.fire.ignite(pos | entity, {size=1, instigator, duration, normal, quiet}) → fire entity | null
+//   G.fire.ignite(pos | entity, {size=1, instigator, fuel, duration, normal, quiet}) → fire | null
 //   G.fire.extinguish(fire | entity | pos, radius=2, strength=1) → number of cells / fires put out
 //   G.fire.at(pos, radius=0) → boolean          G.fire.heatAt(pos) → 0..1
 //   G.fire.spill(pos, {radius=1.2, leak}) / trail(from, to) / leak(vehicle, {length, instigator})
@@ -285,9 +285,10 @@ function igniteCell(cx, cz, owner, burn, inten, kind, px, py, pz) {
   }
   if (cells.length >= cap) evictCell();
   if (cells.length >= cap) return null;
-  c = cellPool.pop() || { key: 0, cx: 0, cz: 0, x: 0, y: 0, z: 0, fuel: 0, burn0: 1, inten: 1, heat: 0, kind: 0, owner: null, spreadT: 0, wet: 0, seed: 0, age: 0, tall: 0, elevated: false, wall: false, far: false, alive: false };
+  c = cellPool.pop() || { key: 0, cx: 0, cz: 0, x: 0, y: 0, z: 0, fuel: 0, burn0: 1, inten: 1, heat: 0, kind: 0, owner: null, spreadT: 0, wet: 0, seed: 0, age: 0, tall: 0, elevated: false, wall: false, far: false, contained: false, alive: false };
   const h = hash(cx, cz);
   c.key = key;
+  c.contained = false;
   c.cx = cx;
   c.cz = cz;
   if (px !== undefined) {
@@ -365,7 +366,7 @@ function cellOut(c, burnt, silent) {
   if (o) o.cells--;
   c.owner = null;
   if (burnt || c.fuel < c.burn0 * 0.55) {
-    blocked.set(c.key, Infinity);
+    blocked.set(c.key, c.contained ? now + 20 : Infinity);
     if (!c.elevated && !c.far) {
       if (c.kind === 1) {
         // vegetation chars per 6 m block (bounded G.vegetation.burnAt calls)
@@ -396,7 +397,7 @@ function trySpread(c) {
   const o = c.owner;
   if (c.kind === 2) c.spreadT = 0.16 + Math.random() * 0.1;
   else c.spreadT = 0.85 + Math.random() * 0.7;
-  if (c.elevated || c.heat < 0.3 || !o) return;
+  if (c.contained || c.elevated || c.heat < 0.3 || !o) return;
   // a very large fire starves itself (keeps vegetation rebuilds and burnt bookkeeping bounded)
   const decay = o.total > 500 ? Math.max(0, 1 - (o.total - 500) / 300) : 1;
   const hot = c.heat * (1 - c.wet);
@@ -501,9 +502,16 @@ function heatRec(e) {
   return r;
 }
 
+/** time out of the flames cools a thing down again (h ≈ seconds of recent exposure) */
+function cool(r) {
+  const gap = r.t >= 0 ? (tick - r.t) / 60 : 0;
+  if (gap > 1) r.h = Math.max(0, r.h - (gap - 0.5) * 0.7);
+}
+
 function heatEntity(e, c, source) {
   const r = heatRec(e);
   if (r.t === tick) return; // overlapping fires hurt once per tick
+  cool(r);
   r.t = tick;
   r.h = Math.min(8, r.h + 0.5);
   const inst = source.instigator;
@@ -528,7 +536,7 @@ function heatEntity(e, c, source) {
   }
   if (type === 'npc' || type === 'animal' || type === 'player') {
     deal(e, (type === 'player' ? 4 : 5) * k, source, inst, _v3);
-    if (e.alive !== false && !e.onFire && e.flammable !== false && r.h >= (type === 'player' ? 1.5 : 1) && Math.random() < 0.6) fire.ignite(e, { size: 0.7, instigator: inst });
+    if (e.alive !== false && !e.onFire && e.flammable !== false && r.h >= 3 && Math.random() < 0.6) fire.ignite(e, { size: 0.7, instigator: inst });
     return;
   }
   // props and everything else with takeDamage
@@ -819,7 +827,7 @@ function tickEntityFire(f, dt) {
     const living = t && (t.type === 'npc' || t.type === 'animal');
     f.target = null;
     putOutEntityFire(f, false);
-    if (living) igniteGround(p, { size: 0.7, duration: 5, instigator: f.instigator, quiet: true });
+    if (living) igniteGround(p, { size: 0.7, fuel: 5, instigator: f.instigator, quiet: true });
     return;
   }
   if (t.onFire === false) {
@@ -866,6 +874,7 @@ function tickEntityFire(f, dt) {
     if (e === t || !e.pos) continue;
     const r = heatRec(e);
     if (r.t === tick) continue;
+    cool(r);
     r.t = tick;
     r.h = Math.min(8, r.h + 0.4);
     if (e.type === 'vehicle') {
@@ -926,10 +935,16 @@ function igniteGround(p, o) {
   } else if (o.instigator && !owner.instigator) owner.instigator = o.instigator;
   const sp = spills.has(key);
   const f = elevated || wall ? 0 : fuelAtCell(cx, cz) * (isBlocked(key) ? 0 : 1);
-  const own = o.duration > 0 ? o.duration : wall ? 3 + Math.random() * 2 : 5 + 3 * size;
+  // `duration`: a contained fire — burns exactly that long where it was lit and lights nothing
+  // around it (scripted fires, camp fires). `fuel`: seconds the igniter's own fuel burns where the
+  // ground has none (molotov pools); on vegetation / a spill the ground takes over and it spreads.
+  const contained = o.duration > 0 && !existing && !sp;
+  const own = o.duration > 0 ? o.duration : o.fuel > 0 ? o.fuel : wall ? 3 + Math.random() * 2 : 5 + 3 * size;
   let kind = 0;
   let burn = own;
-  if (sp) {
+  if (contained) {
+    kind = 0;
+  } else if (sp) {
     kind = 2;
     burn = Math.max(own, 5);
   } else if (f >= 0.08) {
@@ -939,7 +954,10 @@ function igniteGround(p, o) {
   if (env.rain > 0.3 && kind === 0) burn *= 1 - env.rain * 0.4;
   if (isBlocked(key) && blocked.get(key) !== Infinity) blocked.delete(key);
   const c = igniteCell(cx, cz, owner, burn, clamp(0.6 + size * 0.4, 0.6, 1.6), kind, x, y, z);
-  if (c) c.heat = Math.max(c.heat, 0.5);
+  if (c) {
+    c.heat = Math.max(c.heat, 0.5);
+    if (contained) c.contained = true;
+  }
   // a big splash of burning fuel covers the neighbouring cells too
   if (size >= 1.4 && !elevated && !wall) {
     const n = size >= 2.2 ? 8 : 4;
@@ -951,8 +969,9 @@ function igniteGround(p, o) {
       const px = (nx + 0.5) * CELL;
       const pz = (nz + 0.5) * CELL;
       if (isWater(px, pz, groundY(px, pz))) continue;
-      const nf = isBlocked(nk) ? 0 : fuelAtCell(nx, nz);
-      igniteCell(nx, nz, owner, nf >= 0.08 ? Math.max(own * 0.7, 6 + 11 * nf) : own * (0.55 + Math.random() * 0.25), 0.8, nf >= 0.08 ? 1 : 0);
+      const nf = contained || isBlocked(nk) ? 0 : fuelAtCell(nx, nz);
+      const nc = igniteCell(nx, nz, owner, nf >= 0.08 ? Math.max(own * 0.7, 6 + 11 * nf) : own * (0.55 + Math.random() * 0.25), 0.8, nf >= 0.08 ? 1 : 0);
+      if (nc && contained) nc.contained = true;
     }
   }
   if (owner.cells <= 0) {
@@ -1242,14 +1261,17 @@ function onDamage(e) {
 }
 
 function onExplosion(e) {
-  if (!e || !e.pos || !spills.size) return;
-  const r = (e.radius > 0 ? e.radius : 6) * 0.8;
-  for (const s of spills.values()) {
-    const dx = s.x - e.pos.x;
-    const dz = s.z - e.pos.z;
-    if (dx * dx + dz * dz < r * r) {
-      igniteGround(_v2.set(s.x, s.y, s.z), { size: 0.9, instigator: e.instigator || null });
-      break; // the rest of the puddle / trail catches from this cell
+  if (!e || !e.pos) return;
+  const rad = e.radius > 0 ? e.radius : 6;
+  if (spills.size) {
+    const r = rad * 0.8;
+    for (const s of spills.values()) {
+      const dx = s.x - e.pos.x;
+      const dz = s.z - e.pos.z;
+      if (dx * dx + dz * dz < r * r) {
+        igniteGround(_v2.set(s.x, s.y, s.z), { size: 0.9, instigator: e.instigator || null });
+        break; // the rest of the puddle / trail catches from this cell
+      }
     }
   }
 }
@@ -1301,12 +1323,14 @@ export const fire = registerSystem({
   },
 
   /**
-   * ignite(pos | entity, {size=1, instigator, duration, normal, quiet}) → fire entity | null.
+   * ignite(pos | entity, {size=1, instigator, fuel, duration, normal, quiet}) → fire | null.
    * A position lights the ground there: vegetation / spilled fuel burn and spread, bare ground
-   * burns for `duration` (default 5 + 3 × size s) as a pool; `size` ≥ 1.4 splashes over the
-   * neighbouring cells; `normal` of a wall leaves soot and a short clinging flame. Fires lit next
-   * to a burning one join it (the same entity is returned). An entity is set alight through its
-   * own `ignite()` (returns the fire following it); structures only scorch (null). Water → null.
+   * burns for `fuel` seconds (default 5 + 3 × size) as a pool; `size` ≥ 1.4 splashes over the
+   * neighbouring cells; an explicit `duration` makes it a contained fire that burns exactly that
+   * long on any ground and spreads nowhere; `normal` of a wall leaves soot and a short clinging
+   * flame. Fires lit next to a burning one join it (the same entity is returned). An entity is
+   * set alight through its own `ignite()` (returns the fire following it); structures only
+   * scorch (null). Water → null.
    */
   ignite(target, opts) {
     if (!target) return null;
