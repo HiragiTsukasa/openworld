@@ -190,7 +190,8 @@ interaction arrays, event objects); spawns are time-sliced.
 ## Social depth (`npc_social.js`)
 
 **Reputation**: one value per district id in −1..1 (0 = unknown), saved (`reputation` save key),
-drifting back towards 0 by ~0.1 per in-game hour. Player crimes lower it (`crime` events weighted
+drifting back towards 0 by ~0.1 per in-game hour. `G.debug.resetState()` (event
+`debug:resetState`, called by the smoke harness between scenarios) clears it. Player crimes lower it (`crime` events weighted
 by type × severity: murder 0.22, explosion 0.16, arson 0.12, gunfire / hit-and-run 0.1, robbery
 0.08, assault 0.07 …); killing someone who was attacking civilians, stopping a mugging (+0.15),
 mediating an argument (+0.05), giving directions (+0.04) and tipping buskers (+0.02) raise it.

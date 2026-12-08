@@ -858,6 +858,10 @@ G.debug.spawnVehicle(id, opts), G.debug.enterVehicle(v), G.debug.spawnNpc(opts),
 G.debug.showcase(object3d | null, {distance, yaw, pitch, bg})   // isolated model viewer
 G.debug.stats()                      // {fps, frameMs, drawCalls, tris, bodies, entities, npcs, vehicles, chunks, jobs, heapMB}
 G.debug.register(name, fn)           // modules add their own helpers: G.debug.<name>
+G.debug.seedRandom(seed | null)      // tests: seeded Math.random from here on (null restores)
+G.debug.resetState()                 // tests: emits `debug:resetState` — modules drop persistent
+                                     // gameplay bookkeeping (npc reputation …); the smoke harness
+                                     // calls it after every scenario (scenarios stay independent)
 ```
 
 URL params (dev/test only; production never requires them): `?test=1` (skip title, no audio,

@@ -96,7 +96,8 @@ debris / glass, crash sounds, `stimulus` `crash`, alarm; two-wheelers throw thei
 (dv > 7.5, bicycles 5) and fall over. Moving vehicles hit NPCs / animals / props in their path:
 `G.combat.dealDamage(victim, f(closing speed), {type: 'collision', source: vehicle, instigator:
 driver})` + ragdoll, once per victim per 1.2 s (shared with player.js / npc.js self checks via the
-`damage` event); props break with `G.destruction.break` above 5 m/s.
+`damage` event); props break with `G.destruction.break` above 5 m/s. A prop's extent is its
+`footprint` (reachable parts, oriented by its `yaw`) when it has one, else `radius` (≤ 1.2 m).
 Water: non-boats float ~3 s, flood (engine dies), occupants bail out, then sink.
 
 Sound / lights: `horn(on)`, `honk(seconds)` (`honk` stimulus), `siren(on)` (loop + `siren`

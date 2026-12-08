@@ -198,7 +198,10 @@ Everything in the contract is implemented as written unless listed under **Devia
   `camActive`, `log(tag, ...)`. `showcase()` hides the HUD unless `{ui: true}`.
   `seedRandom(seed)` replaces `Math.random` with a seeded generator (mulberry32) so an
   RNG-sensitive check is reproducible; `seedRandom(null)` restores the previous generator
-  (returns the seed or null). The world registers position finders on `G.debug`
+  (returns the seed or null). `resetState()` emits `debug:resetState` so modules drop
+  persistent gameplay bookkeeping that would leak between smoke scenarios (listeners reset
+  state only — never despawn or rebuild); `h.reset()` calls it after every scenario.
+  The world registers position finders on `G.debug`
   (`findDriveSpot`, `findOpenGround`, `findClearSpot`, `findSeaSpot`, `findShore`, see
   world.md *Finding test positions*): scenarios place things by query, not by coordinates.
 * Bound objects (`G.physics.bind`) are interpolated: with exact 1/60 s frames (`advance`) they

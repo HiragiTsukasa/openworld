@@ -236,7 +236,9 @@ G.chunks.unregisterProvider(name), refresh(), providers
   2.2 s` (≤ 700 m; physics ring ≤ 260 m) using the player's vehicle / own velocity (or the
   `follow` source), so chunks ahead are ready before a car / jet arrives.
 * **Bounded memory**: when more chunks are alive than the rings need (`capacity`), unloads run
-  before loads (farthest first).
+  before loads (farthest first). A chunk created by a ring that moved on before its first load
+  ran (fast travel, a starved job budget) is destroyed as soon as it is no longer wanted, so
+  once settled (`pending === 0`) `alive === loaded`.
 * Providers run in `order` (reverse on unload); `setLOD` may be a generator (yield every
   ~0.5 ms); `prevLod` is −1 on first load and for late providers. `setPhysics(chunk, false)`
   always precedes a LOD change away from 0 / an unload. Events `chunk:lod {chunk, lod,
