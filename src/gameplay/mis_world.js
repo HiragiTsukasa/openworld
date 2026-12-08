@@ -34,7 +34,7 @@ function despawnGiver(g) {
   if (!g) return;
   if (g.npc && G.npcs && G.npcs.despawn) safe(() => G.npcs.despawn(g.npc), 'giverDespawn');
   if (g.ent && G.entities) G.entities.remove(g.ent);
-  if (G.ui && G.ui.marker) safe(() => G.ui.marker.remove('misg3d_' + g.role), 'giverMarker');
+  giverMark(g, false);
   g.npc = null;
   g.ent = null;
 }
@@ -78,7 +78,16 @@ function spawnGiver(sys, g) {
   };
   g.ent = ent;
   if (G.entities) G.entities.add(ent);
-  if (G.ui && G.ui.marker) safe(() => G.ui.marker.add({ id: 'misg3d_' + g.role, entity: n, icon: 'mission', color: c.color, label: c.name, beam: true, height: 2.5, maxDist: 160 }), 'giverMarker');
+  giverMark(g, true);
+}
+
+/** the giver's 3D pin + beam; hidden while the player stands next to them (speech bubble + chip) */
+function giverMark(g, on) {
+  if (!!g.markOn === on || !G.ui || !G.ui.marker) return;
+  g.markOn = on;
+  const c = charOf(g.role);
+  if (on && g.npc && c) safe(() => G.ui.marker.add({ id: 'misg3d_' + g.role, entity: g.npc, icon: 'mission', color: c.color, label: c.name, beam: true, height: 2.5, maxDist: 160 }), 'giverMarker');
+  else safe(() => G.ui.marker.remove('misg3d_' + g.role), 'giverUnmark');
 }
 
 // ---- exports used by missions.js ----------------------------------------------------------------
@@ -148,6 +157,11 @@ export function tickWorld(sys, dt) {
     if (g.npc && (g.npc.alive === false || g.npc._despawned)) despawnGiver(g);
     if (near && !g.npc) spawnGiver(sys, g);
     else if (!near && g.npc && (!P || !g.poi || d2(P, g.poi) > 150 || sys.run || !g.def)) despawnGiver(g);
+    if (g.npc && P) {
+      const dn = d2(P, g.npc.pos);
+      if (dn < 9) giverMark(g, false);
+      else if (dn > 11) giverMark(g, true);
+    }
     // idle chatter when the player walks up
     if (g.npc && P && d2(P, g.npc.pos) < 7) {
       g.bubbleT -= 0.5;

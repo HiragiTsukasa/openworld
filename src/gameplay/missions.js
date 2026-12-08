@@ -263,6 +263,8 @@ export const missions = registerSystem({
         }
       }
     }
+    // the objective line waits for the title card (they share the centre of the screen)
+    if (steps && G.ui && G.ui.banner) run.objHold = 3.3;
     if (G.ui) G.ui.banner(def.name || 'ミッション', def.subtitle || def.description || '', { style: 'mission', duration: 3.5, kicker: o.replay ? 'リプレイ' : def.chapter ? '第' + def.chapter + '話' : undefined });
     if (G.audio) G.audio.play('mission_start');
     if (!steps && def.objective && G.ui) G.ui.objective(def.objective);

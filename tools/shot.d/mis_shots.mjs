@@ -46,9 +46,11 @@ const scenes = {
       G.missions.completed.add('s01');
       G.events.emit('debug:refresh');
       const yaw = p.yaw || 0;
-      G.debug.teleport(p.x + Math.sin(yaw) * 6.5, p.z + Math.cos(yaw) * 6.5);
-      G.player.yaw = yaw + Math.PI;
-      if (G.cameraRig) G.cameraRig.yaw = yaw + Math.PI;
+      // stand to one side so the giver is not hidden behind the player
+      const a = yaw + 0.55;
+      G.debug.teleport(p.x + Math.sin(a) * 5.5, p.z + Math.cos(a) * 5.5);
+      G.player.yaw = a + Math.PI;
+      if (G.cameraRig) G.cameraRig.yaw = a + Math.PI - 0.12;
     });
     await h.evalG((G) => G.missions.retry && G.debug.advance(2.5));
   },

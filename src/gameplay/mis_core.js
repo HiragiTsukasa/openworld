@@ -42,6 +42,8 @@ export class Run {
     this.pos = {};
     this.ents = new Map();
     this.groups = new Map();
+    // seconds the HUD objective stays hidden (the chapter title card is showing)
+    this.objHold = 0;
     this.markers = new Set();
     this.blips = new Set();
     this.steps = Array.isArray(def.steps) ? def.steps : [];
@@ -336,6 +338,7 @@ export class Run {
     if (t === this.objText && s === this.objSub) return;
     this.objText = t;
     this.objSub = s;
+    if (this.objHold > 0) return;
     if (G.ui && G.ui.objective) safe(() => G.ui.objective(t || null, s ? { sub: s } : undefined), 'objective');
   }
 
@@ -527,6 +530,13 @@ export class Run {
   /** tick(dt) → fail reason string | null (called by the system at 60 Hz) */
   tick(dt) {
     if (this.ended) return null;
+    if (this.objHold > 0) {
+      this.objHold -= dt;
+      if (this.objHold <= 0 && this.objText && G.ui && G.ui.objective) {
+        const s = this.objSub;
+        safe(() => G.ui.objective(this.objText, s ? { sub: s } : undefined), 'objective');
+      }
+    }
     if (this.waiting || this.sys._dialogOpen) return null;
     this.elapsed += dt;
     if (this.kind === 'legacy') return null;
