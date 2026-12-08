@@ -60,6 +60,16 @@ function record(delta, reason, money) {
   bucket[cat] = (bucket[cat] || 0) + Math.abs(delta);
 }
 
+/** fair death / arrest fee for `cash` on hand (see PENALTY) */
+function penaltyOn(kind, cash, level) {
+  const P = PENALTY[kind] || PENALTY.hospital;
+  const c = Math.max(0, Number(cash) || 0);
+  let fee = c * P.rate + (P.perLevel ? P.perLevel * Math.max(0, Number.isFinite(level) ? level : G.police ? G.police.level | 0 : 0) : 0);
+  fee = Math.max(P.min, Math.min(P.max, fee));
+  fee = fee < 10000 ? Math.round(fee / 100) * 100 : Math.round(fee / 1000) * 1000;
+  return Math.min(c, fee);
+}
+
 function emit(self, delta, reason) {
   record(delta, reason, self.money);
   // fresh payload: listeners may change money (achievement rewards) inside the emit
@@ -283,17 +293,18 @@ export const economy = registerSystem({
    * Arrest adds ¥4,000 per wanted level (level defaults to G.police.level).
    */
   penaltyFor(kind, level) {
-    const P = PENALTY[kind] || PENALTY.hospital;
-    let fee = this.money * P.rate + (P.perLevel ? P.perLevel * Math.max(0, Number.isFinite(level) ? level : G.police ? G.police.level | 0 : 0) : 0);
-    fee = Math.max(P.min, Math.min(P.max, fee));
-    fee = fee < 10000 ? Math.round(fee / 100) * 100 : Math.round(fee / 1000) * 1000;
-    return Math.min(this.money, fee);
+    return penaltyOn(kind, this.money, level);
   },
 
   /** chargePenalty(kind, level?) → yen charged (reason 'hospital' | 'fine'); player.js death / arrest flow */
   chargePenalty(kind, level) {
     const fee = this.penaltyFor(kind, level);
-    if (fee > 0 && this.spend(fee, kind === 'arrest' ? 'fine' : 'hospital')) return fee;
+    this._charging = true;
+    try {
+      if (fee > 0 && this.spend(fee, kind === 'arrest' ? 'fine' : 'hospital')) return fee;
+    } finally {
+      this._charging = false;
+    }
     return 0;
   },
 
@@ -495,6 +506,17 @@ export const economy = registerSystem({
       ecoWorld.reset();
       hack = null;
       atmCooldown.clear();
+    });
+    // the respawn flow (player.js) charges its own share of the cash; anything above the fair,
+    // capped fee comes straight back as an insurance refund (no-op once it uses chargePenalty)
+    G.events.on('money:change', (e) => {
+      if (this._charging || !e || !(e.delta < 0) || (e.reason !== 'hospital' && e.reason !== 'fine')) return;
+      const paid = -e.delta;
+      const fair = penaltyOn(e.reason === 'fine' ? 'arrest' : 'hospital', e.money + paid);
+      const back = paid - fair;
+      if (back < 1) return;
+      this.add(back, 'refund');
+      if (G.ui && G.ui.notify) G.ui.notify((e.reason === 'fine' ? '罰金の上限超過分 ' : '保険適用で治療費 ') + yen(back) + ' が戻った', { type: 'money', icon: e.reason === 'fine' ? 'police' : 'medkit', sub: '実費 ' + yen(fair), duration: 3 });
     });
     G.events.on('time:day', (e) => {
       const day = e && Number.isFinite(e.day) ? e.day : G.time.day;

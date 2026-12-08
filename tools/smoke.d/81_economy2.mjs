@@ -113,12 +113,32 @@ export default async (page, h) => {
     o.hospSmall = E.penaltyFor('hospital');
     o.charged = E.chargePenalty('arrest', 1);
     o.after = E.money;
+    // the respawn flow's own uncapped 10 % / 8 % share is refunded down to the fair fee
+    G.police.clear();
+    // (counted from the refund events: achievement rewards may land inside the same emit)
+    let refunded = 0;
+    const onMoney = (e) => {
+      if (e.reason === 'refund') refunded += e.delta;
+    };
+    G.events.on('money:change', onMoney);
+    E.set(10000000, 'test');
+    E.spend(1000000, 'hospital');
+    o.hospRefund = refunded;
+    refunded = 0;
+    E.set(10000000, 'test');
+    E.spend(800000, 'fine');
+    o.fineRefund = refunded;
+    G.events.off('money:change', onMoney);
+    E.set(5000, 'test');
+    E.spend(500, 'hospital');
+    o.smallNoRefund = E.money;
     return o;
   });
   h.log('wallet ' + JSON.stringify(wal));
   h.assert(wal.capped && wal.nan && wal.spendBad && wal.depositCapped, 'money overflow / NaN / bad spends are safe');
   h.assert(wal.penZero && wal.hospMax === 120000 && wal.arrestMax === 200000 && wal.hospSmall === 1200, 'penalties are capped and fair');
   h.assert(wal.charged > 0 && wal.after === 20000 - wal.charged, 'chargePenalty takes the fine');
+  h.assert(wal.hospRefund === 1000000 - 120000 && wal.fineRefund === 800000 - 200000 && wal.smallNoRefund === 4500, 'respawn-flow fees are capped by refund');
 
   // ---- robbery / casino / stock bounds -------------------------------------------------------------------
   const bounds = await h.evalG((G) => {
