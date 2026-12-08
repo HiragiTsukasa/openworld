@@ -294,6 +294,7 @@ function* gun_shop(ctx) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.3, roofY, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.25, f.z1 + 0.05, { col: C.charcoal, faces: 'nsew' });
+  K.roofKit(ctx, f.x0 + 0.2, f.z0 + 0.2, f.x1 - 0.2, f.z1 - 1.0, roofY, { hut: false });
   K.fascia(ctx, f.x0 - 0.3, f.x1 + 0.3, H + 0.2, roofY, f.z1 + 0.15, { col: C.charcoal });
   const uv = ctx.sign(rec.poi.name || 'ガンショップ', ST.gun);
   K.signBoard(ctx, 0, (H + 0.2 + roofY) * 0.5, f.z1 + 0.25, Math.min(f.w * 0.7, 7), 's', uv, { h: Math.min(0.9, roofY - H - 0.4), depth: 0.1, backCol: C.black });
@@ -362,6 +363,7 @@ function* clothing_shop(ctx) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.3, roofY, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.25, f.z1 + 0.05, { col: C.white, faces: 'nsew' });
+  K.roofKit(ctx, f.x0 + 0.2, f.z0 + 0.2, f.x1 - 0.2, f.z1 - 1.0, roofY, { hut: false });
   K.fascia(ctx, f.x0 - 0.3, f.x1 + 0.3, H + 0.2, roofY, f.z1 + 0.15, { col: C.white, stripes: [accent, C.white] });
   const uv = ctx.sign(rec.poi.name || 'ブティック', ST.cloth);
   K.signBoard(ctx, 0, (H + 0.2 + roofY) * 0.5, f.z1 + 0.25, Math.min(f.w * 0.65, 8), 's', uv, { h: Math.min(0.9, roofY - H - 0.4), depth: 0.1, backCol: C.white });
@@ -566,6 +568,7 @@ function* casino(ctx) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, top, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.35, top, f.z0 - 0.35, f.x1 + 0.35, top + 0.5, f.z1 + 0.1, { col: C.gold, faces: 'nsew' });
+  K.roofKit(ctx, f.x0 + 0.3, f.z0 + 0.3, f.x1 - 0.3, f.z1 - 1.5, top, { tank: false });
   B.box('metal_painted', f.x0 - 0.35, H + 0.3, f.z0 - 0.35, f.x1 + 0.35, H + 0.6, f.z1 + 0.12, { col: C.gold, faces: 'nsew' });
   yield;
   // neon sign + marquee bulbs
@@ -641,7 +644,11 @@ function* hospital(ctx) {
   yield;
   // main block: white tiled ground floor, office facade above, helipad on the roof
   B.box('tiles', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'new' });
-  K.massing(ctx, { x0: f.x0 - 0.3, x1: f.x1 + 0.3, z0: f.z0 - 0.3, z1: f.z1 + 0.05, y0: H + 0.4, y1: top, fac: 'facade_office_1', col: WHITE, parapet: 1.0, parapetCol: C.offwhite, roofCol: C.grey });
+  const padR = Math.min(7, Math.min(f.w, f.d) * 0.3);
+  const padX = f.x1 - padR - 2.5;
+  const padZ = f.z0 + padR + 2.5;
+  const padClear = { x0: padX - padR - 3, z0: padZ - padR - 3, x1: padX + padR + 3, z1: padZ + padR + 3 };
+  K.massing(ctx, { x0: f.x0 - 0.3, x1: f.x1 + 0.3, z0: f.z0 - 0.3, z1: f.z1 + 0.05, y0: H + 0.4, y1: top, fac: 'facade_office_1', col: WHITE, parapet: 1.0, parapetCol: C.offwhite, roofCol: C.grey, roofKit: { avoid: padClear } });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, H + 0.42, f.z1 + 0.05);
   B.box('plaster', f.x0 - 0.35, H + 0.05, f.z0 - 0.35, f.x1 + 0.35, H + 0.4, f.z1 + 0.1, { col: C.mint, tile: 2.4, faces: 'nsew' });
   yield;
@@ -655,9 +662,6 @@ function* hospital(ctx) {
   cross(-Math.min(f.w * 0.3, 8) - 1.2, top - 1.6, f.z1 + 0.05, 1.8, 's');
   yield;
   // roof helipad
-  const padR = Math.min(7, Math.min(f.w, f.d) * 0.3);
-  const padX = f.x1 - padR - 2.5;
-  const padZ = f.z0 + padR + 2.5;
   B.box('concrete', padX - padR - 1, top, padZ - padR - 1, padX + padR + 1, top + 0.25, padZ + padR + 1, { col: C.darkgrey, tile: 3 });
   B.collide(padX - padR - 1, top, padZ - padR - 1, padX + padR + 1, top + 0.25, padZ + padR + 1);
   K.helipadMarking(ctx, padX, top + 0.26, padZ, padR, { lights: ctx.detail });
@@ -865,6 +869,7 @@ function* fire_station(ctx) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, top, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, bayH + 0.3, f.z0 - 0.3, f.x1 + 0.3, top + 0.02, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.3, top, f.z0 - 0.3, f.x1 + 0.3, top + 0.4, f.z1 + 0.05, { col: C.red, faces: 'nsew' });
+  K.roofKit(ctx, f.x0 + 0.3, f.z0 + 0.3, f.x1 - 0.3, f.z1 - 1.0, top, { hut: false });
   yield;
   // upper floor front: office facade band
   K.facadeBox(ctx, ctx.facade('facade_office_4'), f.x0 - 0.3, bayH + 0.4, f.z1 - 0.25, f.x1 + 0.3, top, f.z1 + 0.05, ctx.facadeTile('facade_office_4', true), 's', WHITE);
@@ -1146,6 +1151,7 @@ function* garageShed(ctx, paint) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, top, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, bayH + 0.5, f.z0 - 0.3, f.x1 + 0.3, top + 0.02, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.35, top - 0.3, f.z0 - 0.35, f.x1 + 0.35, top + 0.25, f.z1 + 0.1, { col: accent, faces: 'nsew' });
+  K.roofKit(ctx, f.x0 + 0.3, f.z0 + 0.3, f.x1 - 0.3, f.z1 - 1.0, top, { hut: false, tank: false });
   yield;
   // front wall with bays (+ an office window / door on the right when wide)
   const office = f.w >= 16;

@@ -932,6 +932,70 @@ export function massing(ctx, m) {
     B.collide(m.x1 - 0.3, m.y1, m.z0, m.x1, m.y1 + p, m.z1);
   }
   if (m.collide !== false) B.collide(m.x0, m.y0, m.z0, m.x1, m.y1, m.z1);
+  if (m.roofKit !== false) roofKit(ctx, m.x0 + 0.4, m.z0 + 0.4, m.x1 - 0.4, m.z1 - 0.4, m.y1, m.roofKit || null);
+}
+
+/**
+ * roofKit(ctx, x0, z0, x1, z1, y, opts) — rooftop clutter on a flat roof (LOD0 only): condensing
+ * units with fan grilles, a duct run, a stair hut on big roofs, sometimes a water tank.
+ * opts: {avoid: {x0, z0, x1, z1} (e.g. a helipad), hut: false, tank: false}
+ */
+export function roofKit(ctx, x0, z0, x1, z1, y, opts) {
+  if (!ctx.detail) return;
+  const B = ctx.B;
+  const rng = ctx.rng;
+  const o = opts || {};
+  const w = x1 - x0;
+  const d = z1 - z0;
+  if (w < 4 || d < 3.5) return;
+  const av = o.avoid;
+  const clear = (a0, b0, a1, b1) => !av || a1 < av.x0 || a0 > av.x1 || b1 < av.z0 || b0 > av.z1;
+  const unitCol = rng.chance(0.5) ? C.offwhite : C.chrome;
+  // stair / lift hut at a back corner
+  let hut = null;
+  if (o.hut !== false && w * d > 160) {
+    const hx0 = rng.chance(0.5) ? x0 + 0.8 : x1 - 3.8;
+    const hz0 = z0 + 0.8;
+    if (clear(hx0, hz0, hx0 + 3, hz0 + 2.6)) {
+      hut = [hx0, hz0, hx0 + 3, hz0 + 2.6];
+      B.box('plaster', hx0, y, hz0, hx0 + 3, y + 2.6, hz0 + 2.6, { col: C.offwhite, tile: 2.4, faces: 'nsew' });
+      B.flat('roof_flat', hx0 - 0.1, hz0 - 0.1, hx0 + 3.1, hz0 + 2.7, y + 2.6, { tile: 3, col: C.grey });
+      B.panel('metal_painted', hx0 + 1.5, y + 1.0, hz0 + 2.61, 0.9, 2.0, 's', { col: C.steel });
+      B.collide(hx0, y, hz0, hx0 + 3, y + 2.6, hz0 + 2.6);
+    }
+  }
+  // condensing units in a row along the back half, a duct joining them
+  const n = Math.max(1, Math.min(5, Math.floor(w / 3.2)));
+  const uz = z0 + Math.min(d * 0.45, 1.6 + rng.range(0, 1.2));
+  let first = null;
+  let last = null;
+  for (let i = 0; i < n; i++) {
+    const uw = rng.range(1.0, 1.5);
+    const ud = rng.range(0.7, 0.95);
+    const uh = rng.range(0.75, 1.05);
+    const ux = x0 + 1.0 + ((i + 0.5) / n) * (w - 2.0) - uw * 0.5;
+    if (!clear(ux, uz, ux + uw, uz + ud)) continue;
+    if (hut && ux < hut[2] + 0.3 && ux + uw > hut[0] - 0.3 && uz < hut[3] + 0.3) continue;
+    B.box('metal_painted', ux, y, uz, ux + uw, y + uh, uz + ud, { col: unitCol, faces: 'nsewt' });
+    B.box('metal_painted', ux - 0.05, y, uz - 0.05, ux + uw + 0.05, y + 0.12, uz + ud + 0.05, { col: C.darkgrey, faces: 'nsew' });
+    B.cyl('metal', ux + uw * 0.5, y + uh, uz + ud * 0.5, Math.min(uw, ud) * 0.36, 0.03, { col: C.charcoal, segs: 12 });
+    if (!first) first = [ux + uw * 0.5, uz + ud];
+    last = [ux + uw * 0.5, uz + ud];
+  }
+  if (first && last && last[0] - first[0] > 1.5) {
+    const dz = first[1] + 0.35;
+    B.box('metal', first[0], y + 0.12, dz - 0.14, last[0], y + 0.38, dz + 0.14, { col: C.steel, faces: 'nst' });
+  }
+  // water tank on legs
+  if (o.tank !== false && w * d > 120 && rng.chance(0.45)) {
+    const tx = rng.chance(0.5) ? x0 + 2.0 : x1 - 2.0;
+    const tz = z1 - 2.2;
+    if (clear(tx - 1.2, tz - 1.2, tx + 1.2, tz + 1.2)) {
+      for (const sx of [-0.7, 0.7]) for (const sz of [-0.7, 0.7]) B.box('metal_painted', tx + sx - 0.05, y, tz + sz - 0.05, tx + sx + 0.05, y + 1.0, tz + sz + 0.05, { col: C.steel, faces: 'nsew' });
+      B.cyl('metal_painted', tx, y + 1.0, tz, 1.05, 1.6, { col: C.offwhite, segs: 16 });
+      B.collide(tx - 1.05, y, tz - 1.05, tx + 1.05, y + 2.6, tz + 1.05);
+    }
+  }
 }
 
 /** facadeBox — box whose side UVs follow a facade's bay / floor metrics ({tileW, tileH}). */
