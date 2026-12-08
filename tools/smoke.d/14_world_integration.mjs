@@ -208,7 +208,13 @@ export default async (page, h) => {
         if (pathClear(q, y, spd * 1.5)) { lp = q; yaw = y; break; }
       }
       G.debug.teleport(lp.x, lp.z);
+      if (G.debug.seedRandom) G.debug.seedRandom(1400 + Math.round(ang * 100));
       const car = G.vehicles.spawn('sedan', { pos: { x: lp.x, z: lp.z }, yaw });
+      // diagnostics: what the car touched besides the ground (a failure names the obstacle)
+      const touched = [];
+      const offC = G.physics.onContact ? G.physics.onContact(car.body, (other, c) => {
+        if (touched.length < 6 && other && other.type !== 'player') touched.push((other.type || '?') + ':' + (other.kind || (other.def && other.def.id) || '') + '@' + (c && c.impulse ? c.impulse.toFixed(0) : '?'));
+      }, { minImpulse: 200 }) : null;
       G.debug.advance(0.6, { render: false });
       G.player.enterVehicle(car, 0, { instant: true });
       car.body.setLinvel({ x: Math.sin(yaw) * spd, y: 0, z: Math.cos(yaw) * spd }, true);
@@ -233,7 +239,8 @@ export default async (page, h) => {
         if (onWalk > 24) break;
       }
       G.input.simulate(null);
-      runs.push({ ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up: !car.upsideDown });
+      if (offC) offC();
+      runs.push({ ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up: !car.upsideDown, touched: touched.join(' ') });
       G.player.exitVehicle({ instant: true });
     }
     G.vehicles.clear();

@@ -210,8 +210,12 @@ export default async (page, h) => {
     const KINDS = ['gunfire', 'explosion', 'aim', 'melee', 'crash', 'honk', 'siren', 'engineRev', 'speeding', 'scream', 'fire', 'corpse', 'theft', 'vandalism', 'alarm', 'dance', 'emote', 'bump', 'jumpOnCar', 'nudge', 'throw', 'flash', 'music', 'money', 'stunt', 'weatherShelter'];
     const res = {};
     const acts = {};
-    for (const kind of KINDS) {
+    for (let ki = 0; ki < KINDS.length; ki++) {
+      const kind = KINDS[ki];
       N.clear();
+      // reactions are probabilistic per NPC (e.g. siren: 50 %): a fixed random sequence per kind
+      // keeps the outcome independent of what earlier scenarios / load consumed
+      G.debug.seedRandom(6800 + ki);
       let body = null;
       if (kind === 'corpse') {
         // the killing itself makes people scream and run; the corpse is found afterwards
