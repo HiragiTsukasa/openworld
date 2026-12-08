@@ -60,6 +60,11 @@ for (let i = 0; i < MAX_SHELLS; i++) shells.push({ on: false, pos: new THREE.Vec
 let points = null;
 let geo = null;
 let mat = null;
+// motion streaks: one additive line per spark (head = spark colour, tail = black)
+let lines = null;
+let lgeo = null;
+const LP = new Float32Array(MAX * 6);
+const LC = new Float32Array(MAX * 6);
 const _c = new THREE.Color();
 const _c2 = new THREE.Color();
 const _v = new THREE.Vector3();
@@ -69,7 +74,10 @@ const flashEvt = { pos: null, radius: 0, intensity: 0, kind: 'flash', source: nu
 
 function ensure() {
   if (points) {
-    if (!points.parent && G.scene) G.scene.add(points);
+    if (!points.parent && G.scene) {
+      G.scene.add(points);
+      G.scene.add(lines);
+    }
     return true;
   }
   if (!G.scene) return false;
@@ -86,6 +94,14 @@ function ensure() {
   points.layers.set(1);
   points.layers.enable(0);
   G.scene.add(points);
+  lgeo = new THREE.BufferGeometry();
+  lgeo.setAttribute('position', new THREE.BufferAttribute(LP, 3).setUsage(THREE.DynamicDrawUsage));
+  lgeo.setAttribute('color', new THREE.BufferAttribute(LC, 3).setUsage(THREE.DynamicDrawUsage));
+  lgeo.setDrawRange(0, 0);
+  lines = new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  lines.frustumCulled = false;
+  lines.renderOrder = 20;
+  G.scene.add(lines);
   return true;
 }
 
@@ -246,9 +262,9 @@ export const fireworks = {
       s.vel.multiplyScalar(1 - 0.25 * dt);
       s.pos.addScaledVector(s.vel, dt);
       s.acc += dt;
-      while (s.acc > 0.016) {
-        s.acc -= 0.016;
-        spark(s.pos.x, s.pos.y, s.pos.z, (Math.random() - 0.5) * 1.5, -2 - Math.random() * 2, (Math.random() - 0.5) * 1.5, 0xffb54a, 0.45 + Math.random() * 0.3, 0.32, 2, 4, 0, 2.6);
+      while (s.acc > 0.009) {
+        s.acc -= 0.009;
+        spark(s.pos.x, s.pos.y, s.pos.z, s.vel.x * 0.3 + (Math.random() - 0.5) * 1.2, s.vel.y * 0.3, s.vel.z * 0.3 + (Math.random() - 0.5) * 1.2, 0xffb54a, 0.4 + Math.random() * 0.3, 0.3, 3, 4, 0, 2.6);
       }
       if (s.t >= s.fuse || s.vel.y < -2) {
         s.on = false;
@@ -282,6 +298,40 @@ export const fireworks = {
       P.col[k + 2] = P.base[k + 2] * (1 - warm * 0.6);
       if (P.flags[i] === 2 && Math.random() < dt * 14) spark(P.pos[k], P.pos[k + 1], P.pos[k + 2], 0, -0.5, 0, 0xffa040, 0.4, 0.28, 2, 2, 0, 2);
     }
+    // streaks (after the loop: kill() reorders the slots)
+    for (let i = 0; i < P.n; i++) {
+      const k = i * 3;
+      const o = i * 6;
+      let vx = P.vel[k] * 0.055;
+      let vy = P.vel[k + 1] * 0.055;
+      let vz = P.vel[k + 2] * 0.055;
+      const l2 = vx * vx + vy * vy + vz * vz;
+      if (l2 > 6.25) {
+        const s2 = 2.5 / Math.sqrt(l2);
+        vx *= s2;
+        vy *= s2;
+        vz *= s2;
+      }
+      LP[o] = P.pos[k];
+      LP[o + 1] = P.pos[k + 1];
+      LP[o + 2] = P.pos[k + 2];
+      LP[o + 3] = P.pos[k] - vx;
+      LP[o + 4] = P.pos[k + 1] - vy;
+      LP[o + 5] = P.pos[k + 2] - vz;
+      const a = P.alpha[i] * 0.85;
+      LC[o] = P.col[k] * a;
+      LC[o + 1] = P.col[k + 1] * a;
+      LC[o + 2] = P.col[k + 2] * a;
+      LC[o + 3] = 0;
+      LC[o + 4] = 0;
+      LC[o + 5] = 0;
+    }
+    lgeo.setDrawRange(0, P.n * 2);
+    if (P.n > 0) {
+      lgeo.attributes.position.needsUpdate = true;
+      lgeo.attributes.color.needsUpdate = true;
+    }
+    lines.visible = P.n > 0;
     geo.setDrawRange(0, P.n);
     if (P.n > 0) {
       geo.attributes.position.needsUpdate = true;
@@ -299,6 +349,7 @@ export const fireworks = {
     for (const s of shells) s.on = false;
     P.n = 0;
     if (geo) geo.setDrawRange(0, 0);
+    if (lgeo) lgeo.setDrawRange(0, 0);
   },
 
   stats() {

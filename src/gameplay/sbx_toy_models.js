@@ -144,11 +144,35 @@ export function toyMats() {
     g.font = 'bold 34px sans-serif';
     g.fillText('花火', 30, 78);
   });
+  const lane = canvasTex(128, 512, (g, w, h) => {
+    for (let i = 0; i < 8; i++) {
+      g.fillStyle = i % 2 ? '#d9a868' : '#e3b577';
+      g.fillRect((i * w) / 8, 0, w / 8 + 1, h);
+      g.fillStyle = 'rgba(90,50,20,0.25)';
+      g.fillRect((i * w) / 8, 0, 1, h);
+    }
+    g.fillStyle = '#e8304f';
+    for (let k = 0; k < 5; k++) {
+      const x = w * (0.18 + k * 0.16);
+      const y = h * 0.18 + Math.abs(k - 2) * 14;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x - 5, y + 18);
+      g.lineTo(x + 5, y + 18);
+      g.fill();
+    }
+    for (let k = 0; k < 7; k++) {
+      g.beginPath();
+      g.arc(w * (0.12 + k * 0.127), h * 0.86, 3, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
   const S = (o) => new THREE.MeshStandardMaterial(Object.assign({ roughness: 0.5, metalness: 0.1 }, o));
   MT = {
     barrel: S({ map: stars, roughness: 0.35, metalness: 0.3 }),
     gold: S({ color: 0xf2c44a, roughness: 0.3, metalness: 0.85 }),
     wood: S({ color: 0x8a5a32, roughness: 0.8 }),
+    lane: S({ map: lane, roughness: 0.18, metalness: 0.05 }),
     dark: S({ color: 0x1b1d24, roughness: 0.6, metalness: 0.4 }),
     red: S({ color: 0xe8304f, roughness: 0.45 }),
     white: S({ color: 0xf6f6f2, roughness: 0.45 }),

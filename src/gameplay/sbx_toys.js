@@ -20,6 +20,7 @@
 
 import * as THREE from 'three';
 import { G, reportError } from '../core/game.js';
+import { CONFIG } from '../core/config.js';
 import { fireworks, FW_COLORS, FW_STYLES } from './sbx_fireworks.js';
 import {
   cannonModel, fireworksModel, danceFloorModel, goalModel, ballModel, hoopModel, pinModel, craneModel,
@@ -555,14 +556,10 @@ function ropeTool(p) {
   return true;
 }
 
-function paintTool(p) {
-  const a = aim(p, 60);
-  if (!a.hit) {
-    notify('塗りたい物を狙おう', 'paint');
-    return false;
-  }
-  const [hex, label] = PAINT_COLORS[TOOL_STATE.paint % PAINT_COLORS.length];
-  const e = a.entity;
+/** paintAt(entity|null, point, normal, hex?) → what was painted ('' for a bare surface) */
+function paintAt(e, point, normal, hexIn) {
+  const pc = PAINT_COLORS[TOOL_STATE.paint % PAINT_COLORS.length];
+  const hex = Number.isFinite(hexIn) ? hexIn : pc[0];
   let what = '';
   try {
     if (e && e.type === 'vehicle' && e.model && e.model.setColor) {
@@ -574,17 +571,31 @@ function paintTool(p) {
       const ap = ch.getAppearance ? ch.getAppearance() : null;
       const top = ap && ap.outfit && ap.outfit.top ? ap.outfit.top : { type: 'tshirt' };
       ch.setOutfit({ top: Object.assign({}, top, { color: hex }) });
+      e.sbxPaint = hex;
       what = e === G.player ? '自分の服' : '服';
       if (e.say && e !== G.player) e.say('ちょっと!?', { force: true, duration: 1.6 });
     }
-    if (G.decals && G.decals.add) G.decals.add('paint', a.point, a.normal, 1.3 + Math.random() * 0.9, { color: hex, exact: !!e });
-    if (G.particles) G.particles.emit('paint', a.point, { count: 16, color: hex });
+    // splats only on things that stay put (decals do not follow moving bodies)
+    const moving = e && (e.type === 'vehicle' || e.type === 'npc' || e.type === 'animal' || e === G.player || (e.body && e.body.isDynamic && e.body.isDynamic()));
+    if (!moving && G.decals && G.decals.add && point && normal) G.decals.add('paint', point, normal, 1.3 + Math.random() * 0.9, { color: hex, exact: !!e });
+    if (G.particles && point) G.particles.emit('paint', point, { count: 16, color: hex });
   } catch (err) {
     reportError(err, 'sandbox', 'paint');
   }
-  beam(p, hex);
-  if (G.audio) G.audio.play('splash', { pos: a.point, volume: 0.35, pitch: 1.8 });
+  if (G.audio && point) G.audio.play('splash', { pos: point, volume: 0.35, pitch: 1.8 });
   emit('toy:paint', { entity: e || null, color: hex });
+  return what;
+}
+
+function paintTool(p) {
+  const a = aim(p, 60);
+  if (!a.hit) {
+    notify('塗りたい物を狙おう', 'paint');
+    return false;
+  }
+  const label = PAINT_COLORS[TOOL_STATE.paint % PAINT_COLORS.length][1];
+  const what = paintAt(a.entity, a.point, a.normal);
+  beam(p, PAINT_COLORS[TOOL_STATE.paint % PAINT_COLORS.length][0]);
   if (what) notify(what + 'を' + label + 'に塗った', 'paint');
   TOOL_STATE.paint = (TOOL_STATE.paint + 1) % PAINT_COLORS.length;
   return true;
@@ -771,7 +782,7 @@ const BUILD = {
     toWorld(t, 0, HOOP.rimY, HOOP.rimZ, (t.rim = new THREE.Vector3()));
     const ball = new Part(t, 'バスケットボール', 'toy_ball');
     toWorld(t, 0.6, 0.6, 2.6, _v);
-    addPart(t, ball, ballModel('basket'), [RA.ColliderDesc.ball(0.16).setRestitution(0.78).setFriction(0.8)], { pos: _v, mass: 0.6, radius: 0.16, ccd: true, carryable: true, linearDamping: 0.05, angularDamping: 0.2 });
+    addPart(t, ball, ballModel('basket'), [RA.ColliderDesc.ball(0.16).setRestitution(0.78).setFriction(0.8)], { pos: _v, mass: 0.6, radius: 0.16, ccd: true, carryable: true, linearDamping: 0, angularDamping: 0.2 });
     ball.onThrow = (pl, vel) => hoopAssist(t, ball, pl, vel);
     ball.prevY = 0;
     t.ball = ball;
@@ -783,7 +794,7 @@ const BUILD = {
     const M = toyMats();
     t.radius = 4;
     // lane: 3.6 × 17 m polished plank with arrows
-    const lane = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 17), M.wood);
+    const lane = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.1, 17), M.lane);
     lane.position.set(0, 0.05, 7.5);
     lane.receiveShadow = true;
     t.group.add(lane);
@@ -1219,11 +1230,12 @@ function hoopAssist(t, ball, pl, vel) {
   const facing = (vel.x * dx + vel.z * dz) / (vl * (d || 1));
   ball.shotDist = d;
   if (d > 14 || facing < 0.55) return;
-  const g = 9.81 * (G.physics.gravityScale || 1);
-  const T = Math.max(0.55, Math.min(1.5, 0.5 + d * 0.07));
-  const err = Math.min(0.32, d * 0.018);
-  const tx = rim.x + (Math.random() - 0.5) * err - (dx / (d || 1)) * 0.04;
-  const tz = rim.z + (Math.random() - 0.5) * err - (dz / (d || 1)) * 0.04;
+  const g = -(CONFIG.GRAVITY || -9.81) * (G.physics.gravityScale || 1);
+  // a high arc so the ball drops in steeply over the front rim
+  const T = Math.max(0.85, Math.min(1.6, 0.8 + d * 0.055));
+  const err = Math.min(0.3, d * 0.016);
+  const tx = rim.x + (Math.random() - 0.5) * err + (dx / (d || 1)) * 0.03;
+  const tz = rim.z + (Math.random() - 0.5) * err + (dz / (d || 1)) * 0.03;
   const ty = rim.y + 0.06;
   _lin.x = (tx - ball.pos.x) / T;
   _lin.z = (tz - ball.pos.z) / T;
@@ -1592,6 +1604,8 @@ export const toys = {
   removeRope,
   useTool,
   paintColor,
+  /** paint(entity|null, point, normal, hex?) → label of what was painted (tests / missions) */
+  paint: (e, point, normal, hex) => paintAt(e, point, normal, hex),
 
   /** count of every sandbox thing this module owns (global cap accounting) */
   count() {

@@ -86,6 +86,7 @@ const CSS = `
 .sbx-stat>div{flex:1;padding:10px;border-radius:14px;background:rgba(255,255,255,.05);text-align:center}
 .sbx-stat b{display:block;font:800 18px var(--mg-num);color:#FFD23F}
 .sbx-stat span{font-size:10.5px;color:var(--mg-dim)}
+.sbx-big+.sbx-big,.sbx-card+.sbx-big{margin-top:8px}
 .sbx-gal{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .sbx-gal img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);background:#111}
 `;
