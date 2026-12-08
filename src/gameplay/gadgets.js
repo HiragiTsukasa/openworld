@@ -41,7 +41,7 @@ export const GADGETS = [
   { id: 'megaphone', name: 'メガホン', icon: 'megaphone', color: '#FFD23F', price: 12000, kind: 'tool', desc: '群衆をついて来させる・散らす・踊らせる', hint: '' },
   { id: 'boombox', name: 'ラジカセ', icon: 'boombox', color: '#B48CFF', price: 8000, kind: 'tool', desc: '置くと音楽が流れ、近くの人が踊り出す', hint: 'もう一度使うと片付ける' },
   { id: 'timewatch', name: 'タイムウォッチ', icon: 'watch', color: '#7FB2FF', price: 180000, kind: 'tool', desc: TIMEWATCH.duration + '秒間、時間の流れを遅くする(' + TIMEWATCH.cooldown + '秒で充電)', hint: '' },
-  { id: 'portal', name: 'ポータルガン', icon: 'portal', color: '#FF3D71', price: 150000, kind: 'tool', desc: '2つのポータルをつないでワープ。車も通れる', hint: '照準の先に交互に設置' },
+  { id: 'portal', name: 'ワープゲート', icon: 'portal', color: '#FF3D71', price: 150000, kind: 'tool', desc: '2つのゲートをつないでワープ。車も通れる', hint: '照準の先に交互に設置' },
   { id: 'magnet', name: 'マグネットグローブ', icon: 'magnet', color: '#FF3D71', price: 70000, kind: 'tool', desc: '前方の車や物を浮かせて引き寄せ、投げ飛ばす', hint: 'もう一度使うと投げる' },
   { id: 'flashlight', name: 'ライト', icon: 'lights', color: '#FFD23F', price: 2000, kind: 'tool', desc: '暗い所を照らす', hint: '' },
 ];

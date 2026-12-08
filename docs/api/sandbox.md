@@ -2,7 +2,7 @@
 
 Creative tools (spawning, cheats, world controls, teleport, chaos effects, build mode, object
 inspector) behind the 「クリエイティブ」 phone app, and the gadget belt (jetpack, grappling hook,
-wingsuit, rocket boots, hoverboard, drone, scanner, megaphone, boombox, time watch, portal gun,
+wingsuit, rocket boots, hoverboard, drone, scanner, megaphone, boombox, time watch, warp gates,
 magnet glove, flashlight). Using any creative tool marks the save 「サンドボックス使用」; it never
 blocks progress.
 
@@ -171,7 +171,7 @@ wingsuit (when equipped) also deploys on a jump while airborne more than 6 m abo
 | `megaphone` | `gadget_megaphone` | 12000 | wheel: ≤ 14 people within 32 m follow (30 s) / scatter / dance (16 s) |
 | `boombox` | `gadget_boombox` | 8000 | places a boombox (≤ 2): music stimulus, ≤ 10 dancers, radio plays nearby; use again to pick up |
 | `timewatch` | `gadget_timewatch` | 180000 | bullet time: 6 s at 0.2× (20 s recharge) |
-| `portal` | `gadget_portal` | 150000 | portal gun: places A (coral) / B (cyan) alternately; the player, vehicles and NPCs pass through |
+| `portal` | `gadget_portal` | 150000 | warp gates (ワープゲート): places A (coral) / B (cyan) alternately; the player, vehicles and NPCs pass through |
 | `magnet` | `gadget_magnet` | 70000 | lifts ≤ 6 vehicles / props in front and pulls them along (12 s); use again to throw |
 | `flashlight` | `gadget_flashlight` | 2000 | chest-mounted spot light |
 

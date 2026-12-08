@@ -414,7 +414,7 @@ export function placePortal(p, at) {
     const ph = G.physics;
     const hit = ph ? camAim(p, 90, ph.GROUPS.TERRAIN | ph.GROUPS.STATIC) : null;
     if (!hit) {
-      notify('ポータルを置ける面がない', 'portal', 'bad');
+      notify('ゲートを置ける面がない', 'portal', 'bad');
       return null;
     }
     point = hit.point;
