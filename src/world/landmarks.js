@@ -71,6 +71,34 @@ const SHOP_LABEL = {
   convenience_store: '買い物をする', gun_shop: '武器を見る', clothing_shop: '服を見る', bank: '窓口を利用する', casino: 'チップを買う',
   hospital: '治療を受ける', police_station: '受付で話す', gas_station: '買い物をする', car_dealer: '車を見る', mod_garage: 'カスタムする', paint_shop: '塗装する',
 };
+/**
+ * The counter of the interior the player is in is a `shop` entity (interaction shows the label →
+ * G.shops.open(poi)). Only one exists at a time: it is added on interior:enter and removed on
+ * interior:exit / unload, so the entity registry carries nothing for interiors nobody is in.
+ */
+let shopEntity = null;
+function openShop(def) {
+  closeShop();
+  if (!def || !def.counter || !def.landmark || SHOP_LABEL[def.type] === undefined || !G.entities || !G.entities.add) return;
+  shopEntity = { type: 'shop', name: def.name, poi: def.poi, landmark: def.landmark, interior: def, pos: new THREE.Vector3(def.counter.x, def.counter.y + 0.9, def.counter.z), radius: 0.8, shopLabel: SHOP_LABEL[def.type], alive: true };
+  try {
+    G.entities.add(shopEntity);
+  } catch (err) {
+    shopEntity = null;
+    reportError(err, 'landmarks', 'shop');
+  }
+}
+function closeShop() {
+  if (!shopEntity) return;
+  shopEntity.alive = false;
+  try {
+    G.entities.remove(shopEntity);
+  } catch (_err) {
+    /* ignore */
+  }
+  shopEntity = null;
+}
+
 const _v = new THREE.Vector3();
 const _q = [];
 const _w = [0, 0, 0];
@@ -380,7 +408,7 @@ function* buildItem(rec, buckets, mode) {
   if (dry) return null;
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
-    entity: null, paneEntities: [], pumpEntities: [], shopEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
+    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
 }
@@ -550,12 +578,6 @@ function finalizeItem(item, chunk) {
       try {
         G.interiors.register(def);
         item.interiorIds.push(def.id);
-        // the counter is a `shop` entity: interaction shows the label → G.shops.open(poi)
-        if (def.counter && SHOP_LABEL[rec.type] !== undefined && G.entities && G.entities.add) {
-          const ent = { type: 'shop', name: def.name, poi: rec.poi, landmark: item, interior: def, pos: new THREE.Vector3(def.counter.x, def.counter.y + 0.9, def.counter.z), radius: 0.8, shopLabel: SHOP_LABEL[rec.type], alive: true };
-          G.entities.add(ent);
-          item.shopEntities.push(ent);
-        }
       } catch (err) {
         reportError(err, 'landmarks', 'interiors.register');
       }
@@ -698,6 +720,10 @@ function collapsePump(item, p, silent) {
   const e = item.pumpEntities[p.id];
   if (e) {
     if (e.collider) {
+      // the pump collider also sits in item.bodies: take it out, or removeBodies() would remove a
+      // stale handle later — Rapier reuses the slot, and that would unmap someone else's collider
+      const bi = item.bodies.indexOf(e.collider);
+      if (bi >= 0) item.bodies.splice(bi, 1);
       G.physics.remove(e.collider);
       e.collider = null;
     }
@@ -1102,15 +1128,7 @@ function disposeChunk(chunk) {
     releaseVehicles(item);
     releaseClerks(item);
     if (G.interiors && G.interiors.unregister) for (const id of item.interiorIds) G.interiors.unregister(id);
-    for (const e of item.shopEntities) {
-      e.alive = false;
-      try {
-        G.entities.remove(e);
-      } catch (_err) {
-        /* ignore */
-      }
-    }
-    item.shopEntities.length = 0;
+    if (shopEntity && shopEntity.landmark === item) closeShop();
     for (const m of item.dyn) {
       if (m.parent) m.parent.remove(m);
     }
@@ -1403,6 +1421,8 @@ export const landmarks = registerSystem({
       this.spawnVehicles = false;
     }
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
+    G.events.on('interior:enter', (ev) => openShop(ev && ev.interior));
+    G.events.on('interior:exit', closeShop);
     G.events.on('world:heights', () => {
       if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
     });

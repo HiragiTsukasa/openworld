@@ -118,8 +118,9 @@ frame, bounds (lot frame), light, door, clerk, counter, preset}`).
 
 ## Economy / NPC hooks
 
-- Every interior with a counter registers a `shop` entity at the customer's side of the counter
-  (`type: 'shop'`, `poi`, `landmark`, `interior`, `shopLabel`), so the built-in interaction shows
+- While the player is inside an interior with a counter, one `shop` entity stands at the
+  customer's side of that counter (`type: 'shop'`, `poi`, `landmark`, `interior`, `shopLabel`;
+  added on `interior:enter`, removed on `interior:exit`), so the built-in interaction shows
   the label (「買い物をする」「武器を見る」「窓口を利用する」…) → `G.shops.open(poi)`. The economy
   module owns the catalogue per `poi.type`: `convenience_store`, `gun_shop`, `clothing_shop`,
   `bank`, `casino`, `hospital`, `police_station`, `gas_station`, `car_dealer`, `mod_garage`,
