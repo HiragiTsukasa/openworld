@@ -113,6 +113,15 @@ function build() {
       owned: id === homeId,
     });
   }
+  // balance: prices follow a fixed ladder by desirability (wealth, helipad, dock) so every world
+  // seed has a bedsit at ≈ ¥1.2M (≈ 1 h of jobs), a median home ≈ ¥3.5M and a top villa ≈ ¥30M
+  const ladder = [];
+  for (const p of props.values()) if (p.kind === 'safehouse' && p.id !== homeId) ladder.push(p);
+  ladder.sort((a, b) => a.price - b.price);
+  for (let i = 0; i < ladder.length; i++) {
+    const f = ladder.length > 1 ? i / (ladder.length - 1) : 0;
+    ladder[i].price = nice(1200000 * Math.pow(25, Math.pow(f, 1.6)));
+  }
   const hp = best || sp;
   for (const B of BUSINESS) {
     let list = poisOf(B.type);
@@ -587,6 +596,13 @@ export const properties = {
   /** set false to place delivered vehicles instantly (no NPC courier) */
   courier: true,
 
+  /** completeDelivery() — tests / skip: the running courier arrives now (parked at the kerb) */
+  completeDelivery() {
+    if (!delivery || delivery.phase !== 'drive') return false;
+    handOver(delivery, true);
+    return true;
+  },
+
   /** sellVehicle(uid) → yen received (50 % of the value + 30 % of upgrades) */
   sellVehicle(uid) {
     const i = garage.findIndex((r) => r.uid === uid);
@@ -889,7 +905,7 @@ function courierDelivery(rec, def, at) {
   if (!start) return null;
   let v = null;
   try {
-    v = T.spawnAI(rec.id, { lane: start.lane, s: start.s, mode: 'goto', target: { x: tgt.x, z: tgt.z }, dest: { x: tgt.x, z: tgt.z }, keep: true, persistent: true, ambient: false, occupants: true, speedFactor: 0.85, aggression: 0.15, color: rec.color, rail: false, onArrive: () => {
+    v = T.spawnAI(rec.id, { lane: start.lane, s: start.s, mode: 'goto', target: { x: tgt.x, z: tgt.z }, dest: { x: tgt.x, z: tgt.z }, keep: true, persistent: true, ambient: false, occupants: true, lod: 0, speedFactor: 0.85, aggression: 0.15, color: rec.color, onArrive: () => {
       if (delivery && delivery.v === v && delivery.phase === 'drive') handOver(delivery, false);
     } });
   } catch (err) {
@@ -923,7 +939,35 @@ function updateCourier(d) {
     return;
   }
   const near = pl && pl.pos && (v.pos.x - pl.pos.x) ** 2 + (v.pos.z - pl.pos.z) ** 2 < 14 * 14 && Math.abs(v.speed || 0) < 3;
-  if (near || d.t > DELIVERY_TIMEOUT || (!v.ai && d.t > 2)) handOver(d, d.t > DELIVERY_TIMEOUT || !v.ai);
+  if (near || d.t > DELIVERY_TIMEOUT || (!v.ai && d.t > 2)) {
+    handOver(d, d.t > DELIVERY_TIMEOUT || !v.ai);
+    return;
+  }
+  // a long detour out of sight: the courier "knows a shortcut" — hop onto a lane closer in
+  if (!d.hopped && d.t > 28 && pl && pl.pos) hopCloser(d, v, pl);
+}
+
+function hopCloser(d, v, pl) {
+  const R = G.roads;
+  const A = G.aiDrivers;
+  const tg = d.target;
+  const dv = Math.hypot(v.pos.x - tg.x, v.pos.z - tg.z);
+  const seen = Math.hypot(v.pos.x - pl.pos.x, v.pos.z - pl.pos.z) < 95;
+  if (dv < 110 || seen || !R || !R.randomLaneNear || !A || !A.attach) return;
+  d.hopped = true;
+  for (let i = 0; i < 6; i++) {
+    const c = R.randomLaneNear(tg.x, tg.z, 70, 120);
+    if (!c || Math.hypot(c.x - pl.pos.x, c.z - pl.pos.z) < 80) continue;
+    try {
+      if (v.setTransform) v.setTransform(c.x, NaN, c.z, Number.isFinite(c.yaw) ? c.yaw : v.yaw || 0);
+      A.attach(v, { mode: 'goto', target: { x: tg.x, z: tg.z }, dest: { x: tg.x, z: tg.z }, lane: c.lane, s: c.s, speedFactor: 0.85, aggression: 0.15, ambient: false, occupants: true, onArrive: () => {
+        if (delivery === d && d.phase === 'drive') handOver(d, false);
+      } });
+    } catch (err) {
+      reportError(err, 'economy', 'courier.hop');
+    }
+    return;
+  }
 }
 
 /** the courier parks, gets out, says a line and walks off; `snap` = place the car at the kerb first */

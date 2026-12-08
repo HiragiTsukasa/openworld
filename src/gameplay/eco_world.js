@@ -141,7 +141,7 @@ const _p = new THREE.Vector3();
 const _s = new THREE.Vector3(1, 1, 1);
 const _up = new THREE.Vector3(0, 1, 0);
 
-function drawSignTexture() {
+function drawSignTexture(emissive) {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 512;
@@ -150,8 +150,8 @@ function drawSignTexture() {
   const cell = (y0, main, sub, col, glow) => {
     // dark board with a thin bright frame
     const grd = g.createLinearGradient(0, y0, 0, y0 + 240);
-    grd.addColorStop(0, '#1b1f2a');
-    grd.addColorStop(1, '#0c0e14');
+    grd.addColorStop(0, emissive ? '#000' : '#1b1f2a');
+    grd.addColorStop(1, emissive ? '#000' : '#0c0e14');
     g.fillStyle = grd;
     g.fillRect(0, y0, 256, 240);
     g.strokeStyle = col;
@@ -166,14 +166,14 @@ function drawSignTexture() {
     g.fillText(main, 128, y0 + 100);
     g.shadowBlur = 8;
     g.font = '800 30px ' + font;
-    g.fillStyle = '#e9edf5';
+    g.fillStyle = emissive ? '#8a8f99' : '#e9edf5';
     g.fillText(sub, 128, y0 + 172);
     g.shadowBlur = 0;
   };
   cell(0, '営業中', 'OPEN', '#2DE2E6', 'rgba(45,226,230,.9)');
   cell(256, '準備中', 'CLOSED', '#FF3D71', 'rgba(255,61,113,.9)');
   // frame / legs strip
-  g.fillStyle = '#2a2d33';
+  g.fillStyle = emissive ? '#000' : '#2a2d33';
   g.fillRect(0, 240, 256, 16);
   g.fillRect(0, 496, 256, 16);
   const t = new THREE.CanvasTexture(c);
@@ -238,8 +238,9 @@ function buildSigns() {
   if (signs.built || !G.scene || typeof document === 'undefined') return;
   signs.built = true;
   try {
-    signs.tex = drawSignTexture();
-    signs.mat = new THREE.MeshStandardMaterial({ map: signs.tex, emissiveMap: signs.tex, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide });
+    signs.tex = drawSignTexture(false);
+    signs.emi = drawSignTexture(true);
+    signs.mat = new THREE.MeshStandardMaterial({ map: signs.tex, emissiveMap: signs.emi, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide });
     signs.geos = [signGeometry(0), signGeometry(1)];
     signs.meshes = signs.geos.map((geo) => {
       const m = new THREE.InstancedMesh(geo, signs.mat, SIGN_MAX);
@@ -262,6 +263,7 @@ function disposeSigns() {
   if (signs.geos) for (const g of signs.geos) g.dispose();
   if (signs.mat) signs.mat.dispose();
   if (signs.tex) signs.tex.dispose();
+  if (signs.emi) signs.emi.dispose();
   signs.built = false;
   signs.meshes = null;
   signs.list.length = 0;
@@ -323,7 +325,7 @@ function updateSigns() {
     _q.setFromAxisAngle(_up, pl.yaw);
     _m4.compose(_p, _q, _s);
     signs.meshes[k].setMatrixAt(signs.n[k]++, _m4);
-    signs.list.push({ poi: poi.id, open, x: pl.x, y: pl.y, z: pl.z });
+    signs.list.push({ poi: poi.id, open, x: pl.x, y: pl.y, z: pl.z, yaw: pl.yaw });
   }
   for (let k = 0; k < 2; k++) {
     signs.meshes[k].count = signs.n[k];
@@ -358,11 +360,11 @@ function updateBlips() {
     if (!pr.owned || !pr.poi) continue;
     if (pr.kind === 'safehouse') {
       const id = 'eco_prop_' + pr.id;
-      setBlip(id, { id, pos: { x: pr.poi.x, y: pr.poi.y || 0, z: pr.poi.z }, icon: 'home', color: BLIP_COLORS.home, label: pr.name, kind: 'base', big: pr.id === P.homeId() }, 'h' + pr.name);
+      setBlip(id, { id, pos: { x: pr.poi.x, y: pr.poi.y || 0, z: pr.poi.z }, icon: 'home', color: BLIP_COLORS.home, label: pr.name, kind: 'base', big: true }, 'h' + pr.name);
     } else {
       const id = 'eco_prop_' + pr.id;
       const full = pr.pending >= (P.hourly(pr.id) || 1) * 24;
-      setBlip(id, { id, pos: { x: pr.poi.x, y: pr.poi.y || 0, z: pr.poi.z }, icon: (pr.biz && pr.biz.icon) || 'cash', color: BLIP_COLORS.biz, label: pr.name + (pr.pending >= 1 ? '(売上 ' + yen(Math.floor(pr.pending)) + ')' : ''), kind: 'base', blink: full }, 'b' + (full ? 1 : 0) + Math.floor(pr.pending / 10000));
+      setBlip(id, { id, pos: { x: pr.poi.x, y: pr.poi.y || 0, z: pr.poi.z }, icon: (pr.biz && pr.biz.icon) || 'cash', color: BLIP_COLORS.biz, label: pr.name + (pr.pending >= 1 ? '(売上 ' + yen(Math.floor(pr.pending)) + ')' : ''), kind: 'base', big: true, blink: full }, 'b' + (full ? 1 : 0) + Math.floor(pr.pending / 10000));
     }
   }
   const pl = G.player;
