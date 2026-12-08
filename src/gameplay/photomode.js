@@ -205,6 +205,7 @@ export const photo = registerSystem({
       S.ui = buildUI(this);
       ui.layer('top').appendChild(S.ui.root);
       if (opts && opts.selfie) this.setLook({ selfie: true });
+      if (opts && opts.gallery && this.gallery.length && S.ui.showGallery) S.ui.showGallery();
       G.events.emit('photo:enter', {});
       if (G.ui && G.ui.hint) G.ui.hint('photo_intro', 'ドラッグで向きを変え、左下のスティックで移動。下のタブでフィルター・ポーズ・装飾を選んでシャッター!', { title: 'フォトモード', icon: 'camera' });
       return true;

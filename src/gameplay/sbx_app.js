@@ -86,6 +86,8 @@ const CSS = `
 .sbx-stat>div{flex:1;padding:10px;border-radius:14px;background:rgba(255,255,255,.05);text-align:center}
 .sbx-stat b{display:block;font:800 18px var(--mg-num);color:#FFD23F}
 .sbx-stat span{font-size:10.5px;color:var(--mg-dim)}
+.sbx-gal{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sbx-gal img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);background:#111}
 `;
 
 const TABS = [
@@ -96,6 +98,8 @@ const TABS = [
   { id: 'teleport', label: 'テレポート', icon: 'teleport' },
   { id: 'chaos', label: 'カオス', icon: 'explosion' },
   { id: 'build', label: 'ビルド', icon: 'ramp' },
+  { id: 'toys', label: 'おもちゃ', icon: 'balloon' },
+  { id: 'camera', label: 'カメラ', icon: 'camera' },
   { id: 'inspect', label: '操作', icon: 'search' },
 ];
 const WEATHER = [
@@ -920,16 +924,18 @@ function tabChaos(body) {
         refresh();
         return;
       }
-      sb.markUsed();
-      closePhone();
-      // after the phone slid away so the aim point is the real view
-      setTimeout(() => {
-        try {
-          ch.start(id);
-        } catch (err) {
-          reportError(err, 'sandbox', 'app.chaos');
-        }
-      }, 320);
+      missionGuard(d.name, () => {
+        sb.markUsed();
+        closePhone();
+        // after the phone slid away so the aim point is the real view
+        setTimeout(() => {
+          try {
+            ch.start(id);
+          } catch (err) {
+            reportError(err, 'sandbox', 'app.chaos');
+          }
+        }, 320);
+      });
     });
     body.appendChild(r);
   }
@@ -1002,7 +1008,154 @@ function tabInspect(body) {
   else body.appendChild(el('div', { class: 'mg-empty', text: 'まだ何もスポーンしていません' }));
 }
 
-const RENDER = { spawn: tabSpawn, world: tabWorld, player: tabPlayer, gadget: tabGadgets, teleport: tabTeleport, chaos: tabChaos, build: tabBuild, inspect: tabInspect };
+/** runs fn when no story mission is active, else after a confirm (chaos never soft-locks missions) */
+export function missionGuard(what, fn) {
+  const m = G.missions;
+  const active = m && (m.active || (typeof m.isActive === 'function' && m.isActive()));
+  if (!active) return fn();
+  if (G.ui && G.ui.confirm) {
+    Promise.resolve(G.ui.confirm({ title: 'ミッション中です', text: what + 'はミッションの邪魔になるかもしれません。続けますか?', confirmLabel: '続ける' }))
+      .then((ok) => ok && fn())
+      .catch(() => {});
+    return null;
+  }
+  notify('ミッション中は使えません', 'info', 'bad');
+  return null;
+}
+
+function tabToys(body) {
+  const ty = sb.toys;
+  if (!ty) {
+    note(body, 'おもちゃは利用できません');
+    return;
+  }
+  const st = ty.stats();
+  body.appendChild(el('div', { class: 'sbx-stat', html:
+    '<div><b>' + st.toys + '/' + ty.cap + '</b><span>おもちゃ</span></div><div><b>' + st.ropes + '</b><span>ロープ</span></div><div><b>' + sb.spawned.length + '</b><span>スポーン</span></div>' }));
+  sec(body, 'おもちゃを置く');
+  const g = grid(body);
+  for (const id of ty.ids) {
+    const d = ty.defs[id];
+    const n = st.byKind[id] || 0;
+    tile(g, {
+      icon: d.icon,
+      label: d.name,
+      sub: n ? n + '個 設置中' : d.desc,
+      color: id === 'cannon' || id === 'crane' || id === 'dominoes' ? CORAL : id === 'fireworks' || id === 'dancefloor' ? YELLOW : CYAN,
+      action: () => {
+        missionGuard(d.name, () => {
+          sb.markUsed();
+          closePhone();
+          setTimeout(() => {
+            try {
+              const t = ty.place(id);
+              if (t) {
+                notify(d.name + 'を置いた', d.icon, 'good');
+                if (G.ui && G.ui.hint) G.ui.hint('toy_' + id, d.desc, { title: d.name, icon: d.icon });
+              }
+            } catch (err) {
+              reportError(err, 'sandbox', 'app.toy');
+            }
+          }, 300);
+        });
+      },
+    });
+  }
+  sec(body, 'ツール');
+  const gd = G.gadgets;
+  const tg = grid(body);
+  if (gd && Array.isArray(gd.list)) {
+    for (const it of gd.list) {
+      if (it.kind !== 'toy') continue;
+      tile(tg, {
+        icon: it.icon,
+        label: it.name,
+        sub: gd.current === it.id ? '装備中' : it.desc,
+        on: gd.current === it.id,
+        color: it.color || CYAN,
+        action: () => {
+          sb.markUsed();
+          gd.equip(it.id, { grant: true });
+          closePhone();
+          if (G.ui && G.ui.hint) G.ui.hint('tool_' + it.id, it.desc + (it.hint ? '。' + it.hint : '') + '。ガジェットボタンで使う', { title: it.name, icon: it.icon });
+          notify(it.name + 'を装備した', it.icon, 'good');
+        },
+      });
+    }
+  }
+  sec(body, 'スケートパーク・遊具');
+  const pg = grid(body);
+  for (const id of PIECE_IDS) {
+    const d = PIECES[id];
+    if (d.group !== 'skate' && d.group !== 'toy' && id !== 'trampoline') continue;
+    tile(pg, { small: true, icon: d.icon, label: d.name, color: d.pad ? YELLOW : CORAL, action: () => sb.build.start(id) });
+  }
+  btns(body, [
+    { label: 'ロープを外す', icon: 'rope', action: () => {
+      ty.clearRopes();
+      refresh();
+    } },
+    { label: 'おもちゃを片付ける', icon: 'broom', action: () => {
+      ty.clear();
+      refresh();
+    } },
+  ]);
+  big(body, { icon: 'trash', label: '全消去', sub: 'スポーン・おもちゃ・ロープ・風船・カオスを一度に片付ける(ビルドのパーツは残る)', action: () => {
+    const n = sb.clearAll ? sb.clearAll() : 0;
+    notify(n ? n + '個 片付けた' : '片付けた', 'broom', 'good');
+    refresh();
+  } });
+  note(body, 'おもちゃは保存されません。数が多すぎると古いものから自動で片付けます。ミッション中は確認が出ます。');
+}
+
+function tabCamera(body) {
+  const ph = G.photo;
+  if (!ph) {
+    note(body, 'カメラは利用できません');
+    return;
+  }
+  sec(body, 'フォトモード');
+  big(body, { icon: 'camera', label: 'フォトモード', sub: '時間を止めて自由なカメラで撮影。フィルター・ポーズ・スタンプ', action: () => {
+    closePhone();
+    setTimeout(() => ph.enter(), 320);
+  } });
+  big(body, { icon: 'person', label: 'セルフィー', sub: '自撮りモードで始める', action: () => {
+    closePhone();
+    setTimeout(() => ph.enter({ selfie: true }), 320);
+  } });
+  sec(body, 'シネマ');
+  const cd = card(body);
+  cd.appendChild(c().toggle({ label: 'シネマカメラ', sub: '運転中に映画のようなカメラ(視点操作で一時解除)', value: !!ph.autoCinema, onChange: (v) => ph.setAutoCinema(v) }).node);
+  const rp = ph.replay;
+  const av = rp ? Math.floor(rp.available) : 0;
+  big(body, { icon: 'replay', label: 'インスタントリプレイ', sub: av >= 3 ? '直前 ' + Math.min(15, av) + ' 秒をいろんな角度で再生' : 'まだ記録がありません(少し動いてから)', action: () => {
+    if (!rp || rp.available < 3) {
+      notify('記録がまだ足りません', 'replay');
+      return;
+    }
+    closePhone();
+    setTimeout(() => rp.play({ seconds: Math.min(12, rp.available) }), 320);
+  } });
+  const gal = ph.gallery || [];
+  sec(body, 'ギャラリー', gal.length ? gal.length + '枚' : undefined);
+  if (gal.length) {
+    const gg = el('div', { class: 'sbx-gal' });
+    for (let i = gal.length - 1; i >= 0; i--) {
+      const shot = gal[i];
+      const im = el('img', { attrs: { src: shot.thumb || shot.url, alt: '写真' } });
+      onTap(im, () => {
+        click();
+        closePhone();
+        setTimeout(() => ph.enter({ gallery: true }), 320);
+      });
+      gg.appendChild(im);
+    }
+    body.appendChild(gg);
+  } else body.appendChild(el('div', { class: 'mg-empty', text: 'まだ写真がありません' }));
+  note(body, '一時停止メニューからもフォトモードに入れます。撮った写真は長押しで端末に保存できます。');
+}
+
+const RENDER = { spawn: tabSpawn, world: tabWorld, player: tabPlayer, gadget: tabGadgets, teleport: tabTeleport, chaos: tabChaos, build: tabBuild, toys: tabToys, camera: tabCamera, inspect: tabInspect };
 
 let refresh = () => {};
 

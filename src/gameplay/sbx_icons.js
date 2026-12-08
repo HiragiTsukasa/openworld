@@ -47,6 +47,20 @@ export const SBX_ICONS = {
   gravity: '<circle cx="12" cy="7" r="3.5"/><path d="M12 12.5v8M8.5 17l3.5 3.5 3.5-3.5"/>',
   tsunami_free: '<path d="M2 15c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2"/>',
   crowd: '<circle cx="7" cy="7" r="2.3"/><circle cx="17" cy="7" r="2.3"/><circle cx="12" cy="5.5" r="2.3"/><path d="M3 19c0-3 1.8-5.5 4-5.5M21 19c0-3-1.8-5.5-4-5.5M7.5 20c0-4 2-7 4.5-7s4.5 3 4.5 7"/>',
+  rope: '<path d="M4 18c3-6 5 2 8-4s5 2 8-6"/><circle cx="4" cy="18" r="1.8"/><circle cx="20" cy="8" r="1.8"/>',
+  paint: '<rect x="6.5" y="9" width="8" height="12" rx="2"/><path d="M8.5 9V6h4v3M14.5 6.5h2M19 4.5h.01M19 7.5h.01M21 6h.01M17.5 9.5h.01"/>',
+  crane: '<path d="M6 21V4h1.5M6 4l14 2v2H6M17 8v5"/><circle cx="17" cy="16" r="2.8"/><path d="M3 21h7"/>',
+  cannon: '<circle cx="8" cy="17" r="3.5"/><path d="M6.5 13.6l10.5-9 3 3.2-10 10"/><path d="M3 21h10"/>',
+  firework: '<path d="M12 21v-6"/><path d="M12 3v3M5.6 5.6l2.1 2.1M18.4 5.6l-2.1 2.1M3 12h3M18 12h3M7.7 16.3l-1.6 1.6M16.3 16.3l1.6 1.6"/><circle cx="12" cy="11" r="1.6"/>',
+  soccer: '<circle cx="12" cy="12" r="9"/><path d="M12 8l3.5 2.5-1.3 4h-4.4l-1.3-4z"/><path d="M12 3v5M15.5 10.5l5-1.5M14.2 14.5l3 4.5M9.8 14.5l-3 4.5M8.5 10.5l-5-1.5"/>',
+  bowling: '<circle cx="9" cy="15" r="6"/><path d="M7.5 13h.01M10 12h.01M9 14.5h.01"/><path d="M17.5 3c1.5 0 2 1.5 1.5 3-.4 1.2.9 2.5 1 5 .1 3-1 5-2.5 5s-2.6-2-2.5-5c.1-2.5 1.4-3.8 1-5-.5-1.5 0-3 1.5-3z"/>',
+  hoop: '<rect x="4" y="3" width="16" height="9" rx="1"/><path d="M8 12h8l-1.2 8H9.2z"/><path d="M9.5 16h5M10 8h4"/>',
+  replay: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v5h5"/><path d="M10 9l5 3-5 3z"/>',
+  broom: '<path d="M15 2.5l-3.5 8.5"/><path d="M6.5 11h9l2 10h-13z"/><path d="M9 15v6M12 15v6M15 15v6"/>',
+  domino: '<rect x="3" y="6" width="5" height="14" rx="1"/><path d="M11 20l3-13.5 4.5 1-3 13.5z"/><path d="M5.5 10h.01M5.5 15h.01"/>',
+  dancefloor: '<path d="M3 15h18l-2 6H5z"/><path d="M9 15l-1 6M15 15l1 6M12 15v6"/><circle cx="12" cy="6" r="3"/><path d="M12 2v1M7 6H6M18 6h-1"/>',
+  sizeray: '<path d="M3 21l6-6"/><rect x="7.5" y="9.5" width="7" height="5" rx="1.5" transform="rotate(-45 11 12)"/><path d="M14 4h6v6M20 4l-4 4"/>',
+  cinema: '<rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10l6-3.5v11l-6-3.5"/><path d="M6 10h5"/>',
 };
 
 for (const k in SBX_ICONS) if (!ICONS[k]) ICONS[k] = SBX_ICONS[k];

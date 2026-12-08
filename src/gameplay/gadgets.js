@@ -1,6 +1,7 @@
 // MUGEN CITY — gadgets (G.gadgets, ARCHITECTURE §16; module `sandbox`).
 //
-//   G.gadgets.list [{id, name, icon, color, price, kind, state, desc, hint}]  (14 gadgets)
+//   G.gadgets.list [{id, name, icon, color, price, kind, state, desc, hint}]  (19 gadgets; kind 'toy' =
+//   the creative tools rope / paintgun / sizeray / balloongun / fwlauncher, see sbx_toys.js)
 //   G.gadgets.owned (Set of ids), has(id), get(id), unlock(id), unlockAll(), lock(id)
 //   G.gadgets.equip(id, {grant}) → bool (grant: unlock first — the creative app), unequip(), next()
 //   G.gadgets.current (id | null), G.gadgets.active (the equipped gadget is running), use() → bool
@@ -27,6 +28,7 @@ import {
   scan, megaphone, megaphoneMenu, placeBoombox, removeBoombox, timeStop, placePortal, clearPortals, magnet, magnetOff,
   flashlight, toolsFixed, toolsUpdate, toolsReset, toolsStats, TIMEWATCH,
 } from './sbx_gd_tools.js';
+import { useTool as toyTool, paintColor } from './sbx_toys.js';
 
 /** gadget catalogue (prices in ¥ for shops; `state` = the player state it drives) */
 export const GADGETS = [
@@ -44,6 +46,11 @@ export const GADGETS = [
   { id: 'portal', name: 'ワープゲート', icon: 'portal', color: '#FF3D71', price: 150000, kind: 'tool', desc: '2つのゲートをつないでワープ。車も通れる', hint: '照準の先に交互に設置' },
   { id: 'magnet', name: 'マグネットグローブ', icon: 'magnet', color: '#FF3D71', price: 70000, kind: 'tool', desc: '前方の車や物を浮かせて引き寄せ、投げ飛ばす', hint: 'もう一度使うと投げる' },
   { id: 'flashlight', name: 'ライト', icon: 'lights', color: '#FFD23F', price: 2000, kind: 'tool', desc: '暗い所を照らす', hint: '' },
+  { id: 'rope', name: 'ロープ', icon: 'rope', color: '#FFB547', price: 25000, kind: 'toy', desc: '2つの物(または物と地面)をロープでつなぐ。車で車をけん引できる', hint: '1回目で片側、2回目でもう一方を狙ってつなぐ' },
+  { id: 'paintgun', name: 'ペイントガン', icon: 'paint', color: '#FF3D71', price: 9000, kind: 'toy', desc: '車・服・壁など何でも塗る。使うたびに色が変わる', hint: '' },
+  { id: 'sizeray', name: 'サイズ光線', icon: 'sizeray', color: '#9B6BFF', price: 120000, kind: 'toy', desc: '狙った物や人を 2倍 → 半分 → 元通り に', hint: '' },
+  { id: 'balloongun', name: '風船ガン', icon: 'balloon', color: '#2DE2E6', price: 30000, kind: 'toy', desc: '狙った物・人・車に風船をつけて浮かせる', hint: '' },
+  { id: 'fwlauncher', name: '花火ランチャー', icon: 'firework', color: '#FFD23F', price: 18000, kind: 'toy', desc: '照準の先で花火が開く', hint: '' },
 ];
 const STARTER = ['parachute', 'jetpack', 'scanner', 'flashlight'];
 const byId = new Map(GADGETS.map((g) => [g.id, g]));
@@ -249,6 +256,15 @@ export const gadgets = registerSystem({
       case 'flashlight':
         flashlight(p);
         return true;
+      case 'rope':
+      case 'paintgun':
+      case 'sizeray':
+      case 'balloongun':
+      case 'fwlauncher': {
+        const ok = toyTool(id, p);
+        if (id === 'paintgun') this._label();
+        return ok;
+      }
       default:
         return false;
     }
@@ -296,7 +312,9 @@ export const gadgets = registerSystem({
   _label() {
     if (!G.input || !G.input.setActionLabel) return;
     const d = this.current ? byId.get(this.current) : null;
-    G.input.setActionLabel('gadget', d ? { label: d.name, icon: d.icon } : null);
+    let label = d ? d.name : '';
+    if (d && d.id === 'paintgun') label = d.name + '(' + paintColor()[1] + ')';
+    G.input.setActionLabel('gadget', d ? { label, icon: d.icon } : null);
   },
 
   // ---- tools passthrough (tests / missions) ----------------------------------------------------------

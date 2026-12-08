@@ -1,10 +1,10 @@
 // MUGEN CITY — sandbox stunt pieces (module `sandbox`): procedural ramps, kicker, quarter pipe,
-// loop, pipe, walls, blocks, bridge decks, pillars, boost / bounce pads, trampoline and the giant
-// ball. Geometry is built once per kind (unit scale, shared materials) and instanced as meshes
+// loop, pipe, walls, blocks, bridge decks, pillars, boost / bounce pads, trampoline, the giant
+// ball, skate park pieces (half pipe, fun box, grind rail) and the bouncy castle (ふわふわ城). Geometry is built once per kind (unit scale, shared materials) and instanced as meshes
 // scaled by the piece's scale; colliders are generated per placed piece from the same vertex data
 // (cuboid / convex hull / trimesh) multiplied by the scale.
 //
-//   PIECES[kind] = {id, name, icon, size:[w,h,d] (m), pad?, dynamic?, mass?}
+//   PIECES[kind] = {id, name, icon, size:[w,h,d] (m), pad?, padTop? (pad surface height), dynamic?, mass?, group?}
 //   pieceObject(kind) → THREE.Group (shared geometry; dispose with disposePieceObject)
 //   pieceColliders(kind, s) → [{desc (RAPIER.ColliderDesc), x, y, z}] local offsets (scaled)
 //   ghostMaterial, applyGhost(object3d), tickPieces(dt) (animated pad textures)
@@ -27,6 +27,10 @@ export const PIECES = {
   bounce_pad: { id: 'bounce_pad', name: 'バウンドパッド', icon: 'bounce_pad', size: [3.4, 0.16, 3.4], pad: 'bounce' },
   trampoline: { id: 'trampoline', name: 'トランポリン', icon: 'trampoline', size: [4.4, 1, 4.4], pad: 'tramp' },
   ball: { id: 'ball', name: '巨大ボール', icon: 'ball', size: [4, 4, 4], dynamic: true, mass: 260 },
+  halfpipe: { id: 'halfpipe', name: 'ハーフパイプ', icon: 'skate', size: [8, 3.6, 13.4], group: 'skate' },
+  funbox: { id: 'funbox', name: 'ファンボックス', icon: 'ramp', size: [6, 1.2, 10], group: 'skate' },
+  rail: { id: 'rail', name: 'グラインドレール', icon: 'pipe', size: [0.5, 0.9, 8], group: 'skate' },
+  castle: { id: 'castle', name: 'ふわふわ城', icon: 'trampoline', size: [6, 4.4, 6], pad: 'tramp', padTop: 0.9, group: 'toy' },
 };
 export const PIECE_IDS = Object.keys(PIECES);
 
@@ -142,6 +146,10 @@ function mats() {
     mat: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, color: 0x15161a, roughness: 0.75, metalness: 0.05 }),
     ball: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, color: 0xffffff, map: ballTex, roughness: 0.3, metalness: 0.0 }),
     dark: mat,
+    inflA: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, color: 0xff4f7b, roughness: 0.32, metalness: 0.0 }),
+    inflB: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, color: 0xffd23f, roughness: 0.32, metalness: 0.0 }),
+    inflC: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, color: 0x3ad6ff, roughness: 0.32, metalness: 0.0 }),
+    inflD: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, color: 0xa47bff, roughness: 0.32, metalness: 0.0 }),
     chevron,
   };
   return M;
@@ -222,6 +230,28 @@ class GeoBuilder {
         ids.push(this.vert(cx + p[0] * hx, cy + p[1] * hy, cz + p[2] * hz, u, v));
       }
       this.quad(g, ids[0], ids[1], ids[2], ids[3], collide);
+    }
+  }
+  /** smooth-shaded tube from radius r (at cy) to r2 (at cy + h); r2 = 0 → cone; cap = top disc */
+  cyl(g, cx, cy, cz, r, h, seg, r2, cap) {
+    const n = seg || 14;
+    const rt = r2 === undefined ? r : r2;
+    const lo = [];
+    const hi = [];
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      lo.push(this.vert(cx + Math.sin(a) * r, cy, cz + Math.cos(a) * r, i / n, 0));
+      hi.push(this.vert(cx + Math.sin(a) * rt, cy + h, cz + Math.cos(a) * rt, i / n, 1));
+    }
+    for (let i = 0; i < n; i++) this.quad(g, lo[i], lo[i + 1], hi[i + 1], hi[i], false);
+    if (cap && rt > 0) {
+      const c = this.vert(cx, cy + h, cz, 0.5, 0.5);
+      const ring = [];
+      for (let i = 0; i <= n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        ring.push(this.vert(cx + Math.sin(a) * rt, cy + h, cz + Math.cos(a) * rt, 0.5 + Math.sin(a) * 0.5, 0.5 + Math.cos(a) * 0.5));
+      }
+      for (let i = 0; i < n; i++) this.tri(g, c, ring[i], ring[i + 1], false);
     }
   }
   build() {
@@ -509,6 +539,92 @@ function buildBall() {
   return { geo, mats: ['ball'], col: { type: 'ball', r: 2 }, center: true };
 }
 
+/** skate half pipe: two curved walls (R 4 m, 3.6 m high) around a 3 m flat, decks + steel coping */
+function buildHalfpipe() {
+  const R = 4;
+  const H = 3.6;
+  const FLAT = 1.5;
+  const DECK = 1.2;
+  const W = 8;
+  const tmax = Math.acos(1 - H / R);
+  const edge = FLAT + R * Math.sin(tmax);
+  const b = new GeoBuilder(3);
+  const prof = [[-edge - DECK, H], [-edge, H]];
+  const N = 14;
+  for (let i = N - 1; i >= 0; i--) {
+    const t = (i / N) * tmax;
+    prof.push([-FLAT - R * Math.sin(t), R - R * Math.cos(t)]);
+  }
+  for (let i = 0; i <= N; i++) {
+    const t = (i / N) * tmax;
+    prof.push([FLAT + R * Math.sin(t), R - R * Math.cos(t)]);
+  }
+  prof.push([edge + DECK, H]);
+  profileSolid(b, prof, W, true);
+  // front face of the first deck
+  const z0 = -edge - DECK;
+  const a = b.vert(-W / 2, 0, z0, 0, 0);
+  const c = b.vert(W / 2, 0, z0, W / 4, 0);
+  const d = b.vert(W / 2, H, z0, W / 4, H / 4);
+  const e = b.vert(-W / 2, H, z0, 0, H / 4);
+  b.quad(1, c, a, e, d, true);
+  // coping pipes
+  for (const sz of [-1, 1]) b.box(2, 0, H + 0.04, sz * (edge + 0.04), W / 2, 0.06, 0.06, false);
+  return { geo: b.build(), mats: ['concrete', 'paint', 'steel'], col: { type: 'mesh', pts: b.col } };
+}
+
+/** skate fun box: up-ramp, flat top with a grind rail, down-ramp */
+function buildFunbox() {
+  const b = new GeoBuilder(3);
+  profileSolid(b, [[-5, 0], [-2.2, 1.2], [2.2, 1.2], [5, 0]], 6, true);
+  b.box(2, 1.6, 1.55, 0, 0.05, 0.05, 2.4, false);
+  for (const z of [-2, 0, 2]) b.box(2, 1.6, 1.36, z, 0.035, 0.17, 0.035, false);
+  return { geo: b.build(), mats: ['concrete', 'paint', 'steel'], col: { type: 'hull', pts: b.col } };
+}
+
+/** grind rail: round-ish steel bar on posts with hazard feet */
+function buildRail() {
+  const b = new GeoBuilder(3);
+  b.box(0, 0, 0.84, 0, 0.05, 0.05, 4, false);
+  for (const z of [-3.4, 0, 3.4]) {
+    b.box(1, 0, 0.42, z, 0.035, 0.42, 0.035, false);
+    b.box(2, 0, 0.03, z, 0.22, 0.03, 0.22, false);
+  }
+  return { geo: b.build(), mats: ['steel', 'steel', 'hazard'], col: { type: 'box', hx: 0.08, hy: 0.45, hz: 4, cy: 0.45 } };
+}
+
+/** bouncy castle: inflatable floor (tramp pad at 0.9 m), padded walls on three sides, towers */
+function buildCastle() {
+  const b = new GeoBuilder(4);
+  b.box(0, 0, 0.45, 0, 3, 0.45, 3, false);
+  b.box(1, 0, 1.8, -2.75, 2.5, 0.9, 0.25, false);
+  b.box(1, -2.75, 1.8, 0.1, 0.25, 0.9, 2.6, false);
+  b.box(1, 2.75, 1.8, 0.1, 0.25, 0.9, 2.6, false);
+  // puffy rolls along the wall tops
+  for (let i = 0; i < 6; i++) {
+    const t = -2.2 + i * 0.88;
+    b.box(3, t, 2.85, -2.75, 0.3, 0.16, 0.3, false);
+    b.box(3, -2.75, 2.85, t + 0.1, 0.3, 0.16, 0.3, false);
+    b.box(3, 2.75, 2.85, t + 0.1, 0.3, 0.16, 0.3, false);
+  }
+  // entrance arch rolls
+  b.box(1, 0, 0.98, 2.92, 2.6, 0.1, 0.12, false);
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const x = sx * 2.75;
+      const z = sz * 2.75;
+      b.cyl(2, x, 0, z, 0.62, 3.5, 16, 0.58, false);
+      b.cyl(3, x, 3.5, z, 0.78, 0.2, 16, 0.78, false);
+      b.cyl(3, x, 3.7, z, 0.78, 0.9, 16, 0, false);
+    }
+  }
+  return {
+    geo: b.build(),
+    mats: ['inflB', 'inflA', 'inflC', 'inflD'],
+    col: { type: 'boxes', boxes: [[0, 0.45, 0, 3, 0.45, 3], [0, 1.8, -2.75, 2.75, 0.9, 0.25], [-2.75, 1.8, 0, 0.25, 0.9, 2.75], [2.75, 1.8, 0, 0.25, 0.9, 2.75]] },
+  };
+}
+
 const BUILDERS = {
   ramp: () => buildRamp(9, 5, 2.4, false, 0),
   ramp_big: () => buildRamp(18, 8, 6, true, 1.2),
@@ -524,6 +640,10 @@ const BUILDERS = {
   bounce_pad: () => buildPad('bounce_pad'),
   trampoline: buildTrampoline,
   ball: buildBall,
+  halfpipe: buildHalfpipe,
+  funbox: buildFunbox,
+  rail: buildRail,
+  castle: buildCastle,
 };
 
 const cache = new Map();

@@ -129,7 +129,7 @@ export const pieces = {
         for (const d of pieceColliders(p.piece, p.scale)) {
           const ox = d.x * c + d.z * s;
           const oz = -d.x * s + d.z * c;
-          d.desc.setFriction(p.piece === 'trampoline' ? 0.2 : 1.0);
+          d.desc.setFriction(p.piece === 'trampoline' || p.piece === 'castle' ? 0.2 : p.piece === 'rail' ? 0.15 : 1.0);
           p.colliders.push(G.physics.addStatic(d.desc, { pos: { x: p.pos.x + ox, y: p.pos.y + d.y, z: p.pos.z + oz }, rot: p.yaw, entity: p }));
         }
       }
@@ -199,7 +199,7 @@ export const pieces = {
       if (!Array.isArray(r) || !PIECES[r[0]]) continue;
       const [k, x, y, z, yaw, s] = r;
       if (![x, y, z].every(Number.isFinite)) continue;
-      this.add(k, x, y, z, Number(yaw) || 0, Number(s) || 1, { lazy: true });
+      this.add(k, x, y, z, Number(yaw) || 0, Math.max(0.5, Math.min(3, Number(s) || 1)), { lazy: true });
     }
     this.dirty = false;
   },
@@ -264,7 +264,8 @@ export const pieces = {
     if (this._cooling(p, pl) || !this._inside(p, pl.pos.x, pl.pos.y, pl.pos.z, 0.1)) return;
     const m = pl.motion;
     if (!m) return;
-    const top = p.pos.y + PIECES[p.piece].size[1] * p.scale;
+    const pd = PIECES[p.piece];
+    const top = p.pos.y + (pd.padTop || pd.size[1]) * p.scale;
     if (p.pad === 'tramp') {
       if (pl.pos.y > top + 0.4 || (m.vy > 1 && !pl.grounded)) return;
       const jumpBoost = G.input.btn('jump').down ? 7 : 0;

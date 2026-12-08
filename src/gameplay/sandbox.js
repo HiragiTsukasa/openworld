@@ -11,7 +11,8 @@
 //   G.sandbox.chaos.start(id) / stop(id?) / active / ids
 //   G.sandbox.build.{start(kind), stop(), place(kind, pos, yaw, scale), remove(piece), undo(), list, clear()}
 //   G.sandbox.inspect(entity) / inspectMode / act(action, entity)
-//   G.sandbox.used ("サンドボックス使用" save mark), markUsed(), spawned, clear()
+//   G.sandbox.used ("サンドボックス使用" save mark), markUsed(), spawned, clear(), clearAll() (全消去), budget()
+//   G.sandbox.toys.*  placeable toys / ropes / tool logic (sbx_toys.js)
 // Cheats stay on for the session (not saved); build pieces are saved per save slot (key `sandbox`).
 // Events: `cheat:change {name, on}`, `sandbox:used`, `sandbox:spawn {kind, id, entity}`,
 //         `sandbox:piece {piece, added}`, `sandbox:chaos {id, active}`, `sandbox:build {active}`.
@@ -26,6 +27,7 @@ import { chaos, aimPoint } from './sbx_chaos.js';
 import { inspector } from './sbx_inspect.js';
 import { registerCreativeApp, appTab, openCatalog, APP_TABS } from './sbx_app.js';
 import { flyState } from './sbx_fly.js';
+import { toys, TOY_DEFS, TOY_IDS } from './sbx_toys.js';
 
 export const CHEATS = {
   invincible: { label: '無敵', sub: 'ダメージを受けない(乗り物も)', icon: 'shield', group: 'body' },
@@ -83,10 +85,16 @@ export const CLASS_LABEL = { car: '乗用車', truck: 'トラック', bus: 'バ�
 export const CLASS_ICON = { car: 'car', truck: 'truck', bus: 'bus', bike: 'bike', bicycle: 'bike', boat: 'boat', heli: 'heli', plane: 'plane', tank: 'tank', special: 'ufo' };
 
 const CAPS = { vehicle: 24, npc: 30, animal: 12, prop: 40, structure: 12, pickup: 24 };
+/** everything the sandbox owns at once (spawns + toys ×3 + ropes); over it the oldest is recycled */
+const GLOBAL_CAP = 120;
+/** awake sandbox-owned physics bodies before the performance guard starts cleaning up */
+const ACTIVE_BUDGET = 90;
 export const GRAVITY_PRESETS = { normal: 1, moon: 0.17, zero: 0.03, heavy: 2.2 };
 export const SPEED_PRESETS = { slow: 0.35, normal: 1, fast: 2 };
 export const SCENIC_TYPES = ['viewpoint', 'lighthouse', 'observatory', 'ferris_wheel', 'pier', 'shrine', 'temple', 'onsen', 'dam', 'radio_tower', 'stadium', 'marina', 'stunt_jump'];
 
+let guardT = 2;
+let guardNote = -1e9;
 const cheats = {};
 for (const k in CHEATS) cheats[k] = false;
 const spawned = [];
@@ -171,6 +179,7 @@ export function removeEntity(e) {
   const i = spawned.indexOf(e);
   if (i >= 0) spawned.splice(i, 1);
   try {
+    if (e.sbxToy) return toys.remove(e);
     if (e.type === 'vehicle' && G.vehicles) {
       if (G.vehicles.list.indexOf(e) < 0) return false;
       if (G.player && G.player.vehicle === e) G.player.exitVehicle({ instant: true });
@@ -300,6 +309,10 @@ export const sandbox = registerSystem({
   structureKinds: STRUCTURE_KINDS,
   worldState: W,
   aimPoint,
+  /** placeable toys + rope / paint / size / balloon / firework tools (sbx_toys.js) */
+  toys,
+  toyDefs: TOY_DEFS,
+  toyIds: TOY_IDS,
 
   /** markUsed() — flags the save as sandbox-assisted (never blocks progress) */
   markUsed() {
@@ -427,6 +440,76 @@ export const sandbox = registerSystem({
       G.events.emit('sandbox:spawn', { kind, id, entity: e });
     }
     return e || null;
+  },
+
+  /**
+   * clearAll() → number of things removed. One-tap 全消去: spawns, toys, ropes, balloons, frozen
+   * objects, chaos, fireworks (build pieces stay — they belong to the save; see build.clear).
+   */
+  clearAll() {
+    let n = spawned.length + toys.count() + inspector.balloons.length + chaos.active.length;
+    try {
+      placer.stop();
+      chaos.stop();
+      inspector.close();
+      inspector.clear();
+      this.clear();
+      toys.clear();
+    } catch (err) {
+      reportError(err, 'sandbox', 'clearAll');
+    }
+    if (G.particles && G.player) G.particles.emit('confetti', G.player.pos, { count: 20 });
+    G.events.emit('sandbox:clearAll', { count: n });
+    return n;
+  },
+
+  /** budget() → {spawned, toys, ropes, balloons, total, cap} (the global budget) */
+  budget() {
+    const t = toys.stats();
+    return { spawned: spawned.length, toys: t.toys, ropes: t.ropes, balloons: inspector.balloons.length, total: spawned.length + t.toys * 3 + t.ropes, cap: GLOBAL_CAP };
+  },
+
+  /** performance / global-cap guard (~0.5 Hz): recycles the oldest sandbox things over budget */
+  _guard() {
+    const L = this.budget();
+    let over = L.total - GLOBAL_CAP;
+    // awake sandbox-owned bodies (spawned vehicles / props, toy parts)
+    let awake = 0;
+    for (const e of spawned) {
+      const b = e && e.body;
+      try {
+        if (b && b.isValid && b.isValid() && b.isDynamic && b.isDynamic() && !b.isSleeping()) awake++;
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    if (awake > ACTIVE_BUDGET) over = Math.max(over, Math.min(6, awake - ACTIVE_BUDGET));
+    let removed = 0;
+    const pv = G.player ? G.player.vehicle : null;
+    for (let i = 0; over > 0 && i < spawned.length; ) {
+      const e = spawned[i];
+      if (e === pv || (e && e.sbxDomino)) {
+        i++;
+        continue;
+      }
+      removeEntity(e);
+      over--;
+      removed++;
+    }
+    while (over > 0 && toys.list.length > 0) {
+      toys.remove(toys.list[0]);
+      over -= 3;
+      removed++;
+    }
+    if (removed) {
+      G.events.emit('sandbox:guard', { removed, awake, total: L.total });
+      const now = G.time.now;
+      if (now - guardNote > 30 && G.ui && G.ui.notify) {
+        guardNote = now;
+        G.ui.notify('数が多すぎるので古いものを片付けました', { icon: 'broom', duration: 2.4 });
+      }
+    }
+    return removed;
   },
 
   /** clear() — despawns everything created through spawn() (build pieces stay; see build.clear) */
@@ -780,6 +863,18 @@ export const sandbox = registerSystem({
       // let the interaction menu (same tap) open first, then replace it with the inspector
       this._pendingInspect = ent;
     });
+    // story missions: chaos stops (never soft-locks a mission); the creative app asks first
+    G.events.on('mission:start', () => {
+      try {
+        placer.stop();
+        if (chaos.active.length) {
+          chaos.stop();
+          if (G.ui && G.ui.notify) G.ui.notify('ミッション開始 カオスを止めました', { icon: 'explosion', duration: 2.4 });
+        }
+      } catch (err) {
+        reportError(err, 'sandbox', 'missionGuard');
+      }
+    });
     G.events.on('ui:waypoint', (w) => {
       this._waypoint = w ? { x: w.x, z: w.z } : null;
     });
@@ -807,6 +902,7 @@ export const sandbox = registerSystem({
       if (W.wantedLock) this.world.lockWanted(false);
       W.waves = null;
       this.clear();
+      toys.clear();
       pieces.clear();
       placer.history.length = 0;
       this.inspectMode = false;
@@ -835,6 +931,7 @@ export const sandbox = registerSystem({
 
   fixedUpdate(dt) {
     pieces.fixedUpdate(dt);
+    toys.fixedUpdate(dt);
     inspector.fixedUpdate(dt);
     // storm / sea strength override (after weather's own tick: order 88 > 32)
     if (W.waves !== null && G.weather) {
@@ -848,6 +945,7 @@ export const sandbox = registerSystem({
     placer.update(dt);
     chaos.update(dt);
     pieces.update(dt);
+    toys.update(dt);
     inspector.update(dt);
     if (this._pendingInspect) {
       const e = this._pendingInspect;
@@ -858,6 +956,15 @@ export const sandbox = registerSystem({
     if (streamT <= 0) {
       streamT = 0.5;
       pieces.stream();
+    }
+    guardT -= dt;
+    if (guardT <= 0) {
+      guardT = 2;
+      try {
+        this._guard();
+      } catch (err) {
+        reportError(err, 'sandbox', 'guard');
+      }
     }
     enforceT -= dt;
     if (enforceT <= 0) {
