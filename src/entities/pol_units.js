@@ -673,7 +673,8 @@ function carThink(u, dt) {
     u.leaveT += dt;
     const seated = seatedCrew(u);
     const alive = aliveCrew(u);
-    if (dr && dr.mode !== 'cruise' && (seated >= alive || u.leaveT > 14)) {
+    if (!dr) armourDrive(u, dt, 0, 0, true);
+    else if (dr.mode !== 'cruise' && (seated >= alive || u.leaveT > 14)) {
       try {
         dr.setMode('cruise');
       } catch (_) {
@@ -687,6 +688,7 @@ function carThink(u, dt) {
     // everybody inside is dead: the car stays where it is
     u.state = 'abandoned';
     if (dr && dr.mode !== 'stop') dr.setMode('stop');
+    else if (!dr) armourDrive(u, dt, 0, 0, true);
     if (dist > 70 && !cameraSees(v.pos.x, v.pos.y, v.pos.z, 3)) removeUnit(u, false);
     return;
   }

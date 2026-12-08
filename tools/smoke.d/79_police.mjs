@@ -234,12 +234,21 @@ export default async (page, h) => {
     G.economy.spend(G.economy.money, 'test');
     out.poor = G.police.bribe();
     out.poorLevel = G.police.level;
+    // the in-game route: the fixer contact on the phone
+    const fx = G.phone && G.phone.contacts ? G.phone.contacts.find((c) => c.id === 'fixer') : null;
+    out.contact = !!fx;
+    if (fx) {
+      G.debug.give('money', G.police.bribeFee() + 10);
+      fx.onCall(fx);
+      out.viaPhone = G.police.level;
+    }
     G.police.reset();
     return out;
   });
   h.log('bribe: ' + JSON.stringify(br));
   h.assert(br.fee > 0 && br.ok === true && br.paid === br.fee && br.level === 0, 'a bribe pays the fee for the level and clears it');
   h.assert(br.poor === false && br.poorLevel === 1, 'no money, no bribe');
+  h.assert(!br.contact || br.viaPhone === 0, 'calling the fixer on the phone pays the bribe');
 
   // ---- lock / ignore ----------------------------------------------------------------------------------
   const lk = await h.evalG((G) => {

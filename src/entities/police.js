@@ -499,6 +499,32 @@ export const police = registerSystem({
 
   init() {
     crimeInit();
+    // the fixer on the phone: the in-game way to bribe (optional ui API)
+    const ph = G.phone;
+    if (ph && typeof ph.addContact === 'function') {
+      try {
+        ph.addContact({
+          id: 'fixer',
+          name: '裏の弁護士 ゴトウ',
+          icon: 'shield',
+          color: '#2DE2E6',
+          sub: '手配のもみ消し (手配度に応じて)',
+          onCall: () => {
+            const say = (t) => G.ui && G.ui.subtitle && G.ui.subtitle(t, { speaker: 'ゴトウ', duration: 3.2 });
+            if (S.level <= 0) say('「今は何も困ってないだろう? 用がある時にかけてこい」');
+            else if (S.locked !== null) say('「この件は大きすぎる。俺には無理だ」');
+            else if (S.level >= 4 && S.seen) say('「追われてる最中じゃ手が出せん。まず撒いてこい」');
+            else {
+              const fee = this.bribeFee();
+              if (this.bribe()) say('「¥' + fee.toLocaleString() + ' で話はつけた。しばらく大人しくしてろ」');
+              else say('「¥' + fee.toLocaleString() + ' 用意してから電話しろ」');
+            }
+          },
+        });
+      } catch (err) {
+        reportError(err, 'police', 'phone contact');
+      }
+    }
     G.events.on('game:new', () => this.reset());
     G.events.on('debug:resetState', () => {
       S.locked = null;
