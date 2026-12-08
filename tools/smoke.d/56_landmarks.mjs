@@ -245,6 +245,31 @@ async function run(page, h) {
   h.assert(walk.events.includes('exit:' + walk.id) && walk.after === 0, 'interior:exit fired when walking back out');
   h.assert(walk.errors.length === 0, 'no errors during the walk-in (' + walk.errors.join('; ') + ')');
 
+  // ---- browsing customers: spawned inside at the browse spots near, despawned when far ----------
+  const cust = await h.evalG((G, id) => {
+    const rec = G.landmarks.get(id);
+    const b = rec.bounds;
+    const errs0 = G.debug.errors.length;
+    G.landmarks.spawnCustomers = true;
+    G.player.teleport(b.cx + Math.sin(b.yaw) * (b.d * 0.5 + 5), NaN, b.cz + Math.cos(b.yaw) * (b.d * 0.5 + 5), b.yaw + Math.PI);
+    G.debug.advance(1.6, { render: false });
+    const mine = () => G.npcs.list.filter((n) => n.alive && n.isCustomer && n.shopAt && n.shopAt.id === id);
+    const near = mine();
+    const inside = near.filter((n) => {
+      const def = G.interiors.at(n.pos.x, n.pos.z, n.pos.y + 0.9);
+      return def && def.poi && def.poi.id === id;
+    }).length;
+    const browse = (G.landmarks.spots(id).browse || []).length;
+    G.player.teleport(b.cx + 160, NaN, b.cz + 160, 0);
+    G.debug.advance(1.6, { render: false });
+    const after = mine().length;
+    G.landmarks.spawnCustomers = false;
+    return { browse, near: near.length, inside, after, errors: G.debug.errors.slice(errs0).map((e) => e.msg + ' @' + e.system) };
+  }, walk.id);
+  h.log('customers: ' + JSON.stringify(cust));
+  h.assert(cust.browse >= 2 && cust.near >= 1 && cust.inside === cust.near, 'konbini customers spawn at browse spots inside the interior (' + cust.near + '/' + cust.browse + ', inside ' + cust.inside + ')');
+  h.assert(cust.after === 0 && cust.errors.length === 0, 'customers are despawned when the player leaves (' + cust.after + ' left; ' + cust.errors.join('; ') + ')');
+
   // screenshot from the door, looking at the counter
   await h.evalG((G, a) => {
     const d = a.door;

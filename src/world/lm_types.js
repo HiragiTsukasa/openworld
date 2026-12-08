@@ -178,6 +178,12 @@ function redLamp(ctx, x, y, z) {
 // convenience store
 // ------------------------------------------------------------------------------------------------
 
+/** browse(ctx, x, z, yaw) — a spot where a customer stands looking at goods (lot frame, yaw 0 = +z) */
+function browse(ctx, x, z, yaw) {
+  const l = ctx.out.spots.browse || (ctx.out.spots.browse = []);
+  l.push({ x, y: ctx.B.yOff, z, yaw, kind: 'browse' });
+}
+
 function* convenience_store(ctx) {
   const { B, rec, rng } = ctx;
   const hw = rec.w * 0.5;
@@ -250,9 +256,11 @@ function* convenience_store(ctx) {
   if (cx + 2.4 > x) x = cx + 2.6;
   while (x < f.x1 - 1.6) {
     K.shelfUnit(ctx, x, (za + zb) * 0.5, zb - za, 'z', { h: 1.55, levels: 4 });
+    if (x + 2.3 < f.x1 - 1.6) browse(ctx, x + 1.15, za + 0.8 + ctx.rng.range(0, Math.max(0, zb - za - 1.6)), ctx.rng.chance(0.5) ? PI * 0.5 : -PI * 0.5);
     x += 2.3;
     yield;
   }
+  browse(ctx, (f.x0 + f.x1) * 0.5 + ctx.rng.range(-1.5, 1.5), f.z0 + 1.75, PI);
   yield;
   // magazine rack along the front glass (right of the door)
   const mx0 = r.door.x + 1.5;
@@ -337,6 +345,7 @@ function* gun_shop(ctx) {
     const len = Math.min(3.2, f.w * 0.5 - 2.9);
     const items = [C.black, C.charcoal, col(0x6b7a3a), C.black, C.steel];
     if (len >= 1.2) for (let z = f.z0 + 5.4; z < f.z1 - 2.4; z += 2.5) for (const sd of [-1, 1]) K.displayCase(ctx, sd * (1.2 + len * 0.5), z, len, 'x', { items, bed: col(0x7a8a5a) });
+    if (len >= 1.2) for (let z = f.z0 + 5.4; z < f.z1 - 2.4; z += 2.5) browse(ctx, (ctx.rng.chance(0.5) ? -1 : 1) * (1.2 + len * 0.5), z + 0.95, PI);
   }
   yield;
   // target poster
@@ -395,6 +404,10 @@ function* clothing_shop(ctx) {
   K.clothesRack(ctx, f.x0 + 0.55, (zr0 + zr1) * 0.5, zr1 - zr0, 'z');
   K.clothesRack(ctx, f.x1 - 0.55, (zr0 + zr1) * 0.5, zr1 - zr0, 'z');
   if (f.w > 9) K.clothesRack(ctx, 0.9, (zr0 + 1 + zr1) * 0.5, zr1 - zr0 - 1, 'z');
+  for (const zz of [zr0 + (zr1 - zr0) * 0.3, zr0 + (zr1 - zr0) * 0.7]) {
+    browse(ctx, f.x0 + 1.35, zz, -PI * 0.5);
+    browse(ctx, f.x1 - 1.35, zz, PI * 0.5);
+  }
   yield;
   // folded clothes table
   const tx = f.w > 9 ? -1.8 : 0;
@@ -508,12 +521,14 @@ function* bank(ctx) {
     if (z < f.z0 + 4) break;
     B.boxC('int_furn', f.x1 - 0.75, 0.04, z - 0.4, f.x1 - 0.02, 1.5, z + 0.4, { col: C.offwhite });
     B.panel('int_glow', f.x1 - 0.76, 1.2, z, 0.5, 0.35, 'w', { col: C.cyan, glow: 1 });
+    browse(ctx, f.x1 - 1.35, z, PI * 0.5);
   }
   yield;
   // queue ropes towards the tellers, consultation desks on the left, planters
   if (f.d > 10) {
     const qz0 = f.z0 + 4.6;
     const qz1 = Math.min(f.z1 - 4.4, qz0 + 4.5);
+    for (let z = qz0; z < qz1; z += 1.1) browse(ctx, 0, z, PI);
     for (const qx of [-1.3, 1.3]) {
       const pts = [];
       for (let z = qz0; z <= qz1 + 0.01; z += 1.5) pts.push([qx, z]);
@@ -610,8 +625,16 @@ function* casino(ctx) {
     for (let i = 0; i < n; i++) {
       const x = f.x0 + 3.2 + i * 0.9;
       if (x > f.x1 - 3.2) break;
-      slotMachine(ctx, x, z, 's');
-      if (r < rows - 1) slotMachine(ctx, x, z + 0.75, 'n');
+      if (r < rows - 1) {
+        // back-to-back pair, screens facing the aisles
+        slotMachine(ctx, x, z, 'n');
+        slotMachine(ctx, x, z + 0.75, 's');
+        if (i % 3 === 1) browse(ctx, x, z - 0.8, PI);
+        if (i % 3 === 2) browse(ctx, x, z + 1.55, 0);
+      } else {
+        slotMachine(ctx, x, z, 's');
+        if (i % 3 === 0) browse(ctx, x, z + 0.8, PI);
+      }
     }
   }
   yield;
@@ -735,6 +758,7 @@ function* hospital(ctx) {
     const z = L.z1 - 3.4 - i * 2.0;
     if (z < L.z0 + 5.5) break;
     if (L.x1 > 8) K.chairRow(ctx, L.x1 - 6.5, z, 6, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
+    if (L.x1 > 8 && i === 0) browse(ctx, L.x1 - 3.5, z + 1.0, PI);
     if (L.x0 < -8) K.chairRow(ctx, L.x0 + 2.0, z, 5, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
   }
   yield;
@@ -777,6 +801,7 @@ function* hospital(ctx) {
     D.wallDoor(ctx, L.x0, L.z0 + 6.4, 'e', { uv: ctx.sign('診察室 2', ST.hospital), col: C.mint });
   }
   D.hangingSign(ctx, 0, H - 0.6, L.z1 - 3.0, 2.6, 0.45, 's', ctx.sign('総合案内 ↑', ST.hospital), H);
+  browse(ctx, -1.5 + 1.6, L.z0 + 4.6, PI);
   D.bin(ctx, L.x0 + 0.45, L.z1 - 4.5);
   D.waterCooler(ctx, L.x1 - 0.4, L.z1 - 2.6);
   if (L.x1 > 8) D.bench(ctx, L.x1 - 0.5, L.z0 + 7.4, 2.2, 'z', { col: C.mint });
@@ -1057,7 +1082,10 @@ function* gas_station(ctx) {
       // shallow kiosk: drinks fridge on the back wall right of the door line, snacks shelf by it
       const fx0 = Math.max(k.x0 + 0.4, -0.4);
       const fx1 = Math.min(k.x1 - 1.1, fx0 + 4.2);
-      if (fx1 - fx0 > 1.4) K.fridgeWall(ctx, fx0, fx1, k.z0 + 0.3, 's');
+      if (fx1 - fx0 > 1.4) {
+        K.fridgeWall(ctx, fx0, fx1, k.z0 + 0.3, 's');
+        browse(ctx, (fx0 + fx1) * 0.5, k.z0 + 1.75, PI);
+      }
       const sx1 = Math.min(-0.6, k.x1 - 1.0);
       if (sx1 - (k.x0 + 0.5) > 1.2) K.shelfUnit(ctx, (k.x0 + 0.5 + sx1) * 0.5, k.z0 + 0.35, sx1 - (k.x0 + 0.5), 'x', { h: 1.5, levels: 4, both: false, side: 1, depth: 0.45, goods: ['cup', 'snack', 'box', 'snack'] });
     }
@@ -1114,6 +1142,7 @@ function* car_dealer(ctx) {
     B.cyl('int_furn', x, 0.04, z, 2.6, 0.08, { col: C.chrome, segs: 24 });
     const pick = ids.splice(rng.int(ids.length), 1)[0];
     ctx.out.vehicles.push({ ids: [pick], x, z, yaw: rng.range(-0.5, 0.5), kind: 'display', y: 0.12 });
+    if (i === 0) browse(ctx, x + 1.2, z + 3.0, PI + 0.4);
   }
   yield;
   // sales desk + chairs + poster

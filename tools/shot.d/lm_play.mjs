@@ -10,6 +10,7 @@ export default async (page, h) => {
   await h.evalG((G) => {
     G.landmarks.spawnVehicles = true;
     G.landmarks.spawnClerks = true;
+    G.landmarks.spawnCustomers = true;
   });
   for (const type of (process.env.LM_TYPE || 'convenience_store').split(',')) {
     const info = await h.evalG(

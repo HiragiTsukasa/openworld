@@ -211,7 +211,7 @@ const _q = [];
 const _w = [0, 0, 0];
 let vehTimer = 0;
 let clerkTimer = 0;
-const stats = { built0: 0, built1: 0, items: 0, meshes: 0, colliders: 0, panes: 0, broken: 0, pumpsBlown: 0, vehicles: 0, clerks: 0, doors: 0, shutters: 0, interiors: 0, buildMs: 0, worstMs: 0, worstSignMs: 0 };
+const stats = { built0: 0, built1: 0, items: 0, meshes: 0, colliders: 0, panes: 0, broken: 0, pumpsBlown: 0, vehicles: 0, clerks: 0, doors: 0, shutters: 0, interiors: 0, buildMs: 0, worstMs: 0, worstSignMs: 0, customers: 0 };
 
 const chunkKeyOf = (x, z) => Math.floor((x + HALF) / CHUNK) * PER_SIDE + Math.floor((z + HALF) / CHUNK);
 
@@ -574,7 +574,7 @@ function* buildItem(rec, buckets, mode) {
   if (dry) return null;
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
-    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris, signCells: cells,
+    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], customers: [], customersDone: false, interiorIds: [], tris: B.tris, signCells: cells,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
 }
@@ -1230,6 +1230,67 @@ function updateClerks(item, d2) {
   }
 }
 
+// customers browsing inside (per type, at the generator's `browse` spots)
+const CUSTOMERS = { convenience_store: 2, clothing_shop: 2, bank: 2, casino: 3, hospital: 2, gun_shop: 1, car_dealer: 1, gas_station: 1 };
+
+function updateCustomers(item, d2) {
+  const list = item.customers;
+  const far = d2 > 80 * 80;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const n = list[i];
+    if (!n.alive || far) {
+      if (n.alive) {
+        try {
+          G.npcs.despawn(n);
+        } catch (_err) {
+          /* ignore */
+        }
+      }
+      list.splice(i, 1);
+    }
+  }
+  if (far) item.customersDone = false;
+  if (!landmarks.spawnCustomers || item.customersDone || !G.npcs || typeof G.npcs.spawn !== 'function') return;
+  if (!(d2 < 45 * 45 && item.physicsOn)) return;
+  const spots = item.rec.spots && item.rec.spots.browse;
+  const want = Math.min(CUSTOMERS[item.rec.type] || 0, spots ? spots.length : 0);
+  item.customersDone = true;
+  if (!want) return;
+  // a different handful of spots / faces on every visit (gameplay randomness)
+  const idx = [];
+  for (let i = 0; i < spots.length; i++) idx.push(i);
+  for (let i = 0; i < want; i++) {
+    const j = i + Math.floor(Math.random() * (idx.length - i));
+    const t = idx[i];
+    idx[i] = idx[j];
+    idx[j] = t;
+    const sp = spots[idx[i]];
+    try {
+      const n = G.npcs.spawn({ pos: { x: sp.x, y: sp.y, z: sp.z }, yaw: sp.yaw, behavior: 'idle', persistent: true, seed: (Math.random() * 1e9) | 0 });
+      if (!n) break;
+      n.isCustomer = true;
+      n.shopAt = item.rec.poi;
+      list.push(n);
+      stats.customers++;
+    } catch (err) {
+      reportError(err, 'landmarks', 'customer');
+      break;
+    }
+  }
+}
+
+function releaseCustomers(item) {
+  for (const n of item.customers) {
+    try {
+      if (n.alive && G.npcs) G.npcs.despawn(n);
+    } catch (_err) {
+      /* ignore */
+    }
+  }
+  item.customers.length = 0;
+  item.customersDone = false;
+}
+
 function releaseClerks(item) {
   if (!G.interiors || !G.interiors.defs) return;
   for (const id of item.interiorIds) {
@@ -1331,6 +1392,7 @@ function disposeChunk(chunk) {
     removeBodies(item);
     releaseVehicles(item);
     releaseClerks(item);
+    releaseCustomers(item);
     if (item.signCells) {
       if (atlas) for (const r of item.signCells) atlas.release(r);
       item.signCells = null;
@@ -1385,6 +1447,8 @@ export const landmarks = registerSystem({
 
   /** spawn clerk NPCs at counters (default: off in test mode) */
   spawnClerks: true,
+  /** spawn a few browsing customers inside shops (default: off in test mode) */
+  spawnCustomers: true,
   /** spawn display / service vehicles near landmarks (default: off in test mode) */
   spawnVehicles: true,
   /** look tuning: interior emissive fill, sign back-light and glow strength by day / night */
@@ -1652,6 +1716,7 @@ export const landmarks = registerSystem({
     if (G.flags && G.flags.test) {
       // deterministic tests: no staff / service vehicles unless a scenario turns them on
       this.spawnClerks = false;
+      this.spawnCustomers = false;
       this.spawnVehicles = false;
     }
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
@@ -1710,7 +1775,10 @@ export const landmarks = registerSystem({
         if (item.out.shutters.length) updateShutters(item, dt);
       }
       if (doVeh && this.spawnVehicles && item.vlive.length) updateVehicles(item, d2);
-      if (doClerk && item.interiorIds.length) updateClerks(item, d2);
+      if (doClerk && item.interiorIds.length) {
+        updateClerks(item, d2);
+        updateCustomers(item, d2);
+      }
     }
   },
 });

@@ -10,6 +10,7 @@ export default async (page, h) => {
   await h.evalG((G) => {
     G.landmarks.spawnVehicles = true;
     G.landmarks.spawnClerks = true;
+    G.landmarks.spawnCustomers = true;
   });
   for (const type of (process.env.LM_TYPE || 'convenience_store').split(',')) await one(page, h, type);
 };
@@ -48,6 +49,8 @@ async function one(page, h, type) {
         if (r2.lod === 0) break;
         G.debug.advance(0.5, { render: false });
       }
+      // staff / customers / display vehicles spawn on a 0.5–0.7 s cadence
+      G.debug.advance(1.6, { render: false });
       return { poi: { id: poi.id, name: poi.name, x: poi.x, y: poi.y, z: poi.z, yaw: poi.yaw }, bounds: b, spots: r2.spots, built: r2.built, lod: r2.lod, stats: G.landmarks.stats(), errors: G.debug.errors.length };
     },
     { type, idx, sort: process.env.LM_SORT || '', nx: near[0], nz: near[1], hour: process.env.LM_HOUR ? Number(process.env.LM_HOUR) : null }
