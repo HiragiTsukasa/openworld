@@ -68,6 +68,11 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
 - Painted stripes (`B.line` / `rectOutline` / `K.bayLine`, bucket `mark`) always face up whatever
   way the line runs; `ctx.groundY(lx, lz)` / `ctx.surface(lx, lz)` give the real ground height
   (+ 5 cm) and ground cover outside the lot (kerb finding, light pools on the sidewalk).
+- Signs: one 2048² `SignAtlas` (126 horizontal + 25 vertical cells, half size at low quality).
+  Cells are reference counted per built item (`atlas.retain / release`); when the atlas is full
+  the oldest cell no built landmark uses is redrawn for the new text, so a long session across
+  the island never ends up with blank signs (`stats().atlasCells / atlasFree / atlasRecycled`,
+  `G.landmarks.atlas`).
 - Lighting without real lights: interiors use a shader model (outdoor ambient / sun scaled down,
   a shaped emissive fill), ceiling lamps are HDR emissive, signs glow by `G.sky.nightFactor`,
   fronts throw baked light pools / spill onto the forecourt at night. One real `PointLight`
@@ -106,7 +111,7 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
 - `stats()` → counters (`built0`, `built1`, `meshes`, `colliders` (live), `collidersMade`,
   `panes`, `broken`, `pumpsBlown`, `vehicles` (spawned total), `liveVehicles`, `clerks`,
   `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `byType`,
-  `records`, `atlasCells`, `brokenPanes`); also `G.debug.landmarks()`.
+  `records`, `atlasCells`, `atlasFree`, `atlasRecycled`, `brokenPanes`); also `G.debug.landmarks()`.
 - flags: `spawnClerks`, `spawnVehicles` — both default **false** under `?test=1` so other
   scenarios see a deterministic world; scenarios / shot scripts switch them on.
 
