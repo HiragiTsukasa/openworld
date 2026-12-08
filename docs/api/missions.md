@@ -185,3 +185,6 @@ local stories every few minutes.
 
 * Properties have no grant API: a property reward credits its price and buys it at once.
 * Banners / subtitles advance with game time, so they stay up in paused test screenshots.
+* A story start shows the chapter title card (`G.ui.banner`, style `mission`); the HUD objective
+  is held back ~3.3 s so the two never overlap (`run.objText` / `state().objective` are set at once).
+* Giver pins (`misg3d_<role>`) hide while the player is within 9 m (speech bubble + chip instead).
