@@ -179,6 +179,8 @@ function detach(st, it, info, boost) {
     worldOf(st, spec, _p, null);
     pieces.free(pc);
     shatterGlass(_p, spec.hx * 2, spec.hy * 2, Math.sin(st.yaw), Math.cos(st.yaw), info, !!st.def.alarm, false);
+    // a glazed frame with no glass left is an opening: bullets and people pass through
+    if (st.material === 'glass' && st.colliders.length && !st.items.some((o) => o.spec.glass && !o.gone)) removeColliders(st);
     return;
   }
   // push away from the hit (or along it), a little upward, tumbling
@@ -259,7 +261,7 @@ class Structure {
     const type = info && info.type ? info.type : 'collision';
     const md = materialOf(this.material);
     let a = amount;
-    if (type === 'bullet') a *= md.bulletMul;
+    if (type === 'bullet') a *= this.material === 'glass' ? 0.3 : md.bulletMul;
     else if (type === 'explosion') a *= 2.5;
     else if (type === 'melee') a *= this.material === 'glass' ? 3 : this.material === 'metal' || this.material === 'concrete' ? 0.5 : 1.2;
     else if (type === 'fire') {
@@ -267,6 +269,7 @@ class Structure {
     } else if (type === 'electric' || type === 'drown') return 0;
     // a hit on a pane breaks that pane whatever is left of the frame
     const pt = info && info.point && Number.isFinite(info.point.x) ? info.point : null;
+    let pane = false;
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
       if (it.gone || !it.spec.glass) continue;
@@ -277,9 +280,14 @@ class Structure {
         const dz = pt.z - _p.z;
         const lat = Math.abs(dx * Math.cos(this.yaw) - dz * Math.sin(this.yaw));
         const dep = Math.abs(dx * Math.sin(this.yaw) + dz * Math.cos(this.yaw));
-        if (lat < it.spec.hx + 0.12 && Math.abs(pt.y - _p.y) < it.spec.hy + 0.12 && dep < 0.6) detach(this, it, info);
+        if (lat < it.spec.hx + 0.12 && Math.abs(pt.y - _p.y) < it.spec.hy + 0.12 && dep < 0.6) {
+          detach(this, it, info);
+          pane = true;
+        }
       }
     }
+    // a bullet spends itself on the pane it shattered: the frame stands
+    if (pane && type === 'bullet') return amount;
     this.health = Math.max(0, this.health - a);
     if (pt && type !== 'fire') {
       const m = md.impact;
@@ -644,9 +652,9 @@ export const destruction = registerSystem({
     const md = materialOf(cfg.material);
     const type = info && info.type;
     let a = amount;
-    if (type === 'bullet') a *= md.bulletMul;
+    if (type === 'bullet') a *= cfg.explosive ? 1 : md.bulletMul;
     else if (type === 'explosion') a *= 2;
-    else if (type === 'fire' && !md.flammable) return false;
+    else if (type === 'fire' && !md.flammable && !cfg.explosive) return false;
     cfg.hp -= a;
     entity.health = Math.max(0, cfg.hp);
     if (cfg.hp > 0) {

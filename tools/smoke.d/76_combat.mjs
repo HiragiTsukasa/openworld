@@ -426,11 +426,20 @@ export default async (page, h) => {
     const L = window.__cmb;
     const p = G.player;
     const out = { used: {}, errors: 0, modelIds: [], melee: {} };
-    const dummy = rig.npc(9, 0);
-    G.debug.advance(0.2, { render: false });
-    dummy.maxHealth = dummy.health = 1e6; // survives every weapon (the loop checks firing, not killing)
+    let dummy = null;
+    // a target 9 m ahead that survives every weapon (the loop checks firing, not killing); it is
+    // replaced when a weapon knocked it away or scared it off, so every weapon has something to aim at
+    const freshDummy = () => {
+      const at = rig.ahead(9, 0);
+      if (dummy && dummy.alive !== false && dummy.state === 'idle' && Math.hypot(dummy.pos.x - at.x, dummy.pos.z - at.z) < 1.5) return;
+      if (dummy) rig.kill([dummy]);
+      dummy = rig.npc(9, 0);
+      G.debug.advance(0.2, { render: false });
+      dummy.maxHealth = dummy.health = 1e6;
+    };
     const errs0 = G.debug.errors.length;
     for (const id of ids) {
+      freshDummy();
       I.give(id);
       I.equip(id);
       G.debug.advance(0.1, { render: true });
@@ -445,7 +454,12 @@ export default async (page, h) => {
       out.used[id] = n;
       G.debug.advance(0.5, { render: true });
     }
-    // melee through the player trigger: fists on a close target
+    // melee through the player trigger: fists on a close target (the molotov / flamethrower pools
+    // would make a fresh NPC run from the fire before the punch lands)
+    if (G.fire && G.fire.clear) G.fire.clear(true);
+    p.teleport(rig.X0, NaN, rig.Z0, rig.yaw); // a close blast may have pushed the player off the mark
+    G.cameraRig.yaw = rig.yaw;
+    G.debug.advance(0.3, { render: false });
     const close = rig.npc(1.3, 0.2);
     G.debug.advance(0.2, { render: false });
     I.equip('fist');
@@ -461,6 +475,7 @@ export default async (page, h) => {
     W.reload('rifle');
     G.debug.advance(2.5, { render: false });
     const clip0 = I.clip('rifle');
+    freshDummy();
     p.aimTarget = dummy;
     const fire0 = L.fire;
     G.input.simulate({ buttons: { attack: true } });

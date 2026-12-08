@@ -1463,7 +1463,7 @@ export const fire = registerSystem({
     now = G.time.game;
     tick++;
     fuelMisses = 0;
-    if (!cells.length && !entFires.length && !leaks.size && !vegQueue.length) {
+    if (!cells.length && !hearths.length && !entFires.length && !leaks.size && !vegQueue.length) {
       if ((tick & 255) === 0) this._gc();
       simMs *= 0.95;
       return;
