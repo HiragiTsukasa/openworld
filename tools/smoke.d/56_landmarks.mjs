@@ -382,6 +382,41 @@ async function run(page, h) {
     h.assert(deck.errors.length === 0, 'no errors around the deck (' + deck.errors.join('; ') + ')');
   }
 
+  // ---- a bullet through shop glass: raycast → pane entity → G.combat.dealDamage shatters it ------------
+  const shotGlass = await h.evalG((G) => {
+    const poi = G.world.poisOfType('clothing_shop').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];
+    if (!poi || !G.combat || typeof G.combat.dealDamage !== 'function') return { missing: true };
+    const rec = G.landmarks.get(poi.id);
+    const b = rec.bounds;
+    const fx = Math.sin(b.yaw);
+    const fz = Math.cos(b.yaw);
+    G.debug.teleport(b.cx + fx * (b.d * 0.5 + 4), b.cz + fz * (b.d * 0.5 + 4));
+    for (let i = 0; i < 6 && G.landmarks.get(poi.id).lod !== 0; i++) {
+      G.debug.settle(30000);
+      G.debug.advance(0.5, { render: false });
+    }
+    G.debug.advance(0.5, { render: false });
+    const panes = G.landmarks.panes(poi.id);
+    const idx = panes.findIndex((p) => !p.broken && p.w > 1);
+    if (idx < 0) return { noPane: true, panes: panes.length };
+    const p = panes[idx];
+    const hit = G.physics.raycast({ x: p.x + fx * 1, y: p.y, z: p.z + fz * 1 }, { x: -fx, y: 0, z: -fz }, 4);
+    const ent = hit && hit.entity;
+    const broken0 = G.landmarks.stats().broken;
+    if (ent) G.combat.dealDamage(ent, 60, { type: 'bullet', point: hit.point, instigator: G.player, weapon: 'pistol' });
+    G.debug.advance(0.3, { render: false });
+    const after = G.landmarks.panes(poi.id)[idx];
+    const hit2 = G.physics.raycast({ x: p.x + fx * 1, y: p.y, z: p.z + fz * 1 }, { x: -fx, y: 0, z: -fz }, 1.6);
+    return { type: ent ? ent.type : null, dist: hit ? +hit.distance.toFixed(2) : null, broken: !!after.broken, delta: G.landmarks.stats().broken - broken0, open: !hit2 || hit2.distance > 1.3, errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
+  });
+  h.log('bullet vs glass: ' + JSON.stringify(shotGlass));
+  if (!shotGlass.missing) {
+    h.assert(shotGlass.type === 'structure' && Math.abs(shotGlass.dist - 1) < 0.3, 'a ray from the street hits the pane entity (' + shotGlass.type + ' at ' + shotGlass.dist + ' m)');
+    h.assert(shotGlass.broken && shotGlass.delta === 1, 'bullet damage shatters exactly that pane');
+    h.assert(shotGlass.open, 'the broken pane no longer blocks rays');
+    h.assert(shotGlass.errors.length === 0, 'no errors (' + shotGlass.errors.join('; ') + ')');
+  }
+
   // ---- gas pump explosion -------------------------------------------------------------------------------
   const pump = await h.evalG((G) => {
     const poi = G.world.poisOfType('gas_station').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];

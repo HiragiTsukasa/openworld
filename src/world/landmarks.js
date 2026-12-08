@@ -374,6 +374,11 @@ function* buildItem(rec, buckets, mode) {
       const gy = W && W.groundAt ? W.groundAt(wx, wz) : rec.y;
       return (Number.isFinite(gy) ? gy - rec.y : 0) + 0.05;
     },
+    // ground cover under a lot-frame point ('road', 'sidewalk', 'grass', …) | null
+    surface: (lx, lz) => {
+      const W = G.world;
+      return W && W.surfaceAt ? W.surfaceAt(frame.cx + lx * frame.c + lz * frame.s, frame.cz - lx * frame.s + lz * frame.c) : null;
+    },
   };
   let ms = 0;
   let worst = 0;

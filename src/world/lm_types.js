@@ -1471,11 +1471,43 @@ function* helipad(ctx) {
 function* taxi_stand(ctx) {
   const { B, rec } = ctx;
   yield;
-  // a pole sign (two-sided) and a small bench; footprint 3 × 1.5 m around the POI
-  K.pylon(ctx, 0, 0, 3.2, ctx.sign('タクシー乗り場', ST.taxi), { w: 1.6, boardH: 0.5, poleR: 0.06, poleCol: C.charcoal, backCol: C.charcoal });
+  // a two-sided pole sign with a lit roof beacon, a bench with a backrest and a small lamp;
+  // footprint 4 × 3 m around the POI, the stand bay is painted on the carriageway beyond the kerb
+  K.pylon(ctx, 1.55, -0.3, 3.3, ctx.sign('タクシー乗り場', ST.taxi), { w: 1.6, boardH: 0.5, poleR: 0.06, poleCol: C.charcoal, backCol: C.charcoal });
   if (!ctx.detail) return;
-  B.boxC('metal_painted', -1.2, 0.0, -0.9, 1.2, 0.45, -0.5, { col: C.charcoal });
-  B.box('int_furn', -1.2, 0.45, -0.9, 1.2, 0.5, -0.5, { col: C.yellow });
+  B.box('int_glow', 1.3, 3.42, -0.42, 1.8, 3.66, -0.18, { col: C.yellow, glow: 1.6, faces: 'nsewt' });
+  B.ceiling('int_glow', 0.9, -0.5, 2.2, -0.1, 2.68, { col: C.warmwhite, glow: 1.2 });
+  K.lightPool(ctx, 0.6, 0.5, 3.0, C.warmwhite, 0.4);
+  // bench
+  for (const lx of [-1.25, 0.25]) B.box('metal_painted', lx - 0.04, 0.0, -0.95, lx + 0.04, 0.42, -0.5, { col: C.charcoal });
+  B.box('metal_painted', -1.4, 0.42, -0.98, 0.4, 0.48, -0.5, { col: C.yellow, faces: 'nsewtb' });
+  B.box('metal_painted', -1.4, 0.56, -1.0, 0.4, 0.95, -0.95, { col: C.yellow, faces: 'nsewtb' });
+  for (const lx of [-1.25, 0.25]) B.box('metal_painted', lx - 0.03, 0.42, -1.0, lx + 0.03, 0.95, -0.96, { col: C.charcoal });
+  B.collide(-1.4, 0, -1.0, 0.4, 0.5, -0.5);
+  yield;
+  // stand bay on the road: look for the kerb drop in front of the POI, paint beyond it
+  if (!ctx.dry) {
+    let kerb = 0;
+    let prev = ctx.surface(0, 0.25);
+    for (let z = 0.5; z <= 6; z += 0.25) {
+      const sf = ctx.surface(0, z);
+      if (sf === 'road' && prev !== 'road') {
+        kerb = z;
+        break;
+      }
+      prev = sf;
+    }
+    if (kerb > 0) {
+      const z0 = kerb + 0.35;
+      const z1 = z0 + 2.0;
+      const y = Math.max(ctx.groundY(-3, z0 + 1), ctx.groundY(0, z0 + 1), ctx.groundY(3, z0 + 1)) + 0.012;
+      const flat = Math.abs(ctx.groundY(-3.4, z0 + 1) - ctx.groundY(3.4, z0 + 1)) < 0.12 && ctx.surface(-3.4, z0 + 1) === 'road' && ctx.surface(3.4, z0 + 1) === 'road' && ctx.surface(0, z1) === 'road';
+      if (flat) {
+        B.rectOutline('mark', -3.6, z0, 3.6, z1, y, 0.12, { col: C.yellow });
+        for (let x = -3.0; x <= 2.0; x += 1.0) B.line('mark', x, z0 + 0.1, x + 1.0, z1 - 0.1, y, 0.1, { col: C.yellow });
+      }
+    }
+  }
   ctx.out.spots.wait = [{ x: 0, z: 0.9, yaw: 0, kind: 'wait' }];
 }
 

@@ -530,8 +530,10 @@ export class Builder {
     const dx = x1 - x0;
     const dz = z1 - z0;
     const l = Math.hypot(dx, dz) || 1;
-    const nx = (-dz / l) * w * 0.5;
-    const nz = (dx / l) * w * 0.5;
+    // n = (dz, −dx): p0+n → p0−n → p1−n → p1+n has its face normal on +y for every direction
+    // ((P1−P0)×(P2−P0)).y = 2k(dx² + dz²) > 0), so the stripe is never back-face culled
+    const nx = (dz / l) * w * 0.5;
+    const nz = (-dx / l) * w * 0.5;
     const o = opts || {};
     return this.quad(key, [x0 + nx, y, z0 + nz], [x0 - nx, y, z0 - nz], [x1 - nx, y, z1 - nz], [x1 + nx, y, z1 + nz], UP, [[0, 0], [1, 0], [1, 1], [0, 1]], o.col, o.glow);
   }
