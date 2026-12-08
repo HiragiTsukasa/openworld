@@ -66,6 +66,11 @@ const unitBox = new THREE.BoxGeometry(1, 1, 1);
 let stumpMat = null;
 let leafMat = null;
 let shutterMat = null;
+/** interaction label of the counter `shop` entity per POI type (the economy module owns the catalogues) */
+const SHOP_LABEL = {
+  convenience_store: '買い物をする', gun_shop: '武器を見る', clothing_shop: '服を見る', bank: '窓口を利用する', casino: 'チップを買う',
+  hospital: '治療を受ける', police_station: '受付で話す', gas_station: '買い物をする', car_dealer: '車を見る', mod_garage: 'カスタムする', paint_shop: '塗装する',
+};
 const _v = new THREE.Vector3();
 const _q = [];
 const _w = [0, 0, 0];
@@ -375,7 +380,7 @@ function* buildItem(rec, buckets, mode) {
   if (dry) return null;
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
-    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
+    entity: null, paneEntities: [], pumpEntities: [], shopEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
 }
@@ -545,6 +550,12 @@ function finalizeItem(item, chunk) {
       try {
         G.interiors.register(def);
         item.interiorIds.push(def.id);
+        // the counter is a `shop` entity: interaction shows the label → G.shops.open(poi)
+        if (def.counter && SHOP_LABEL[rec.type] !== undefined && G.entities && G.entities.add) {
+          const ent = { type: 'shop', name: def.name, poi: rec.poi, landmark: item, interior: def, pos: new THREE.Vector3(def.counter.x, def.counter.y + 0.9, def.counter.z), radius: 0.8, shopLabel: SHOP_LABEL[rec.type], alive: true };
+          G.entities.add(ent);
+          item.shopEntities.push(ent);
+        }
       } catch (err) {
         reportError(err, 'landmarks', 'interiors.register');
       }
@@ -1091,6 +1102,15 @@ function disposeChunk(chunk) {
     releaseVehicles(item);
     releaseClerks(item);
     if (G.interiors && G.interiors.unregister) for (const id of item.interiorIds) G.interiors.unregister(id);
+    for (const e of item.shopEntities) {
+      e.alive = false;
+      try {
+        G.entities.remove(e);
+      } catch (_err) {
+        /* ignore */
+      }
+    }
+    item.shopEntities.length = 0;
     for (const m of item.dyn) {
       if (m.parent) m.parent.remove(m);
     }

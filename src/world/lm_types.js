@@ -558,7 +558,7 @@ function* casino(ctx) {
   site(ctx, f, { key: 'concrete', col: C.darkgrey, tile: 2.5, wallCol: C.charcoal });
   yield;
   // red carpet to the door
-  B.flat('int_furn', -1.6, f.z1, 1.6, hd - 0.3, 0.05, { col: C.carpet });
+  B.flat('metal_painted', -1.6, f.z1, 1.6, hd - 0.3, 0.05, { col: C.carpet });
   yield;
   // black box + gold trims
   B.box('plaster', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: C.charcoal, tile: 2.4, faces: 'new' });

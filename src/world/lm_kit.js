@@ -1094,9 +1094,9 @@ export function windsock(ctx, x, z) {
   const B = ctx.B;
   B.cyl('metal_painted', x, 0, z, 0.05, 4, { col: C.chrome, segs: 6 });
   B.collide(x - 0.08, 0, z - 0.08, x + 0.08, 4, z + 0.08);
-  B.cyl('int_furn', x + 0.4, 3.75, z, 0.12, 0.05, { col: C.orange, segs: 8 });
-  B.box('int_furn', x + 0.1, 3.6, z - 0.14, x + 1.6, 3.9, z + 0.14, { col: C.orange });
-  B.box('int_furn', x + 0.6, 3.63, z - 0.15, x + 0.95, 3.87, z + 0.15, { col: C.white });
+  B.cyl('metal_painted', x + 0.4, 3.75, z, 0.12, 0.05, { col: C.orange, segs: 8 });
+  B.box('metal_painted', x + 0.1, 3.6, z - 0.14, x + 1.6, 3.9, z + 0.14, { col: C.orange });
+  B.box('metal_painted', x + 0.6, 3.63, z - 0.15, x + 0.95, 3.87, z + 0.15, { col: C.white });
 }
 
 export { dirYaw };

@@ -222,6 +222,9 @@ async function run(page, h) {
     const nearCounter = counter ? Math.hypot(p.pos.x - counter.x, p.pos.z - counter.z) : null;
     const atPos = G.interiors.at(p.pos.x, p.pos.z, p.pos.y + 0.9);
     const lmAt = G.landmarks.at(p.pos.x, p.pos.z);
+    // the counter is a `shop` entity the interaction system can offer
+    let shop = 0;
+    if (counter) for (const e of G.entities.all) if (e.type === 'shop' && e.poi && e.poi.id === poi.id && e.alive !== false && Math.hypot(e.pos.x - counter.x, e.pos.z - counter.z) < 1.5) shop++;
     // walk back out
     G.input.simulate({ move: { x: 0, y: -1 } });
     for (let i = 0; i < 60 * 5; i++) {
@@ -231,13 +234,14 @@ async function run(page, h) {
     G.input.simulate(null);
     off1();
     off2();
-    return { id: poi.id, wasIn0, inAt, inside, events, nearCounter, atPos: !!atPos, lmAt: lmAt ? lmAt.poi.id : null, pin, door: { x: door.x, z: door.z }, clerk: !!clerk, after: G.interiors.current ? 1 : 0, errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
+    return { id: poi.id, wasIn0, inAt, inside, events, nearCounter, atPos: !!atPos, lmAt: lmAt ? lmAt.poi.id : null, shop, pin, door: { x: door.x, z: door.z }, clerk: !!clerk, after: G.interiors.current ? 1 : 0, errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
   });
   h.log('walk-in: ' + JSON.stringify(walk));
   h.assert(!walk.wasIn0 && walk.inAt >= 0 && walk.inside === walk.id, 'the player walks through the sliding door into the konbini (' + walk.inAt + ' steps)');
   h.assert(walk.events[0] === 'enter:' + walk.id, 'interior:enter fired with the POI (' + walk.events.join(',') + ')');
   h.assert(walk.atPos && walk.lmAt === walk.id, 'G.interiors.at / G.landmarks.at agree inside');
   h.assert(walk.nearCounter !== null && walk.nearCounter < 9, 'counter spot is inside and reachable (' + (walk.nearCounter && walk.nearCounter.toFixed(1)) + ' m)');
+  h.assert(walk.shop === 1, 'the counter registers one shop entity for the interaction system (' + walk.shop + ')');
   h.assert(walk.events.includes('exit:' + walk.id) && walk.after === 0, 'interior:exit fired when walking back out');
   h.assert(walk.errors.length === 0, 'no errors during the walk-in (' + walk.errors.join('; ') + ')');
 

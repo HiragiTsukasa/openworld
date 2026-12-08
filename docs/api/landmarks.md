@@ -3,76 +3,103 @@
 Stage 1: civic / service / shop buildings with seamless walk-in interiors on the landmark POI lots
 that `buildings.js` skips (`LANDMARK_POI_TYPES` in `bld_shared.js`). Source JSDoc is the ground
 truth for signatures. Smoke coverage: `tools/smoke.d/56_landmarks.mjs`. Viewers:
-`tools/shot.d/lm_view.mjs` (per type: ext / front / top / door / int, `LM_HOUR` for night) and
-`tools/shot.d/lm_action.mjs` (car through the konbini front, shutter, pump explosion).
+`tools/shot.d/lm_view.mjs` (per type: `LM_VIEW=ext|front|top|door|int`, `LM_HOUR` for night,
+`LM_HUD=0`) and `tools/shot.d/lm_action.mjs` (`LM_ACT=crash,shutter,pump`: car through the konbini
+front, shutter rolling up, pump explosion).
 
 | file | role |
 |---|---|
-| `src/world/landmarks.js` | system + chunk provider (`setLOD` / `setPhysics`), materials (interior fill, glow, sign atlas), colliders, breakable panes, sliding doors, shutters, pumps, service / display vehicles, clerks, public API |
+| `src/world/landmarks.js` | system + chunk provider (`setLOD` / `setPhysics`), materials (interior shading, glow, sign atlas, contact shadows, night light pools), colliders, breakable panes, sliding doors, shutters, pumps, service / display vehicles, clerks, counter `shop` entities, public API |
 | `src/world/interiors.js` | interior registry: `at`, `current`, `interior:enter` / `interior:exit`, door / clerk / counter spots, the one real interior light |
-| `src/world/lm_types.js` | one generator per POI type (stage 1: the 16 types below), footprints, sign styles |
-| `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit`, `fridgeWall`, `clothesRack`, `mannequin`, `chairRow`, `poster`…) and exterior kit (`massing`, `fascia`, `signBoard`, `pylon`, `canopy`, `bollards`, `bayLine`, `helipadMarking`, `windsock`…) |
-| `src/world/lm_geom.js` | `Bucket` / `Builder`: lot-frame boxes, walls with openings, cylinders, panels with atlas UVs, `collide()` specs |
+| `src/world/lm_types.js` | one **generator** per POI type (stage 1: the 16 types below), footprints, lot finishing (`site`), sign styles |
+| `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit`, `fridgeWall`, `clothesRack`, `mannequin`, `fittingBooth`, `chairRow`, `desk`, `displayCase`, `ropeLine`, `bars`, `planter`, `poster`), exterior kit (`massing`, `facadeBox`, `fascia`, `signBoard`, `pylon`, `verticalSign`, `canopy`, `lampPost`, `entranceLight`, `bollards`, `bayLine`, `steps`, `helipadMarking`, `windsock`), baked shading (`shadeRing`, `shadeEdge`, `shadeWall`, `lightPool`, `lightSpill`) |
+| `src/world/lm_geom.js` | `Bucket` / `Builder`: lot-frame boxes, walls with openings, cylinders, panels with atlas UVs, per-vertex-alpha quads, `collide()` specs; `FarView` (LOD1 merge) and the dry mode |
 
 ## Types (stage 1)
 
-`convenience_store` (konbini: full-height breakable glass front, sliding door, aisles, fridge
-wall, counter, soft bollards a car drives over), `gun_shop` (barred windows, pegboard wall, glass
-case), `clothing_shop` (racks, mannequins, fitting booth), `bank` (colonnade, raised marble
-lobby, teller windows, vault door), `casino` (neon, marquee bulbs, canopy + red carpet, tables,
-cashier), `hospital` (ER canopy, ambulance bay + ambulances, roof helipad, 28 × 14 m lobby),
-`police_station` (lobby, cruisers in front bays), `fire_station` (open bays with fire trucks),
-`gas_station` (canopy, 2–4 exploding pumps, kiosk), `car_dealer` (glass showroom with display
-cars), `mod_garage` / `paint_shop` (shutter bays that roll up on approach, office), `parking`
-(surface lot or deck; bays feed `G.roads.parkingSpots` via `lot.spots`), `helipad` (pad, lights,
-windsock, shelter), `taxi_stand` (pole sign + bench), `bus_stop` (data only: props builds the
-shelter, roads paint the stop).
+`convenience_store` (konbini: full-height breakable glass front, sliding door, gondola aisles,
+fridge wall, counter, soft bollards a car drives over, customer parking), `gun_shop` (barred
+window, rack wall, glass counter, showcases, ammo shelves), `clothing_shop` (racks, podium
+mannequins, tables, fitting booths), `bank` (colonnade, raised marble lobby, teller windows,
+queue ropes, vault door, ATMs, desks), `casino` (neon, marquee bulbs, canopy + red carpet, slot
+rows, card tables, cashier), `hospital` (ER canopy, ambulance bay + ambulances, roof helipad,
+lobby with reception, waiting rows, gurney), `police_station` (lobby desk, holding cell, duty
+desks, cruisers in front bays), `fire_station` (open bays with fire trucks, hose tower),
+`gas_station` (canopy with downlights, 2–4 exploding pumps, kiosk shop), `car_dealer` (glass
+showroom with display cars on turn plates, outdoor display row), `mod_garage` / `paint_shop`
+(shutter bays that roll up on approach, lift, tool wall, office), `parking` (surface lot or deck;
+bays feed `G.roads.parkingSpots` via `lot.spots`), `helipad` (pad, lights, windsock, shelter),
+`taxi_stand` (pole sign + bench), `bus_stop` (data only: props builds the shelter, roads paint the
+stop).
 
-Lotless POIs (helipad, taxi_stand, bus_stop) use `LOTLESS_SIZE` footprints around the POI point.
-Everything is deterministic from `lot.seed` (or a hash of the POI id). No real brands.
+Every building type finishes its whole lot with `site()`: paved slab, block walls on the back and
+sides, staff parking behind / beside the building where there is room (sometimes a parked civil
+car), and a service corner (dumpsters, condensers, crates). Lotless POIs (helipad, taxi_stand,
+bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is deterministic from
+`lot.seed` (or a hash of the POI id). No real brands.
 
-## LOD / chunks
+## Build pipeline / LOD / budgets
 
-A landmark belongs to the chunk of its lot centre. LOD0 (within `LOD0_RADIUS`): full exterior +
-interior + spots + dynamic parts; LOD1: exterior shell for `SHELL_TYPES` (dark glass fronts, no
-interior); LOD2 / far: nothing (the buildings far skyline does not include landmark lots).
-Physics follows the chunk `setPhysics`; door / shutter colliders are created and removed live
-while the chunk has physics. One merged mesh per material key per chunk (`chunk.data.landmarks`).
+- A type builder is a `function*`: it `yield`s at section boundaries and the chunk provider runs
+  it inside the chunk job, so a landmark never costs more than a few ms per slice
+  (`stats().worstMs`, per type in `stats().byType`; the smoke asserts < 40 ms on the test machine).
+- `buildItem(rec, buckets, mode)` — `'full'` (LOD0: exterior + interior + spots + dynamic parts),
+  `'far'` (LOD1: every non-facade bucket is merged through `FarView` into the one sign-atlas
+  material with flat tints → 1 draw per far chunk, plus the shared `fac:*` facade materials;
+  only for `SHELL_TYPES`, which leaves out parking / helipad / stands), `'dry'` (no geometry, no
+  atlas cells: spots + collider specs only → `spots()` before the chunk exists).
+- LOD0 buckets, one merged mesh each per chunk: `asphalt, concrete, tiles, plaster, brick,
+  metal_painted, roof_flat, corrugated, glass, mark, sign, fac:<key>` and interior `int_floor,
+  int_wall, int_furn, int_glow, int_shade` (soft contact shadows / AO, alpha quads) plus
+  `ext_pool` (additive night light pools, hidden by day). `int_furn` / `int_shade` meshes are
+  hidden beyond 125 m (`cullInteriors`, 0.3 s cadence).
+- Physics follows the chunk `setPhysics`; door / shutter colliders are created and removed live
+  while the chunk has physics.
+- Lighting without real lights: interiors use a shader model (outdoor ambient / sun scaled down,
+  a shaped emissive fill), ceiling lamps are HDR emissive, signs glow by `G.sky.nightFactor`,
+  fronts throw baked light pools / spill onto the forecourt at night. One real `PointLight`
+  (always in the scene, intensity 0 when idle — no shader recompiles) follows the interior the
+  player is in, or the nearest closed interior within 30 m.
+- `G.landmarks.tune` — live look knobs: `fillDay / fillNight`, `ambDay / ambNight`, `dirDay /
+  dirNight` (interior), `signDay / signNight`, `glowDay / glowNight`, `poolNight`.
 
 ## `G.landmarks`
 
 - `list` — every record `{poi, lot, type, name, cx, cz, y, yaw, w, d, lotless, seed, key, item, spots}`.
 - `get(poiOrId)` → `{poi, type, name, lot, bounds {cx, cz, y, yaw, w, d}, spots, built, lod (-1 | 0 | 1), interiors [ids]}` | null.
 - `spots(poiOrId)` → `{door, clerk, counter, bay, pump, helipad, wait, deck}` world spots
-  `{x, y, z, yaw, kind}` (lists per kind). Computed by a dry run of the generator when the chunk
-  is not built, cached per POI; `spots(type)` → `[{poi, spots}]` for every POI of a type.
+  `{x, y, z, yaw, kind}` (lists per kind). Computed by a dry run when the chunk is not built,
+  cached per POI; `spots(type)` → `[{poi, spots}]` for every POI of a type.
   `door` stands 1.4 m outside the entrance facing in; `clerk` behind the counter facing the
   customer; `counter` the customer's side; `bay` the garage / fire bays; `pump` each pump island;
   `helipad` the pad centre (hospital roof / pad); `wait` taxi / bus waiting spot; `deck` upper deck.
 - `at(x, z)` → record whose lot contains the point | null. `nearest(x, z, type?, maxR?)` → record | null.
-- `breakGlass(point, info?)` → true when a pane / door within 1.6 m shattered (destruction /
-  combat hook; also reached through the structure entity's `takeDamage(amount, {point})`).
+- `breakGlass(point, info?)` → true when a pane / door within 1.6 m shattered. Panes, pumps and
+  the building are `structure` entities with `takeDamage(amount, info)` / `onBreak(info)`, which
+  is how `G.destruction.break(entity, info)`, bullets and explosions reach them.
 - `explodePump(poiOrId, index = 0)` → true. Pumps also blow up on hard vehicle impact
   (`onContact`, impulse > `PUMP_IMPULSE` or speed > 9 m/s), fire or explosion damage; neighbours
-  chain. Effects go through `G.fx` / `G.fire` / `G.destruction` when present.
+  chain. Emits `explosion`, `prop:break` and a stimulus; effects through `G.fx` / `G.fire`.
+- Broken panes / doors / pumps stay broken across chunk reloads and are repaired after 300 s of
+  game time (`REPAIR_AFTER`) the next time the chunk is rebuilt. `reset()` forgets all damage and
+  rebuilds (tests, new game).
 - `doorState(poiOrId)` → `[{open 0..1, broken, x, y, z, hasCollider}]`; `shutterState(poiOrId)` →
   `[{open, x, y, z, hasCollider}]`; `panes(poiOrId)` → `[{x, y, z, w, h, broken}]`;
   `pumps(poiOrId)` → `[{x, y, z, broken}]`; `vehiclesOf(poiOrId)` → live spawned vehicles.
 - `stats()` → counters (`built0`, `built1`, `meshes`, `colliders` (live), `collidersMade`,
   `panes`, `broken`, `pumpsBlown`, `vehicles` (spawned total), `liveVehicles`, `clerks`,
-  `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `records`,
-  `atlasCells`, `brokenPanes`); also `G.debug.landmarks()`.
-- flags: `spawnClerks` (false in `?test=1`), `spawnVehicles`.
+  `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `byType`,
+  `records`, `atlasCells`, `brokenPanes`); also `G.debug.landmarks()`.
+- flags: `spawnClerks`, `spawnVehicles` — both default **false** under `?test=1` so other
+  scenarios see a deterministic world; scenarios / shot scripts switch them on.
 
 Behaviour: sliding doors open for the player (on foot) / NPCs within 2.4 m, colliders lift at 40 %
 open; a vehicle through a closed door breaks it. Garage shutters roll up for any vehicle within
 14 m in front of the bay (or the player within 5 m) and close again. Panes are STATIC colliders
-that exclude vehicles plus a SENSOR↔VEHICLE trigger: a car passes through and shatters the glass
-(shards via `G.destruction` / `G.fx` when present). Service vehicles (ambulance, cruiser, fire
-truck, taxi) and dealer display cars are spawned through `G.vehicles.spawn(..., {parked, locked})`
-when the player is near and despawned when far / on unload. Interior fill, sign glow and ceiling
-panels are emissive and track `G.sky.nightFactor` (uniforms shared by all landmark materials);
-street fronts light up at night without real lights.
+that exclude vehicles plus a SENSOR↔VEHICLE trigger: a car passes through and shatters the glass.
+Service vehicles (ambulance, cruiser, fire truck), dealer display cars and parked civil cars are
+spawned through `G.vehicles.spawn(..., {parked, locked})` when the player is near and despawned
+when far / on unload.
 
 ## `G.interiors`
 
@@ -81,33 +108,42 @@ frame, bounds (lot frame), light, door, clerk, counter, preset}`).
 
 - `at(pos | x, z, y?)` / `inside(pos)` → interior definition | null (allocation-free).
 - `current` — the interior the player is in; `isIndoors`. Events `interior:enter` /
-  `interior:exit` with `{poi, interior}` (camera: tighten / drop weather; audio: muffle).
+  `interior:exit` with `{poi, interior}`.
 - `forPoi(poiOrId)` → definitions (empty when the chunk is not built); `spots(poiOrId)` →
   `G.landmarks.spots`.
 - `clerkSpot(poiOrId)` / `counterSpot(poiOrId)` / `doorSpot(poiOrId)` → `{x, y, z, yaw}` | null
-  (from the built interior, else computed).
+  (from the built interior, else computed by the dry run).
 - `register(def)` / `unregister(id)` for other modules' interiors; `defs`, `list`.
-- one real `PointLight` follows the current closed interior (`lightDay` 26 / `lightNight` 60).
+- `lightDay` 26 / `lightNight` 40 — intensity of the shared interior light.
 
 ## Economy / NPC hooks
 
-- Every interior landmark registers a `shop` entity at the counter (`type: 'shop'`, `poi`,
-  `landmark`), so the built-in interaction shows 「店に入る」 → `G.shops.open(poi)`. The economy
-  module decides the catalogue per `poi.type` (`convenience_store`, `gun_shop`, `clothing_shop`,
-  `bank`, `casino`, `car_dealer`, `mod_garage`, `paint_shop`, `gas_station`).
-- Shopkeepers: `G.npcs.spawn({pos: clerkSpot, yaw, preset, behavior: 'idle'})` per interior when
-  the player is within 60 m (`clerks` stat); presets `clerk`, `medic`, `officer`, `dealer`,
-  `mechanic`, `teller`, `croupier` (fall back to the default when a preset is unknown).
+- Every interior with a counter registers a `shop` entity at the customer's side of the counter
+  (`type: 'shop'`, `poi`, `landmark`, `interior`, `shopLabel`), so the built-in interaction shows
+  the label (「買い物をする」「武器を見る」「窓口を利用する」…) → `G.shops.open(poi)`. The economy
+  module owns the catalogue per `poi.type`: `convenience_store`, `gun_shop`, `clothing_shop`,
+  `bank`, `casino`, `hospital`, `police_station`, `gas_station`, `car_dealer`, `mod_garage`,
+  `paint_shop` (`G.shops.register({type, name, items, onBuy})`; use `G.ui.listPanel` /
+  `preview3D` / `hint` for the panel). `entity.interior.clerkNpc` is the shopkeeper when spawned.
+- Vehicle services: `spots(poi).bay` (garage / paint bays: `{x, y, z, yaw}` to park in),
+  `shutterState`, `spots(gas).pump` (refuel positions), `vehiclesOf(dealerPoi)` (display cars,
+  `kind: 'display'`).
+- Shopkeepers: `G.npcs.spawn({pos: clerkSpot, yaw, preset, behavior: 'idle', persistent: true})`
+  per interior when the player is within 55 m, despawned beyond 90 m / on unload (`clerks` stat;
+  `npc.isClerk`, `npc.workplace = poi`). Presets used: `clerk` (shops, casino, kiosk, dealer),
+  `business_f` (bank), `medic` (hospital), `police` (station), `worker` (garages).
 - Missions: `G.landmarks.spots('bank')[i].spots.door`, `nearest(x, z, 'gas_station')`,
-  `explodePump`, `doorState` (heists: break-in detection), `helipad` spots for heli landings.
-- Fuel: `spots(gas).pump` positions; `vehiclesOf(poi)` for taxis at stands.
+  `explodePump`, `doorState` / `panes` (heists: break-in detection), `helipad` spots.
 
 ## Known limits / needs
 
-- `pois.js` maps `helipad` lots to the `parking` zone, so traffic parks cars on helipad lots;
-  landmarks does not draw bays there, but `lot.spots` still exist (pois / lots module).
-- Runway west approach: buildings-module building 210928 on lot 13183 (`res_east`, commercial,
-  2912 / 1417, 31 m tall) and two 27 m blocks (lots 9332, 13519) stand under the approach; the
-  airport clear zone belongs to `lots.js` / `buildings.js`.
-- Stage 2 will add the remaining `LANDMARK_POI_TYPES` (stadium, station, shrine, temple, port,
+- Camera pull-in, rain / weather cut-off and the minimap label indoors are for the camera rig,
+  weather and UI modules: consume `G.interiors.current` / `interior:enter` / `interior:exit`.
+- `pois.js` maps `helipad` lots to the `parking` zone, so traffic may park cars on helipad lots.
+- Runway west approach (x 2800–2912, z 1405–1428): not a landmark — `res_east` commercial shop
+  lots 13183 (2912 / 1417) and 14666 (2799 / 1413) built by the buildings module; the airport
+  clear zone belongs to `lots.js` / `buildings.js`.
+- Small exterior props drawn with the interior furniture material (shop awnings, the casino
+  carpet, taxi bench) disappear with the interiors beyond 125 m.
+- Stage 2 adds the remaining `LANDMARK_POI_TYPES` (stadium, station, shrine, temple, port,
   airport terminal, military base, ferris wheel, …).
