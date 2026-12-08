@@ -68,9 +68,9 @@ export default async (page, h) => {
     );
   };
 
-  for (const v of ['sign', 'night']) {
+  for (const v of ['sign', 'night', 'closed']) {
     if (!views.includes(v)) continue;
-    const r = await toShop(['restaurant', 'bar', 'gun_shop'], v === 'night' ? 21.5 : 15);
+    const r = await toShop(v === 'closed' ? ['bar'] : ['restaurant', 'bar', 'gun_shop'], v === 'night' ? 21.5 : v === 'closed' ? 12 : 15);
     h.log(v + ' ' + JSON.stringify(r));
     if (r && r.sign) {
       const s = r.sign;

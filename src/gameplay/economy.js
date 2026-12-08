@@ -129,8 +129,8 @@ export const economy = registerSystem({
    * @returns {boolean}
    */
   spend(n, reason) {
-    const v = Math.round(Number(n) || 0);
-    if (!(v >= 0)) return false;
+    const v = Math.round(Number(n));
+    if (!Number.isFinite(v) || v < 0) return false; // NaN / negative prices are never free
     if (v > this.money) return false;
     if (v === 0) return true;
     this.money -= v;
