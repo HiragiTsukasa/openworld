@@ -215,10 +215,23 @@ export default async (page, h) => {
     }
     const s = C.stats();
     res.flight = { steps, under, ahead, maxAlive, cap: s.capacity, lookahead: s.ahead, promoted: s.promotedUnloads, geos: G.renderer.info().geometries };
+    // a starved job budget (a slow / busy device): the rings run ahead of the generation, so
+    // chunks are created and abandoned before their first load — none of them may stay alive
+    const budget = G.jobs.budgetMs;
+    G.jobs.budgetMs = 0.01;
+    try {
+      for (let t = 0; t < 12; t++) {
+        src.pos.x += src.velocity.x * 0.1;
+        G.debug.advance(0.1, { render: false });
+      }
+    } finally {
+      G.jobs.budgetMs = budget;
+    }
     C.follow(null);
     G.debug.teleport(0, 0);
     G.debug.advance(0.1, { render: true });
-    res.back = { wanted: wanted(), alive: C.stats().alive, geos: G.renderer.info().geometries, ready: C.isReady(0, 0) };
+    const b = C.stats();
+    res.back = { wanted: wanted(), alive: b.alive, loaded: b.loaded, pending: b.pending, geos: G.renderer.info().geometries, ready: C.isReady(0, 0) };
     return res;
   });
   for (const v of st.tele) {
@@ -230,6 +243,8 @@ export default async (page, h) => {
   h.assert(f.under >= f.steps * 0.9, 'the ground under a 150 m/s flight has near terrain (' + f.under + '/' + f.steps + ')');
   h.assert(f.maxAlive <= f.cap * 1.15, 'chunk memory stays bounded during the flight (' + f.maxAlive + ' ≤ ' + f.cap + ')');
   const t0 = st.tele[0];
+  // settled (no pending work) → every alive chunk holds content: abandoned chunk objects leak
+  h.assert(st.back.pending === 0 && st.back.alive === st.back.loaded, 'back at the start: settled, no abandoned chunk objects (' + JSON.stringify(st.back) + ')');
   h.assert(st.back.ready && Math.abs(st.back.wanted - t0.wanted) <= 2 && st.back.alive <= t0.alive + 24 && st.back.geos <= t0.geos + 6, 'back at the start: same chunk count / no geometry leak (' + JSON.stringify(st.back) + ' vs ' + JSON.stringify(t0) + ')');
   h.log('streaming: flight ' + JSON.stringify(f) + ', tour alive ' + st.tele.map((v) => v.alive).join('/'));
 };

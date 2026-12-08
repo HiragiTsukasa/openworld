@@ -345,6 +345,9 @@ export default async (page, h) => {
     // reputation: crimes lower it, labels change, wary NPCs
     const d = G.world.districtAt(P.pos.x, P.pos.z);
     const did = d ? d.id : null;
+    // start from a neutral reputation (earlier parts of this run may have changed it; a value
+    // clamped at -1 would hide the deltas this block measures)
+    G.npcs.reputationAdd(did, -G.npcs.reputation(did), 'test');
     const r0 = G.npcs.reputation(did);
     let repEv = 0;
     G.events.on('npc:reputation', () => repEv++);

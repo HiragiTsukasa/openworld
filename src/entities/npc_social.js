@@ -347,6 +347,11 @@ export function socialInit() {
     queues.clear();
     convos.length = 0;
   });
+  // test isolation (G.debug.resetState, called by the smoke harness between scenarios)
+  G.events.on('debug:resetState', () => {
+    rep.clear();
+    decayT = 0;
+  });
   if (G.save && G.save.register) {
     G.save.register('reputation', {
       save: () => {

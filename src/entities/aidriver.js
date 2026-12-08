@@ -208,6 +208,10 @@ class Driver {
     this.sirenLat = false;
     this.stillT = 0;
     this.pushT = 0;
+    /** progress watch: seconds wanting to go + where that window started (see the drive tick) */
+    this.progT = 0;
+    this.progX = 0;
+    this.progZ = 0;
     this.hopeT = 0;
     this.blockT = 0;
     this.blockEnt = null;
@@ -2032,6 +2036,22 @@ class Driver {
         this._recover();
       }
     } else this.pushT = Math.max(0, this.pushT - dt);
+    // no real progress although it keeps driving: wedged on debris (a toppled pole, a wreck),
+    // the body jitters and reads as speed, so the two checks above never fire — measure the
+    // distance actually covered instead
+    if (want > 2 && thr > 0.3 && !blocked) {
+      if (this.progT <= 0) {
+        this.progX = v.pos.x;
+        this.progZ = v.pos.z;
+      }
+      this.progT += dt;
+      if (this.progT >= 4) {
+        const dx = v.pos.x - this.progX;
+        const dz = v.pos.z - this.progZ;
+        this.progT = 0;
+        if (dx * dx + dz * dz < 1) this._recover();
+      }
+    } else this.progT = 0;
     ctl.throttle = thr;
     ctl.brake = brk;
     ctl.steer = steer;

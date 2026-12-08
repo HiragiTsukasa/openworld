@@ -594,11 +594,22 @@ export function tickRunOver(v, dt) {
     const last = lastVehicleHit.get(e);
     if (last !== undefined && now - last < 1.2) continue;
     localPoint(v, e.pos, _v);
-    const er = e.radius > 0 ? Math.min(1.2, e.radius) : 0.35;
+    let er = e.radius > 0 ? Math.min(1.2, e.radius) : 0.35;
+    let ez = er;
+    // props carry their ground-level footprint: a pole's bounding radius includes the overhead
+    // arm, which would topple every street light / signal a car passes under
+    const fp = e.footprint;
+    if (fp && Number.isFinite(e.yaw)) {
+      const a = e.yaw - v.yaw;
+      const ca = Math.abs(Math.cos(a));
+      const sa = Math.abs(Math.sin(a));
+      er = fp[0] * ca + fp[1] * sa + 0.1;
+      ez = fp[0] * sa + fp[1] * ca + 0.1;
+    }
     if (_v.y < -0.8 || _v.y > d.height + 0.3) continue;
     if (Math.abs(_v.x) > d.width * 0.5 + er) continue;
     const front = d.length * 0.5;
-    if (sp > 0 ? _v.z < -front || _v.z > front + reach + er : _v.z > front || _v.z < -front - reach - er) continue;
+    if (sp > 0 ? _v.z < -front || _v.z > front + reach + ez : _v.z > front || _v.z < -front - reach - ez) continue;
     // closing speed along the vehicle's motion
     const ev = e.velocity;
     let rel = asp;

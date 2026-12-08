@@ -479,6 +479,16 @@ export const debug = registerSystem({
   },
 
   /**
+   * resetState() — tests: emits `debug:resetState` so modules drop persistent gameplay state
+   * that would leak from one smoke scenario into the next (e.g. npc district reputation). The
+   * smoke harness calls it after every scenario (h.reset()). Listeners must only reset
+   * bookkeeping, never despawn or rebuild the world.
+   */
+  resetState() {
+    if (G.events && G.events.emit) G.events.emit('debug:resetState', {});
+  },
+
+  /**
    * clearErrors(match?) → number removed. Forgets recorded errors: all of them, or only those
    * matching a RegExp / substring / predicate (tests that provoke errors on purpose).
    * @param {RegExp|string|((e: object) => boolean)} [match]
