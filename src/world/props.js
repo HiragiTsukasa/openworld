@@ -95,6 +95,8 @@ class PropEntity {
     this.yaw = rec.yaw;
     const t = props.render ? props.render.template(def.id, rec.v) : null;
     this.radius = Math.max(0.25, Math.min(2.5, t ? t.r * 0.6 : 0.6));
+    /** [hx, hz] half extents (own frame, `yaw`) of the parts a road vehicle can touch (< 3.2 m) */
+    this.footprint = props._footprint(rec, 3.2);
     this.alive = true;
     this.health = rec.hp;
     this.maxHealth = def.hp;
@@ -1578,10 +1580,10 @@ export const props = registerSystem({
       if (Math.abs(rec.pos.x - P.x) < R && Math.abs(rec.pos.z - P.z) < R) this._sweepRec(rec, v, sp, d, P, c, s, yaw, fwd, reach, vm);
     }
     // heavy loose debris (a fallen vending machine, rails) is shoved aside instead of wedging the car
-    if (sp > 6) for (const rec of this.bodies) this._shove(rec, v, sp, d, P, c, s, fwd, vm);
+    if (sp > 6) for (const rec of this.bodies) this._shoveByVehicle(rec, v, sp, d, P, c, s, fwd, vm);
   },
 
-  _shove(rec, v, sp, d, P, c, s, fwd, vm) {
+  _shoveByVehicle(rec, v, sp, d, P, c, s, fwd, vm) {
     const b = rec.body;
     if (!b || rec.carried || rec.def.mass <= 0.2 * vm) return; // lighter ones: vphys run-over
     const t = b.translation();
@@ -1615,8 +1617,10 @@ export const props = registerSystem({
     if (dy > d.height || dy < -1.6) return;
     const lx = dx * c - dz * s;
     const lz = dx * s + dz * c;
-    // the prop footprint projected on the vehicle axes (SAT along the vehicle frame)
-    const fp = this._footprint(rec);
+    // the prop footprint projected on the vehicle axes (SAT along the vehicle frame); only the
+    // collider parts the vehicle can reach count — a street light's or signal's overhead arm
+    // spans the lane above the traffic and must not topple the pole when a car passes under it
+    const fp = this._footprint(rec, d.height - dy);
     const a = rec.yaw - yaw;
     const ca = Math.abs(Math.cos(a)), sa = Math.abs(Math.sin(a));
     const ex = fp[0] * ca + fp[1] * sa + 0.15;
@@ -1638,14 +1642,22 @@ export const props = registerSystem({
     else if (this._break(rec, info) !== false) G.events.emit('prop:break', { prop: ent, kind: rec.def.kind, pos: ent.pos, info });
   },
 
-  /** [hx, hz] collider half extents of a record's kind / variant in its own frame (cached) */
-  _footprint(rec) {
-    const key = rec.def.id * 1024 + rec.v;
+  /**
+   * [hx, hz] collider half extents of a record's kind / variant in its own frame (cached).
+   * `maxY` (metres above the prop base, optional): only parts whose bottom is below it count.
+   */
+  _footprint(rec, maxY) {
+    // quantised reach height (0.25 m steps, 0..63) → cache key; no maxY = every part
+    const hq = maxY === undefined || !(maxY < 15.75) ? 63 : Math.max(0, Math.ceil(maxY * 4));
+    const key = (rec.def.id * 1024 + rec.v) * 64 + hq;
     let fp = this._fp.get(key);
     if (fp) return fp;
     let hx = 0.1, hz = 0.1;
+    const top = hq === 63 ? Infinity : hq * 0.25;
     for (const cc of rec.def.col(rec.v)) {
       const o = cc.o || [0, 0, 0];
+      const ry = cc.b ? cc.b[1] : cc.c ? cc.c[0] : cc.s || 0.2;
+      if (o[1] - ry >= top) continue;
       const rx = cc.b ? cc.b[0] : cc.c ? cc.c[1] : cc.s || 0.2;
       const rz = cc.b ? cc.b[2] : cc.c ? cc.c[1] : cc.s || 0.2;
       hx = Math.max(hx, Math.abs(o[0]) + rx);

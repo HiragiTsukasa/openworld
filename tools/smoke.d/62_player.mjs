@@ -705,6 +705,9 @@ export default async (page, h) => {
     G.npcs.clear();
     // hit by a car → knocked down
     reset();
+    // the outcome (where the body lands) depends on the random sequence: fix it here, whatever
+    // the sub-tests above consumed
+    G.debug.seedRandom(6202);
     const lane = at(0);
     p.teleport(lane.x, NaN, lane.z, yaw);
     G.debug.advance(0.3, { render: false });
@@ -713,13 +716,20 @@ export default async (page, h) => {
     const hp = p.health;
     hitCar.body.setLinvel({ x: Math.sin(yaw) * 16, y: 0, z: Math.cos(yaw) * 16 }, true);
     const seen = {};
+    let hitT = -1;
     for (let i = 0; i < 90; i++) {
       G.debug.advance(1 / 60, { render: false });
       seen[p.state] = 1;
+      // the (driverless) car brakes after the impact like a driver would; coasting on, it can
+      // carry the body on its bonnet for seconds and run it over again
+      if (hitT < 0 && p.state === 'ragdoll') hitT = i;
+      if (hitT >= 0 && i === hitT + 12) hitCar.setControls({ throttle: 0, brake: 1, handbrake: true });
     }
     out.hit = { seen: Object.keys(seen).join(','), dmg: hp - p.health };
-    for (let i = 0; i < 30 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
+    let upT = 0;
+    for (; upT < 40 && p.state !== 'foot'; upT++) G.debug.advance(0.5, { render: false });
     out.hitUp = p.state;
+    out.hit.upAfter = upT * 0.5;
     G.vehicles.clear();
     reset();
     return out;

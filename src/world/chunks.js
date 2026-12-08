@@ -285,6 +285,10 @@ function pump() {
     let best = null;
     let bestScore = -Infinity;
     for (const chunk of pending) {
+      if (abandoned(chunk)) {
+        destroyChunk(chunk);
+        continue;
+      }
       if (chunk.job || settled(chunk)) {
         pending.delete(chunk);
         continue;
@@ -307,8 +311,21 @@ function pump() {
   }
 }
 
+/**
+ * true for a chunk that holds nothing and is not wanted: created by a ring that moved on before
+ * its first load ran (fast travel, a starved job budget). It must be destroyed here — no job
+ * will ever run for it, so it would stay alive (and in the scene graph) forever.
+ */
+function abandoned(chunk) {
+  return !chunk.job && chunk.lod < 0 && chunk.wantLod < 0 && !chunk.physics;
+}
+
 function schedule(chunk, distance) {
   chunk.dist = distance;
+  if (abandoned(chunk)) {
+    destroyChunk(chunk);
+    return;
+  }
   if (chunk.job || settled(chunk)) {
     pending.delete(chunk);
     return;

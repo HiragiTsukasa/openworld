@@ -45,7 +45,11 @@ signal_box, beer_crate, plastic_chair, cardboard, tire_stack; spawn-only: can, c
 Registered with `G.entities` within 42 m of the player (released past 54 m); `nearest` / `query`
 create them on demand anywhere. Fields: `kind`, `jp`, `pos`, `yaw`, `mass`, `health`,
 `maxHealth`, `material`, `flammable`, `onFire`, `carryable` (light kinds ≤ 40 kg),
-`dynamic`, `vehicleBreakable` (all but `static`), `broken`, `body` (when it has one), `_prop`.
+`dynamic`, `vehicleBreakable` (all but `static`), `broken`, `body` (when it has one), `_prop`,
+`footprint` (`[hx, hz]` half extents in the prop's own frame / `yaw` of the collider parts a road
+vehicle can touch, i.e. below 3.2 m — a street light's or signal's overhead arm is excluded;
+`radius` is the bounding radius incl. the arm). The vehicle sweep and the vphys run-over test use
+the reachable parts only, so traffic passing under an arm never topples the pole.
 Hooks: `takeDamage(amount, info)`, `onBreak(info)`, `ignite / extinguish`,
 `getInteractions(player)`, `getSeat(player)` (bench, bus shelter → 「座る」 via `G.interaction`),
 `onCarry / onDrop / onThrow`.

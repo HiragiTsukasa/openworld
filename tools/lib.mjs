@@ -129,8 +129,8 @@ export async function waitReady(page, timeoutMs = 180000) {
  *   h.errors()                 current G.debug.errors
  *   h.simulate(state)          G.input.simulate(state)
  *   h.reset()                  neutral state (no simulated input / debug camera / showcase /
- *                              panel, unpaused, time scale 1) — the smoke harness calls it
- *                              after every scenario
+ *                              panel, unpaused, time scale 1, G.debug.resetState()) — the smoke
+ *                              harness calls it after every scenario
  *   h.wait(ms)                 real-time wait (avoid unless testing timers)
  *   h.expectProblem(regex)     declare that console errors / G.debug.errors matching `regex`
  *                              are provoked on purpose by this scenario (not failures)
@@ -223,6 +223,8 @@ export function makeHelpers(page, { shotDir = SHOTS } = {}) {
         if (G.ui && G.ui.panelOpen) G.ui.closePanel();
         if (G.time.paused) G.setPaused(false);
         G.time.scale = 1;
+        // modules drop persistent gameplay bookkeeping (e.g. district reputation)
+        if (G.debug.resetState) G.debug.resetState();
       });
     },
     wait(ms) {

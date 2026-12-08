@@ -593,6 +593,8 @@ export const traffic = registerSystem({
       if (lane.type === 'alley' && Math.random() < 0.7) continue;
       if (lane.type === 'dirt' && Math.random() < 0.6) continue;
       if (c.s < 6 || c.s > lane.length - 6) continue;
+      // not into a dead-end street: the turn-around at its end is tighter than a car can turn
+      if (lane.turns && lane.turns.length && lane.turns.every((t) => t === 'uturn')) continue;
       c.y = c.y || 0;
       if (visible(c, 5) && Math.hypot(c.x - pp.x, c.z - pp.z) < 190) continue;
       if (nearVehicle(c.x, c.z, 16)) continue;

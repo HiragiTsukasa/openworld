@@ -129,7 +129,12 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 **Hill starts:** grade feed-forward on the throttle, and the brakes stop a roll-back before the car pulls away.
 
 **Recovery**
-- Stuck: reverses with steering, never into a vehicle behind it, at most 3 times per 30 s.
+- Stuck: reverses with steering, never into a vehicle behind it, at most 3 times per 30 s. Stuck
+  means "not moving" (speed), "pushing" (throttle, no speed) or **no progress**: wanting to go
+  with < 1 m covered in 4 s (a car wedged on debris jitters and reads as speed).
+- Dead ends: cruising cars avoid lanes that only continue by a U-turn (weight × 0.02 when there
+  is another choice; fleeing × 0.05) and ambient cars never spawn on them — the turn-around is
+  tighter than a car's turning circle.
 - Flipped for more than 3 s: hopeless.
 - Off the road: re-acquires the nearest lane, or drives directly.
 - Stuck when long blocked with no way round: backs out towards the lane, then gives up.

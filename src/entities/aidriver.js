@@ -49,6 +49,16 @@ function playerPos() {
   return G.player && G.player.pos ? G.player.pos : null;
 }
 
+/** true when lane `c` only continues by turning around (a dead-end street) or not at all */
+function deadEndLane(c) {
+  const nx = c.next;
+  if (!nx || !nx.length) return true;
+  const t = c.turns;
+  if (!t || !t.length) return false;
+  for (let i = 0; i < t.length; i++) if (t[i] !== 'uturn') return false;
+  return true;
+}
+
 function sameCarriageway(a, b) {
   return !!a && !!b && a.segment === b.segment && a.dir === b.dir;
 }
@@ -208,6 +218,10 @@ class Driver {
     this.sirenLat = false;
     this.stillT = 0;
     this.pushT = 0;
+    /** progress watch: seconds wanting to go + where that window started (see the drive tick) */
+    this.progT = 0;
+    this.progX = 0;
+    this.progZ = 0;
     this.hopeT = 0;
     this.blockT = 0;
     this.blockEnt = null;
@@ -483,6 +497,7 @@ class Driver {
 
   _pickRandom(lane) {
     const next = lane.next;
+    const n0 = next.length;
     const lanes = G.roads.lanes;
     let total = 0;
     const w = _w8;
@@ -497,6 +512,9 @@ class Driver {
         if (c.type === 'dirt' && !this.offroadOk) x *= 0.15;
         if (c.type === 'alley') x *= this.heavy ? 0.05 : 0.5;
         if (connector(lane, c).bad) x *= 0.001;
+        // cruising traffic does not turn into dead-end streets: the turn-around at the end is
+        // far tighter than a car's turning circle (it would wedge on the kerb / furniture)
+        if (n0 > 1 && deadEndLane(c)) x *= 0.02;
       }
       w[i] = x;
       total += x;
@@ -522,6 +540,7 @@ class Driver {
       let d = (e.x - this.threat.x) * (e.x - this.threat.x) + (e.z - this.threat.z) * (e.z - this.threat.z);
       if (lane.turns && lane.turns[i] === 'uturn') d *= 0.2;
       if (connector(lane, c).bad) d *= 0.01;
+      if (deadEndLane(c)) d *= 0.05;
       d *= 0.85 + Math.random() * 0.3;
       if (d > bestD) {
         bestD = d;
@@ -2032,6 +2051,22 @@ class Driver {
         this._recover();
       }
     } else this.pushT = Math.max(0, this.pushT - dt);
+    // no real progress although it keeps driving: wedged on debris (a toppled pole, a wreck),
+    // the body jitters and reads as speed, so the two checks above never fire — measure the
+    // distance actually covered instead
+    if (want > 2 && thr > 0.3 && !blocked) {
+      if (this.progT <= 0) {
+        this.progX = v.pos.x;
+        this.progZ = v.pos.z;
+      }
+      this.progT += dt;
+      if (this.progT >= 4) {
+        const dx = v.pos.x - this.progX;
+        const dz = v.pos.z - this.progZ;
+        this.progT = 0;
+        if (dx * dx + dz * dz < 1) this._recover();
+      }
+    } else this.progT = 0;
     ctl.throttle = thr;
     ctl.brake = brk;
     ctl.steer = steer;

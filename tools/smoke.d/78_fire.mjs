@@ -55,6 +55,9 @@ export default async (page, h) => {
 
   // ---- ignite → spread ---------------------------------------------------------------------------
   const ign = await h.evalG((G, s) => {
+    // spreading is stochastic: fix the random sequence at the moment of ignition, whatever the
+    // settle above (and earlier scenarios) consumed
+    G.debug.seedRandom(7802);
     const f = G.fire.ignite({ x: s.x, y: s.y, z: s.z }, { size: 1, instigator: G.player });
     const again = G.fire.ignite({ x: s.x + 1.5, y: s.y, z: s.z }, { size: 1 });
     return { ok: !!f && f.type === 'fire' && f.alive, same: f === again, listed: G.fire.list.indexOf(f) >= 0, at: G.fire.at({ x: s.x, y: s.y, z: s.z }, 1), far: G.fire.at({ x: s.x + 60, y: s.y, z: s.z }, 5), cells: G.fire.cellCount, start: window.__fr.start, payload: window.__fr.lastStart, registered: G.entities.byType('fire').has(f) };
@@ -81,7 +84,7 @@ export default async (page, h) => {
     }
     return { st, maxD, down, up, wind: G.weather.windSpeed, heat: hot ? G.fire.heatAt({ x: hot.x, y: hot.y + 0.5, z: hot.z }) : 0, stim: window.__fr.stim, burntOrigin: G.fire.fuelAt(s.x, s.z) };
   }, stage);
-  h.log('grass fire after 14 s: ' + JSON.stringify(spread.st));
+  h.log('grass fire after 14 s: ' + JSON.stringify(spread.st) + ' downwind ' + spread.down.toFixed(1) + ' m / upwind ' + spread.up.toFixed(1) + ' m');
   h.assert(spread.st.cells >= 8, 'the grass fire spread (' + spread.st.cells + ' cells)');
   h.assert(spread.st.cells <= stage.cap, 'active cells stay under the quality cap (' + spread.st.cells + ' ≤ ' + stage.cap + ')');
   h.assert(spread.st.hearths === 1, 'one fire entity owns the whole burning area');
@@ -170,14 +173,48 @@ export default async (page, h) => {
     G.fire.ignite({ x: fx, y: NaN, z: fz }, { size: 1.6 });
     G.debug.advance(8, { render: false });
     const c0 = G.fire.cellCount;
-    const tz = fz - 20;
-    const v = G.vehicles.spawn('fire_truck', { pos: { x: fx, y: G.world.groundAt(fx, tz) + 1.2, z: tz }, yaw: 0 });
+    // the truck pulls up ahead of the front, where the fire is NOW and heading (downwind): a
+    // parked truck's monitor reaches 36 m, and a wind-driven front runs tens of metres in 8 s —
+    // placed on the burnt side it would only watch the fire run away
+    let cx = 0;
+    let cz = 0;
+    for (const c of G.fire.cells) {
+      cx += c.x;
+      cz += c.z;
+    }
+    const nc = Math.max(1, G.fire.cells.length);
+    cx = G.fire.cells.length ? cx / nc : fx;
+    cz = G.fire.cells.length ? cz / nc : fz;
+    let reach = 0;
+    for (const c of G.fire.cells) reach = Math.max(reach, Math.hypot(c.x - cx, c.z - cz));
+    const wd = G.weather.windDir;
+    const wz = wd.z !== undefined ? wd.z : wd.y;
+    const back = Math.min(30, reach + 9);
+    const tx = cx + wd.x * back;
+    const tz = cz + wz * back;
+    const v = G.vehicles.spawn('fire_truck', { pos: { x: tx, y: G.world.groundAt(tx, tz) + 1.2, z: tz }, yaw: Math.atan2(cx - tx, cz - tz) });
     let t = 0;
     while (t < 40 && G.fire.cellCount > 0) {
       G.debug.advance(0.5, { render: false });
       t += 0.5;
     }
     const res = { c0, t, cells: G.fire.cellCount, spawned: !!v, truckFire: v ? !!v.onFire : null };
+    res.back = +back.toFixed(1);
+    if (v && res.cells > 0) {
+      const hearth = G.fire.list[0] || null;
+      let dmin = 1e9;
+      let dmax = 0;
+      let sx = 0;
+      let sz = 0;
+      for (const c of G.fire.cells) {
+        const d = Math.hypot(c.x - v.pos.x, c.z - v.pos.z);
+        dmin = Math.min(dmin, d);
+        dmax = Math.max(dmax, d);
+        sx += c.x - v.pos.x;
+        sz += c.z - v.pos.z;
+      }
+      res.diag = { sp: v.velocity ? Math.hypot(v.velocity.x, v.velocity.z).toFixed(2) : '-', dCentre: Math.hypot(v.pos.x - cx, v.pos.z - cz).toFixed(1), dmin: dmin.toFixed(1), dmax: dmax.toFixed(1), cNow: [sx / nc, sz / nc].map((n) => n.toFixed(1)), hearth: hearth ? [hearth.pos.x - v.pos.x, hearth.pos.z - v.pos.z, hearth.radius, hearth.cells, hearth.type].map((n) => String(n).slice(0, 6)) : null, wind: [wd.x, wz, G.weather.windSpeed].map((n) => n.toFixed(2)) };
+    }
     if (v) G.vehicles.despawn(v);
     G.fire.clear(true);
     return res;
