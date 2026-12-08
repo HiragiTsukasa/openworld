@@ -335,6 +335,70 @@ async function run(page, h) {
     h.assert(shut.s2.every((s) => s[0] < 0.2), 'shutters close again when nobody is near');
   }
 
+  // ---- vehicle service points: garage bay (service:enter / use / exit) and fuel pumps ------------------
+  const svc = await h.evalG((G) => {
+    const poi = G.world.poisOfType('mod_garage').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];
+    if (!poi) return { missing: true };
+    const rec = G.landmarks.get(poi.id);
+    const b = rec.bounds;
+    const fx = Math.sin(b.yaw);
+    const fz = Math.cos(b.yaw);
+    G.debug.teleport(b.cx + fx * (b.d * 0.5 + 12), b.cz + fz * (b.d * 0.5 + 12));
+    for (let i = 0; i < 6 && G.landmarks.get(poi.id).lod !== 0; i++) {
+      G.debug.settle(30000);
+      G.debug.advance(0.5, { render: false });
+    }
+    const bay = G.landmarks.spots(poi.id).bay[0];
+    const events = [];
+    const on = (name) => {
+      const fn = (ev) => events.push(name + ':' + ev.kind + ':' + (ev.poi ? ev.poi.id : '?') + ':' + (ev.vehicle ? 'veh' : 'none'));
+      G.events.on(name, fn);
+      return () => G.events.off(name, fn);
+    };
+    const offs = [on('service:enter'), on('service:exit'), on('service:use')];
+    const before = G.landmarks.service;
+    const at = G.landmarks.serviceAt(bay);
+    const car = G.vehicles.spawn('sedan', { pos: { x: bay.x, z: bay.z }, yaw: bay.yaw });
+    if (!car) return { noCar: true };
+    G.player.enterVehicle(car, 0, { instant: true });
+    G.debug.advance(1.0, { render: false });
+    const cur = G.landmarks.service;
+    const ent = cur ? cur.entity : null;
+    const list = ent ? ent.getInteractions(G.player) : null;
+    const label = list && list[0] ? list[0].label : null;
+    const inRegistry = ent ? G.entities.query(car.pos, 8, 'shop').includes(ent) : false;
+    if (list && list[0]) list[0].action(G.player);
+    G.player.exitVehicle({ instant: true });
+    G.vehicles.despawn(car);
+    G.debug.advance(0.6, { render: false });
+    const after = G.landmarks.service;
+    for (const off of offs) off();
+    // fuel pumps answer serviceAt as well
+    const gas = G.world.poisOfType('gas_station').slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0];
+    let fuel = null;
+    if (gas) {
+      const gb = G.landmarks.get(gas.id).bounds;
+      G.debug.teleport(gb.cx + Math.sin(gb.yaw) * (gb.d * 0.5 + 6), gb.cz + Math.cos(gb.yaw) * (gb.d * 0.5 + 6));
+      for (let i = 0; i < 6 && G.landmarks.get(gas.id).lod !== 0; i++) {
+        G.debug.settle(30000);
+        G.debug.advance(0.5, { render: false });
+      }
+      const pump = G.landmarks.spots(gas.id).pump[0];
+      const sv = G.landmarks.serviceAt(pump.x + 2.2, pump.z);
+      fuel = sv ? sv.kind + ':' + sv.poi.id : null;
+    }
+    return { id: poi.id, gas: gas ? gas.id : null, before: !!before, at: at ? at.kind + ':' + at.index : null, cur: cur ? cur.kind : null, label, inRegistry, after: !!after, events, fuel, shops: [...G.entities.byType('shop')].length, errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5) };
+  });
+  h.log('service: ' + JSON.stringify(svc));
+  if (!svc.missing && !svc.noCar) {
+    h.assert(!svc.before && svc.at === 'mod:0', 'serviceAt(bay) names the garage bay (' + svc.at + ')');
+    h.assert(svc.cur === 'mod' && svc.label === 'カスタムする' && svc.inRegistry, 'a vehicle in the bay gets the service entity + interaction (' + svc.cur + ' / ' + svc.label + ')');
+    h.assert(svc.events.join(' ') === ['service:enter:mod:' + svc.id + ':veh', 'service:use:mod:' + svc.id + ':veh', 'service:exit:mod:' + svc.id + ':veh'].join(' '), 'service:enter → use → exit events (' + svc.events.join(' ') + ')');
+    h.assert(!svc.after && svc.shops === 0, 'the service entity is removed when the vehicle leaves (' + svc.shops + ' shop entities left)');
+    if (svc.gas) h.assert(svc.fuel === 'fuel:' + svc.gas, 'serviceAt next to a pump offers fuel (' + svc.fuel + ')');
+    h.assert(svc.errors.length === 0, 'no errors (' + svc.errors.join('; ') + ')');
+  }
+
   // ---- parking deck: tilted ramp collider, landing and deck spots -------------------------------------
   const deck = await h.evalG((G) => {
     let best = null;

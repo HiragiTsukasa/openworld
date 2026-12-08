@@ -99,6 +99,113 @@ function closeShop() {
   shopEntity = null;
 }
 
+/**
+ * Vehicle service points: garage / paint bays and fuel pumps. While the player's vehicle stands on
+ * one, a `shop` entity sits there (interaction → `service:use` + G.shops.open(poi, {service, …}))
+ * and `service:enter` / `service:exit` are emitted. One entity at most, like the counter.
+ */
+const SERVICE = {
+  mod_garage: { kind: 'mod', spot: 'bay', r: 3.4, label: 'カスタムする' },
+  paint_shop: { kind: 'paint', spot: 'bay', r: 3.4, label: '塗装する' },
+  gas_station: { kind: 'fuel', spot: 'pump', r: 4.6, label: '給油する' },
+};
+let serviceEntity = null;
+let serviceTimer = 0;
+const serviceEvent = { poi: null, type: '', kind: '', spot: null, index: -1, vehicle: null };
+const serviceHit = { item: null, kind: '', spot: null, index: -1 };
+
+/** nearest service point of the built landmarks to (x, z) → serviceHit | null (allocation-free) */
+function findService(x, y, z) {
+  let best = null;
+  let bd = Infinity;
+  for (let i = 0; i < active.length; i++) {
+    const item = active[i];
+    if (item.lod !== 0) continue;
+    const S = SERVICE[item.rec.type];
+    if (!S) continue;
+    const dx = item.pos.x - x;
+    const dz = item.pos.z - z;
+    const reach = item.radius + S.r;
+    if (dx * dx + dz * dz > reach * reach) continue;
+    const list = item.spots[S.spot];
+    if (!list) continue;
+    for (let k = 0; k < list.length; k++) {
+      const sp = list[k];
+      if (S.spot === 'pump' && item.out.pumps[k] && item.out.pumps[k].broken) continue;
+      if (Math.abs(sp.y - y) > 3) continue;
+      const d2 = (sp.x - x) ** 2 + (sp.z - z) ** 2;
+      if (d2 < S.r * S.r && d2 < bd) {
+        bd = d2;
+        best = serviceHit;
+        best.item = item;
+        best.kind = S.kind;
+        best.spot = sp;
+        best.index = k;
+      }
+    }
+  }
+  return best;
+}
+
+function closeService() {
+  if (!serviceEntity) return;
+  const e = serviceEntity;
+  serviceEntity = null;
+  e.alive = false;
+  try {
+    G.entities.remove(e);
+  } catch (_err) {
+    /* ignore */
+  }
+  serviceEvent.poi = e.poi;
+  serviceEvent.type = e.poi ? e.poi.type : '';
+  serviceEvent.kind = e.service;
+  serviceEvent.spot = e.spot;
+  serviceEvent.index = e.index;
+  serviceEvent.vehicle = e.vehicle;
+  G.events.emit('service:exit', serviceEvent);
+  serviceEvent.vehicle = null;
+}
+
+function useService(e) {
+  const v = G.player && G.player.vehicle ? G.player.vehicle : e.vehicle;
+  const payload = { poi: e.poi, type: e.poi ? e.poi.type : '', kind: e.service, service: e.service, spot: e.spot, index: e.index, vehicle: v };
+  G.events.emit('service:use', payload);
+  if (G.shops && typeof G.shops.open === 'function') G.shops.open(e.poi, payload);
+}
+
+function updateService() {
+  const pl = G.player;
+  const v = pl && pl.vehicle && pl.vehicle.pos ? pl.vehicle : null;
+  const slow = v && Math.abs(v.speed || 0) < 7;
+  const hit = slow ? findService(v.pos.x, v.pos.y, v.pos.z) : null;
+  if (serviceEntity && (!hit || hit.item !== serviceEntity.landmark || hit.index !== serviceEntity.index)) closeService();
+  if (!hit || serviceEntity || !G.entities || !G.entities.add) return;
+  const S = SERVICE[hit.item.rec.type];
+  const e = {
+    type: 'shop', name: hit.item.rec.name, poi: hit.item.rec.poi, landmark: hit.item, service: hit.kind, spot: hit.spot, index: hit.index, vehicle: v,
+    pos: new THREE.Vector3(hit.spot.x, hit.spot.y + 0.8, hit.spot.z), radius: S.r, shopLabel: S.label, alive: true, dynamic: false, list: null,
+    getInteractions() {
+      return this.list;
+    },
+  };
+  e.list = [{ id: 'service_' + hit.kind, label: S.label, icon: 'shop', priority: 3, range: 6, action: () => useService(e) }];
+  try {
+    G.entities.add(e);
+  } catch (err) {
+    reportError(err, 'landmarks', 'service');
+    return;
+  }
+  serviceEntity = e;
+  serviceEvent.poi = e.poi;
+  serviceEvent.type = e.poi ? e.poi.type : '';
+  serviceEvent.kind = e.service;
+  serviceEvent.spot = e.spot;
+  serviceEvent.index = e.index;
+  serviceEvent.vehicle = v;
+  G.events.emit('service:enter', serviceEvent);
+}
+
 const _v = new THREE.Vector3();
 const _q = [];
 const _w = [0, 0, 0];
@@ -1155,6 +1262,7 @@ function disposeChunk(chunk) {
     releaseClerks(item);
     if (G.interiors && G.interiors.unregister) for (const id of item.interiorIds) G.interiors.unregister(id);
     if (shopEntity && shopEntity.landmark === item) closeShop();
+    if (serviceEntity && serviceEntity.landmark === item) closeService();
     for (const m of item.dyn) {
       if (m.parent) m.parent.remove(m);
     }
@@ -1404,6 +1512,24 @@ export const landmarks = registerSystem({
     return item.vlive.filter((s) => s.v).map((s) => s.v);
   },
 
+  /**
+   * serviceAt(pos | x, y?, z) → {poi, type, kind ('mod' | 'paint' | 'fuel'), spot {x, y, z, yaw}, index} | null:
+   * the vehicle service point (garage / paint bay, working fuel pump) of a built landmark at a
+   * world position. `service` is the one the player's vehicle stands on right now (or null).
+   */
+  serviceAt(pos, y, z) {
+    const x = typeof pos === 'number' ? pos : pos.x;
+    const yy = typeof pos === 'number' ? (z === undefined ? NaN : y) : pos.y;
+    const zz = typeof pos === 'number' ? (z === undefined ? y : z) : pos.z;
+    const gy = Number.isFinite(yy) ? yy : G.world && G.world.groundAt ? G.world.groundAt(x, zz) : 0;
+    const hit = findService(x, gy, zz);
+    return hit ? { poi: hit.item.rec.poi, type: hit.item.rec.type, kind: hit.kind, spot: hit.spot, index: hit.index } : null;
+  },
+  get service() {
+    const e = serviceEntity;
+    return e ? { poi: e.poi, type: e.poi.type, kind: e.service, spot: e.spot, index: e.index, vehicle: e.vehicle, entity: e } : null;
+  },
+
   /** reset() — repair every broken pane / door / pump (rebuilds the loaded landmark chunks) */
   reset() {
     if (!brokenPanes.size && !brokenPumps.size) return false;
@@ -1478,6 +1604,11 @@ export const landmarks = registerSystem({
     if (cullTimer <= 0) {
       cullTimer = 0.3;
       cullInteriors();
+    }
+    serviceTimer -= dt;
+    if (serviceTimer <= 0) {
+      serviceTimer = 0.25;
+      updateService();
     }
     const pl = G.player;
     const px = pl && pl.pos ? pl.pos.x : 0;
