@@ -15,8 +15,8 @@ walks the player in through the door with simulated input, then stands at the co
 | `src/world/interiors.js` | interior registry: `at`, `current`, `interior:enter` / `interior:exit`, door / clerk / counter spots, the one real interior light |
 | `src/world/lm_types.js` | one **generator** per POI type (stage 1: the 16 types below), footprints, lot finishing (`site`), sign styles |
 | `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit` (stocked with goods strips: `goods: kind | [kind per level]`), `fridgeWall` (`bento` option), `clothesRack`, `mannequin`, `fittingBooth`, `chairRow`, `desk`, `displayCase`, `ropeLine`, `bars`, `planter`, `poster`), exterior kit (`massing`, `facadeBox`, `fascia`, `signBoard`, `pylon`, `verticalSign`, `canopy`, `lampPost`, `entranceLight`, `bollards`, `bayLine`, `steps`, `helipadMarking`, `windsock`, `roofKit` — condensers / duct / stair hut / water tank on flat roofs, `avoid` rect; `massing` calls it unless `roofKit: false`), baked shading (`shadeRing`, `shadeEdge`, `shadeWall`, `lightPool`, `lightSpill`) |
-| `src/world/lm_goods.js` | `drawGoods(c2d, x, y, w, h, kind, seed)`: painted shelf strips (front view of stocked goods with facings, labels, price rail, shelf shadow) for `snack, box, drink, cup, book, ammo, oil, parts, bento`, `rifles` (wall rack, front view), `arms` (showcase bed seen from above: `displayCase({goods: 'arms'})`) and `slots` (four slot-machine faces per cell) |
-| `src/world/lm_decor.js` | lobby decor: `wallDoor`, `noticeBoard`, `wallScreen`, `bench`, `bin`, `hangingSign`, `waterCooler` |
+| `src/world/lm_goods.js` | `drawGoods(c2d, x, y, w, h, kind, seed)`: painted shelf strips (front view of stocked goods with facings, labels, price rail, shelf shadow) for `snack, box, drink, cup, book, ammo, oil, parts, bento`, `tools` (garage pegboard, front view), `rifles` (wall rack, front view), `arms` (showcase bed seen from above: `displayCase({goods: 'arms'})`) and `slots` (four slot-machine faces per cell) |
+| `src/world/lm_decor.js` | lobby decor: `wallDoor`, `noticeBoard`, `wallScreen`, `bench`, `bin`, `hangingSign`, `waterCooler`, `workbench` (garage bench + painted `tools` pegboards + roll cab), `oilDrums` |
 | `src/world/lm_geom.js` | `Bucket` / `Builder`: lot-frame boxes, walls with openings, cylinders, panels with atlas UVs, per-vertex-alpha quads, `collide()` specs; `FarView` (LOD1 merge) and the dry mode |
 
 ## Types (stage 1)
@@ -78,7 +78,10 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
   Cells are reference counted per built item (`atlas.retain / release`); when the atlas is full
   the oldest cell no built landmark uses is redrawn for the new text, so a long session across
   the island never ends up with blank signs (`stats().atlasCells / atlasFree / atlasRecycled`,
-  `G.landmarks.atlas`).
+  `G.landmarks.atlas`). Once the atlas is on the GPU, cells drawn later go up one by one
+  (`texSubImage2D` of the cell + mipmap regeneration) instead of re-sending the whole canvas;
+  more than 32 new cells in one frame fall back to a full upload (`stats().atlasUploads =
+  {full, cells}`).
 - Lighting without real lights: interiors use a shader model (outdoor ambient / sun scaled down,
   a shaped emissive fill), ceiling lamps are HDR emissive, signs glow by `G.sky.nightFactor`,
   fronts throw baked light pools / spill onto the forecourt at night. One real `PointLight`
@@ -123,7 +126,7 @@ bus_stop) use `LOTLESS_SIZE` footprints around the POI point. Everything is dete
 - `stats()` → counters (`built0`, `built1`, `meshes`, `colliders` (live), `collidersMade`,
   `panes`, `broken`, `pumpsBlown`, `vehicles` (spawned total), `liveVehicles`, `clerks`,
   `doors`, `shutters`, `interiors`, `active`, `tris`, `dyn`, `buildMs`, `worstMs`, `worstSignMs`, `customers`, `byType`,
-  `records`, `atlasCells`, `atlasFree`, `atlasRecycled`, `brokenPanes`); also `G.debug.landmarks()`.
+  `records`, `atlasCells`, `atlasFree`, `atlasRecycled`, `atlasUploads`, `brokenPanes`); also `G.debug.landmarks()`.
 - flags: `spawnClerks`, `spawnCustomers`, `spawnVehicles` — all default **false** under
   `?test=1` so other scenarios see a deterministic world; scenarios / shot scripts switch them on.
 

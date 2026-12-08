@@ -51,6 +51,11 @@ export class SignAtlas {
     // cells rasterised so far (text → canvas): build-slice timing keeps those slices apart
     this.drawn = 0;
     this.dirty = false;
+    // cells changed since the last flush: uploaded one by one (texSubImage2D) once the atlas
+    // lives on the GPU, instead of re-sending the whole 2048² canvas for one new sign
+    this.dirtyRects = [];
+    this.uploads = { full: 0, cells: 0 };
+    this._scratch = null;
     // a plain white cell (unlit prints use it with vertex colours)
     this.white = this.solid(0xffffff);
   }
@@ -65,7 +70,7 @@ export class SignAtlas {
     this.ctx.fillRect(r.px, r.py, r.pw, r.ph);
     r.lit = true;
     this.cells.set(key, r);
-    this.dirty = true;
+    this._mark(r);
     return r;
   }
   _alloc(vertical) {
@@ -124,7 +129,7 @@ export class SignAtlas {
     // lit (back-lit / neon) cells glow at night; printed boards only catch a little light
     r.lit = typeof st === 'object' ? !!(st.lit || st.base === 'neon') : st === 'neon' || st === 'lightbox';
     this.cells.set(key, r);
-    this.dirty = true;
+    this._mark(r);
     return r;
   }
   /**
@@ -150,8 +155,12 @@ export class SignAtlas {
       this.ctx.fillRect(r.px, r.py, r.pw, r.ph);
     }
     this.cells.set(key, r);
-    this.dirty = true;
+    this._mark(r);
     return r;
+  }
+  _mark(r) {
+    this.dirty = true;
+    if (this.dirtyRects.length <= 32) this.dirtyRects.push(r);
   }
   /**
    * retain(cell) / release(cell) — reference counting for sign cells (the rects `sign()` returns).
@@ -186,7 +195,52 @@ export class SignAtlas {
   flush() {
     if (!this.dirty) return;
     this.dirty = false;
-    this.texture.needsUpdate = true;
+    const rects = this.dirtyRects;
+    const R = G.renderer && G.renderer.three;
+    let done = false;
+    if (R && rects.length <= 32) {
+      try {
+        done = this._subUpload(R, rects);
+      } catch (_e) {
+        done = false;
+      }
+    }
+    rects.length = 0;
+    if (!done) {
+      this.texture.needsUpdate = true;
+      this.uploads.full++;
+    }
+  }
+  /** texSubImage2D of the dirty cells into the live GL texture (false → do a full upload) */
+  _subUpload(R, rects) {
+    const tex = this.texture;
+    const props = R.properties.get(tex);
+    // only once three has uploaded the current version (else a full upload is pending anyway)
+    if (!props || !props.__webglTexture || props.__version !== tex.version || tex.version === 0) return false;
+    const gl = R.getContext();
+    if (!this._scratch) {
+      this._scratch = document.createElement('canvas');
+      this._scratchCtx = this._scratch.getContext('2d');
+    }
+    R.state.bindTexture(gl.TEXTURE_2D, props.__webglTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+    const sc = this._scratch;
+    for (const r of rects) {
+      if (sc.width !== r.pw || sc.height !== r.ph) {
+        sc.width = r.pw;
+        sc.height = r.ph;
+      }
+      this._scratchCtx.clearRect(0, 0, r.pw, r.ph);
+      this._scratchCtx.drawImage(this.canvas, r.px, r.py, r.pw, r.ph, 0, 0, r.pw, r.ph);
+      // flipY: canvas row py lands on texture row h − 1 − py
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, r.px, this.h - r.py - r.ph, gl.RGBA, gl.UNSIGNED_BYTE, sc);
+      this.uploads.cells++;
+    }
+    if (tex.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+    return true;
   }
   dispose() {
     this.texture.dispose();
@@ -1212,8 +1266,8 @@ export function flagPole(ctx, x, z, h, flagCol) {
   const B = ctx.B;
   B.cyl('metal_painted', x, 0, z, 0.06, h, { col: C.chrome, segs: 6 });
   B.collide(x - 0.08, 0, z - 0.08, x + 0.08, h, z + 0.08);
-  B.panel('int_furn', x + 0.6, h - 0.45, z, 1.2, 0.8, 's', { col: flagCol || C.white });
-  B.panel('int_furn', x + 0.6, h - 0.45, z, 1.2, 0.8, 'n', { col: flagCol || C.white });
+  B.panel('metal_painted', x + 0.6, h - 0.45, z, 1.2, 0.8, 's', { col: flagCol || C.white });
+  B.panel('metal_painted', x + 0.6, h - 0.45, z, 1.2, 0.8, 'n', { col: flagCol || C.white });
 }
 
 /** steps(ctx, x0, x1, z, n, rise, run, dir) — entrance steps rising towards −z from z. */

@@ -1705,7 +1705,7 @@ export const landmarks = registerSystem({
       for (const sh of it.out.shutters) if (sh.col) colliders++;
     }
     // `colliders` is the live count; `collidersMade` the cumulative counter
-    return Object.assign({}, stats, { byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, atlasFree: atlas ? atlas.freeH.length + atlas.freeV.length : 0, atlasRecycled: atlas ? atlas.recycled : 0, brokenPanes: brokenPanes.size });
+    return Object.assign({}, stats, { byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, atlasFree: atlas ? atlas.freeH.length + atlas.freeV.length : 0, atlasRecycled: atlas ? atlas.recycled : 0, atlasUploads: atlas ? Object.assign({}, atlas.uploads) : null, brokenPanes: brokenPanes.size });
   },
 
   init() {

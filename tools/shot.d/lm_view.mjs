@@ -122,6 +122,6 @@ async function one(page, h, type) {
     await h.shot(file);
     console.log('shot ' + file);
   }
-  const after = await h.evalG((G) => ({ errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5), indoors: G.interiors.current ? G.interiors.current.name : null, stats: G.debug.stats() }));
+  const after = await h.evalG((G) => ({ errors: G.debug.errors.map((e) => e.msg + ' @' + e.system).slice(0, 5), indoors: G.interiors.current ? G.interiors.current.name : null, atlas: G.landmarks.stats().atlasUploads, stats: G.debug.stats() }));
   console.log(JSON.stringify(after));
 }
