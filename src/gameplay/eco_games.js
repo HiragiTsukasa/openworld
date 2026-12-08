@@ -285,9 +285,9 @@ const arcade = {
 
 const GYM_FEE = 800;
 const GYM_KINDS = [
-  { id: 'bench', label: 'ベンチプレス', skill: 'strength', icon: 'dumbbell', sub: '筋力スキル' },
-  { id: 'boxing', label: 'サンドバッグ', skill: 'strength', icon: 'punch', sub: '筋力スキル' },
-  { id: 'run', label: 'ランニングマシン', skill: 'stamina', icon: 'run', sub: 'スタミナスキル' },
+  { id: 'bench', label: 'ベンチプレス', skill: 'strength', icon: 'dumbbell', sub: '筋力' },
+  { id: 'boxing', label: 'サンドバッグ', skill: 'strength', icon: 'punch', sub: '筋力' },
+  { id: 'run', label: 'ランニング', skill: 'stamina', icon: 'run', sub: 'スタミナ' },
 ];
 const GYM_REPS = 8;
 
@@ -367,10 +367,10 @@ function cardHtml(c, hidden, i) {
 const CSS = `
 .eco-game .mg-sheet-body{padding:12px 14px 16px}
 .eg-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px}
-.eg-bal{font:800 17px/1 var(--mg-num);color:var(--mg-money);letter-spacing:.02em}
+.eg-bal{flex:0 0 auto;font:800 16px/1 var(--mg-num);color:var(--mg-money);letter-spacing:.02em}
 .eg-bal small{display:block;font:600 10px/1.2 var(--mg-font);color:var(--mg-dim);margin-bottom:3px}
-.eg-chips{display:flex;gap:6px}
-.eg-chip{min-width:46px;height:36px;padding:0 8px;border-radius:18px;border:2px dashed rgba(255,255,255,.28);background:#2a2f45;color:#fff;font:800 12px/1 var(--mg-num)}
+.eg-chips{display:flex;gap:4px;flex:0 1 auto;min-width:0}
+.eg-chip{min-width:38px;height:34px;padding:0 6px;border-radius:17px;border:2px dashed rgba(255,255,255,.28);background:#2a2f45;color:#fff;font:800 12px/1 var(--mg-num)}
 .eg-chip.on{background:var(--mg-coral);border-color:#fff;box-shadow:0 0 12px rgba(255,61,113,.55)}
 .eg-felt{border-radius:16px;padding:14px 12px;background:radial-gradient(120% 90% at 50% 0%,#1d5c4a 0%,#0f3a30 60%,#0a2a23 100%);border:1px solid rgba(255,255,255,.12);box-shadow:inset 0 0 30px rgba(0,0,0,.45)}
 .eg-slot{background:linear-gradient(180deg,#2a2140,#161226);border:1px solid rgba(255,210,63,.35)}
@@ -386,7 +386,7 @@ const CSS = `
 .eg-msg.win{color:var(--mg-money);text-shadow:0 0 14px rgba(255,210,63,.6)}
 .eg-msg.lose{color:var(--mg-dim)}
 .eg-actions{display:flex;gap:8px}
-.eg-actions .mg-btn{flex:1}
+.eg-actions .mg-btn{flex:1;min-width:0;padding-left:6px;padding-right:6px;white-space:nowrap}
 .eg-hand{display:flex;gap:6px;min-height:84px;align-items:center;flex-wrap:wrap}
 .eg-lbl{font:700 11px/1 var(--mg-font);color:rgba(255,255,255,.7);margin:4px 0 6px;display:flex;justify-content:space-between}
 .eg-lbl b{color:#fff;font-family:var(--mg-num);font-size:13px}
@@ -400,11 +400,11 @@ const CSS = `
 .eg-wheelwrap{position:relative;width:220px;height:220px;margin:0 auto}
 .eg-wheel{width:220px;height:220px;transition:transform 3.2s cubic-bezier(.12,.62,.1,1);filter:drop-shadow(0 6px 12px rgba(0,0,0,.5))}
 .eg-ptr{position:absolute;left:50%;top:-6px;width:0;height:0;margin-left:-9px;border-left:9px solid transparent;border-right:9px solid transparent;border-top:18px solid var(--mg-money);filter:drop-shadow(0 2px 2px rgba(0,0,0,.6));z-index:2}
-.eg-bets{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-top:12px}
-.eg-bt{height:36px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#fff;font:800 12px/1 var(--mg-font)}
+.eg-bets{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;margin-top:12px}
+.eg-bt{min-width:0;padding:0;height:36px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#fff;font:800 12px/1 var(--mg-font)}
 .eg-bt.r{background:#c41f45}.eg-bt.k{background:#1a1d2b}.eg-bt.g{background:#178a4c}
 .eg-bt.on{outline:3px solid var(--mg-money);outline-offset:1px}
-.eg-nums{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin-top:8px}
+.eg-nums{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:3px;margin-top:8px}
 .eg-nums .eg-bt{height:28px;font-size:11px;border-radius:6px}
 .eg-note{margin-top:12px;font:600 10px/1.4 var(--mg-font);color:var(--mg-faint);text-align:center}
 .eg-arena{position:relative;height:300px;border-radius:16px;background:radial-gradient(circle at 50% 40%,#1c2340,#0b0e1a);border:1px solid rgba(45,226,230,.35);overflow:hidden;touch-action:none}
@@ -572,15 +572,15 @@ function mountBlackjack(box) {
         render();
       } }));
     } else {
-      acts.appendChild(button('ヒット', { icon: 'plus', variant: 'primary', size: 'lg', onTap: () => {
+      acts.appendChild(button('ヒット', { variant: 'primary', size: 'lg', onTap: () => {
         blackjack.hit();
         render();
       } }));
-      acts.appendChild(button('スタンド', { icon: 'hand', size: 'lg', onTap: () => {
+      acts.appendChild(button('スタンド', { size: 'lg', onTap: () => {
         blackjack.stand();
         render();
       } }));
-      if (h.player.length === 2) acts.appendChild(button('ダブル', { icon: 'coin', size: 'lg', onTap: () => {
+      if (h.player.length === 2) acts.appendChild(button('ダブル', { size: 'lg', onTap: () => {
         blackjack.double();
         render();
       } }));
@@ -783,7 +783,7 @@ function mountGym(box) {
     pick.appendChild(el('div', { class: 'eg-msg', text: 'メニューを選んでください(1回 ' + yen(GYM_FEE) + ')' }));
     for (const k of GYM_KINDS) {
       const lvl = G.stats && G.stats.skillLevel ? G.stats.skillLevel(k.skill) : 0;
-      const b = button(k.label + ' — ' + k.sub + ' Lv.' + lvl, { icon: k.icon, block: true, size: 'lg', onTap: () => begin(k) });
+      const b = button(k.label, { icon: k.icon, block: true, size: 'lg', badge: k.sub + ' Lv.' + lvl, onTap: () => begin(k) });
       b.style.marginBottom = '8px';
       pick.appendChild(b);
     }
@@ -885,8 +885,9 @@ export const games = {
     return jobs.length;
   },
 
-  openCasino(poi) {
-    const ok = openGamePanel({ kind: 'casino', title: (poi && poi.name) || 'カジノ', sub: 'ゲーム内通貨のみ使用できます', icon: 'dice', poi });
+  /** openCasino(poi, {tab: 0 slots | 1 blackjack | 2 roulette}) */
+  openCasino(poi, opts) {
+    const ok = openGamePanel({ kind: 'casino', title: (poi && poi.name) || 'カジノ', sub: 'ゲーム内通貨のみ使用できます', icon: 'dice', poi, tab: opts && opts.tab });
     if (ok && G.ui.hint) G.ui.hint('eco_casino', 'カジノはゲーム内のお金だけで遊べます。賭け金はチップで選びます。', { title: 'カジノ', icon: 'dice' });
     return ok;
   },
@@ -955,7 +956,9 @@ export const games = {
           const games3 = [mountSlots, mountBlackjack, mountRoulette];
           const t = tabsOf([{ id: 'slots', label: 'スロット', icon: 'dice' }, { id: 'bj', label: 'ブラックジャック', icon: 'card' }, { id: 'rl', label: 'ルーレット', icon: 'target' }], { onChange: (_d, i) => mount(games3[i]) });
           sh.node.insertBefore(t.node, box);
-          mount(games3[0]);
+          const ti = d.tab > 0 && d.tab < 3 ? d.tab | 0 : 0;
+          if (ti) t.select(ti, true);
+          mount(games3[ti]);
         } else if (d.kind === 'arcade') mount(mountArcade);
         else if (d.kind === 'gym') mount(mountGym);
       },

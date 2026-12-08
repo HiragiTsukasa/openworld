@@ -192,6 +192,29 @@ export default async (page, h) => {
   h.assert(!rob.running && rob.holdups === 1 && rob.unlocked, 'hold-up ends, counts and unlocks its achievement');
   h.assert(!rob.again, 'the same register cannot be robbed again right away');
 
+  // real input path: aim a pistol at a clerk standing in front → the hold-up starts by itself
+  const aim = await h.evalG((G) => {
+    const p = G.player;
+    G.inventory.give('pistol', 1);
+    G.inventory.equip('pistol');
+    const f = { x: Math.sin(p.yaw), z: Math.cos(p.yaw) };
+    const npc = G.npcs.spawn({ pos: { x: p.pos.x + f.x * 4, y: NaN, z: p.pos.z + f.z * 4 }, yaw: p.yaw + Math.PI, preset: 'clerk', behavior: 'idle', persistent: true });
+    npc.isClerk = true;
+    npc.workplace = { id: 'test_aim_shop', type: 'convenience_store', x: npc.pos.x, z: npc.pos.z };
+    window.__eco.aimNpc = npc;
+    G.input.simulate({ buttons: { aim: true } });
+    G.debug.advance(1.5, { render: false });
+    const r = { robbing: !!G.shops.robbery, aiming: p.aiming, target: !!p.aimTarget };
+    G.input.simulate(null);
+    G.debug.advance(2.6, { render: false });
+    r.stopped = !G.shops.robbery;
+    G.police.clear();
+    G.npcs.despawn(npc);
+    return r;
+  });
+  h.assert(aim.robbing, 'aiming a gun at a clerk starts a hold-up (' + JSON.stringify(aim) + ')');
+  h.assert(aim.stopped, 'lowering the gun ends the hold-up');
+
   // ---- safehouse + garage across a simulated reload --------------------------------------------------
   const prop = await h.evalG((G) => {
     const E = G.economy;

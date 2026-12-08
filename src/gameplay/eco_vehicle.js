@@ -198,6 +198,8 @@ export function openDealer(poi, kind) {
   const ids = dealerStock(k);
   const classes = [];
   for (const id of ids) if (classes.indexOf(VEHICLE_DEFS[id].class) < 0) classes.push(VEHICLE_DEFS[id].class);
+  const ORDER = ['car', 'bike', 'truck', 'bus', 'bicycle', 'boat', 'heli', 'plane', 'special'];
+  classes.sort((a, b) => (ORDER.indexOf(a) + 99) % 99 - (ORDER.indexOf(b) + 99) % 99);
   const colorOf = {};
   const item = (id) => {
     const d = VEHICLE_DEFS[id];

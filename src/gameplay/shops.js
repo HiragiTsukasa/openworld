@@ -477,7 +477,7 @@ function rangedWeapon() {
 
 function aimedAt(p, npc) {
   if (!npc || !npc.pos) return false;
-  const lock = (G.markers && G.markers.lockTarget) || p.lockTarget || null;
+  const lock = p.aimTarget || (G.markers && G.markers.lockTarget) || null;
   if (lock === npc) return true;
   const rig = G.cameraRig;
   if (!rig || !rig.getForward) return false;

@@ -485,7 +485,7 @@ const BANK_CSS = `
 .mg-bk-tx i{font-style:normal;font:800 13.5px var(--mg-num);text-align:right;font-variant-numeric:tabular-nums}
 .mg-bk-tx i.p{color:var(--mg-good)} .mg-bk-tx i.n{color:#ff7c8a}
 .mg-bk-tx small{grid-column:1/3;font-size:11px;color:var(--mg-dim)}
-.mg-bk-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.mg-bk-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.mg-bk-btns .mg-btn{white-space:nowrap;padding-left:8px;padding-right:8px}.mg-bk-btns .mg-btn:nth-child(3){grid-column:1/-1}
 `;
 
 function registerBankApp(E) {
@@ -512,11 +512,11 @@ function registerBankApp(E) {
         } });
         btns.appendChild(b);
       };
-      mk('全額預ける', 'bank', 'primary', () => {
+      mk('全額預金', 'bank', 'primary', () => {
         if (!E.deposit('all')) sfx('ui_error');
         else sfx('atm');
       });
-      mk('¥10,000 引き出す', 'cash', 'glass', () => {
+      mk('1万円 引出し', 'cash', 'glass', () => {
         if (!E.withdraw(Math.min(10000, E.bank))) sfx('ui_error');
         else sfx('atm');
       });
