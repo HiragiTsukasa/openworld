@@ -139,6 +139,10 @@ export const C = {
   felt: col(0x1f7a4d), shelf: col(0xd8d8d2), ceiling: col(0xf5f5f2), lamp: col(0xfff4dc), ivory: col(0xf0e8dc), tyre: col(0x1a1a1c),
   asphalt: col(0x5a5b5d), concrete: col(0xa9a59d), warmwhite: col(0xffe9c4), neonpink: col(0xff4fa3), neoncyan: col(0x4ff0f4),
 };
+/** bright(rgb, k) → HDR copy of a linear colour triple (light sources) */
+export function bright(c, k) {
+  return [c[0] * k, c[1] * k, c[2] * k];
+}
 export const PRODUCT_COLORS = [0xe53935, 0x1e88e5, 0x43a047, 0xfdd835, 0xfb8c00, 0x8e24aa, 0x00acc1, 0xf06292, 0x6d4c41, 0xffffff, 0x90a4ae, 0xc0ca33, 0x3949ab, 0xff7043].map(col);
 export const CLOTH_COLORS = [0x2b2d31, 0xffffff, 0xc0392b, 0x1d3b6e, 0xf3b7c6, 0x6fbf9a, 0xffd23f, 0x7a3e8e, 0x8d6e63, 0x2de2e6, 0xf08a24].map(col);
 
@@ -172,6 +176,20 @@ export function room(ctx, r) {
   B.collide(r.x1, 0, r.z0, r.x1 + t, h + 0.2, r.z1);
   // skirting
   B.box('int_furn', r.x0, 0.04, r.z0, r.x1, 0.14, r.z0 + 0.03, { col: C.darkgrey, faces: 's' });
+  B.box('int_furn', r.x0, 0.04, r.z0, r.x0 + 0.03, 0.14, r.z1, { col: C.darkgrey, faces: 'e' });
+  B.box('int_furn', r.x1 - 0.03, 0.04, r.z0, r.x1, 0.14, r.z1, { col: C.darkgrey, faces: 'w' });
+  // baked ambient occlusion: floor / ceiling perimeter + wall feet and heads
+  const ao = r.ao === undefined ? 1 : r.ao;
+  if (ao > 0) {
+    shadeEdge(ctx, r.x0, r.z0, r.x1, r.z1, 0.05, 1.1, 0.34 * ao, false);
+    shadeEdge(ctx, r.x0, r.z0, r.x1, r.z1, h - 0.012, 1.0, 0.3 * ao, true);
+    shadeWall(ctx, r.x0, r.x1, 0.04, 0.9, r.z0, 's', 0.26 * ao);
+    shadeWall(ctx, r.x0, r.x1, h, h - 0.8, r.z0, 's', 0.26 * ao);
+    shadeWall(ctx, r.z0, r.z1, 0.04, 0.9, r.x0, 'e', 0.26 * ao);
+    shadeWall(ctx, r.z0, r.z1, h, h - 0.8, r.x0, 'e', 0.26 * ao);
+    shadeWall(ctx, r.z0, r.z1, 0.04, 0.9, r.x1, 'w', 0.26 * ao);
+    shadeWall(ctx, r.z0, r.z1, h, h - 0.8, r.x1, 'w', 0.26 * ao);
+  }
   // dado band (accent stripe on the three solid walls)
   if (r.dado) {
     const dy0 = r.dadoY !== undefined ? r.dadoY : 0.95;
@@ -238,12 +256,57 @@ export function room(ctx, r) {
     for (let j = 0; j < nz; j++) {
       const lx = r.x0 + ((i + 0.5) / nx) * (r.x1 - r.x0);
       const lz = r.z0 + ((j + 0.5) / nz) * (r.z1 - r.z0);
-      B.ceiling("int_glow", lx - pw * 0.5, lz - 0.32, lx + pw * 0.5, lz + 0.32, h - 0.02, { col: lc });
+      B.ceiling('int_furn', lx - pw * 0.5 - 0.05, lz - 0.37, lx + pw * 0.5 + 0.05, lz + 0.37, h - 0.015, { col: C.grey });
+      B.ceiling('int_glow', lx - pw * 0.5, lz - 0.32, lx + pw * 0.5, lz + 0.32, h - 0.03, { col: bright(lc, r.lightK || 2.2) });
     }
   }
   const out = ctx.out;
   out.rooms.push({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, h, door, y0: B.yOff });
   return r;
+}
+
+/**
+ * shadeRing(ctx, x0, z0, x1, z1, y, spread, a) — soft contact shadow on a floor around a
+ * footprint: alpha `a` at the footprint edge fading to 0 over `spread` metres outwards.
+ */
+export function shadeRing(ctx, x0, z0, x1, z1, y, spread, a) {
+  if (!ctx.detail) return;
+  const B = ctx.B;
+  const s = spread || 0.35;
+  const k = a === undefined ? 0.4 : a;
+  const up = [0, 1, 0];
+  B.quadA('int_shade', [x0 - s, y, z1 + s], [x1 + s, y, z1 + s], [x1, y, z1], [x0, y, z1], up, 0, 0, k, k);
+  B.quadA('int_shade', [x0, y, z0], [x1, y, z0], [x1 + s, y, z0 - s], [x0 - s, y, z0 - s], up, k, k, 0, 0);
+  B.quadA('int_shade', [x1, y, z1], [x1 + s, y, z1 + s], [x1 + s, y, z0 - s], [x1, y, z0], up, k, 0, 0, k);
+  B.quadA('int_shade', [x0 - s, y, z1 + s], [x0, y, z1], [x0, y, z0], [x0 - s, y, z0 - s], up, 0, k, k, 0);
+}
+
+/**
+ * shadeEdge(ctx, x0, z0, x1, z1, y, spread, a, down) — ambient-occlusion band along the inside
+ * of a rectangle (room floor / ceiling perimeter): alpha `a` at the walls fading inwards.
+ */
+export function shadeEdge(ctx, x0, z0, x1, z1, y, spread, a, down) {
+  if (!ctx.detail) return;
+  const B = ctx.B;
+  const s = Math.min(spread || 0.8, (x1 - x0) * 0.45, (z1 - z0) * 0.45);
+  const k = a === undefined ? 0.35 : a;
+  const n = down ? [0, -1, 0] : [0, 1, 0];
+  B.quadA('int_shade', [x0, y, z1], [x1, y, z1], [x1 - s, y, z1 - s], [x0 + s, y, z1 - s], n, k, k, 0, 0);
+  B.quadA('int_shade', [x0 + s, y, z0 + s], [x1 - s, y, z0 + s], [x1, y, z0], [x0, y, z0], n, 0, 0, k, k);
+  B.quadA('int_shade', [x1 - s, y, z1 - s], [x1, y, z1], [x1, y, z0], [x1 - s, y, z0 + s], n, 0, k, k, 0);
+  B.quadA('int_shade', [x0, y, z1], [x0 + s, y, z1 - s], [x0 + s, y, z0 + s], [x0, y, z0], n, k, 0, 0, k);
+}
+
+/** shadeWall(ctx, x0, x1, y0, y1, z, dir, a) — vertical gradient on a wall (alpha a at y0 → 0 at y1). */
+export function shadeWall(ctx, x0, x1, y0, y1, zOrX, dir, a) {
+  if (!ctx.detail) return;
+  const B = ctx.B;
+  const k = a === undefined ? 0.3 : a;
+  const e = 0.012;
+  if (dir === 's') B.quadA('int_shade', [x0, y0, zOrX + e], [x1, y0, zOrX + e], [x1, y1, zOrX + e], [x0, y1, zOrX + e], [0, 0, 1], k, k, 0, 0);
+  else if (dir === 'n') B.quadA('int_shade', [x1, y0, zOrX - e], [x0, y0, zOrX - e], [x0, y1, zOrX - e], [x1, y1, zOrX - e], [0, 0, -1], k, k, 0, 0);
+  else if (dir === 'e') B.quadA('int_shade', [zOrX + e, y0, x1], [zOrX + e, y0, x0], [zOrX + e, y1, x0], [zOrX + e, y1, x1], [1, 0, 0], k, k, 0, 0);
+  else B.quadA('int_shade', [zOrX - e, y0, x0], [zOrX - e, y0, x1], [zOrX - e, y1, x1], [zOrX - e, y1, x0], [-1, 0, 0], k, k, 0, 0);
 }
 
 /** colliders for a wall with openings (lot frame) */
@@ -346,6 +409,8 @@ export function counter(ctx, x, z, w, dir, opts) {
     B.boxC('int_furn', x - d * 0.5, 0.04, z - w * 0.5, x + d * 0.5, h, z + w * 0.5, { col: cc });
     B.box('int_furn', x - d * 0.5 - 0.03, h, z - w * 0.5 - 0.03, x + d * 0.5 + 0.03, h + 0.05, z + w * 0.5 + 0.03, { col: top });
   }
+  if (dir === 's' || dir === 'n') shadeRing(ctx, x - w * 0.5, z - d * 0.5, x + w * 0.5, z + d * 0.5, 0.052, 0.4, 0.42);
+  else shadeRing(ctx, x - d * 0.5, z - w * 0.5, x + d * 0.5, z + w * 0.5, 0.052, 0.4, 0.42);
   // register + screen
   const rx = dir === 's' || dir === 'n' ? x + Math.min(w * 0.3, 1.2) : x;
   const rz = dir === 's' || dir === 'n' ? z : z + Math.min(w * 0.3, 1.2);
@@ -381,6 +446,7 @@ export function shelfUnit(ctx, x, z, len, axis, opts) {
   const z1 = ax ? z + depth * 0.5 : z + len * 0.5;
   // back board + base + shelves
   B.collide(x0, 0.04, z0, x1, h, z1);
+  shadeRing(ctx, x0, z0, x1, z1, 0.052, 0.4, 0.45);
   B.box('int_furn', x0, 0.04, z0, x1, 0.2, z1, { col: C.darkgrey });
   if (ax) B.box('int_furn', x0, 0.2, z - 0.03, x1, h, z + 0.03, { col: sc });
   else B.box('int_furn', x - 0.03, 0.2, z0, x + 0.03, h, z1, { col: sc });
@@ -432,6 +498,7 @@ export function fridgeWall(ctx, x0, x1, z, dir, opts) {
   const za = Math.min(z, zf);
   const zb = Math.max(z, zf);
   B.collide(x0, 0.04, za, x1, h, zb);
+  shadeRing(ctx, x0, za, x1, zb, 0.052, 0.45, 0.4);
   B.box('int_furn', x0, 0.04, za, x1, h, zb, { col: C.charcoal, faces: dir === 's' ? 'ewt' : 'ewt' });
   // top light band
   B.box('int_glow', x0, h - 0.18, za, x1, h - 0.04, zb, { col: C.white, faces: dir, glow: 1 });
@@ -510,6 +577,7 @@ export function mannequin(ctx, x, z, yaw, opts) {
   B.cyl('int_furn', x, 1.56, z, 0.05, 0.1, { col: skin, segs: 6 });
   B.cyl('int_furn', x, 1.65, z, 0.11, 0.24, { col: skin, segs: 8, r2: 0.08 });
   B.collide(x - 0.25, 0.04, z - 0.25, x + 0.25, 1.9, z + 0.25);
+  shadeRing(ctx, x - 0.15, z - 0.15, x + 0.15, z + 0.15, 0.052, 0.3, 0.35);
 }
 
 /** booth(ctx, x, z, opts) — fitting booth (three walls + curtain). */
@@ -528,6 +596,7 @@ export function fittingBooth(ctx, x, z, opts) {
   B.collide(x - w * 0.5, 0.04, z - d * 0.5, x - w * 0.5 + 0.06, h, z + d * 0.5);
   B.collide(x + w * 0.5 - 0.06, 0.04, z - d * 0.5, x + w * 0.5, h, z + d * 0.5);
   B.box('int_furn', x - w * 0.5, h, z - d * 0.5, x + w * 0.5, h + 0.06, z + d * 0.5, { col: cc });
+  shadeRing(ctx, x - w * 0.5, z - d * 0.5, x + w * 0.5, z + d * 0.5, 0.052, 0.35, 0.35);
   // curtain (half drawn), rail
   B.box('int_furn', x - w * 0.5, h - 0.05, z + d * 0.5 - 0.05, x + w * 0.5, h, z + d * 0.5, { col: C.chrome });
   const cw = w * (0.45 + ctx.rng.range(0, 0.3));
@@ -561,6 +630,7 @@ export function chairRow(ctx, x, z, n, axis, opts) {
   B.box('int_furn', x0 + 0.1, 0.04, z0 + 0.1, x0 + 0.16, 0.4, z1 - 0.1, { col: C.steel });
   B.box('int_furn', x1 - 0.16, 0.04, z0 + 0.1, x1 - 0.1, 0.4, z1 - 0.1, { col: C.steel });
   B.collide(x0, 0.04, z0, x1, 0.95, z1);
+  shadeRing(ctx, x0 + 0.05, z0 + 0.05, x1 - 0.05, z1 - 0.05, 0.052, 0.3, 0.3);
 }
 
 /** poster(ctx, x, y, z, w, h, dir, uv, glow) — a sign cell on a wall. */

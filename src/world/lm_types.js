@@ -78,7 +78,7 @@ function redLamp(ctx, x, y, z) {
 // convenience store
 // ------------------------------------------------------------------------------------------------
 
-function convenience_store(ctx) {
+function* convenience_store(ctx) {
   const { B, rec, rng } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -87,6 +87,7 @@ function convenience_store(ctx) {
   const H = 3.3;
   const roofY = 4.5;
   const wallCol = C.offwhite;
+  yield;
   // apron + bays
   if (setback >= 4) {
     apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2);
@@ -96,12 +97,15 @@ function convenience_store(ctx) {
       K.bollards(ctx, f.x0 + 1, f.x1 - 1, f.z1 + 0.5, Math.max(3, Math.floor(f.w / 4)), null, { soft: true });
     }
   }
+  yield;
   // shell: tiled side / back walls + roof
   B.box('tiles', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, roofY, f.z1 - 0.2, { col: wallCol, tile: 2.5, faces: 'new' });
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, roofY, { tile: 3, col: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.02, f.z1 + 0.05);
+  yield;
   // parapet lip
   B.box('metal_painted', f.x0 - 0.3, roofY, f.z0 - 0.3, f.x1 + 0.3, roofY + 0.3, f.z1 + 0.05, { col: C.steel, faces: 'nsew' });
+  yield;
   // fascia band with brand stripes + sign
   K.fascia(ctx, f.x0 - 0.3, f.x1 + 0.3, H + 0.2, roofY, f.z1 + 0.15, { col: C.white, stripes: [C.blue, C.white, C.orange] });
   const name = rec.poi.name || 'コンビニ';
@@ -120,17 +124,22 @@ function convenience_store(ctx) {
     B.box('glass_far', f.x0, 0, f.z1 - 0.1, f.x1, H, f.z1 + 0.02, { col: C.charcoal, faces: 's' });
     return;
   }
+  yield;
   // interior
   const r = { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: Math.min(f.x1 - 2.2, -f.w * 0.5 + f.w * 0.35), w: 1.9 }, glassFrom: 0, mullions: 2.0, lights: [Math.max(2, Math.round(f.w / 3)), 3], floorCol: C.floor, wallCol };
   K.room(ctx, r);
+  yield;
   // counter near the door (left of it), clerk behind
   const cx = Math.max(f.x0 + 2.2, r.door.x - 3.2);
   K.counter(ctx, cx, f.z1 - 2.6, Math.min(3.4, r.door.x - 1.2 - f.x0), 's', { col: C.wood });
+  yield;
   // hot snack case on the counter
   B.box('int_furn', cx - 1.2, 1.0, f.z1 - 2.9, cx - 0.3, 1.5, f.z1 - 2.3, { col: C.chrome });
   K.pane(ctx, cx - 0.75, 1.3, f.z1 - 2.3, 0.85, 0.45, 's', { col: C.white });
+  yield;
   // fridge wall at the back
   K.fridgeWall(ctx, f.x0 + 0.4, f.x1 - 0.4, f.z0 + 0.3, 's');
+  yield;
   // aisles
   const za = f.z0 + 1.9;
   const zb = f.z1 - 2.4;
@@ -139,10 +148,13 @@ function convenience_store(ctx) {
   while (x < f.x1 - 1.6) {
     K.shelfUnit(ctx, x, (za + zb) * 0.5, zb - za, 'z', { h: 1.55, levels: 4 });
     x += 2.3;
+    yield;
   }
+  yield;
   // magazine rack along the front glass (right of the door)
   const mx0 = r.door.x + 1.5;
   if (f.x1 - 0.5 - mx0 > 2) K.shelfUnit(ctx, (mx0 + f.x1 - 0.5) * 0.5, f.z1 - 0.7, f.x1 - 0.5 - mx0, 'x', { h: 1.15, levels: 3, both: false, side: -1, depth: 0.5 });
+  yield;
   // poster by the door
   K.poster(ctx, r.door.x + 2.4, 2.4, f.z1 - 0.2, 1.4, 0.5, 'n', ctx.sign('おでん ¥120', { base: 'shop', bg: 0xffffff, fg: 0xc0392b }), 0);
   ctx.out.rooms[ctx.out.rooms.length - 1].name = rec.poi.name;
@@ -167,7 +179,7 @@ function gunRack(ctx, x0, x1, z, dir) {
   }
 }
 
-function gun_shop(ctx) {
+function* gun_shop(ctx) {
   const { B, rec } = ctx;
   const f = footprint(rec, 13, 11, 1.2);
   const H = 3.1;
@@ -187,17 +199,21 @@ function gun_shop(ctx) {
   K.verticalSign(ctx, f.x1 + 0.45, 1.4, f.z1 - 1.0, 2.6, ctx.sign('銃砲店', ST.gunV));
   K.roofClutter(ctx, f.x0, f.x1, f.z0, f.z1, roofY, 1);
   backDoor(ctx, f.x0 + 1.5, f.z0 - 0.3, 'n');
+  yield;
   // front: wall with a barred window + door; decorative rolled shutter housing over the whole front
   const dx = Math.min(f.x1 - 1.6, f.x0 + f.w * 0.3);
   const win = { x0: dx + 1.5, x1: f.x1 - 0.8, y0: 0.9, y1: 2.5 };
   K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: dx, w: 1.6, h: 2.3 }, front: 'wall', windows: win.x1 - win.x0 > 1.2 ? [win] : null, wallCol, floorCol: col(0x8a7a66), lights: [2, 2], lightCol: C.warmwhite });
+  yield;
   // bars over the window
   if (win.x1 - win.x0 > 1.2) for (let x = win.x0 + 0.2; x < win.x1; x += 0.3) B.box('metal_painted', x - 0.015, win.y0, f.z1 + 0.14, x + 0.015, win.y1, f.z1 + 0.17, { col: C.charcoal });
   K.shutter(ctx, (f.x0 + f.x1) * 0.5, f.z1 + 0.3, f.w - 0.4, H - 0.1, 's', { open: true, fixed: true, col: C.steel });
   K.entranceLight(ctx, dx, 2.5, f.z1 + 0.45, 1.8);
+  yield;
   // interior: racks on the back wall, glass counter, ammo shelves
   gunRack(ctx, f.x0 + 0.5, f.x1 - 0.5, f.z0 + 0.02, 's');
   const cc = K.counter(ctx, 0, f.z0 + 2.6, Math.min(f.w - 2.5, 5), 's', { col: C.darkwood, topCol: C.charcoal, h: 1.0, depth: 0.8 });
+  yield;
   // pistols under glass on the counter
   for (let i = 0; i < 5; i++) {
     const px = -1.6 + i * 0.75;
@@ -205,10 +221,12 @@ function gun_shop(ctx) {
     B.box('int_furn', px - 0.12, 1.05, f.z0 + 2.4, px + 0.12, 1.1, f.z0 + 2.75, { col: C.black });
   }
   K.pane(ctx, 0, 1.2, f.z0 + 2.95, Math.min(f.w - 2.5, 5), 0.3, 's', { col: C.white });
+  yield;
   // side shelves with ammo boxes (olive / yellow palette)
   const ammo = [col(0x6b7a3a), col(0xf2c41d), col(0x4a4a4a), col(0x8d6e63), col(0xc0392b)];
   K.shelfUnit(ctx, f.x0 + 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: 1, depth: 0.5, palette: ammo });
   K.shelfUnit(ctx, f.x1 - 0.5, (f.z0 + 4.2 + f.z1 - 1.2) * 0.5, f.z1 - 1.2 - (f.z0 + 4.2), 'z', { h: 1.8, levels: 4, both: false, side: -1, depth: 0.5, palette: ammo });
+  yield;
   // target poster
   K.poster(ctx, f.x1 - 1.2, 1.9, f.z0 + 0.03, 0.9, 1.2, 's', ctx.sign('的', { base: 'shop', bg: 0xffffff, fg: 0xc0392b, border: 0x151517, w: 64, h: 64 }), 0);
   const room = ctx.out.rooms[ctx.out.rooms.length - 1];
@@ -221,7 +239,7 @@ function gun_shop(ctx) {
 // clothing shop
 // ------------------------------------------------------------------------------------------------
 
-function clothing_shop(ctx) {
+function* clothing_shop(ctx) {
   const { B, rec, rng } = ctx;
   const f = footprint(rec, 16, 12, 1.2);
   const H = 3.4;
@@ -238,12 +256,14 @@ function clothing_shop(ctx) {
     B.box('glass_far', f.x0, 0, f.z1 - 0.1, f.x1, H, f.z1 + 0.02, { col: C.charcoal, faces: 's' });
     return;
   }
+  yield;
   // awning over the door
   const door = { x: 0, w: 1.8 };
   B.box('int_furn', -1.6, H - 0.4, f.z1, 1.6, H - 0.3, f.z1 + 1.1, { col: accent, faces: 'nsewtb' });
   B.collide(-1.6, H - 0.4, f.z1, 1.6, H - 0.3, f.z1 + 1.1);
   K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door, glassFrom: 0.25, mullions: 2.6, wallCol: C.white, floorCol: col(0xcfc3b4), lights: [3, 3] });
   K.entranceLight(ctx, 0, H - 0.45, f.z1 + 0.5, 1.6);
+  yield;
   // window display: mannequins behind the glass on both sides of the door
   for (const side of [-1, 1]) {
     const n = Math.max(1, Math.floor((f.w * 0.5 - 1.6) / 1.3));
@@ -253,16 +273,19 @@ function clothing_shop(ctx) {
       K.mannequin(ctx, x, f.z1 - 0.9, rng.range(-0.4, 0.4));
     }
   }
+  yield;
   // racks along the side walls + a centre island
   const zr0 = f.z0 + 1.0;
   const zr1 = f.z1 - 2.6;
   K.clothesRack(ctx, f.x0 + 0.55, (zr0 + zr1) * 0.5, zr1 - zr0, 'z');
   K.clothesRack(ctx, f.x1 - 0.55, (zr0 + zr1) * 0.5, zr1 - zr0, 'z');
   if (f.w > 9) K.clothesRack(ctx, 0.9, (zr0 + 1 + zr1) * 0.5, zr1 - zr0 - 1, 'z');
+  yield;
   // folded clothes table
   const tx = f.w > 9 ? -1.8 : 0;
   B.boxC('int_furn', tx - 1.0, 0.04, (zr0 + zr1) * 0.5 - 0.6, tx + 1.0, 0.8, (zr0 + zr1) * 0.5 + 0.6, { col: C.darkwood });
   for (let i = 0; i < 6; i++) B.box('int_furn', tx - 0.9 + (i % 3) * 0.6, 0.8, (zr0 + zr1) * 0.5 - 0.5 + Math.floor(i / 3) * 0.55, tx - 0.4 + (i % 3) * 0.6, 0.98, (zr0 + zr1) * 0.5 - 0.05 + Math.floor(i / 3) * 0.55, { col: rng.pick(K.CLOTH_COLORS) });
+  yield;
   // fitting booths at the back + counter
   K.fittingBooth(ctx, f.x1 - 1.4, f.z0 + 0.9, { curtain: accent });
   if (f.w > 8) K.fittingBooth(ctx, f.x1 - 2.8, f.z0 + 0.9, { curtain: accent });
@@ -277,7 +300,7 @@ function clothing_shop(ctx) {
 // bank
 // ------------------------------------------------------------------------------------------------
 
-function bank(ctx) {
+function* bank(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -286,17 +309,21 @@ function bank(ctx) {
   const H = 4.4;
   const top = H + 0.6 + 3.6 * 2 + 0.4;
   const stone = C.beige;
+  yield;
   // forecourt + steps
   apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.concrete, 2.5);
   if (set > 3) K.steps(ctx, f.x0 - 0.5, f.x1 + 0.5, f.z1 + 1.2, 2, 0.16, 0.4);
+  yield;
   // ground floor shell (walls of the lobby are drawn by room()); upper storeys in office facade
   B.box('plaster', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, H + 0.6, f.z1 - 0.2, { col: stone, tile: 2.4, faces: 'new' });
   K.massing(ctx, { x0: f.x0 - 0.3, x1: f.x1 + 0.3, z0: f.z0 - 0.3, z1: f.z1 + 0.05, y0: H + 0.6, y1: top, fac: 'facade_office_2', col: WHITE, parapet: 0.7, parapetCol: stone, roofCol: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, H + 0.62, f.z1 + 0.05);
+  yield;
   // band between floors + sign
   B.box('plaster', f.x0 - 0.35, H + 0.1, f.z0 - 0.35, f.x1 + 0.35, H + 0.6, f.z1 + 0.1, { col: C.green, tile: 2.4, faces: 'nsew' });
   const uv = ctx.sign(rec.poi.name || 'ムゲン銀行', ST.bank);
   K.signBoard(ctx, 0, top - 1.0, f.z1 + 0.12, Math.min(f.w * 0.5, 10), 's', uv, { h: 1.3, depth: 0.15, backCol: C.green });
+  yield;
   // portico columns in front of the glass
   if (ctx.detail || true) {
     const n = Math.max(2, Math.floor(f.w / 4.5));
@@ -312,14 +339,17 @@ function bank(ctx) {
     B.box('glass_far', f.x0, 0.32, f.z1 - 0.1, f.x1, H, f.z1 + 0.02, { col: C.charcoal, faces: 's' });
     return;
   }
+  yield;
   // plinth so the lobby floor is level with the steps
   B.box('concrete', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, 0.32, f.z1 + 1.3, { col: C.concrete, tile: 2 });
   B.collide(f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, 0.32, f.z1 + 1.3);
+  yield;
   // lobby — raised by the plinth: build in a sub-frame by offsetting y through the builder
   const oy = ctx.B.oy;
   ctx.B.oy = oy + 0.32;
   K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H - 0.32, door: { x: 0, w: 2.2, h: 2.6 }, glassFrom: 0.5, mullions: 2.4, wallCol: C.cream, floorCol: C.marble, lights: [3, 3], frameCol: C.gold, dado: C.gold, dadoY: 1.1, dadoH: 0.08 });
   K.entranceLight(ctx, 0, H - 0.7, f.z1 + 0.5, 2.6);
+  yield;
   // teller counters along the back with glass screens
   const nT = Math.max(2, Math.min(4, Math.floor((f.w - 4) / 3.2)));
   for (let i = 0; i < nT; i++) {
@@ -328,6 +358,7 @@ function bank(ctx) {
     K.pane(ctx, x, 1.65, f.z0 + 2.9, 2.3, 1.0, 's', { col: C.white });
     K.poster(ctx, x, 2.0, f.z0 + 0.03, 0.9, 0.3, 's', ctx.sign(String(i + 1) + '番窓口', { base: 'shop', bg: 0x1e6b4a, fg: 0xffffff }), 0.4);
   }
+  yield;
   // vault door in the back wall (centre) — a thick steel disc on a frame
   const vx = f.x0 + 1.4;
   B.box('metal_painted', vx - 1.45, 0.04, f.z0 - 0.02, vx + 1.45, 2.9, f.z0 + 0.25, { col: C.steel });
@@ -337,6 +368,7 @@ function bank(ctx) {
     B.box('metal_painted', vx + Math.cos(a) * 0.55 - 0.06, 1.45 + Math.sin(a) * 0.55 - 0.06, f.z0 + 0.25, vx + Math.cos(a) * 0.55 + 0.06, 1.45 + Math.sin(a) * 0.55 + 0.06, f.z0 + 0.6, { col: C.chrome });
   }
   B.collide(vx - 1.45, 0.04, f.z0 - 0.02, vx + 1.45, 2.9, f.z0 + 0.6);
+  yield;
   // ATM corner on the right side wall
   for (let i = 0; i < 3; i++) {
     const z = f.z1 - 1.6 - i * 1.1;
@@ -344,6 +376,7 @@ function bank(ctx) {
     B.boxC('int_furn', f.x1 - 0.75, 0.04, z - 0.4, f.x1 - 0.02, 1.5, z + 0.4, { col: C.offwhite });
     B.panel('int_glow', f.x1 - 0.76, 1.2, z, 0.5, 0.35, 'w', { col: C.cyan, glow: 1 });
   }
+  yield;
   // waiting chairs
   K.chairRow(ctx, f.x0 + 3.4, f.z1 - 3.0, 4, 'x', { col: C.green, facing: 'n' });
   if (f.w > 14) K.chairRow(ctx, f.x1 - 5.5, f.z1 - 3.0, 4, 'x', { col: C.green, facing: 'n' });
@@ -369,7 +402,7 @@ function slotMachine(ctx, x, z, dir) {
   B.collide(x - 0.3, 0.04, z - 0.3, x + 0.3, 2.05, z + 0.3);
 }
 
-function casino(ctx) {
+function* casino(ctx) {
   const { B, rec, rng } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -378,8 +411,10 @@ function casino(ctx) {
   const H = 4.0;
   const top = H + 0.6 + 4.0;
   apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.darkgrey, 2.5);
+  yield;
   // red carpet to the door
   B.flat('int_furn', -1.6, f.z1, 1.6, hd - 0.3, 0.05, { col: C.carpet });
+  yield;
   // black box + gold trims
   B.box('plaster', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: C.charcoal, tile: 2.4, faces: 'new' });
   B.box('plaster', f.x0 - 0.3, H + 0.3, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 + 0.05, { col: C.charcoal, tile: 2.4, faces: 's' });
@@ -387,6 +422,7 @@ function casino(ctx) {
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.35, top, f.z0 - 0.35, f.x1 + 0.35, top + 0.5, f.z1 + 0.1, { col: C.gold, faces: 'nsew' });
   B.box('metal_painted', f.x0 - 0.35, H + 0.3, f.z0 - 0.35, f.x1 + 0.35, H + 0.6, f.z1 + 0.12, { col: C.gold, faces: 'nsew' });
+  yield;
   // neon sign + marquee bulbs
   const uv = ctx.sign(rec.poi.name || 'カジノ', ST.casino);
   K.signBoard(ctx, 0, H + 2.6, f.z1 + 0.15, Math.min(f.w * 0.7, 12), 's', uv, { h: Math.min(2.4, (f.w * 0.7) / 3.2), depth: 0.12, backCol: C.black, glow: 2.4 });
@@ -401,10 +437,13 @@ function casino(ctx) {
     B.box('glass_far', f.x0, 0, f.z1 - 0.1, f.x1, H, f.z1 + 0.02, { col: C.black, faces: 's' });
     return;
   }
+  yield;
   // entrance canopy
   K.canopy(ctx, { x0: -3.2, x1: 3.2, z0: f.z1 + 0.1, z1: Math.min(f.z1 + 3.6, hd - 0.6), y: 3.4, thick: 0.5, col: C.charcoal, bandCol: C.gold, underCol: C.coral, lit: true, cols: [[-2.9, Math.min(f.z1 + 3.2, hd - 1.0)], [2.9, Math.min(f.z1 + 3.2, hd - 1.0)]], colR: 0.14, colCol: C.gold });
+  yield;
   // gaming floor
   K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: 0, w: 2.4, h: 2.6 }, glassFrom: 1.0, mullions: 3.0, wallCol: col(0x3a1f2a), floorCol: C.carpet, ceilCol: col(0x2a1a22), lights: [4, 3], lightCol: col(0xffb3c6), frameCol: C.gold });
+  yield;
   // slots in rows
   const rows = Math.max(1, Math.floor((f.d - 6) / 3.2));
   for (let r = 0; r < rows; r++) {
@@ -417,6 +456,7 @@ function casino(ctx) {
       if (r < rows - 1) slotMachine(ctx, x, z + 0.75, 'n');
     }
   }
+  yield;
   // card tables along the sides
   for (const side of [-1, 1]) {
     const x = side > 0 ? f.x1 - 1.9 : f.x0 + 1.9;
@@ -430,6 +470,7 @@ function casino(ctx) {
       }
     }
   }
+  yield;
   // cashier counter near the entrance (right)
   K.counter(ctx, f.x1 - 3.0, f.z1 - 2.4, 2.6, 'w', { col: C.darkwood, topCol: C.gold });
   K.poster(ctx, f.x1 - 0.03, 2.6, f.z1 - 2.4, 1.6, 0.5, 'w', ctx.sign('両替所', ST.casino2), 1);
@@ -442,7 +483,7 @@ function casino(ctx) {
 // hospital
 // ------------------------------------------------------------------------------------------------
 
-function hospital(ctx) {
+function* hospital(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -452,11 +493,13 @@ function hospital(ctx) {
   const floors = rec.w * rec.d > 2500 ? 5 : 4;
   const top = H + 0.4 + floors * 3.6;
   apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2);
+  yield;
   // main block: white tiled ground floor, office facade above, helipad on the roof
   B.box('tiles', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, H + 0.4, f.z1 - 0.2, { col: C.offwhite, tile: 2.5, faces: 'new' });
   K.massing(ctx, { x0: f.x0 - 0.3, x1: f.x1 + 0.3, z0: f.z0 - 0.3, z1: f.z1 + 0.05, y0: H + 0.4, y1: top, fac: 'facade_office_1', col: WHITE, parapet: 1.0, parapetCol: C.offwhite, roofCol: C.grey });
   B.collide(f.x0 - 0.3, H + 0.25, f.z0 - 0.3, f.x1 + 0.3, H + 0.42, f.z1 + 0.05);
   B.box('plaster', f.x0 - 0.35, H + 0.05, f.z0 - 0.35, f.x1 + 0.35, H + 0.4, f.z1 + 0.1, { col: C.mint, tile: 2.4, faces: 'nsew' });
+  yield;
   // name sign on the top floor + green cross
   const uv = ctx.sign(rec.poi.name || '病院', ST.hospital);
   K.signBoard(ctx, 2.0, top - 1.6, f.z1 + 0.12, Math.min(f.w * 0.45, 12), 's', uv, { h: 1.6, depth: 0.15, backCol: C.offwhite });
@@ -465,6 +508,7 @@ function hospital(ctx) {
     B.box('int_glow', x - s * 0.16, y - s * 0.5, z, x + s * 0.16, y + s * 0.5, z + 0.12, { col: C.green, glow: 1.5, faces: dir === 's' ? 'sewtb' : 'newtb' });
   };
   cross(-Math.min(f.w * 0.3, 8) - 1.2, top - 1.6, f.z1 + 0.05, 1.8, 's');
+  yield;
   // roof helipad
   const padR = Math.min(7, Math.min(f.w, f.d) * 0.3);
   const padX = f.x1 - padR - 2.5;
@@ -473,6 +517,7 @@ function hospital(ctx) {
   B.collide(padX - padR - 1, top, padZ - padR - 1, padX + padR + 1, top + 0.25, padZ + padR + 1);
   K.helipadMarking(ctx, padX, top + 0.26, padZ, padR, { lights: ctx.detail });
   ctx.out.spots.helipad = [{ x: padX, y: top + 0.25, z: padZ, yaw: 0, kind: 'helipad' }];
+  yield;
   // ER canopy with red sign
   const cz1 = Math.min(f.z1 + 7, hd - 1.5);
   K.canopy(ctx, { x0: -6, x1: 6, z0: f.z1 + 0.1, z1: cz1, y: H + 0.4, thick: 0.8, col: C.offwhite, bandCol: C.mint, underCol: C.white, lit: true, cols: [[-5.5, cz1 - 0.6], [5.5, cz1 - 0.6]], colR: 0.3 });
@@ -481,6 +526,7 @@ function hospital(ctx) {
     B.box('glass_far', f.x0, 0, f.z1 - 0.1, f.x1, H, f.z1 + 0.02, { col: C.charcoal, faces: 's' });
     return;
   }
+  yield;
   // ambulance bay to the right of the canopy + parking bays left
   const bayX = Math.min(hw - 4, 9.5);
   K.bayLine(ctx, bayX, f.z1 + 4.5, 0, 7, 3.2, C.red);
@@ -494,6 +540,7 @@ function hospital(ctx) {
   frontBays(ctx, -hw + 1.5, -hw + 1.5 + nb * 2.7, f.z1 + 0.6, nb, 5);
   K.lampPost(ctx, -hw + 2, f.z1 + 7.5, 7, { dx: 1.2 });
   K.lampPost(ctx, hw - 2, f.z1 + 7.5, 7, { dx: -1.2 });
+  yield;
   // lobby: at most 28 × 14 m in the middle of the ground floor (the rest is wards behind tiles)
   const L = { x0: Math.max(f.x0, -14), x1: Math.min(f.x1, 14), z0: Math.max(f.z0, f.z1 - 14), z1: f.z1 };
   if (L.x0 > f.x0 + 0.5) {
@@ -509,12 +556,14 @@ function hospital(ctx) {
   const pillars = [];
   if (L.x1 - L.x0 > 18) for (const px of [-6.5, 6.5]) pillars.push([px, (L.z0 + L.z1) * 0.5 - 1.0]);
   K.room(ctx, { x0: L.x0, x1: L.x1, z0: L.z0, z1: L.z1, h: H, door: { x: 0, w: 2.6, h: 2.8 }, glassFrom: 0.4, mullions: 2.6, wallCol: C.offwhite, floorCol: col(0xdfe6e2), lights: [4, 3], frameCol: C.steel, dado: C.mint, pillars });
+  yield;
   // reception desk + chairs + signage
   const cw = Math.min(7, L.x1 - L.x0 - 6);
   K.counter(ctx, -1.5, L.z0 + 3.0, cw, 's', { col: C.wood, topCol: C.mint, h: 1.0, depth: 0.9 });
   K.poster(ctx, -1.5, 2.7, L.z0 + 0.03, Math.min(4.0, cw), 0.8, 's', ctx.sign('受付 / 会計', ST.hospital), 0.6);
   K.poster(ctx, L.x1 - 3, 2.7, L.z0 + 0.03, 3.0, 0.6, 's', ctx.sign('救急 →', ST.er), 0.6);
   K.poster(ctx, L.x0 + 3, 2.7, L.z0 + 0.03, 3.0, 0.6, 's', ctx.sign('← 病棟 / 薬局', ST.hospital), 0.4);
+  yield;
   // waiting area: chair rows on both sides of the entrance aisle
   for (let i = 0; i < 3; i++) {
     const z = L.z1 - 3.4 - i * 2.0;
@@ -522,6 +571,7 @@ function hospital(ctx) {
     if (L.x1 > 8) K.chairRow(ctx, L.x1 - 6.5, z, 6, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
     if (L.x0 < -8) K.chairRow(ctx, L.x0 + 2.0, z, 5, 'x', { col: C.mint, facing: i % 2 ? 's' : 'n' });
   }
+  yield;
   // vending machines + planters by the side walls
   for (let i = 0; i < 2; i++) {
     const vz = L.z1 - 2.2 - i * 1.3;
@@ -541,7 +591,7 @@ function hospital(ctx) {
 // police station
 // ------------------------------------------------------------------------------------------------
 
-function police_station(ctx) {
+function* police_station(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -566,14 +616,17 @@ function police_station(ctx) {
   redLamp(ctx, 0, H - 0.2, f.z1 + 0.35);
   K.entranceLight(ctx, 0, H - 0.35, f.z1 + 0.5, 2.2);
   K.flagPole(ctx, f.x1 - 1.5, f.z1 + 1.2, 7, C.white);
+  yield;
   // lobby: front desk, chairs, notice board
   K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: 0, w: 2.0, h: 2.4 }, glassFrom: 0.9, mullions: 2.4, wallCol: col(0xe4e7ea), floorCol: col(0xbfc3c6), lights: [3, 2], frameCol: C.navy, dado: C.navy });
   K.counter(ctx, -1.0, f.z0 + 2.2, Math.min(5, f.w - 3), 's', { col: C.navy, topCol: C.offwhite, h: 1.05, depth: 0.9 });
   K.pane(ctx, -1.0, 1.75, f.z0 + 2.7, Math.min(5, f.w - 3) - 0.1, 1.2, 's', { col: C.white });
   K.poster(ctx, f.x0 + 2.2, 2.3, f.z0 + 0.03, 2.4, 0.9, 's', ctx.sign('指名手配', { base: 'shop', bg: 0xf4f1e8, fg: 0x151517, border: 0xc0392b }), 0);
   K.chairRow(ctx, f.x1 - 2.4, f.z1 - 2.2, 3, 'x', { col: C.navy, facing: 'n' });
+  yield;
   // holding corridor door at the back right
   backDoor(ctx, f.x1 - 1.2, f.z0 + 0.04, 's', C.steel);
+  yield;
   // cruiser parking in front (left) + bays
   if (big) {
     const n = Math.min(3, Math.floor((hw - 3) / 3.0));
@@ -594,7 +647,7 @@ function police_station(ctx) {
 // fire station
 // ------------------------------------------------------------------------------------------------
 
-function fire_station(ctx) {
+function* fire_station(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -603,6 +656,7 @@ function fire_station(ctx) {
   const bayH = 4.6;
   const top = bayH + 0.4 + 3.4;
   apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.concrete, 3);
+  yield;
   // shell: cream walls, red trims
   B.box('tiles', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: C.cream, tile: 2.5, faces: 'new' });
   B.collide(f.x0 - 0.3, 0, f.z0 - 0.3, f.x0, top, f.z1);
@@ -611,15 +665,18 @@ function fire_station(ctx) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, top, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, bayH + 0.3, f.z0 - 0.3, f.x1 + 0.3, top + 0.02, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.3, top, f.z0 - 0.3, f.x1 + 0.3, top + 0.4, f.z1 + 0.05, { col: C.red, faces: 'nsew' });
+  yield;
   // upper floor front: office facade band
   K.facadeBox(ctx, ctx.facade('facade_office_4'), f.x0 - 0.3, bayH + 0.4, f.z1 - 0.25, f.x1 + 0.3, top, f.z1 + 0.05, ctx.facadeTile('facade_office_4', true), 's', WHITE);
   B.box('plaster', f.x0 - 0.35, bayH + 0.05, f.z0 - 0.35, f.x1 + 0.35, bayH + 0.4, f.z1 + 0.1, { col: C.red, tile: 2.4, faces: 'nsew' });
+  yield;
   // hose tower at the left back corner
   B.box('tiles', f.x0 - 0.3, top, f.z0 - 0.3, f.x0 + 3.2, top + 5, f.z0 + 3.2, { col: C.cream, tile: 2.5 });
   B.collide(f.x0 - 0.3, top, f.z0 - 0.3, f.x0 + 3.2, top + 5, f.z0 + 3.2);
   B.box('metal_painted', f.x0 - 0.4, top + 5, f.z0 - 0.4, f.x0 + 3.3, top + 5.3, f.z0 + 3.3, { col: C.red });
   const uv = ctx.sign(rec.poi.name || '消防署', ST.fire);
   K.signBoard(ctx, 0, top - 1.0, f.z1 + 0.12, Math.min(f.w * 0.6, 9), 's', uv, { h: 1.1, depth: 0.14, backCol: C.red });
+  yield;
   // bays: n openings in the front wall; red shutter housings (rolled open), trucks inside
   const n = Math.max(1, Math.min(3, Math.floor((f.w - 1.5) / 5.2)));
   const bw = 4.4;
@@ -643,6 +700,7 @@ function fire_station(ctx) {
   }
   ctx.out.spots.bay = ops.map((o) => ({ x: (o.x0 + o.x1) * 0.5, z: (f.z0 + f.z1) * 0.5, yaw: PI, kind: 'bay' }));
   if (!ctx.detail) return;
+  yield;
   // bay interior: concrete floor, lights, gear lockers along the back, ceiling
   B.flat('int_floor', f.x0, f.z0, f.x1, f.z1, 0.04, { tile: 1.6, col: col(0xa8a49c) });
   B.ceiling('int_wall', f.x0, f.z0, f.x1, f.z1, bayH + 0.05, { tile: 2.4, col: C.offwhite });
@@ -694,11 +752,12 @@ function pump(ctx, x, z) {
   ctx.out.pumps.push({ x, y: 1.0, z, first, count, glowFirst: g0, glowCount: glow.nv - g0, spec, broken: false, id: ctx.out.pumps.length });
 }
 
-function gas_station(ctx) {
+function* gas_station(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   apron(ctx, -hw + 0.2, -hd + 0.2, hw - 0.2, hd - 0.2);
+  yield;
   // canopy near the front
   const cw = Math.min(rec.w - 3, 24);
   const cd = Math.min(Math.max(8, rec.d * 0.42), 13);
@@ -714,10 +773,12 @@ function gas_station(ctx) {
     cols.push([x, cz0 + 1.2], [x, cz1 - 1.2]);
   }
   K.canopy(ctx, { x0: -cw * 0.5, x1: cw * 0.5, z0: cz0, z1: cz1, y: cy, thick: 1.1, col: C.offwhite, bandCol: C.blue, underCol: C.white, lit: true, cols, colR: 0.3, colCol: C.offwhite });
+  yield;
   // yellow stripe on the band + brand sign on the canopy face
   B.box('metal_painted', -cw * 0.5 - 0.03, cy + 0.33 + 1.1 * 0.45, cz0 - 0.03, cw * 0.5 + 0.03, cy + 0.33 + 1.1 * 0.45 + 0.16, cz1 + 0.03, { col: C.yellow, faces: 'nsew' });
   const brand = (rec.poi.name || 'ムゲン石油').split(' ')[0];
   K.signBoard(ctx, 0, cy + 0.55, cz1 + 0.04, Math.min(cw * 0.4, 6), 's', ctx.sign(brand, ST.gas), { h: 0.9, depth: 0.08, backCol: C.blue });
+  yield;
   // kiosk at the back
   const kw = Math.min(rec.w - 3, 14);
   const kd = Math.min(Math.max(5, cz0 - 2.5 - (-hd + 1.0)), 9);
@@ -731,6 +792,7 @@ function gas_station(ctx) {
     K.fascia(ctx, k.x0 - 0.3, k.x1 + 0.3, H + 0.2, roofY, k.z1 + 0.15, { col: C.white, stripes: [C.blue, C.yellow] });
     K.signBoard(ctx, 0, (H + 0.2 + roofY) * 0.5, k.z1 + 0.25, Math.min(kw * 0.6, 6), 's', ctx.sign('ショップ・洗車', ST.gas), { h: Math.min(0.75, roofY - H - 0.4), depth: 0.1, backCol: C.white });
   }
+  yield;
   // price pylon at the front corner
   const px = Math.min(hw - 1.5, cw * 0.5 + 1.0);
   K.pylon(ctx, -px, hd - 1.6, 7.5, ctx.sign(brand, ST.gas), { w: 2.6, sub: ctx.sign('レギュラー ¥168\nハイオク ¥179', ST.price) });
@@ -739,6 +801,7 @@ function gas_station(ctx) {
     if (kd >= 4) B.box('glass_far', k.x0, 0, k.z1 - 0.1, k.x1, H, k.z1 + 0.02, { col: C.charcoal, faces: 's' });
     return;
   }
+  yield;
   // pumps (two per island when the canopy is deep)
   const pumpSpots = [];
   for (const x of islands) {
@@ -752,9 +815,11 @@ function gas_station(ctx) {
     B.line('mark', x + 3.1, cz0 - 1, x + 3.1, cz1 + 1, 0.045, 0.12, { col: C.white });
   }
   ctx.out.spots.pump = pumpSpots;
+  yield;
   // entry / exit arrows
   B.line('mark', -cw * 0.5 + 1.5, hd - 0.6, -cw * 0.5 + 1.5, hd - 2.4, 0.045, 0.25, { col: C.white });
   B.line('mark', cw * 0.5 - 1.5, hd - 2.4, cw * 0.5 - 1.5, hd - 0.6, 0.045, 0.25, { col: C.white });
+  yield;
   // air / water post + vending alcove
   B.boxC('metal_painted', cw * 0.5 - 0.8, 0.03, cz0 - 1.4, cw * 0.5 - 0.3, 1.3, cz0 - 0.9, { col: C.blue });
   if (kd >= 4) {
@@ -778,7 +843,7 @@ function gas_station(ctx) {
 
 const DEALER_IDS = ['sports', 'sedan', 'suv', 'supercar', 'compact', 'wagon', 'muscle', 'minivan', 'kei_car', 'pickup'];
 
-function car_dealer(ctx) {
+function* car_dealer(ctx) {
   const { B, rec, rng } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -787,6 +852,7 @@ function car_dealer(ctx) {
   const H = 4.6;
   const top = H + 0.3 + 3.6;
   apron(ctx, -hw + 0.3, f.z1, hw - 0.3, hd - 0.2, 'concrete', C.concrete, 3);
+  yield;
   // white steel frame box: glass showroom below, glass facade above
   B.box('metal_painted', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: C.offwhite, faces: 'new' });
   B.collide(f.x0 - 0.3, 0, f.z0 - 0.3, f.x0, top, f.z1);
@@ -802,8 +868,10 @@ function car_dealer(ctx) {
     B.box('glass_far', f.x0, 0, f.z1 - 0.1, f.x1, H, f.z1 + 0.02, { col: C.skyblue, faces: 's' });
     return;
   }
+  yield;
   // showroom (door offset right; wide glass bays so the cars show)
   K.room(ctx, { x0: f.x0, x1: f.x1, z0: f.z0, z1: f.z1, h: H, door: { x: f.x1 - 3.0, w: 2.2, h: 2.6 }, glassFrom: 0.15, mullions: 3.2, wallCol: C.white, floorCol: col(0xe6e8ea), lights: [4, 3], frameCol: C.offwhite, floorKey: 'int_floor', dado: C.skyblue, dadoY: 2.2, dadoH: 0.3 });
+  yield;
   // display cars on turn plates
   const n = Math.max(1, Math.min(3, Math.floor((f.w - 5) / 5)));
   const ids = DEALER_IDS.slice();
@@ -814,10 +882,12 @@ function car_dealer(ctx) {
     const pick = ids.splice(rng.int(ids.length), 1)[0];
     ctx.out.vehicles.push({ ids: [pick], x, z, yaw: rng.range(-0.5, 0.5), kind: 'display', y: 0.12 });
   }
+  yield;
   // sales desk + chairs + poster
   K.counter(ctx, f.x1 - 3.0, f.z0 + 2.2, 3.4, 's', { col: C.white, topCol: C.skyblue, h: 0.8, depth: 0.9 });
   K.chairRow(ctx, f.x1 - 3.0, f.z0 + 4.0, 3, 'x', { col: C.navy, facing: 'n' });
   K.poster(ctx, f.x0 + 4, 2.8, f.z0 + 0.03, 4, 1.2, 's', ctx.sign('新型 ' + (rec.poi.name || '').split(' ')[0], ST.dealer), 0.4);
+  yield;
   // outdoor display spots on the apron
   const m = Math.min(3, Math.floor((hw * 2 - 4) / 3.2));
   for (let i = 0; i < m; i++) {
@@ -838,7 +908,7 @@ function car_dealer(ctx) {
 // mod garage / paint shop
 // ------------------------------------------------------------------------------------------------
 
-function garageShed(ctx, paint) {
+function* garageShed(ctx, paint) {
   const { B, rec, rng } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
@@ -849,6 +919,7 @@ function garageShed(ctx, paint) {
   const wallCol = paint ? C.offwhite : col(0x9aa3a8);
   const accent = paint ? C.purple : C.orange;
   apron(ctx, -hw + 0.2, f.z1, hw - 0.2, hd - 0.2);
+  yield;
   // shed: corrugated walls over a concrete plinth, flat metal roof
   B.box('concrete', f.x0 - 0.3, 0, f.z0 - 0.3, f.x1 + 0.3, 1.0, f.z1 - 0.2, { col: C.concrete, tile: 2, faces: 'new' });
   B.box('corrugated', f.x0 - 0.3, 1.0, f.z0 - 0.3, f.x1 + 0.3, top, f.z1 - 0.2, { col: wallCol, tile: 2.0, faces: 'new' });
@@ -858,6 +929,7 @@ function garageShed(ctx, paint) {
   B.flat('roof_flat', f.x0 - 0.3, f.z0 - 0.3, f.x1 + 0.3, f.z1 + 0.05, top, { tile: 3, col: C.darkgrey });
   B.collide(f.x0 - 0.3, bayH + 0.5, f.z0 - 0.3, f.x1 + 0.3, top + 0.02, f.z1 + 0.05);
   B.box('metal_painted', f.x0 - 0.35, top - 0.3, f.z0 - 0.35, f.x1 + 0.35, top + 0.25, f.z1 + 0.1, { col: accent, faces: 'nsew' });
+  yield;
   // front wall with bays (+ an office window / door on the right when wide)
   const office = f.w >= 16;
   const bayZone = office ? f.w - 5.5 : f.w;
@@ -886,6 +958,7 @@ function garageShed(ctx, paint) {
   }
   ctx.out.spots.bay = bays;
   if (!ctx.detail) return;
+  yield;
   // bay interior
   B.flat('int_floor', f.x0, f.z0, f.x1, f.z1, 0.04, { tile: 1.6, col: col(0x8f9094) });
   B.ceiling('int_wall', f.x0, f.z0, f.x1, f.z1, bayH + 0.3, { tile: 2.4, col: C.grey });
@@ -902,6 +975,7 @@ function garageShed(ctx, paint) {
     // floor markings
     B.rectOutline('mark', b.x - 1.6, b.z - 2.6, b.x + 1.6, b.z + 2.6, 0.045, 0.1, { col: C.yellow });
   }
+  yield;
   // tool wall + workbench + tyre stacks
   const tools = [col(0xc0392b), col(0x2b2d31), col(0xffd23f), col(0x8d949a), col(0x1f5fb8)];
   K.shelfUnit(ctx, (f.x0 + 0.5 + (office ? officeX0 - 0.5 : f.x1 - 0.5)) * 0.5, f.z0 + 0.6, (office ? officeX0 : f.x1) - f.x0 - 1.0, 'x', { h: 2.0, levels: 4, both: false, side: 1, depth: 0.6, palette: tools, col: C.darkgrey });
@@ -921,6 +995,7 @@ function garageShed(ctx, paint) {
       B.cyl('int_furn', f.x0 + 1.0, 0.04, z, 0.18, 0.3, { col: col(sw[i]), segs: 8 });
     }
   }
+  yield;
   // office room (clerk)
   if (office) {
     const oz0 = f.z0;
@@ -937,24 +1012,25 @@ function garageShed(ctx, paint) {
   }
   K.lampPost(ctx, -hw + 1.2, f.z1 + 2.5, 5.5, { dx: 1 });
 }
-function mod_garage(ctx) {
-  garageShed(ctx, false);
+function* mod_garage(ctx) {
+  yield* garageShed(ctx, false);
 }
-function paint_shop(ctx) {
-  garageShed(ctx, true);
+function* paint_shop(ctx) {
+  yield* garageShed(ctx, true);
 }
 
 // ------------------------------------------------------------------------------------------------
 // parking
 // ------------------------------------------------------------------------------------------------
 
-function parking(ctx) {
+function* parking(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   apron(ctx, -hw + 0.2, -hd + 0.2, hw - 0.2, hd - 0.2);
   const lot = rec.lot;
   const deck = ctx.detail && rec.w * rec.d >= 1100 && Math.min(rec.w, rec.d) >= 22;
+  yield;
   // bay lines from the lot's spots (world → lot frame)
   if (lot && lot.spots && ctx.detail) {
     const c = Math.cos(rec.yaw);
@@ -967,6 +1043,7 @@ function parking(ctx) {
       K.bayLine(ctx, lx, lz, sp.yaw - rec.yaw, 5.0, 2.6, C.white);
     }
   }
+  yield;
   // sign pylon at the front corner + ticket booth
   const name = (rec.poi.name || 'パーキング').replace(' パーキング', '');
   K.pylon(ctx, hw - 1.4, hd - 1.6, 6.5, ctx.sign('P', { base: 'lightbox', bg: 0x1b55a8, fg: 0xffffff, lit: true, w: 64, h: 64 }), { w: 1.6, boardH: 1.6, sub: ctx.sign(name, ST.parking) });
@@ -974,6 +1051,7 @@ function parking(ctx) {
   B.boxC('metal_painted', -hw + 1.0, 0.03, hd - 3.6, -hw + 2.6, 2.4, hd - 1.6, { col: C.offwhite });
   K.pane(ctx, -hw + 2.6, 1.5, hd - 2.6, 1.6, 0.9, 'e');
   B.box('metal_painted', -hw + 0.9, 2.4, hd - 3.7, -hw + 2.7, 2.55, hd - 1.5, { col: C.blue });
+  yield;
   // low fence on the sides and back (posts + rail), not the front
   const fence = (x0, z0, x1, z1) => {
     const len = Math.hypot(x1 - x0, z1 - z0);
@@ -995,6 +1073,7 @@ function parking(ctx) {
   fence(-hw + 0.3, -hd + 0.3, hw - 0.3, -hd + 0.3);
   fence(-hw + 0.3, -hd + 0.3, -hw + 0.3, hd - 4.5);
   fence(hw - 0.3, -hd + 0.3, hw - 0.3, hd - 4.5);
+  yield;
   // lights
   K.lampPost(ctx, -hw + 1.2, -hd + 1.2, 6, { dx: 1.2 });
   K.lampPost(ctx, hw - 1.2, -hd + 1.2, 6, { dx: -1.2 });
@@ -1003,6 +1082,7 @@ function parking(ctx) {
     K.lampPost(ctx, hw - 1.2, 0, 6, { dx: -1.2 });
   }
   if (!deck) return;
+  yield;
   // upper deck: perimeter columns, slab, parapet, stair tower, painted bays
   const y = 3.4;
   const x0 = -hw + 0.8;
@@ -1027,16 +1107,19 @@ function parking(ctx) {
     B.box('concrete', a, y + 0.5, b, c2, y + 1.6, d2, { col: C.concrete, tile: 2 });
     B.collide(a, y + 0.5, b, c2, y + 1.6, d2);
   }
+  yield;
   // painted bays on the deck
   const rows = Math.floor((z1 - z0 - 4) / 7);
   const cols = Math.floor((x1 - x0 - 6) / 2.8);
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) K.bayLine(ctx, x0 + 3 + 1.4 + c * 2.8, z0 + 3.5 + r * 7, 0, 5.0, 2.6, C.white);
+  yield;
   // stair tower (back right) with steps up to the deck
   const tx = x1 - 3.4;
   const tz = z0 + 0.3;
   B.box('concrete', tx, y + 0.5, tz, tx + 3.0, y + 3.4, tz + 3.0, { col: C.concrete, tile: 2 });
   B.collide(tx, y + 0.5, tz, tx + 3.0, y + 3.4, tz + 3.0);
   B.box('metal_painted', tx + 1.0, y + 0.5, tz + 2.98, tx + 2.0, y + 2.6, tz + 3.02, { col: C.blue, faces: 's' });
+  yield;
   // open stair along the right side wall from z1-1 down towards z0 (steps 0.5 run, rise y/n)
   const ns = Math.ceil(y / 0.34);
   const run = Math.min(0.5, (z1 - z0 - 4) / ns);
@@ -1056,11 +1139,12 @@ function parking(ctx) {
 // helipad / taxi stand / bus stop
 // ------------------------------------------------------------------------------------------------
 
-function helipad(ctx) {
+function* helipad(ctx) {
   const { B, rec } = ctx;
   const r = Math.max(6, Math.min(rec.w, rec.d) * 0.5 - 2.5);
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
+  yield;
   // square concrete pad under the circle (slightly raised)
   B.box('concrete', -r - 1.5, 0, -r - 1.5, r + 1.5, 0.12, r + 1.5, { col: C.darkgrey, tile: 3, faces: 'nsewt' });
   B.collide(-r - 1.5, 0, -r - 1.5, r + 1.5, 0.12, r + 1.5);
@@ -1068,6 +1152,7 @@ function helipad(ctx) {
   ctx.out.spots.helipad = [{ x: 0, y: 0.12, z: 0, yaw: 0, kind: 'helipad' }];
   if (!ctx.detail) return;
   K.windsock(ctx, Math.min(hw - 1.5, r + 2.5), -Math.min(hd - 1.5, r + 1.0));
+  yield;
   // small shelter + sign
   const sx = -Math.min(hw - 2.5, r + 2.8);
   const sz = Math.min(hd - 2.5, r + 1.0);
@@ -1078,8 +1163,9 @@ function helipad(ctx) {
   K.lampPost(ctx, Math.min(hw - 1.2, r + 2.4), Math.min(hd - 1.2, r + 2.4), 5, { dx: -1 });
 }
 
-function taxi_stand(ctx) {
+function* taxi_stand(ctx) {
   const { B, rec } = ctx;
+  yield;
   // a pole sign (two-sided) and a small bench; footprint 3 × 1.5 m around the POI
   K.pylon(ctx, 0, 0, 3.2, ctx.sign('タクシー乗り場', ST.taxi), { w: 1.6, boardH: 0.5, poleR: 0.06, poleCol: C.charcoal, backCol: C.charcoal });
   if (!ctx.detail) return;
@@ -1088,7 +1174,7 @@ function taxi_stand(ctx) {
   ctx.out.spots.wait = [{ x: 0, z: 0.9, yaw: 0, kind: 'wait' }];
 }
 
-function bus_stop(ctx) {
+function* bus_stop(ctx) {
   // the props module places the shelter and the road module paints the stop; only data here
   ctx.out.spots.wait = [{ x: 0, z: 0, yaw: 0, kind: 'wait' }];
 }
@@ -1102,4 +1188,4 @@ export const TYPE_BUILDERS = {
 export const LOTLESS_SIZE = { helipad: [26, 26], taxi_stand: [4, 3], bus_stop: [4, 3] };
 
 /** types that get LOD1 shells (small stands do not) */
-export const SHELL_TYPES = new Set(['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino', 'hospital', 'police_station', 'fire_station', 'gas_station', 'car_dealer', 'mod_garage', 'paint_shop', 'parking', 'helipad']);
+export const SHELL_TYPES = new Set(['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino', 'hospital', 'police_station', 'fire_station', 'gas_station', 'car_dealer', 'mod_garage', 'paint_shop']);

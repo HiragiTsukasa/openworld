@@ -200,6 +200,8 @@ export const interiors = registerSystem({
 
   init() {
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
+    // the light exists from the first frame (intensity 0 when unused): a stable light count
+    this._ensureLight();
   },
 
   update() {
@@ -207,20 +209,33 @@ export const interiors = registerSystem({
     const pos = pl && pl.pos ? pl.pos : null;
     const cur = pos ? this.at(pos.x, pos.z, pos.y + 0.9) : null;
     if (cur !== this.current) this._setCurrent(cur);
-    // the one real light: follows the current interior (or none)
-    const want = cur && !cur.open ? cur : null;
-    if (want !== lightTarget) lightTarget = want;
-    if (lightTarget) {
+    // the one real light: the interior the player is in, else the nearest closed interior within
+    // 30 m of the player (people behind the glass are lit before the player walks in)
+    let want = cur && !cur.open ? cur : null;
+    if (!want && pos) {
+      let bd = 1e9;
+      for (let i = 0; i < list.length; i++) {
+        const def = list[i];
+        if (def.open) continue;
+        const d = Math.hypot(def.center.x - pos.x, def.center.z - pos.z) - def.radius;
+        if (d < 30 && d < bd) {
+          bd = d;
+          want = def;
+        }
+      }
+    }
+    lightTarget = want;
+    if (lightTarget && (this.lightDay > 0 || this.lightNight > 0)) {
       this._ensureLight();
       if (light) {
         const night = G.sky && typeof G.sky.nightFactor === 'number' ? G.sky.nightFactor : 0;
-        light.visible = true;
-        light.position.set(lightTarget.light.x, lightTarget.light.y, lightTarget.light.z);
+        // a little below the ceiling so the lamp panels, not a hot spot, read as the source
+        light.position.set(lightTarget.light.x, lightTarget.light.y - 0.55, lightTarget.light.z);
         light.intensity = this.lightDay + (this.lightNight - this.lightDay) * night;
         light.distance = Math.max(10, lightTarget.radius * 2.2);
       }
-    } else if (light && light.visible) {
-      light.visible = false;
+    } else if (light && light.intensity !== 0) {
+      // never toggle `visible`: a changing light count recompiles every lit material
       light.intensity = 0;
     }
   },

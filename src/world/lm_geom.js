@@ -106,6 +106,64 @@ export class Bucket {
   }
 }
 
+/** A bucket that swallows everything (dry runs: spots / colliders only, no geometry). */
+const NULL_BUCKET = {
+  nv: 0, ni: 0, empty: true,
+  _grow() {},
+  vertex() {
+    return 0;
+  },
+  tri() {},
+};
+
+/**
+ * View on a shared bucket for LOD1 shells: every vertex goes to the target bucket with a fixed
+ * uv (a plain white atlas cell), its colour multiplied by the average albedo of the material it
+ * stands in for, and a fixed glow rule. One draw call for a whole far chunk.
+ */
+class FarView {
+  constructor(target, tint, uv, glowBase, glowK) {
+    this.t = target;
+    this.tint = tint;
+    this.u = uv[0];
+    this.v = uv[1];
+    this.glowBase = glowBase;
+    this.glowK = glowK;
+  }
+  get nv() {
+    return this.t.nv;
+  }
+  get ni() {
+    return this.t.ni;
+  }
+  _grow(nv, ni) {
+    this.t._grow(nv, ni);
+  }
+  vertex(x, y, z, nx, ny, nz, u, v, c, g) {
+    const t = this.t;
+    const i = t.vertex(x, y, z, nx, ny, nz, this.u, this.v, c, this.glowBase + (g || 0) * this.glowK);
+    const cc = t.col;
+    const k = this.tint;
+    cc[i * 3] *= k[0];
+    cc[i * 3 + 1] *= k[1];
+    cc[i * 3 + 2] *= k[2];
+    return i;
+  }
+  tri(a, b, c) {
+    this.t.tri(a, b, c);
+  }
+}
+
+/** average linear albedo of the textured materials (LOD1 shells are flat-coloured) */
+const FAR_TINT = {
+  asphalt: [0.13, 0.13, 0.14], concrete: [0.5, 0.49, 0.47], tiles: [0.72, 0.72, 0.7], plaster: [0.8, 0.79, 0.76], brick: [0.36, 0.2, 0.15],
+  metal: [0.45, 0.46, 0.48], metal_painted: [0.85, 0.85, 0.85], roof_flat: [0.26, 0.26, 0.27], corrugated: [0.6, 0.61, 0.62],
+  glass_far: [0.09, 0.11, 0.13], mark: [0.9, 0.9, 0.9],
+};
+const FAR_ONE = [1, 1, 1];
+/** bucket aliases: materials that are identical end up in one draw call */
+const ALIAS = { metal: 'metal_painted' };
+
 /**
  * Builder: lot-frame primitives → world-space buckets (keyed by material name) + colliders.
  *
@@ -116,9 +174,14 @@ export class Bucket {
  * `tile` = metres per texture repeat (UVs in metres / tile; 0 → unit UVs per face).
  */
 export class Builder {
-  constructor(buckets, frame, glowKeys) {
+  constructor(buckets, frame, glowKeys, mode) {
     this.buckets = buckets;
     this.glowKeys = glowKeys || null;
+    /** dry: no geometry at all (spots / colliders only) */
+    this.dry = !!(mode && mode.dry);
+    /** far: {uv: [u, v]} → everything but facades is merged into the 'sign' bucket */
+    this.far = (mode && mode.far) || null;
+    this.views = null;
     this.cx = frame.cx;
     this.cz = frame.cz;
     this.oy = frame.y;
@@ -135,6 +198,19 @@ export class Builder {
     return this.oy - this.baseOy;
   }
   bucket(key) {
+    if (this.dry) return NULL_BUCKET;
+    if (ALIAS[key]) key = ALIAS[key];
+    if (this.far && key !== 'sign' && key.charCodeAt(3) !== 58 /* 'fac:' */) {
+      if (key === 'int_shade') return NULL_BUCKET;
+      let v = this.views && this.views.get(key);
+      if (!v) {
+        const glowy = key === 'int_glow';
+        v = new FarView(this.bucket('sign'), FAR_TINT[key] || FAR_ONE, this.far.uv, glowy ? 0.5 : 0, glowy ? 0.5 : 0);
+        if (!this.views) this.views = new Map();
+        this.views.set(key, v);
+      }
+      return v;
+    }
     let b = this.buckets.get(key);
     if (!b) this.buckets.set(key, (b = new Bucket(this.glowKeys ? this.glowKeys.has(key) : false)));
     return b;
@@ -166,6 +242,7 @@ export class Builder {
    * [x,y,z]), lot-frame normal, uvs [[u,v]×4]. Returns the first vertex index + the bucket.
    */
   quad(key, p0, p1, p2, p3, n, uvs, c, glow) {
+    if (this.dry) return 0;
     const b = this.bucket(key);
     b._grow(4, 6);
     const t = this.tmp;
@@ -187,11 +264,37 @@ export class Builder {
   }
 
   /**
+   * quadA(key, p0, p1, p2, p3, n, a0, a1, a2, a3) — quad with one glow / alpha value per vertex
+   * (soft contact shadows in the `int_shade` bucket; no uvs, no colour).
+   */
+  quadA(key, p0, p1, p2, p3, n, a0, a1, a2, a3) {
+    if (this.dry || this.far) return 0;
+    const b = this.bucket(key);
+    b._grow(4, 6);
+    const t = this.tmp;
+    const nx = n[0] * this.c + n[2] * this.s;
+    const nz = -n[0] * this.s + n[2] * this.c;
+    this.toWorld(p0[0], p0[1], p0[2], t);
+    const first = b.vertex(t[0], t[1], t[2], nx, n[1], nz, 0, 0, WHITE, a0);
+    this.toWorld(p1[0], p1[1], p1[2], t);
+    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 1, 0, WHITE, a1);
+    this.toWorld(p2[0], p2[1], p2[2], t);
+    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 1, 1, WHITE, a2);
+    this.toWorld(p3[0], p3[1], p3[2], t);
+    b.vertex(t[0], t[1], t[2], nx, n[1], nz, 0, 1, WHITE, a3);
+    b.tri(first, first + 1, first + 2);
+    b.tri(first, first + 2, first + 3);
+    this.tris += 2;
+    return first;
+  }
+
+  /**
    * box(key, x0, y0, z0, x1, y1, z1, opts) — axis-aligned lot-frame cuboid.
    * opts: {col, tile (m per repeat; 0 → 0..1 per face), faces: string of 'nsewtb' to emit
    * (default 'nsewt' — no bottom), glow, uvOff}. +z face is 's' (street side / "south").
    */
   box(key, x0, y0, z0, x1, y1, z1, opts) {
+    if (this.dry) return;
     const o = opts || {};
     const faces = o.faces || 'nsewt';
     const tile = o.tile || 0;
@@ -286,6 +389,7 @@ export class Builder {
    * r2 (top radius), cap (true), tile, glow}.
    */
   cyl(key, x, y, z, r, h, opts) {
+    if (this.dry) return;
     const o = opts || {};
     const segs = o.segs || 8;
     const r2 = o.r2 !== undefined ? o.r2 : r;
@@ -330,6 +434,7 @@ export class Builder {
 
   /** cylZ(key, x, y, z0, z1, r, opts) — cylinder along the z axis (a round door / drum facing ±z). */
   cylZ(key, x, y, z0, z1, r, opts) {
+    if (this.dry) return;
     const o = opts || {};
     const segs = o.segs || 16;
     const b = this.bucket(key);
@@ -374,6 +479,7 @@ export class Builder {
 
   /** disc(key, x, y, z, r, opts) — horizontal disc facing up (helipad, table tops). */
   disc(key, x, y, z, r, opts) {
+    if (this.dry) return;
     const o = opts || {};
     const segs = o.segs || 24;
     const b = this.bucket(key);
@@ -394,6 +500,7 @@ export class Builder {
 
   /** ring(key, x, y, z, r0, r1, opts) — flat annulus facing up (helipad circle marking). */
   ring(key, x, y, z, r0, r1, opts) {
+    if (this.dry) return;
     const o = opts || {};
     const segs = o.segs || 32;
     const b = this.bucket(key);
@@ -418,6 +525,7 @@ export class Builder {
 
   /** line(key, x0, z0, x1, z1, y, w, opts) — flat painted stripe between two ground points. */
   line(key, x0, z0, x1, z1, y, w, opts) {
+    if (this.dry) return;
     const dx = x1 - x0;
     const dz = z1 - z0;
     const l = Math.hypot(dx, dz) || 1;

@@ -13,14 +13,38 @@ const TYPES = ['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino
 const INTERIOR = ['convenience_store', 'gun_shop', 'clothing_shop', 'bank', 'casino', 'hospital', 'police_station', 'gas_station', 'car_dealer', 'mod_garage', 'paint_shop'];
 
 export default async (page, h) => {
+  try {
+    await run(page, h);
+  } finally {
+    // leave the session as the next scenario expects it
+    await h.evalG((G) => {
+      const s = window.__lmSmoke || {};
+      G.input.simulate(null);
+      G.debug.camRelease();
+      const p = G.player;
+      if (p.state === 'vehicle') p.exitVehicle({ instant: true });
+      p.setInvincible(false);
+      G.landmarks.spawnVehicles = !!s.spawnVehicles;
+      if (G.landmarks.reset) G.landmarks.reset();
+      if (G.vehicles && G.vehicles.clear) G.vehicles.clear();
+      if (G.traffic && G.traffic.setDensity && s.density !== undefined) G.traffic.setDensity(s.density);
+      if (s.ambient !== undefined) G.npcs.ambient = s.ambient;
+      delete window.__lmSmoke;
+    });
+  }
+};
+
+async function run(page, h) {
   // ---- setup ---------------------------------------------------------------------------------------
   const setup = await h.evalG((G) => {
     G.debug.setTime(12);
     G.debug.setWeather('clear');
+    window.__lmSmoke = { spawnVehicles: G.landmarks.spawnVehicles, ambient: G.npcs.ambient, density: G.traffic && G.traffic.stats ? G.traffic.stats().density : undefined };
     if (G.traffic && G.traffic.setDensity) G.traffic.setDensity(0);
     if (G.vehicles && G.vehicles.clear) G.vehicles.clear();
     if (G.npcs && G.npcs.clear) G.npcs.clear();
     G.npcs.ambient = false;
+    G.landmarks.spawnVehicles = true;
     const p = G.player;
     if (p.state !== 'foot') p.respawn();
     p.setInvincible(true);
@@ -154,7 +178,7 @@ export default async (page, h) => {
     if (!['parking', 'taxi_stand', 'bus_stop', 'helipad'].includes(r.type)) h.assert(r.roofHit !== null && r.roofHit > 2, r.type + ' roof collider over the interior (' + r.roofHit + ')');
   }
   const worst = Math.max(...have.map((r) => r.worst));
-  h.assert(worst < 60, 'worst single landmark build under 60 ms (' + worst + ')');
+  h.assert(worst < 40, 'worst landmark build slice under 40 ms (' + worst + ')');
   const hosp = have.find((r) => r.type === 'hospital');
   if (hosp) h.assert(hosp.kinds.helipad >= 1 && hosp.vehicles >= 1, 'hospital has a roof helipad and an ambulance (' + JSON.stringify(hosp.kinds) + ', ' + hosp.vehicles + ' vehicles)');
   const gas = have.find((r) => r.type === 'gas_station');
@@ -354,4 +378,4 @@ export default async (page, h) => {
 
   const errs = await h.errors();
   h.assert(errs.length === 0, 'no runtime errors (' + errs.map((e) => e.msg).slice(0, 3).join('; ') + ')');
-};
+}

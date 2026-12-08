@@ -26,9 +26,9 @@ import { TYPE_BUILDERS, LOTLESS_SIZE, SHELL_TYPES } from './lm_types.js';
 const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const PER_SIDE = CONFIG.CHUNKS_PER_SIDE || 64;
-const GLOW_KEYS = new Set(['sign', 'int_glow']);
-const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_glow', 'int_floor', 'asphalt', 'concrete_ground']);
-const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_glow']);
+const GLOW_KEYS = new Set(['sign', 'int_glow', 'int_shade']);
+const NO_SHADOW = new Set(['glass', 'glass_far', 'sign', 'mark', 'int_glow', 'int_floor', 'int_shade', 'asphalt', 'concrete_ground']);
+const INTERIOR_KEYS = new Set(['int_floor', 'int_wall', 'int_furn', 'int_glow', 'int_shade']);
 const PANE_FILTER = ['CHARACTER', 'PLAYER', 'PROP', 'DEBRIS', 'RAGDOLL', 'PROJECTILE'];
 const PUMP_IMPULSE = 2600;
 
@@ -39,10 +39,28 @@ const byId = new Map(); // poi id → rec
 const records = [];
 let atlas = null;
 let mats = null;
-const U = { uIntFill: { value: 0.3 }, uSignK: { value: 0.1 }, uGlowBase: { value: 0.85 }, uGlowNight: { value: 0 } };
-const brokenPanes = new Set();
-const brokenPumps = new Set();
+const U = {
+  uIntFill: { value: 0.3 }, uIntAmb: { value: 0.3 }, uIntDir: { value: 0.3 }, uIntTint: { value: new THREE.Color(1, 0.97, 0.92) },
+  uSignK: { value: 0.1 }, uGlowBase: { value: 0.85 }, uGlowNight: { value: 0 },
+};
+// broken glass / pumps: key → game time of the break (repaired when the chunk reloads later)
+const brokenPanes = new Map();
+const brokenPumps = new Map();
+const REPAIR_AFTER = 300;
+const stillBroken = (map, key) => {
+  const t = map.get(key);
+  if (t === undefined) return false;
+  if (G.time && G.time.game - t > REPAIR_AFTER) {
+    map.delete(key);
+    return false;
+  }
+  return true;
+};
+const markBroken = (map, key) => map.set(key, G.time ? G.time.game : 0);
 const active = []; // built items (LOD0 / LOD1) for the per-frame loops
+const chunkDatas = []; // chunk.data.landmarks of every built chunk (interior distance culling)
+const INT_HIDE = 125; // interior furniture / contact shadows are not drawn beyond this (metres)
+let cullTimer = 0;
 const stumpGeo = new THREE.BoxGeometry(0.9, 0.5, 1.0);
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
 let stumpMat = null;
@@ -121,11 +139,26 @@ function interiorMaterial(texKey) {
       reportError(err, 'landmarks', 'interiorMaterial');
     }
   }
+  // interiors are lit by their own (baked) lamps: a normal-shaped emissive fill gives the boxes
+  // form, the outdoor ambient / sun only leak in at a fraction (uIntAmb / uIntDir)
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uIntFill = U.uIntFill;
+    sh.uniforms.uIntAmb = U.uIntAmb;
+    sh.uniforms.uIntDir = U.uIntDir;
+    sh.uniforms.uIntTint = U.uIntTint;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLmN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLmN = normal;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uIntFill;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * uIntFill;');
+      .replace('#include <common>', '#include <common>\nuniform float uIntFill;\nuniform float uIntAmb;\nuniform float uIntDir;\nuniform vec3 uIntTint;\nvarying vec3 vLmN;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\nvec3 lmN = normalize(vLmN);\nfloat lmShade = 0.8 + 0.2 * lmN.y + 0.07 * lmN.x - 0.04 * lmN.z;\ntotalEmissiveRadiance += diffuseColor.rgb * uIntTint * (uIntFill * lmShade);'
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= uIntAmb;\nreflectedLight.indirectSpecular *= uIntAmb;\nreflectedLight.directDiffuse *= uIntDir;\nreflectedLight.directSpecular *= uIntDir;'
+      );
   };
   m.customProgramCacheKey = () => 'lm-int-' + (texKey ? 'tex' : 'flat');
   m.name = 'landmarks:' + (texKey || 'furniture');
@@ -147,6 +180,18 @@ function glowMaterial() {
   return m;
 }
 
+/** soft contact shadows / baked AO: black, alpha from the per-vertex aGlow attribute */
+function shadeMaterial() {
+  const m = new THREE.MeshBasicMaterial({ color: 0x05060a, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+  m.onBeforeCompile = (sh) => {
+    glowPatch(sh);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGlow;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= min(1.0, vGlow * 2.1);');
+  };
+  m.customProgramCacheKey = () => 'lm-shade';
+  m.name = 'landmarks:shade';
+  return m;
+}
+
 function signMaterial(tex) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.5, metalness: 0 });
   m.onBeforeCompile = (sh) => {
@@ -154,7 +199,7 @@ function signMaterial(tex) {
     sh.uniforms.uSignK = U.uSignK;
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uSignK;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vGlow * uSignK;');
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vColor.rgb * (vGlow * uSignK);');
   };
   m.customProgramCacheKey = () => 'lm-sign';
   m.name = 'landmarks:sign';
@@ -178,6 +223,7 @@ function ensureMaterials() {
     int_wall: interiorMaterial(null),
     int_furn: interiorMaterial(null),
     int_glow: glowMaterial(),
+    int_shade: shadeMaterial(),
   };
   mats.mark.name = 'landmarks:mark';
   mats.glass_far.name = 'landmarks:glass_far';
@@ -243,40 +289,77 @@ const _l = { x: 0, z: 0 };
 // building one landmark
 // ------------------------------------------------------------------------------------------------
 
-function buildItem(rec, buckets, detail) {
-  ensureMaterials();
+const DRY_UV = [0, 0, 1, 1];
+DRY_UV.aspect = 4;
+const byTypeStats = {};
+
+/**
+ * buildItem — generator: runs the type builder of one landmark into `buckets` (yielding between
+ * sections so a big building never blocks a frame) and returns the item.
+ * mode: 'full' (LOD0), 'far' (LOD1 shell, merged into the sign bucket), 'dry' (spots only).
+ */
+function* buildItem(rec, buckets, mode) {
+  const dry = mode === 'dry';
+  const detail = mode !== 'far';
+  if (!dry) ensureMaterials();
   const frame = { cx: rec.cx, cz: rec.cz, y: rec.y, yaw: rec.yaw, c: Math.cos(rec.yaw), s: Math.sin(rec.yaw) };
-  const B = new Builder(buckets, frame, GLOW_KEYS);
+  const far = mode === 'far' && atlas ? { uv: [(atlas.white[0] + atlas.white[2]) * 0.5, (atlas.white[1] + atlas.white[3]) * 0.5] } : null;
+  const B = new Builder(buckets, frame, GLOW_KEYS, { dry, far });
   const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {} };
   const ctx = {
-    B, rec, rng: new RNG(rec.seed), detail, out,
-    sign: (t, s) => atlas.sign(t, s),
+    B, rec, rng: new RNG(rec.seed), detail, dry, out,
+    sign: dry ? () => DRY_UV : (t, s) => atlas.sign(t, s),
     facade: (k) => {
-      materialFor('fac:' + k);
+      if (!dry) materialFor('fac:' + k);
       return 'fac:' + k;
     },
     facadeTile,
   };
-  const t0 = performance.now();
+  let ms = 0;
+  let worst = 0;
   try {
-    TYPE_BUILDERS[rec.type](ctx);
+    const gen = TYPE_BUILDERS[rec.type](ctx);
+    if (gen && typeof gen.next === 'function') {
+      for (;;) {
+        const t0 = performance.now();
+        const step = gen.next();
+        const dt = performance.now() - t0;
+        ms += dt;
+        if (dt > worst) worst = dt;
+        if (step.done) break;
+        if (!dry) yield;
+      }
+    }
   } catch (err) {
     reportError(err, 'landmarks', 'build ' + rec.type);
   }
-  const ms = performance.now() - t0;
-  stats.buildMs += ms;
-  if (ms > stats.worstMs) stats.worstMs = ms;
+  if (!dry) {
+    stats.buildMs += ms;
+    if (worst > stats.worstMs) stats.worstMs = worst;
+    const bt = byTypeStats[rec.type] || (byTypeStats[rec.type] = { n: 0, ms: 0, worst: 0 });
+    bt.n++;
+    bt.ms += ms;
+    if (worst > bt.worst) bt.worst = worst;
+  }
   // world-space spots
   const spots = {};
   for (const k in out.spots) spots[k] = out.spots[k].map((s) => spotToWorld(frame, s));
   if (!spots.door && out.doors.length) spots.door = [];
   if (detail) rec.spots = spots;
-  const item = {
+  if (dry) return null;
+  return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
     entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], interiorIds: [], tris: B.tris,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
-  return item;
+}
+
+/** spots of an unbuilt landmark: a dry run of its generator (no geometry, no atlas cells) */
+function computeSpots(rec) {
+  const gen = buildItem(rec, null, 'dry');
+  for (;;) if (gen.next().done) break;
+  if (!rec.spots) rec.spots = {};
+  return rec.spots;
 }
 
 function structureEntity(item) {
@@ -347,7 +430,7 @@ function finalizeItem(item, chunk) {
     p.key = rec.key + ':p' + p.id;
     p.cols = null;
     item.paneEntities.push(paneEntity(item, p));
-    if (brokenPanes.has(p.key)) collapsePane(item, p);
+    if (stillBroken(brokenPanes, p.key)) collapsePane(item, p);
   }
   for (const d of item.out.doors) {
     toWorld(f, d.x, d.y, d.z, _w);
@@ -358,7 +441,7 @@ function finalizeItem(item, chunk) {
     d.t = 0;
     d.want = false;
     d.cols = null;
-    d.broken = brokenPanes.has(d.key);
+    d.broken = stillBroken(brokenPanes, d.key);
     d.leaves = [];
     if (!d.broken && item.detail) {
       for (let i = 0; i < 2; i++) {
@@ -403,7 +486,7 @@ function finalizeItem(item, chunk) {
     p.key = rec.key + ':g' + p.id;
     const e = pumpEntity(item, p);
     item.pumpEntities.push(e);
-    if (brokenPumps.has(p.key)) collapsePump(item, p, true);
+    if (stillBroken(brokenPumps, p.key)) collapsePump(item, p, true);
   }
   for (const v of item.out.vehicles) {
     toWorld(f, v.x, v.y || 0, v.z, _w);
@@ -496,7 +579,7 @@ const breakEv = { prop: null, kind: 'glass', pos: null, info: null };
 function breakPane(item, p, info) {
   if (p.broken) return false;
   collapsePane(item, p);
-  brokenPanes.add(p.key);
+  markBroken(brokenPanes, p.key);
   stats.broken++;
   const e = item.paneEntities[p.id] || null;
   const pos = e ? e.pos : _v.set(p.wx, p.wy, p.wz);
@@ -519,7 +602,7 @@ function breakPane(item, p, info) {
 function breakDoor(item, d, info) {
   if (d.broken) return false;
   d.broken = true;
-  brokenPanes.add(d.key);
+  markBroken(brokenPanes, d.key);
   stats.broken++;
   for (const m of d.leaves) m.visible = false;
   removeDoorColliders(d);
@@ -608,7 +691,7 @@ function collapsePump(item, p, silent) {
 function explodePump(item, p, info) {
   if (p.broken) return false;
   collapsePump(item, p, false);
-  brokenPumps.add(p.key);
+  markBroken(brokenPumps, p.key);
   stats.pumpsBlown++;
   _v.set(p.wx, p.wy, p.wz);
   const instigator = info ? info.instigator || (info.source && info.source.driver) || null : null;
@@ -969,6 +1052,7 @@ function makeMesh(key, bucket) {
   mesh.receiveShadow = key !== 'glass' && key !== 'glass_far';
   mesh.matrixAutoUpdate = false;
   if (key === 'glass') mesh.renderOrder = 2;
+  else if (key === 'int_shade') mesh.renderOrder = 1;
   return mesh;
 }
 
@@ -992,7 +1076,29 @@ function disposeChunk(chunk) {
     if (m.parent) m.parent.remove(m);
     m.geometry.dispose();
   }
+  const ci = chunkDatas.indexOf(d);
+  if (ci >= 0) chunkDatas.splice(ci, 1);
   delete chunk.data.landmarks;
+}
+
+/** hide interior furniture + contact shadows of chunks whose interiors are far from the camera */
+function cullInteriors() {
+  const cam = G.camera;
+  if (!cam) return;
+  const cp = cam.position;
+  for (let i = 0; i < chunkDatas.length; i++) {
+    const d = chunkDatas[i];
+    const furn = d.byKey.get('int_furn');
+    if (!furn) continue;
+    const bs = furn.geometry.boundingSphere;
+    const dist = Math.hypot(bs.center.x - cp.x, bs.center.y - cp.y, bs.center.z - cp.z) - bs.radius;
+    const show = dist < (furn.visible ? INT_HIDE : INT_HIDE - 12);
+    if (furn.visible !== show) {
+      furn.visible = show;
+      const shade = d.byKey.get('int_shade');
+      if (shade) shade.visible = show;
+    }
+  }
 }
 
 export const landmarks = registerSystem({
@@ -1002,8 +1108,10 @@ export const landmarks = registerSystem({
 
   /** spawn clerk NPCs at counters (default: off in test mode) */
   spawnClerks: true,
-  /** spawn display / service vehicles near landmarks */
+  /** spawn display / service vehicles near landmarks (default: off in test mode) */
   spawnVehicles: true,
+  /** look tuning: interior emissive fill, sign back-light and glow strength by day / night */
+  tune: { fillDay: 0.46, fillNight: 0.55, ambDay: 0.15, ambNight: 1, dirDay: 0.15, dirNight: 0.3, signDay: 0.08, signNight: 1.98, glowDay: 0.85, glowNight: 1.4 },
 
   provider: {
     name: 'landmarks',
@@ -1019,7 +1127,7 @@ export const landmarks = registerSystem({
       const buckets = new Map();
       for (const rec of recs) {
         if (!detail && !SHELL_TYPES.has(rec.type)) continue;
-        const item = buildItem(rec, buckets, detail);
+        const item = yield* buildItem(rec, buckets, detail ? 'full' : 'far');
         if (item) d.items.push(item);
         yield;
       }
@@ -1043,6 +1151,7 @@ export const landmarks = registerSystem({
         }
         active.push(item);
       }
+      chunkDatas.push(d);
       if (detail) stats.built0++;
       else stats.built1++;
       if (atlas) atlas.flush();
@@ -1111,7 +1220,7 @@ export const landmarks = registerSystem({
     if (!rec) return null;
     if (!rec.spots) {
       try {
-        buildItem(rec, new Map(), true);
+        computeSpots(rec);
       } catch (err) {
         reportError(err, 'landmarks', 'spots');
       }
@@ -1203,6 +1312,15 @@ export const landmarks = registerSystem({
     return item.vlive.filter((s) => s.v).map((s) => s.v);
   },
 
+  /** reset() — repair every broken pane / door / pump (rebuilds the loaded landmark chunks) */
+  reset() {
+    if (!brokenPanes.size && !brokenPumps.size) return false;
+    brokenPanes.clear();
+    brokenPumps.clear();
+    if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
+    return true;
+  },
+
   /** stats() → counters (also G.debug.landmarks()) */
   stats() {
     let tris = 0;
@@ -1227,11 +1345,15 @@ export const landmarks = registerSystem({
       for (const sh of it.out.shutters) if (sh.col) colliders++;
     }
     // `colliders` is the live count; `collidersMade` the cumulative counter
-    return Object.assign({}, stats, { collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, brokenPanes: brokenPanes.size });
+    return Object.assign({}, stats, { byType: byTypeStats, collidersMade: stats.colliders, colliders, active: active.length, tris, dyn, interiors, doors, shutters, panes, liveVehicles: vehicles, records: records.length, atlasCells: atlas ? atlas.cells.size : 0, brokenPanes: brokenPanes.size });
   },
 
   init() {
-    if (G.flags && G.flags.test) this.spawnClerks = false;
+    if (G.flags && G.flags.test) {
+      // deterministic tests: no staff / service vehicles unless a scenario turns them on
+      this.spawnClerks = false;
+      this.spawnVehicles = false;
+    }
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
     G.events.on('world:heights', () => {
       if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
@@ -1242,10 +1364,19 @@ export const landmarks = registerSystem({
   update(dt) {
     // night-driven uniforms
     const night = G.sky && typeof G.sky.nightFactor === 'number' ? G.sky.nightFactor : 0;
-    U.uIntFill.value = 0.3 + 0.45 * night;
-    U.uSignK.value = 0.08 + 1.9 * night;
-    U.uGlowNight.value = 1.4 * night;
+    const T = this.tune;
+    U.uIntFill.value = T.fillDay + (T.fillNight - T.fillDay) * night;
+    U.uIntAmb.value = T.ambDay + (T.ambNight - T.ambDay) * night;
+    U.uIntDir.value = T.dirDay + (T.dirNight - T.dirDay) * night;
+    U.uSignK.value = T.signDay + (T.signNight - T.signDay) * night;
+    U.uGlowBase.value = T.glowDay;
+    U.uGlowNight.value = T.glowNight * night;
     if (atlas) atlas.flush();
+    cullTimer -= dt;
+    if (cullTimer <= 0) {
+      cullTimer = 0.3;
+      cullInteriors();
+    }
     const pl = G.player;
     const px = pl && pl.pos ? pl.pos.x : 0;
     const pz = pl && pl.pos ? pl.pos.z : 0;
