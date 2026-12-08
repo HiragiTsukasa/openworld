@@ -298,12 +298,38 @@ export function registerCrime(type, pos, opts) {
   if (eye || (S.level > 0 && S.seen)) {
     if (eye && eye.kind === 'patrol' && G.police && G.police._adoptPatrol) G.police._adoptPatrol(eye.eye);
     know(inc, 'cop', eye ? eye.eye : null, o.floor || 0);
-  } else if (type === 'explosion') {
-    // a blast is heard blocks away: it is always called in at once — the police search the
-    // scene (they do not know who did it or where they went)
+  } else if (type === 'explosion' && builtUp(x, z)) {
+    // in a built-up area a blast is heard blocks away and called in at once — the police search
+    // the scene (they do not know who did it or where they went); out in the open it needs a
+    // witness like anything else
     know(inc, 'alarm', null, 0);
   }
   return inc;
+}
+
+/** a built-up place: a town biome, or at least three building hits on a 9 × 9 grid (±88 m) */
+function builtUp(x, z) {
+  const W = G.world;
+  try {
+    const bio = W && W.biomeAt ? W.biomeAt(x, z) : '';
+    if (bio === 'urban' || bio === 'suburb' || bio === 'town' || bio === 'village') return true;
+  } catch (_) {
+    /* world */
+  }
+  const B = G.buildings;
+  if (!B || !B.at) return false;
+  let n = 0;
+  for (let i = -4; i <= 4; i++) {
+    for (let j = -4; j <= 4; j++) {
+      try {
+        if (B.at(x + i * 22, z + j * 22)) n++;
+      } catch (_) {
+        return false;
+      }
+      if (n >= 3) return true;
+    }
+  }
+  return false;
 }
 
 function ignored() {

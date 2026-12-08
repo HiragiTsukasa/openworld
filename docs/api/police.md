@@ -84,7 +84,8 @@ Every report becomes an *incident* (pooled, max 24). Who learns about it:
     'witness'`). Killing or scaring the caller first stops the call. A phone report starts a
     *search* around the crime scene, not a pursuit.
   - glass broken by the player trips a shop alarm 4.5–6.5 s later (`by: 'alarm'`, floor 1).
-  - an explosion is always heard and called in at once (`by: 'alarm'`): a search at the blast.
+  - an explosion in a built-up area (town biome, or buildings within ~90 m) is heard and called in at once
+    (`by: 'alarm'`): a search at the blast. Out in the open it needs a witness.
   - a witness report needs the incident on record (registered through `reportCrime` / the
     listeners); a bare `crime` event emitted by someone else, or one from before a reset, is
     dropped.
