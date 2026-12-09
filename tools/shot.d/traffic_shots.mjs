@@ -23,15 +23,23 @@ try {
       G.debug.setTime(13);
       G.debug.teleport(-76, 79);
       G.debug.settle(20000);
+      // eye level on the kerb of the nearest street, looking along it (held while traffic fills)
+      const nl = G.roads.nearestLane(-76, 79, 60);
+      const q = nl ? G.roads.lanePoint(nl.lane, Math.max(0, nl.s - 10)) : null;
+      const e = q ? { x: q.x + q.dz * 2.5, y: q.y + 1.7, z: q.z - q.dx * 2.5, tx: q.x + q.dx * 60, ty: q.y + 1, tz: q.z + q.dz * 60 } : null;
+      window.__eye = e;
+      const place = () => e && G.debug.cam(e.x, e.y, e.z, e.tx, e.ty, e.tz);
+      place();
+      G.debug.advance(0.1);
       G.traffic.setDensity(1);
       G.traffic.setAmbient(true);
       if (G.transit && G.transit.setAmbient) G.transit.setAmbient(true);
       if (G.npcs && G.npcs.setAmbient) G.npcs.setAmbient(true);
-      G.debug.advance(60, { render: false });
-      // eye level on the kerb of the nearest street, looking along it
-      const nl = G.roads.nearestLane(-76, 79, 60);
-      const q = nl ? G.roads.lanePoint(nl.lane, Math.max(0, nl.s - 10)) : null;
-      window.__eye = q ? { x: q.x + q.dz * 2.5, y: q.y + 1.7, z: q.z - q.dx * 2.5, tx: q.x + q.dx * 60, ty: q.y + 1, tz: q.z + q.dz * 60 } : null;
+      for (let i = 0; i < 30; i++) {
+        G.debug.advance(1.9, { render: false });
+        place();
+        G.debug.advance(0.1);
+      }
       const p = G.player.pos;
       let near = 0;
       let moving = 0;

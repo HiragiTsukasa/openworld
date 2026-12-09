@@ -32,6 +32,7 @@ const playerUsed = [];
 const parkChunks = new Map();
 const takenSpots = new Set();
 const _pt = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
+const _ahead = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
 const ROAD_CLASSES = ['car', 'truck', 'bus', 'bike', 'bicycle'];
 const EXOTIC = ['supercar', 'sports', 'limo', 'muscle'];
 const CHUNK = 256;
@@ -179,6 +180,8 @@ export const traffic = registerSystem({
   /** share of the target kept within `nearR` of the camera (the visible streets) */
   nearShare: 0.6,
   nearR: 150,
+  /** share of the target wanted on screen (in the view, within nearR of the camera) */
+  viewShare: 0.3,
 
   /** hard cap of moving traffic vehicles (quality `trafficCap`: low 10 … ultra 36) */
   get cap() {
@@ -607,10 +610,21 @@ export const traffic = registerSystem({
     const cx = Number.isFinite(cam.x) ? cam.x : pp.x;
     const cz = Number.isFinite(cam.z) ? cam.z : pp.z;
     const nr2 = this.nearR * this.nearR;
+    // camera forward (ground plane): cars behind the camera are the first to be recycled
+    let kx = 0;
+    let kz = 0;
+    if (G.camera && G.camera.matrixWorld) {
+      const e = G.camera.matrixWorld.elements;
+      kx = -e[8];
+      kz = -e[10];
+    }
     let ambient = 0;
     let near = 0;
+    let inView = 0;
     let farV = null;
     let farD = 0;
+    let backV = null;
+    let backD = 0;
     for (let i = 0; i < list.length; i++) {
       const v = list[i];
       if (!v._trfAmbient) continue;
@@ -618,35 +632,52 @@ export const traffic = registerSystem({
       const dx = v.pos.x - cx;
       const dz = v.pos.z - cz;
       const d2 = dx * dx + dz * dz;
-      if (d2 < nr2) near++;
-      else if (d2 > farD && d2 > (this.nearR + 25) * (this.nearR + 25) && !v._trfRide && !(v.ai && v.ai.distP < 60)) {
+      const free = !v._trfRide && !(v.ai && v.ai.distP < 60);
+      if (d2 < nr2) {
+        near++;
+        if (visible(v.pos, 3)) inView++;
+        else if (free && d2 > 70 * 70 && dx * kx + dz * kz < 0 && d2 > backD) {
+          backD = d2;
+          backV = v;
+        }
+      } else if (d2 > farD && d2 > (this.nearR + 25) * (this.nearR + 25) && free) {
         farD = d2;
         farV = v;
       }
     }
     const wantNear = Math.round(target * this.nearShare);
+    const wantView = Math.round(target * this.viewShare);
     this._nearCount = near;
-    if (ambient >= target && near < wantNear && farV && !visible(farV.pos, 5)) {
-      this.remove(farV);
-      ambient--;
+    this._viewCount = inView;
+    if (ambient >= target && (near < wantNear || inView < wantView)) {
+      // a far car first, else (too few on screen) one out of sight behind the camera
+      const r = farV && !visible(farV.pos, 5) ? farV : inView < wantView && backV ? backV : null;
+      if (r && this._recycleT <= 0) {
+        this.remove(r);
+        ambient--;
+        this._recycleT = 1.5;
+      }
     }
+    this._recycleT = (this._recycleT || 0) - 0.35;
     // spawn (two per pass at most; spawns are cheap with cached blueprints)
     for (let n = 0; n < 2 && ambient < target; n++) {
-      if (this._spawnAmbient(pp, near < wantNear)) {
+      if (this._spawnAmbient(pp, near < wantNear || inView < wantView, inView < wantView)) {
         ambient++;
         near++;
       }
     }
   },
 
-  _spawnAmbient(pp, nearFirst) {
+  _spawnAmbient(pp, nearFirst, viewFirst) {
     const roads = G.roads;
     const W = G.world;
     const hour = hourNow();
     for (let tries = 0; tries < 6; tries++) {
       // near the camera first (just out of view), the outer ring otherwise
       const rMax = nearFirst && tries < 4 ? Math.min(this.spawnMax, this.nearR) : this.spawnMax;
-      const c = roads.randomLaneNear(pp.x, pp.z, this.spawnMin, rMax);
+      // (for the view: closer in, out of sight behind / beside the camera, driving into it)
+      const vf = viewFirst && tries < 3;
+      const c = roads.randomLaneNear(pp.x, pp.z, vf ? 35 : this.spawnMin, rMax);
       if (!c || !c.lane || c.lane.traffic === false) continue;
       const lane = c.lane;
       if (lane.type === 'runway' || lane.type === 'taxiway') continue;
@@ -657,6 +688,8 @@ export const traffic = registerSystem({
       if (lane.turns && lane.turns.length && lane.turns.every((t) => t === 'uturn')) continue;
       c.y = c.y || 0;
       if (visible(c, 5) && Math.hypot(c.x - pp.x, c.z - pp.z) < 190) continue;
+      // too few cars on screen: a lane that drives into the view within ~30 m (never popping in)
+      if (vf && !visible(polyPoint(lane, Math.min(lane.length, c.s + 45), _ahead), 3)) continue;
       if (nearVehicle(c.x, c.z, 16)) continue;
       const dist = W && W.districtAt ? W.districtAt(c.x, c.z) : null;
       // quiet side districts take fewer of the cars than the busy centre (a soft weight)

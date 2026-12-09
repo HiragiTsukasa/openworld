@@ -124,7 +124,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 - Every change is checked against gaps ahead and behind in the target lane.
 
 **Blocked**
-- A queue is not a blockage. A leader stopped at a red light, waiting for a lane change, queued behind an active car, or a bus dwelling at a stop does not count as blocking, however long it waits. Only a parked, stopped, hopeless or reacting leader, or one still for more than 10 s that is not queued (75 s in any case), lets the car pass or back out. An emergency vehicle under siren (or a fleeing car) treats a queue still for 1.5 s as a blockage, so it overtakes queues.
+- A queue is not a blockage. A leader stopped at a red light, waiting for a lane change, queued behind an active car, or a bus dwelling at a stop does not count as blocking, however long it waits. Only a parked, stopped, hopeless or reacting leader, or one still for more than 10 s that is not queued (75 s in any case), lets the car pass or back out. An emergency vehicle under siren (or a fleeing car) treats a queue still (or creeping below 1.5 m/s) for 1.5 s as a blockage, so it overtakes queues. The swerve clears the leader where it actually stands across the lane (measured along the leader's heading), so a car pulled over to the kerb needs only half a swerve. Under a siren a car never overtakes on the kerb side.
 - Honks, with an annoyed speech bubble at a player blocking the road.
 - Road rage: a reckless driver gets out and confronts the player.
 - After a delay based on patience (shorter in panic or under siren), the car backs up a little, passes on the free side, and returns once the obstacle is behind it.
@@ -177,7 +177,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 ### Reactions (`trf_react.js`, from `stimulus` and `vehicle:collision`)
 
 - **Gunfire, explosion or scream:** panic (flee mode with hazards). A driver boxed in within 22 m abandons the car instead: they get out and run, and the car is left with its doors open (`traffic:abandoned`).
-- **Siren from behind on the same carriageway, or oncoming:** pulls over to the kerb and stops until the vehicle has passed, then merges back when the lane behind is clear. Only cars within 10 m of the emergency vehicle's line react (not a parallel street). On a multi-lane carriageway the car changes to the kerb lane promptly. The emergency vehicle runs along the centre line and, when a queue still blocks it for 1.5 s, overtakes it at up to 9 m/s.
+- **Siren from behind on the same carriageway, or oncoming:** pulls over to the kerb and stops until the vehicle has passed, then merges back when the lane behind is clear. Only cars within 10 m of the emergency vehicle's line react (not a parallel street). On a multi-lane carriageway the car changes to the kerb lane promptly. The emergency vehicle straddles the centre line (lane centre − (width/2 − 0.1) m) and, when a queue still blocks it for 1.5 s, overtakes it at up to 9 m/s. A pulling-over car only stops once it is physically at the kerb (|latErr| < 0.6 m), not half-way across two lanes.
 - **Honked at from behind:** moves on, or gets annoyed (speech bubble, honks back). Honk chains form in jams.
 - **Aimed at (player within 14 m):** hands up (stays still), or floors it.
 - **Player on the roof or bonnet:** brake-check and swerves.
