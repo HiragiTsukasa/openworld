@@ -82,6 +82,7 @@ const CSS = `
 .pho-sub{font:800 10.5px var(--mg-font);letter-spacing:.08em;color:rgba(255,255,255,.55);margin:2px 2px 5px;display:flex;align-items:center;gap:6px}
 .pho-sub b{margin-left:auto;color:#FFD23F;letter-spacing:0}
 .pho-note{font:700 10.5px var(--mg-font);color:rgba(255,255,255,.6);padding:2px 2px 4px}
+.pho-tip{display:flex;align-items:center;gap:6px;color:rgba(255,255,255,.66)}.pho-tip .mg-icon{flex:none;color:#2DE2E6}
 .pho-stk{position:absolute;pointer-events:auto;border-radius:50%;touch-action:none;cursor:grab}
 .pho-stk.sel{box-shadow:0 0 0 2px rgba(45,226,230,.85),0 0 0 5px rgba(45,226,230,.25)}
 .pho-af{position:absolute;width:74px;height:74px;margin:-37px 0 0 -37px;border:2px solid #FFD23F;border-radius:10px;opacity:0;pointer-events:none;
@@ -419,8 +420,9 @@ export function buildUI(photo) {
       const st = el('div', { class: 'pho-strip', style: 'margin-top:4px' });
       st.appendChild(chip('オートフォーカス', { icon: 'target', on: L.af, onTap: () => photo.setLook({ af: !L.af }) }));
       st.appendChild(chip('リセット', { icon: 'undo', onTap: () => photo.setLook({ fov: 60, roll: 0, dof: 0, af: true }) }));
-      st.appendChild(chip('タップでピント合わせ', { icon: 'info' }));
       panel.appendChild(st);
+      // a hint, not a button: its own line (as a chip it was clipped by the strip at 390 px)
+      panel.appendChild(el('div', { class: 'pho-note pho-tip', html: icon('info', 13) + '<span>画面をタップした場所にピントを合わせます</span>' }));
     } else if (tab === 'filter') {
       panel.appendChild(el('div', { class: 'pho-sub', html: 'フィルター<b>' + esc(L.filter === 'none' ? '' : (FILTERS.find((f) => f.id === L.filter) || {}).name || '') + '</b>' }));
       const st = el('div', { class: 'pho-strip' });

@@ -70,6 +70,8 @@ const GROUND = (o) => [
   { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
   { id: 'lights', btn: 'lights', label: 'ライト', icon: 'lights', size: 'sm', util: 1, hidden: !!o.noLights },
   { id: 'siren', btn: 'special1', label: 'サイレン', icon: 'siren', size: 'sm', util: 2, when: 'siren' },
+  // vehicle-specific second action (hover boost …): hidden until the controller labels special2
+  { id: 'special2', btn: 'special2', label: '特殊', icon: 'bolt', size: 'sm', util: 3, hidden: true, tone: 'coral' },
 ];
 
 // riding along (taxi / bus / ferry, passenger seats): no pedals — look around, drive-by, get out
@@ -103,6 +105,8 @@ const AIR = (plane) => [
     ? { id: 'airbrake', axis: 'brake', value: 1, label: 'ブレーキ', icon: 'brake', size: 'md', ring: 2, a: 22 }
     : { id: 'special1', btn: 'special1', label: '特殊', icon: 'bolt', size: 'md', ring: 2, a: 22, hidden: true },
   { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 58 },
+  // UFO cloak / jet afterburner: hidden until the controller labels special2
+  { id: 'special2', btn: 'special2', label: '特殊', icon: 'bolt', size: 'sm', ring: 2, a: 84, hidden: true, tone: 'coral' },
   PILL,
   { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
   { id: 'radio', btn: 'radio', wheel: 'radio', label: 'ラジオ', icon: 'radio', size: 'sm', util: 1 },
@@ -118,11 +122,7 @@ const LAYOUTS = {
   passenger: PASSENGER,
   heli: AIR(false),
   plane: AIR(true),
-  photo: [
-    { id: 'shutter', btn: 'attack', label: '撮影', icon: 'camera', size: 'xl', slot: 'p', tone: 'cyan' },
-    { id: 'camera', btn: 'camera', label: '切替', icon: 'swap', size: 'md', ring: 1, a: 20 },
-    { id: 'exitPhoto', btn: 'phone', label: '終了', icon: 'close', size: 'md', ring: 1, a: 80 },
-  ],
+  // 'photo' and 'menu' contexts show no controls (photo mode draws its own UI)
   menu: [],
 };
 
@@ -144,7 +144,7 @@ const CSS = `
 @keyframes mg-tb-in{from{transform:scale(.6);opacity:0}to{transform:scale(1);opacity:var(--o)}}
 .mg-tb .mg-icon{filter:drop-shadow(0 1px 2px rgba(0,0,0,.65));flex:none}
 .mg-tb .lb{max-width:92%;overflow:hidden;white-space:nowrap;letter-spacing:.02em;text-shadow:0 1px 2px rgba(0,0,0,.9)}
-.mg-tb.xl .lb{font-size:11px}.mg-tb.lg .lb{font-size:10px}.mg-tb.sm .lb{display:none}
+.mg-tb.xl .lb{font-size:11px}.mg-tb.lg .lb{font-size:10px}.mg-tb.sm{gap:1px}.mg-tb.sm .lb{font-size:8px;letter-spacing:0;max-width:96%;font-weight:800}
 .mg-tb.coral{border-color:rgba(255,61,113,.75);background:radial-gradient(120% 120% at 30% 18%,rgba(255,140,165,.4),rgba(92,14,40,.55) 58%,rgba(40,6,18,.66))}
 .mg-tb.cyan{border-color:rgba(45,226,230,.7);background:radial-gradient(120% 120% at 30% 18%,rgba(150,250,252,.34),rgba(10,70,80,.52) 58%,rgba(4,26,32,.66))}
 .mg-tb.down{transform:scale(.9);opacity:1;border-color:var(--mg-cyan);box-shadow:0 0 0 3px rgba(45,226,230,.22),0 0 24px rgba(45,226,230,.55);
@@ -164,19 +164,21 @@ const CSS = `
 @keyframes mg-pill-pulse{0%{transform:scale(.96);opacity:.9}100%{transform:scale(1.12,1.3);opacity:0}}
 .mg-tb.pill.down{transform:scale(.95)}
 .mg-joy{position:absolute;left:0;top:0;width:var(--jd);height:var(--jd);margin:calc(var(--jd) / -2) 0 0 calc(var(--jd) / -2);border-radius:50%;
-  border:1.5px solid rgba(255,255,255,.26);background:radial-gradient(circle,rgba(10,12,22,.06) 30%,rgba(10,12,22,.34) 100%);
-  opacity:.38;transition:opacity .15s,border-color .15s;will-change:transform;pointer-events:none}
-.mg-joy.on{opacity:1;border-color:rgba(45,226,230,.5)}
+  border:2px solid rgba(255,255,255,.62);background:radial-gradient(circle,rgba(8,10,20,.16) 0%,rgba(8,10,20,.26) 58%,rgba(8,10,20,.42) 100%);
+  box-shadow:0 0 0 1px rgba(0,0,0,.28),inset 0 0 0 1px rgba(0,0,0,.22),0 4px 16px rgba(0,0,0,.25);
+  opacity:calc(var(--o) * .82);transition:opacity .15s,border-color .15s;will-change:transform;pointer-events:none}
+.mg-joy::before{content:'';position:absolute;inset:18%;border-radius:50%;border:1px dashed rgba(255,255,255,.28)}
+.mg-joy.on{opacity:1;border-color:rgba(45,226,230,.75)}
 .mg-joy .dir{position:absolute;inset:-2px;border-radius:50%;opacity:0;transition:opacity .12s;
   background:conic-gradient(from -35deg,rgba(45,226,230,.9) 0deg,rgba(45,226,230,0) 70deg,rgba(45,226,230,0) 290deg,rgba(45,226,230,.9) 360deg);
   -webkit-mask:radial-gradient(circle,transparent calc(50% - 5px),#000 calc(50% - 4px));mask:radial-gradient(circle,transparent calc(50% - 5px),#000 calc(50% - 4px))}
 .mg-joy.on .dir{opacity:.9}
-.mg-joy .tk{position:absolute;color:rgba(255,255,255,.45)}
+.mg-joy .tk{position:absolute;color:rgba(255,255,255,.7);filter:drop-shadow(0 1px 1px rgba(0,0,0,.6))}
 .mg-joy .tk.u{left:50%;top:6px;transform:translateX(-50%)}.mg-joy .tk.d{left:50%;bottom:6px;transform:translateX(-50%) rotate(180deg)}
 .mg-joy .tk.l{top:50%;left:6px;transform:translateY(-50%) rotate(-90deg)}.mg-joy .tk.r{top:50%;right:6px;transform:translateY(-50%) rotate(90deg)}
 .mg-joy-knob{position:absolute;left:0;top:0;width:var(--jk);height:var(--jk);margin:calc(var(--jk) / -2) 0 0 calc(var(--jk) / -2);border-radius:50%;
   background:radial-gradient(circle at 35% 28%,rgba(255,255,255,.85),rgba(170,190,220,.42) 72%);border:1.5px solid rgba(255,255,255,.6);
-  box-shadow:0 4px 14px rgba(0,0,0,.45);opacity:.5;transition:opacity .15s,box-shadow .15s;will-change:transform;pointer-events:none}
+  box-shadow:0 4px 14px rgba(0,0,0,.45);opacity:calc(var(--o) * .85);transition:opacity .15s,box-shadow .15s;will-change:transform;pointer-events:none}
 .mg-joy-knob.on{opacity:1}
 .mg-joy-knob.sprint{box-shadow:0 0 0 3px rgba(255,210,63,.55),0 0 22px rgba(255,210,63,.6)}
 .mg-steer{position:absolute;display:flex;align-items:center;justify-content:center;border-radius:22px;pointer-events:auto;touch-action:none;color:#fff;opacity:var(--o);
@@ -213,7 +215,10 @@ let joyKnob = null;
 let canvas = null;
 let frame = null;
 let touchUI = false;
-let visible = true;
+let visible = true; // effective: no setVisible(false) and no hide() token
+let legacyHidden = false; // setVisible(false) channel
+const hideTokens = new Set(); // hide(reason) tokens (death / busted screen, photo mode …)
+let downRelease = null; // token held while the player is dead / busted
 let hudHidden = false;
 let ctxName = 'foot';
 let layoutCtx = '';
@@ -493,6 +498,7 @@ function applyLabel(rec) {
     rec.shown = show;
     rec.node.classList.toggle('mg-hidden', !show);
     if (d.slot === 'pill' && cur && cur.recs.get(d.id) === rec) syncActOn();
+    if (d.util !== undefined && cur && cur.recs.get(d.id) === rec) layoutUtil(cur);
   }
   if (rec.enabled !== enabled) {
     rec.enabled = enabled;
@@ -560,7 +566,7 @@ function makeSlider(d) {
   node.appendChild(th);
   node.appendChild(capT);
   node.appendChild(capB);
-  const s = { def: d, node, fill, th, val, pointer: -1, value: 0, h: 200, top: 0, shownPct: -1 };
+  const s = { def: d, node, fill, th, val, pointer: -1, value: 0, disp: -1, h: 200, top: 0, shownPct: -1 };
   node.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -599,6 +605,7 @@ function sliderFrom(s, clientY) {
 
 function setSlider(s, v) {
   s.value = v;
+  s.disp = -1;
   const d = s.def;
   axisSlider[d.axis] = v;
   feedAxis(d.axis);
@@ -607,12 +614,13 @@ function setSlider(s, v) {
 
 function drawSlider(s) {
   const pad = 26;
-  const t = s.def.spring ? (s.value + 1) / 2 : s.value;
+  const val = s.disp >= 0 ? s.disp : s.value;
+  const t = s.def.spring ? (val + 1) / 2 : val;
   const y = pad + (1 - t) * (s.h - pad * 2);
   s.th.style.transform = 'translate3d(0,' + y.toFixed(1) + 'px,0)' + (s.def.spring ? ' rotate(90deg)' : '');
   if (!s.def.spring) {
     s.fill.style.transform = 'scaleY(' + Math.max(0.001, t).toFixed(3) + ')';
-    const pct = Math.round(s.value * 100);
+    const pct = Math.round(val * 100);
     if (pct !== s.shownPct) {
       s.shownPct = pct;
       s.val.textContent = pct + '%';
@@ -709,6 +717,23 @@ function sizeOf(size) {
   return Math.max(44, Math.round((SIZE[size] || SIZE.md) * geo.S));
 }
 
+/** utility buttons: the visible ones sit side by side (a hidden siren leaves no gap) */
+function layoutUtil(set) {
+  if (!set || set.slider) return;
+  const uSz = sizeOf('sm');
+  let k = 0;
+  const defs = LAYOUTS[set.ctx] || [];
+  for (let i = 0; i < defs.length; i++) {
+    const d = defs[i];
+    if (d.util === undefined) continue;
+    const rec = set.recs.get(d.id);
+    if (!rec) continue;
+    const show = rec.shown === null ? defaultVisible(d) : rec.shown;
+    anchor(rec.node, 14 + k * (uSz + 10), set.utilB, uSz, uSz);
+    if (show) k++;
+  }
+}
+
 function layoutSet(set) {
   const S = geo.S;
   const air = set.ctx === 'heli' || set.ctx === 'plane';
@@ -756,11 +781,10 @@ function layoutSet(set) {
     const d = rec.def;
     if (d.util === undefined) return;
     if (sideUtil) anchor(rec.node, 14 * S + sliderW + 12 + d.util * (uSz + 10), 30 * S + set.slider.h - uSz, uSz, uSz);
-    else {
-      nUtil++;
-      anchor(rec.node, 14 + d.util * (uSz + 10), utilB, uSz, uSz);
-    }
+    else nUtil++;
   });
+  set.utilB = utilB;
+  layoutUtil(set);
   const pillB = nUtil ? utilB + uSz + 12 : clusterH + 6;
   const pill = set.recs.get('interact');
   if (pill) anchor(pill.node, 14, pillB, 0, 0);
@@ -949,6 +973,66 @@ function onCanvasUp(e) {
 }
 
 // ------------------------------------------------------------------------------------------------
+// visibility (reentrant): setVisible(false) channel + hide(reason) tokens + the death screen
+// ------------------------------------------------------------------------------------------------
+
+function applyVisible() {
+  visible = !legacyHidden && hideTokens.size === 0;
+  if (!container) return;
+  container.classList.toggle('mg-off', !visible || hudHidden);
+  if (!visible) releaseAll();
+  if (joyBase) {
+    const ja = joystickAllowed();
+    joyBase.classList.toggle('mg-hidden', !ja);
+    joyKnob.classList.toggle('mg-hidden', !ja);
+  }
+  syncActOn();
+  syncCtlHeight();
+}
+
+function addHide(reason) {
+  const tok = { reason: String(reason || 'script'), done: false };
+  hideTokens.add(tok);
+  applyVisible();
+  return () => {
+    if (tok.done) return;
+    tok.done = true;
+    hideTokens.delete(tok);
+    applyVisible();
+  };
+}
+
+/** controls stay hidden on the ダウン / 逮捕 screens until the player is back on their feet */
+function syncDown(state) {
+  const down = state === 'dead' || state === 'busted';
+  if (down && !downRelease) downRelease = addHide('down');
+  else if (!down && downRelease) {
+    const r = downRelease;
+    downRelease = null;
+    r();
+  }
+}
+
+/** aircraft throttle slider: shows the commanded throttle when another source drives it */
+function trackSlider() {
+  const s = cur && cur.slider;
+  if (!s || s.def.spring || s.pointer !== -1 || !touchUI || !visible) return;
+  const inp = G.input;
+  let t = inp && Number.isFinite(inp.throttle) ? inp.throttle : NaN;
+  if (!Number.isFinite(t)) {
+    const v = G.player && G.player.vehicle;
+    t = v && v.telemetry && Number.isFinite(v.telemetry.throttle) ? v.telemetry.throttle : NaN;
+  }
+  if (!Number.isFinite(t)) return;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  // the slider itself is the source: show its latched value
+  const want = Math.abs(t - s.value) > 0.015 ? t : -1;
+  if (want === -1 ? s.disp === -1 : Math.abs(want - s.disp) < 0.004) return;
+  s.disp = want;
+  drawSlider(s);
+}
+
+// ------------------------------------------------------------------------------------------------
 // wheels
 // ------------------------------------------------------------------------------------------------
 
@@ -995,9 +1079,26 @@ export const touch = registerSystem({
   /** current control preferences (from G.settings) */
   prefs,
 
-  /** visible → true while the on-screen controls are shown. */
+  /**
+   * visible → false while a setVisible(false) request is in effect (the save / restore channel
+   * of cutscenes: `was = visible; setVisible(false); … setVisible(was)`). Tokens from hide() and
+   * the death screen do not change it; `shown` is the effective state.
+   */
   get visible() {
-    return visible;
+    return !legacyHidden;
+  },
+
+  /** shown → true while the on-screen controls are actually on screen */
+  get shown() {
+    return touchUI && visible && !hudHidden && !!cur && ctxName !== 'menu';
+  },
+
+  /** hiddenBy → reasons of the active hide() tokens (+ 'setVisible') */
+  get hiddenBy() {
+    const out = [];
+    hideTokens.forEach((t) => out.push(t.reason));
+    if (legacyHidden) out.push('setVisible');
+    return out;
   },
 
   /** true when the on-screen controls are active (touch device / touch fallback) */
@@ -1007,7 +1108,7 @@ export const touch = registerSystem({
 
   /** height (css px from the frame bottom) covered by the right-hand cluster incl. the action pill */
   get clusterHeight() {
-    if (!touchUI || !visible || !cur || ctxName === 'menu') return 0;
+    if (!touchUI || !visible || hudHidden || !cur || ctxName === 'menu') return 0;
     return ctlTop() + geo.sab;
   },
 
@@ -1022,12 +1123,19 @@ export const touch = registerSystem({
    * @param {boolean} show
    */
   setVisible(show) {
-    visible = !!show;
-    if (!container) return;
-    container.classList.toggle('mg-off', !visible);
-    if (!visible) releaseAll();
-    syncActOn();
-    syncCtlHeight();
+    legacyHidden = !show;
+    applyVisible();
+  },
+
+  /**
+   * hide(reason) → release() — reentrant hide request: the controls stay hidden while any token
+   * (or setVisible(false)) is held. release() is idempotent. Photo mode, the death / busted
+   * screen ('down') and cinematics each hold their own token, so they never undo each other.
+   * @param {string} [reason]
+   * @returns {() => void}
+   */
+  hide(reason) {
+    return addHide(reason);
   },
 
   /** rebuild() — re-creates the controls of every context (after editing `layouts`). */
@@ -1151,6 +1259,12 @@ export const touch = registerSystem({
       });
     });
     G.events.on('weapon:change', () => refreshLabels());
+    G.events.on('player:state', (e) => syncDown(e && e.state));
+    G.events.on('player:died', () => syncDown('dead'));
+    G.events.on('player:busted', () => syncDown('busted'));
+    G.events.on('player:respawn', () => syncDown(G.player ? G.player.state : 'foot'));
+    G.events.on('debug:resetState', () => syncDown(G.player ? G.player.state : 'foot'));
+    syncDown(G.player && G.player.state);
     G.events.on('renderer:resize', () => relayout());
     G.events.on('ui:controlsmode', (e) => {
       touchUI = !!(e && e.touch);
@@ -1192,6 +1306,7 @@ export const touch = registerSystem({
         if (joy.sprint && joy.y < 0.5) setSprintLatch(false);
       }
     } else if (joy.sprint) setSprintLatch(false);
+    trackSlider();
     // keyboard / gamepad weapon wheel (T) — unless another module owns it
     const inp = G.input;
     if (ui.autoWeaponWheel !== false && inp.btn('weaponWheel').pressed && !ui.panelOpen && ctxName === 'foot') this.openWeaponWheel();

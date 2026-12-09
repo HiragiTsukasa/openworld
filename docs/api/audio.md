@@ -175,6 +175,8 @@ G.radio.handlesVehicles     // false: vehicles tune via vehicle.radioStation (vp
 G.radio.info()              // {index, playing, loading, song, scheduled, voices, bankMB, graves, stats}
 G.radio.renderOffline(i, seconds, {clock, sampleRate}) → Promise<{buffer, stats}>
 //   stats: {peak, rms, dc, nan, clip, silence, notes, skipped, song, bpm, style, bankMB}
+G.radio.loudness(i, {clocks, seconds = 6, sampleRate = 16000}) → Promise<{db, dbs, peak}>
+//   gated loudness over renders at several clocks (calibration / tests), see "Loudness"
 ```
 
 Events: `radio:change {station, index}`. `radio:track {station, title, artist}` fires when a
@@ -222,6 +224,15 @@ The scheduler works one bar at a time with a 1.2 s lookahead. It applies:
 * a tone lowpass, a 24 Hz highpass, a glue compressor and a peak ceiling (WaveShaper: linear to
   ±0.6, soft knee to an asymptote of ±0.95, so no station / seed / clock can reach full scale;
   `renderOffline` peaks sit around 0.75–0.89)
+
+**Loudness.** Each song's style has a trim (`STYLE_TRIM` in music.js, dB) on a gain node between
+the tone filter and the highpass, i.e. ahead of the glue compressor and the ceiling, which still
+guard the peaks. The trims put every station at ≈ -12.5 dBFS within ±1.5 dB (measured within
+±0.35 dB). `loudness()` cuts offline renders (default clocks 30 / 330 / 760 / 1240 / 1810 / 2470 s)
+into 0.4 s blocks, drops blocks under -50 dBFS and 10 dB below the ungated mean (intros, breaks),
+and returns the mean RMS of the rest in `db`. Re-measure after changing an arrangement; the
+compressor makes a trim change land at roughly half its size on loud styles. `70_audio` asserts the
+±1.5 dB spread and peaks under 0.95.
 
 The voice cap is 14, with drums counted at half weight, in this priority order:
 drums > bass > lead > comp > pad. Every note's nodes disconnect on `ended`. Stopped stations

@@ -67,6 +67,8 @@ const CSS = `
 .mg-pa-save .card .k{font:800 11px/1 var(--mg-font);letter-spacing:.2em;color:var(--mg-cyan)}
 .mg-pa-save .card .v{margin-top:8px;font-size:22px;font-weight:900}
 .mg-pa-save .card .s{margin-top:4px;font-size:12.5px;color:var(--mg-dim)}
+.mg-pa-save .card .sbx{margin-top:10px}
+.mg-sbx-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px 2px 6px;border-radius:999px;white-space:nowrap;font:800 10.5px/1.5 var(--mg-font);color:#ffb8c9;background:rgba(255,61,113,.14);border:1px solid rgba(255,61,113,.5)}
 .mg-pa-save .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .mg-pa-save .grid div{padding:12px;border-radius:14px;background:rgba(255,255,255,.05)}
 .mg-pa-save .grid span{display:block;font-size:11.5px;color:var(--mg-dim)}
@@ -435,6 +437,8 @@ function saveApp() {
       card.innerHTML = '<div class="k">セーブデータ</div><div class="v">' + esc(G.time.day + '日目 ' + clockText(G.time.hour)) + '</div><div class="s"></div>';
       const sub = card.querySelector('.s');
       sub.textContent = !avail ? 'この環境ではセーブできません' : s && s.lastSaved ? '最後のセーブ: ' + Math.max(0, Math.round((Date.now() - s.lastSaved) / 60000)) + '分前' : 'オートセーブ: 1分ごと';
+      // a save that used sandbox tools (creative spawns, cheats …) carries a mark
+      if (G.sandbox && G.sandbox.used) card.appendChild(el('div', { class: 'sbx', html: '<span class="mg-sbx-badge" data-badge="sandbox">' + icon('bolt', 12) + 'サンドボックス使用</span>' }));
       box.appendChild(card);
       const grid = el('div', { class: 'grid' });
       const stat = (l, v) => grid.appendChild(el('div', { html: '<span>' + esc(l) + '</span><b>' + esc(v) + '</b>' }));

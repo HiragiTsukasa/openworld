@@ -69,7 +69,7 @@ const S = {
   slow: null,
   freeSpeed: 10,
   hud: true,
-  touch: true,
+  touchRelease: null, // G.touch.hide token while photo mode is up
   ctrl: true,
   interact: null,
   alwaysUpdate: false,
@@ -174,8 +174,9 @@ export const photo = registerSystem({
       S.anchor.copy(p ? p.pos : f.pos);
       S.hud = !(G.hud && G.hud.visible === false);
       if (G.hud && G.hud.setVisible) G.hud.setVisible(false);
-      S.touch = !(G.touch && G.touch.visible === false);
-      if (G.touch && G.touch.setVisible) G.touch.setVisible(false);
+      // own reentrant hide token: never undoes (or is undone by) a cinematic / the death screen
+      if (S.touchRelease) S.touchRelease();
+      S.touchRelease = G.touch && typeof G.touch.hide === 'function' ? G.touch.hide('photo') : null;
       S.ctrl = !(p && p.controlEnabled === false);
       if (p && p.setControlEnabled) p.setControlEnabled(false);
       S.interact = G.interaction && typeof G.interaction.enabled === 'boolean' ? G.interaction.enabled : null;
@@ -298,7 +299,8 @@ export const photo = registerSystem({
     }, 'camera');
     safe(() => {
       if (G.hud && G.hud.setVisible) G.hud.setVisible(S.hud);
-      if (G.touch && G.touch.setVisible) G.touch.setVisible(S.touch);
+      if (S.touchRelease) S.touchRelease();
+      S.touchRelease = null;
       if (p && p.setControlEnabled) p.setControlEnabled(S.ctrl);
       if (S.interact !== null && G.interaction) G.interaction.enabled = S.interact;
     }, 'hud');
@@ -798,7 +800,18 @@ export const photo = registerSystem({
         if (S.ui) S.ui.focusMark(hit.screen.x, hit.screen.y);
       } else this.focusAt(hit.screen.x, hit.screen.y);
     });
-    G.events.on('game:pause', (e) => this._pauseItem(e));
+    // 「フォトモード」 row in the pause menu (G.menus.addPauseRow; the menu closes first)
+    if (G.menus && typeof G.menus.addPauseRow === 'function') {
+      G.menus.addPauseRow({
+        id: 'photo',
+        icon: 'camera',
+        label: 'フォトモード',
+        sub: '時間を止めて撮影する',
+        order: 22,
+        when: () => !this.active,
+        action: () => this.enter(),
+      });
+    }
     G.events.on('debug:resetState', () => {
       if (this.active) this.exit();
       replay.stop();
@@ -816,33 +829,6 @@ export const photo = registerSystem({
     replay.init();
     director.init();
     if (G.debug && G.debug.register) G.debug.register('photoStats', () => this.stats());
-  },
-
-  /** adds 「フォトモード」 to the pause menu (defensive: only when the menu markup is present) */
-  _pauseItem(e) {
-    if (!e || !e.paused || this.active) return;
-    try {
-      const menu = document.querySelector('.mg-ps-menu');
-      if (!menu || menu.querySelector('[data-act="photo"]')) return;
-      const n = document.createElement('div');
-      n.className = 'mg-ps-it';
-      n.setAttribute('role', 'button');
-      n.setAttribute('tabindex', '0');
-      n.dataset.act = 'photo';
-      n.style.setProperty('--i', String(menu.children.length));
-      n.innerHTML = '<div class="ic">' + ui.icon('camera', 22) + '</div><div class="tx"><b>フォトモード</b><span>時間を止めて撮影する</span></div><div class="ch">' + ui.icon('chevron_right', 18) + '</div>';
-      n.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        if (G.menus && G.menus.closePause) G.menus.closePause();
-        else G.setPaused(false);
-        this.enter();
-      });
-      const map = menu.querySelector('[data-act="map"]');
-      if (map && map.nextSibling) menu.insertBefore(n, map.nextSibling);
-      else menu.appendChild(n);
-    } catch (err) {
-      reportError(err, 'photo', 'pauseItem');
-    }
   },
 
   update(dt) {

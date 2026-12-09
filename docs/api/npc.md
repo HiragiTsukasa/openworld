@@ -60,6 +60,11 @@ presets, walk speed, group chance, traits, weapon, wealth (loot), health / armou
   (beach, hikers, farmers), 70 % in a near band 16–45 m and 30 % at 45–92 m around a centre
   pushed ahead of the player's travel. Points in the camera frustum and not occluded by
   buildings / terrain are rejected (no pop-in). Groups of 2–3 (friends, colleagues, gangs).
+- **Fill window** (4 s): after a teleport / jump of more than 60 m in one tick, or when
+  `G.npcs.ambient` is switched on, spawning fills the view first: centre = player + 26 m along the
+  camera's horizontal forward, 85 % within 4–38 m, at least 12 m from the player, visible points
+  allowed, one attempt / 0.06 s. Afterwards the normal no-pop-in rules apply. Accept check
+  (`68_npc`): by day at (-20, 120) on `high`, ≥ 10 pedestrians within 80 m, several in view.
 - Archetypes by district type, hour, biome, landmark POIs nearby (`pickArchetype(x, z)`).
 - Despawn: farther than 125 m, or 66 m when hidden; corpses after 70 s out of view (max 12).
   Script-spawned (non-ambient, non-persistent) NPCs are only garbage-collected beyond 400 m and
@@ -104,7 +109,13 @@ harmless. After release the body falls, settles and the NPC / animal gets up as 
 
 Damage goes through `G.combat.dealDamage` as usual. A civilian hit by the player flees at once
 (aggressive ones turn round and fight a moment later); gangs, guards and police fight back via
-`G.combat.melee` / `G.combat.fire`.
+`G.combat.melee` / `G.combat.fire`. Police officers only take up a fight when it may pre-empt
+what they are doing (`prioOk(n, 6)`) and they are not on a scripted base without `baseP.react`
+(e.g. a dispatcher-driven `goTo`), so the police AI keeps control of its officers.
+
+**Death attribution**: when the lethal hit carries no `instigator` (fire, fall, explosion
+splash, script kill), `takeDamage` / `kill` fall back to `npc._lastHit` (set by `G.combat` on every
+hit) if it is younger than 12 s; `npc:died` then has `instigator` from it and `lastHit: true`.
 
 **Ragdoll**: one dynamic capsule (group `RAGDOLL`) + the character's `'ragdoll'` state; at rest
 the NPC gets up, stays down injured (low health), or lies dead. At most 10 ragdoll bodies at once
@@ -150,6 +161,8 @@ passenger seats (`player:enterVehicle`), get out with the player. Minimap blip. 
 any follower's menu or `G.npcs.orderFollowers('follow' | 'wait' | 'attack', target?)` (ついて来い /
 待て / 攻撃; the attack target defaults to the player's aim / lock-on target, else whoever attacked
 the player last). `hirePrice(npc)` = archetype base × (1 − 0.35 × district reputation).
+Hired NPCs get `follower = true` and `friendly = true` (so `G.combat.isFriendly` blocks player
+damage to them); both are cleared on dismiss / death (`friendly` only if hiring set it).
 
 ## Vehicle occupants
 
@@ -215,7 +228,10 @@ Small scripted groups staged at fitting places and times, at most `scenes.max` (
 active, checked every 4–7 s, never right after player violence (`heat`). Each member is a normal
 `Npc` with `act 'scene'`, `scene` (the `Scene`), `sceneRole`; reactions pre-empt the scene as
 usual and serious ones (flee / cower / fight / ragdoll …) break it up (`disperse(reason)`: members
-wander off as ambient pedestrians). Scenes end after `dur`, when everyone left, when the player is
+wander off as ambient pedestrians). **Event crowds** (`start(kind, {event: true})`, used by the
+world-events director for celebrity / performer events, or `disperse('event')`) do not join the
+ambient population: members get `npc.vanish = true` and are despawned as soon as they are out of
+view (or beyond the despawn radius), so an ended event leaves no crowd behind. Scenes end after `dur`, when everyone left, when the player is
 > 170 m away, or when they are out of view for 25 s after dispersing.
 
 | kind | where / when | interaction |
@@ -239,7 +255,7 @@ wander off as ambient pedestrians). Scenes end after `dur`, when everyone left, 
 | `celebrity` | sidewalks downtown / neon | fans mob a star; サインをもらう |
 
 ```js
-G.npcs.scenes.start(kind, {x, z, yaw, forced, near})   // forced / near: ignore the 45 m minimum and placement filters → Scene | null
+G.npcs.scenes.start(kind, {x, z, yaw, forced, near, event})   // forced / near: ignore the 45 m minimum and placement filters; event: members vanish out of view on disperse → Scene | null
 G.npcs.scenes.list      // live Scene[] (do not mutate)   .kinds   .defs (SCENE_DEFS, extendable)   .stats() {scenes, active, byKind}
 G.npcs.scenes.clear()   G.npcs.scenes.enabled = false   G.npcs.scenes.max = 1
 Scene: {id, kind, name, x, y, z, yaw, members[], props[], active, state ('on'|'dispersed'), t, dur, data, poi,

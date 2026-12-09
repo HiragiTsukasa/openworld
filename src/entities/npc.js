@@ -360,12 +360,54 @@ function populationCenter(out) {
 
 const _center = new THREE.Vector3();
 
+// "Fill" window: right after the player arrives somewhere (teleport, respawn, fast travel, game
+// start) or ambient spawning is switched on, the street in front of the camera is populated
+// directly - nothing was on screen there before, so spawning in view is no pop-in. Sidewalks in
+// the camera's view direction come first; afterwards spawns are hidden again.
+const fill = { until: -99, x: NaN, z: NaN, amb: false };
+const FILL_TIME = 4;
+
+function fillActive() {
+  return G.time.game < fill.until;
+}
+
+/** per fixed tick: detects jumps of the player (> 60 m in one tick) and ambient switching on */
+function fillWatch() {
+  const P = G.player;
+  if (!P || !P.pos) return;
+  const x = P.pos.x;
+  const z = P.pos.z;
+  if (!Number.isFinite(fill.x) || d2(x, z, fill.x, fill.z) > 60 * 60) fill.until = G.time.game + FILL_TIME;
+  fill.x = x;
+  fill.z = z;
+  if (S.ambient && !fill.amb) fill.until = G.time.game + FILL_TIME;
+  fill.amb = S.ambient;
+}
+
+/** fill-window spawn centre: ahead of the player along the camera's view direction */
+function fillCenter(out) {
+  const P = G.player;
+  out.set(P.pos.x, P.pos.y, P.pos.z);
+  const cam = G.camera;
+  if (cam) {
+    cam.getWorldDirection(T.v3);
+    const l = Math.hypot(T.v3.x, T.v3.z);
+    if (l > 1e-3) {
+      out.x += (T.v3.x / l) * 26;
+      out.z += (T.v3.z / l) * 26;
+    }
+  }
+  return out;
+}
+
 function findSpawnPoint(arch) {
   const A = ARCHETYPES[arch] || ARCHETYPES.civilian;
   const P = G.player;
   if (!P) return null;
-  populationCenter(_center);
-  const minR = C.SPAWN_MIN;
+  const filling = fillActive();
+  if (filling) fillCenter(_center);
+  else populationCenter(_center);
+  const minR = filling ? 4 : C.SPAWN_MIN;
   const maxR = G.quality && G.quality.level === 'low' ? C.SPAWN_MAX * 0.85 : C.SPAWN_MAX;
   const R = G.roads;
   const W = G.world;
@@ -375,9 +417,9 @@ function findSpawnPoint(arch) {
     let edge = null;
     let s = 0;
     // most spawns in the near band (hidden round corners / behind the camera), the rest further out
-    const near = chance(0.7);
+    const near = chance(filling ? 0.85 : 0.7);
     const lo = near ? minR : C.SPAWN_NEAR;
-    const hi = near ? C.SPAWN_NEAR : maxR;
+    const hi = near ? (filling ? 38 : C.SPAWN_NEAR) : maxR;
     if (!A.free && R && R.randomSidewalkNear) {
       const r = R.randomSidewalkNear(_center.x, _center.z, lo, hi);
       if (!r) continue;
@@ -395,10 +437,11 @@ function findSpawnPoint(arch) {
       if (R && R.isOnRoad && R.isOnRoad(x, z)) continue;
     }
     const dp = d2(x, z, P.pos.x, P.pos.z);
-    if (dp < minR * 0.8 * minR * 0.8) continue;
+    const minP = filling ? 12 : minR * 0.8;
+    if (dp < minP * minP) continue;
     const y = groundY(x, z, P.pos.y + 20);
     if (Math.abs(y - P.pos.y) > 60) continue;
-    if (dp < 95 * 95 && visible(x, y, z)) continue;
+    if (!filling && dp < 95 * 95 && visible(x, y, z)) continue;
     return { x, y, z, edge, s };
   }
   return null;
@@ -509,6 +552,11 @@ function despawnCheck() {
       continue;
     }
     if (n.vehicle) continue; // occupants belong to their vehicle's owner
+    if (n.vanish) {
+      // a dispersed event crowd: gone as soon as the camera does not see them
+      if (dd > C.DESPAWN * C.DESPAWN || !visible(n.pos.x, n.pos.y, n.pos.z)) npcs.despawn(n);
+      continue;
+    }
     if (!n.ambient) {
       // script-spawned, non-persistent: garbage-collected far away once they have had a minute
       // (a caller staging a scene far from the player keeps its NPC meanwhile)
@@ -1186,12 +1234,14 @@ export const npcs = registerSystem({
       checkCd = 0.5;
       despawnCheck();
     }
+    fillWatch();
     spawnCd -= dt;
     if (spawnCd <= 0) {
-      spawnCd = 0.12;
+      const filling = fillActive();
+      spawnCd = filling ? 0.06 : 0.12;
       if (S.ambient && ambientCount() < targetCount()) {
         try {
-          if (!spawnAmbient()) spawnCd = 0.35;
+          if (!spawnAmbient()) spawnCd = filling ? 0.12 : 0.35;
         } catch (err) {
           reportError(err, 'npcs', 'spawnAmbient');
           spawnCd = 1;

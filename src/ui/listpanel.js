@@ -28,6 +28,10 @@ const CSS = `
   letter-spacing:.04em;white-space:nowrap;background:rgba(45,226,230,.14);color:var(--mg-cyan);border:1px solid rgba(45,226,230,.4)}
 .mg-lp-chip.eq{background:rgba(255,61,113,.18);color:#ff8fae;border-color:rgba(255,61,113,.55)}
 .mg-lp-chip.lock{background:rgba(255,255,255,.06);color:var(--mg-dim);border-color:var(--mg-line)}
+.mg-lp-chip.lock.ic{width:26px;height:26px;padding:0;justify-content:center;border-radius:13px}
+.mg-lp .mg-row-main{min-width:0}
+.mg-fit-wrap{white-space:normal!important;display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.18!important;line-break:strict}
+.mg-lp .mg-sheet-titles .mg-title{line-height:1.2}
 .mg-row-price.no,.mg-card-price.no{color:var(--mg-bad)}
 .mg-lp .mg-row.equipped{border-color:rgba(255,61,113,.6);background:linear-gradient(90deg,rgba(255,61,113,.14),rgba(255,61,113,.04))}
 .mg-lp .mg-row.poor .mg-row-icon{filter:saturate(.4);opacity:.8}
@@ -100,12 +104,63 @@ function colorCss(c) {
   return c || '';
 }
 
-function stateChips(it) {
+function stateChips(it, compact) {
   const box = el('div', { class: 'chips' });
   if (it.equipped) box.appendChild(el('span', { class: 'mg-lp-chip eq', text: it.equippedLabel || '装備中' }));
   else if (it.owned) box.appendChild(el('span', { class: 'mg-lp-chip', text: it.ownedLabel || '所持' }));
-  if (it.locked) box.appendChild(el('span', { class: 'mg-lp-chip lock', html: icon('lock', 13) + '<span>' + esc(it.lockedLabel || 'ロック') + '</span>' }));
+  // rows: the lock is an icon-only chip (the row sub / detail pane explain it) so the name fits
+  if (it.locked && compact) box.appendChild(el('span', { class: 'mg-lp-chip lock ic', html: icon('lock', 13), attrs: { title: it.lockedLabel || 'ロック', 'aria-label': it.lockedLabel || 'ロック' } }));
+  else if (it.locked) box.appendChild(el('span', { class: 'mg-lp-chip lock', html: icon('lock', 13) + '<span>' + esc(it.lockedLabel || 'ロック') + '</span>' }));
   return box;
+}
+
+// ------------------------------------------------------------------------------------------------
+// text fitting (phone / list panels at 390 px): measured once per render, never per frame
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * fitText(node, minPx, wrap) → true when the text fits. Shrinks a single-line text node's
+ * font-size (down to `minPx`) until it fits its box; with `wrap` a text still too long gets
+ * the `mg-fit-wrap` class (two lines). The node must be laid out (in the DOM, visible).
+ * @param {HTMLElement} node
+ * @param {number} [minPx]
+ * @param {boolean} [wrap]
+ * @returns {boolean}
+ */
+export function fitText(node, minPx, wrap) {
+  if (!node || !node.isConnected) return true;
+  node.classList.remove('mg-fit-wrap');
+  node.style.fontSize = '';
+  const cw = node.clientWidth;
+  if (!cw) return true;
+  let sw = node.scrollWidth;
+  if (sw <= cw + 1) return true;
+  const min = minPx || 10;
+  const fs = parseFloat(getComputedStyle(node).fontSize) || 14;
+  let f = Math.max(min, Math.floor(((fs * cw) / sw) * 2) / 2);
+  node.style.fontSize = f + 'px';
+  for (let k = 0; k < 4 && node.scrollWidth > node.clientWidth + 1 && f > min; k++) {
+    f = Math.max(min, f - 0.5);
+    node.style.fontSize = f + 'px';
+  }
+  sw = node.scrollWidth;
+  if (sw <= node.clientWidth + 1) return true;
+  if (wrap) {
+    node.style.fontSize = Math.max(min, Math.min(fs, f + 1.5)) + 'px';
+    node.classList.add('mg-fit-wrap');
+  }
+  return false;
+}
+
+/** fitAll(root, selector, minPx, wrap) — fitText on every match (after the root is in the DOM) */
+export function fitAll(root, selector, minPx, wrap) {
+  if (!root || !root.querySelectorAll) return;
+  const run = () => {
+    const list = root.querySelectorAll(selector);
+    for (let i = 0; i < list.length; i++) fitText(list[i], minPx, wrap);
+  };
+  if (root.isConnected && root.clientWidth) run();
+  else requestAnimationFrame(run);
 }
 
 export function registerListPanel() {
@@ -279,7 +334,7 @@ export function registerListPanel() {
         if (it.sub) main.appendChild(el('div', { class: 'mg-row-sub', text: it.sub }));
         r.appendChild(main);
         if (it.badge) r.appendChild(el('span', { class: 'mg-badge', text: String(it.badge) }));
-        const chips = stateChips(it);
+        const chips = stateChips(it, true);
         if (chips.childNodes.length) r.appendChild(chips);
         if (!it.owned && !it.equipped && it.price !== undefined && it.price !== null) {
           r.appendChild(el('div', { class: 'mg-row-price' + (poor ? ' no' : ''), text: typeof it.price === 'number' ? (it.price > 0 ? yen(it.price) : '無料') : String(it.price) }));
@@ -325,8 +380,10 @@ export function registerListPanel() {
           const l = el('div', { class: 'mg-lp-list' });
           for (const it of arr) if (it) l.appendChild(renderRow(it));
           scroller.appendChild(l);
+          fitAll(l, '.mg-row-label', 12.5, true);
         }
       }
+      const fitTitle = () => fitText(titleNode, 14, true);
 
       function showList() {
         current = null;
@@ -335,6 +392,8 @@ export function registerListPanel() {
         if (tabsH) tabsH.node.classList.remove('mg-hidden');
         titleNode.textContent = o.title || '';
         renderItems();
+        if (titleNode.isConnected && titleNode.clientWidth) fitTitle();
+        else requestAnimationFrame(fitTitle);
         requestAnimationFrame(fitDrag);
       }
 
@@ -345,6 +404,7 @@ export function registerListPanel() {
         if (headIc) headIc.classList.add('mg-hidden');
         if (tabsH) tabsH.node.classList.add('mg-hidden');
         titleNode.textContent = o.title || '';
+        fitTitle();
         scroller.textContent = '';
         const d = el('div', { class: 'mg-lp-detail' });
         const hero = el('div', { class: 'mg-lp-hero' });

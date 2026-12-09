@@ -193,6 +193,13 @@ export const STATIONS = [
   { id: 'miyabi', name: 'みやびラジオ', genre: '和風', color: '#E05A8A', styles: ['wafu'] },
 ];
 
+/**
+ * Loudness trim per style (dB, applied before the radio bus glue compressor) so every station
+ * sits at the same RMS (≈ -12.5 dBFS, ±1.5 dB). Calibrated from offline renders (gated loudness of
+ * 8 s windows over many songs); re-measure with G.radio.loudness() after changing an arrangement.
+ */
+export const STYLE_TRIM = { citypop: -0.65, synthwave: -0.45, house: -4.4, lofi: -3.0, chip: 6.8, jazz: 3.0, rock: -5.4, ambient: 5.8, wafu: -3.1 };
+
 /** instruments a station may use (for pre-rendering) */
 export function stationInstruments(st) {
   const set = new Set(['bell', 'crash', 'riser']);

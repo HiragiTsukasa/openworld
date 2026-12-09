@@ -186,6 +186,27 @@ export default async (page, h) => {
   h.assert(st && st.nan === 0 && st.clip === 0 && st.peak > 0.05 && st.peak < 1 && st.silence < 0.5 && Math.abs(st.dc) < 0.01, 'offline station render is clean ' + JSON.stringify(st));
   if (radio.appRows !== undefined) h.assert(radio.appRows === 8, 'ミュージック app lists 8 stations (' + radio.appRows + ')');
 
+  // ---- per-station loudness normalisation: every station's median RMS within ±1.5 dB ---------------
+  const loud = await h.evalG(async (G) => {
+    const R = G.radio;
+    if (typeof R.loudness !== 'function') return { api: false };
+    const rows = [];
+    for (let i = 0; i < R.stations.length; i++) {
+      const L = await R.loudness(i, { seconds: 5 });
+      rows.push({ id: R.stations[i].id, db: L ? +L.db.toFixed(2) : NaN, peak: L ? +L.peak.toFixed(3) : NaN });
+    }
+    return { api: true, rows };
+  });
+  h.assert(loud.api, 'G.radio.loudness()');
+  if (loud.api) {
+    const mean = loud.rows.reduce((s, r) => s + r.db, 0) / loud.rows.length;
+    const off = loud.rows.filter((r) => !(Math.abs(r.db - mean) <= 1.5));
+    h.log('loudness', mean.toFixed(2) + ' dBFS ' + loud.rows.map((r) => r.id + ' ' + (r.db - mean).toFixed(2)).join(', '));
+    h.assert(off.length === 0, 'station RMS within ±1.5 dB of ' + mean.toFixed(1) + ' dBFS' + (off.length ? ' (off: ' + JSON.stringify(off) + ')' : ''));
+    const hot = loud.rows.filter((r) => !(r.peak < 0.951));
+    h.assert(hot.length === 0, 'normalised stations stay under the ±0.95 ceiling' + (hot.length ? ' ' + JSON.stringify(hot) : ''));
+  }
+
   // leave the context quiet for later scenarios
   await h.evalG((G) => {
     G.audio.stopAll(0);

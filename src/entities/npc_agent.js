@@ -267,10 +267,13 @@ export class Npc {
     if (this.armor > 0 && (inf.type === 'bullet' || inf.type === 'melee')) amt *= 1 - this.armor;
     const a = Math.min(amt, this.health);
     this.health -= a;
-    const src = culprit(inf.instigator || inf.source);
+    let src = culprit(inf.instigator || inf.source);
     if (this.health <= 0.001) {
       this.health = 0;
-      this._die(inf, src);
+      // no instigator (fall, crash, burning out, kill-plane …): blame the recent attacker
+      const lh = src ? null : this._recentHit();
+      if (lh) src = culprit(lh.instigator);
+      this._die(lh && src ? Object.assign({}, inf, { instigator: lh.instigator, lastHit: true }) : inf, src);
       return a;
     }
     B.onHurt(this, a, inf, src);
@@ -281,7 +284,18 @@ export class Npc {
   kill(info) {
     if (!this.alive) return;
     this.health = 0;
-    this._die(info || { type: 'crush' }, null);
+    const inf = info || { type: 'crush' };
+    let src = culprit(inf.instigator || inf.source);
+    const lh = src ? null : this._recentHit();
+    if (lh) src = culprit(lh.instigator);
+    this._die(lh && src ? Object.assign({}, inf, { instigator: lh.instigator, lastHit: true }) : inf, src);
+  }
+
+  /** combat's `_lastHit` record (combat.js recordHit) when it names an instigator < 12 s ago */
+  _recentHit() {
+    const lh = this._lastHit;
+    if (!lh || !lh.instigator || !(G.time.now - lh.time < 12)) return null;
+    return lh;
   }
 
   /**

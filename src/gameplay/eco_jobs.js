@@ -9,6 +9,7 @@
 // Events: `job:start {job}`, `job:pickup {job}`, `job:complete {job, pay}`, `job:fail {job, reason}`.
 
 import { G, reportError } from '../core/game.js';
+import { injectCSS, icon, esc } from '../ui/theme.js';
 import { yen, toast, sfx, poisOf, entranceOf, groundY, floatAt, ecoHint } from './eco_util.js';
 
 /** job kinds: pay = (base + perM · route metres) × rank × time factor */
@@ -443,6 +444,40 @@ export const jobs = {
 // ムゲン便 phone app
 // ------------------------------------------------------------------------------------------------
 
+// ムゲン便 app header: rank card + three stat cells (fits 360-430 px phones on one row each)
+const HEAD_CSS = `
+.eco-jh{display:flex;flex-direction:column;gap:10px;margin:4px 0 12px;padding:12px 14px;border-radius:16px;
+  background:linear-gradient(150deg,rgba(255,138,61,.2),rgba(255,61,113,.1));border:1px solid rgba(255,138,61,.35)}
+.eco-jh .rk{display:flex;align-items:center;gap:10px;min-width:0}
+.eco-jh .rk .ic{width:34px;height:34px;border-radius:11px;flex:none;display:flex;align-items:center;justify-content:center;background:#FF8A3D;color:#1a0d04}
+.eco-jh .rk .nm{flex:1;min-width:0}
+.eco-jh .rk .nm b{display:block;font:900 16px/1.2 var(--mg-font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.eco-jh .rk .nm span{display:block;font:700 11px/1.3 var(--mg-font);color:var(--mg-dim)}
+.eco-jh .rk .mul{flex:none;font:900 15px var(--mg-num);color:#FFD23F}
+.eco-jh .cells{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.eco-jh .cells div{min-width:0;padding:7px 6px;border-radius:11px;background:rgba(0,0,0,.22);text-align:center}
+.eco-jh .cells span{display:block;font:700 10.5px/1.2 var(--mg-font);color:var(--mg-dim)}
+.eco-jh .cells b{display:block;margin-top:3px;font:900 14px/1.2 var(--mg-num);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.eco-jh .bar{height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden}
+.eco-jh .bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#FF8A3D,#FFD23F)}
+`;
+
+function jobsHeader(c, J) {
+  injectCSS('eco-jobs-head', HEAD_CSS);
+  const r = J.rank();
+  const ri = JOB_RANKS.findIndex((x) => x.name === r.name);
+  const nxt = ri >= 0 && ri + 1 < JOB_RANKS.length ? JOB_RANKS[ri + 1] : null;
+  const from = ri >= 0 ? JOB_RANKS[ri].at : 0;
+  const prog = nxt ? Math.max(0, Math.min(1, (done - from) / Math.max(1, nxt.at - from))) : 1;
+  const box = document.createElement('div');
+  box.className = 'eco-jh';
+  box.innerHTML =
+    '<div class="rk"><div class="ic">' + icon('medal', 19) + '</div><div class="nm"><span>配達ランク</span><b>' + esc(r.name) + '</b></div><div class="mul">×' + r.mul.toFixed(2) + '</div></div>' +
+    '<div class="cells"><div><span>完了</span><b>' + done + ' 件</b></div><div><span>累計</span><b>' + esc(yen(earned)) + '</b></div><div><span>' + (nxt ? '次のランクまで' : '最高ランク') + '</span><b>' + (r.next ? r.next + ' 件' : '—') + '</b></div></div>' +
+    '<div class="bar"><i style="width:' + Math.round(prog * 100) + '%"></i></div>';
+  c.appendChild(box);
+}
+
 function registerApp(J) {
   const P = G.phone;
   const views = P && P.views;
@@ -455,10 +490,7 @@ function registerApp(J) {
     color: '#FF8A3D',
     order: 42,
     badge: () => (active ? 1 : 0),
-    header: (c) => {
-      const r = J.rank();
-      c.appendChild(Object.assign(document.createElement('div'), { className: 'mg-pa-sec', textContent: 'ランク ' + r.name + '(×' + r.mul.toFixed(2) + ')・完了 ' + done + ' 件・累計 ' + yen(earned) + (r.next ? '・次まで ' + r.next + ' 件' : '') }));
-    },
+    header: (c) => jobsHeader(c, J),
     items: () => {
       const out = [];
       if (active) {
