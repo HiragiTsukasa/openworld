@@ -112,6 +112,14 @@ export default async (page, h) => {
       return d > 30 ? { d } : null;
     });
   }
+  if (!busGo) {
+    const diag = await h.evalG((G) => {
+      const b = window.__trn.bus;
+      const ai = b.v.ai || null;
+      return { d: +Math.hypot(b.v.pos.x - b.st.ax, b.v.pos.z - b.st.az).toFixed(1), speed: +(b.v.speed || 0).toFixed(2), alive: b.v.alive !== false, mode: ai ? ai.mode : null, state: ai ? ai.state || ai.wait || null : null, bus: G.transit.stats().bus };
+    });
+    h.log('bus stuck', JSON.stringify(diag));
+  }
   h.assert(!!busGo, 'the bus closes its doors and drives on');
 
   // ---- monorail --------------------------------------------------------------------------------------
@@ -235,9 +243,54 @@ export default async (page, h) => {
         if (!W.isWater(o.x, o.z) || W.waterLevelAt(o.x, o.z) - W.heightAt(o.x, o.z) < 4) fbad++;
       }
     }
-    return { lanes: S.lanes.length, n, bad, ferry: !!f, flen: f ? Math.round(f.path.length) : 0, fbad };
+    // landmark structures in the water: the container quay, its causeway (lot x 86..112, 240 m
+    // from the quay's -z edge) and the piers — footprints from G.landmarks.list, no margin
+    const rects = [];
+    for (const r of G.landmarks.list || []) {
+      const c = Math.cos(r.yaw || 0);
+      const sn = Math.sin(r.yaw || 0);
+      if (r.type === 'container_port') {
+        rects.push({ t: 'quay', cx: r.cx, cz: r.cz, c, s: sn, x0: -r.w / 2, x1: r.w / 2, z0: -r.d / 2, z1: r.d / 2 });
+        rects.push({ t: 'causeway', cx: r.cx, cz: r.cz, c, s: sn, x0: 86, x1: 112, z0: -r.d / 2 - 240, z1: -r.d / 2 });
+      } else if (r.type === 'pier' || r.type === 'marina' || r.type === 'boat_dock' || r.type === 'isle_pier') rects.push({ t: 'pier', cx: r.cx, cz: r.cz, c, s: sn, x0: -r.w / 2, x1: r.w / 2, z0: -r.d / 2, z1: r.d / 2 });
+    }
+    const inside = (x, z, big) => {
+      for (const q of rects) {
+        if (big && q.t === 'pier') continue;
+        const dx = x - q.cx;
+        const dz = z - q.cz;
+        const lx = dx * q.c - dz * q.s;
+        const lz = dx * q.s + dz * q.c;
+        if (lx >= q.x0 && lx <= q.x1 && lz >= q.z0 && lz <= q.z1) return q.t;
+      }
+      return null;
+    };
+    const cross = [];
+    let minClear = 1e9;
+    const quay = rects.find((q) => q.t === 'quay');
+    for (const l of S.lanes) {
+      for (let s = 0; s < l.path.length; s += 6) {
+        l.path.sample(s, o);
+        const t = inside(o.x, o.z, false);
+        if (t) cross.push(l.kind + ':' + t);
+        if (quay) minClear = Math.min(minClear, Math.hypot(o.x - quay.cx, o.z - quay.cz));
+      }
+    }
+    const fcross = [];
+    if (f) {
+      for (let s = 0; s < f.path.length; s += 6) {
+        f.path.sample(s, o);
+        const t = inside(o.x, o.z, true);
+        if (t) fcross.push(t + '@' + Math.round(s));
+      }
+    }
+    return { lanes: S.lanes.length, n, bad, ferry: !!f, flen: f ? Math.round(f.path.length) : 0, fbad, rects: rects.map((q) => q.t).join(','), cross: cross.slice(0, 6), fcross: fcross.slice(0, 6), quayDist: Math.round(minClear), api: typeof S.structureAt === 'function' && quay ? !!S.structureAt(quay.cx, quay.cz) : null };
   });
   h.log('sea', JSON.stringify(sea));
+  h.assert(/quay/.test(sea.rects) && /causeway/.test(sea.rects), 'the container quay and its causeway are known landmark footprints (' + sea.rects + ')');
+  h.assert(sea.cross.length === 0, 'boat lanes keep clear of the quay, the causeway and the piers (' + sea.cross.join(' ') + ')');
+  h.assert(sea.fcross.length === 0, 'the ferry route keeps clear of the quay and the causeway (' + sea.fcross.join(' ') + ')');
+  h.assert(sea.api === true, 'G.transit.sea.structureAt() knows the quay');
   h.assert(sea.lanes >= 1 && sea.bad === 0, 'boat lanes stay on deep water (' + sea.n + ' samples)');
   h.assert(sea.ferry && sea.fbad === 0, 'the ferry route stays on water (' + sea.flen + ' m)');
   const boats = await h.evalG((G) => {
@@ -293,6 +346,84 @@ export default async (page, h) => {
   h.assert(!!farr && farr.on && farr.state === 'dock', 'the ferry docks at the other side with the player on board');
   const off = await h.evalG((G) => ({ ok: G.transit.sea.alight(), on: G.transit.sea.onFerry() }));
   h.assert(off.ok && !off.on, 'alighting puts the player back on the dock');
+
+  // ---- an ambient helicopter can be shot down ------------------------------------------------------------
+  const shot = await h.evalG((G) => {
+    const A = G.transit.air;
+    A.setEnabled(true);
+    G.debug.advance(0.3, { render: false });
+    const c = A.helis.find((x) => x.modelId === 'news_heli') || A.helis[0];
+    if (!c) return null;
+    const p = G.player;
+    // bring it over the player (ambient helis roam the whole island)
+    c.x = p.pos.x + 30;
+    c.z = p.pos.z + 40;
+    c.y = p.pos.y + 45;
+    c.vx = 0;
+    c.vz = 0;
+    c.phase = 'cruise';
+    c.wp = null;
+    const L = (window.__air = { crash: 0, by: null, dmg: 0 });
+    G.events.on('air:crash', (e) => {
+      L.crash++;
+      L.by = e.instigator === G.player;
+    });
+    G.events.on('damage', (e) => {
+      if (e.target && e.target.craft === c) L.dmg += e.amount || 0;
+    });
+    G.debug.advance(0.4, { render: false });
+    const res = { hp0: c.hp, max: c.maxHp, body: !!c.hit, ent: !!(c.hitEnt && typeof c.hitEnt.takeDamage === 'function'), registered: !!(c.hitEnt && G.entities.byType('structure').has(c.hitEnt)) };
+    // real bullets: the player's rifle, aimed at the hit body
+    G.debug.give('rifle', 1);
+    G.inventory.addAmmo('rifle', 400);
+    G.inventory.equip('rifle');
+    const o = { x: p.pos.x, y: p.pos.y + 1.5, z: p.pos.z };
+    let shots = 0;
+    let smoked = 0;
+    let lvl1 = false;
+    for (let i = 0; i < 60 && !c.burnt; i++) {
+      const d = { x: c.x - o.x, y: c.y + 1.3 - o.y, z: c.z - o.z };
+      const l = Math.hypot(d.x, d.y, d.z);
+      G.combat.fire(p, 'rifle', o, { x: d.x / l, y: d.y / l, z: d.z / l }, { spread: 0 });
+      shots++;
+      G.debug.advance(0.12, { render: false });
+      A.update(0.12);
+      if (c.smokeLvl >= 1) lvl1 = true;
+      if (c.smokeLvl > smoked) smoked = c.smokeLvl;
+      if (i === 2) res.hpAfter3 = c.hp;
+    }
+    res.shots = shots;
+    res.smoked = smoked;
+    res.lvl1 = lvl1;
+    res.burnt = c.burnt;
+    res.phase = c.phase;
+    res.crash = L.crash;
+    res.by = L.by;
+    res.dmg = Math.round(L.dmg);
+    res.bodyAfter = !!c.hit;
+    // it falls and hits the ground
+    const y0 = c.y;
+    let t = 0;
+    while (t < 14 && c.phase === 'falling') {
+      G.debug.advance(0.25, { render: false });
+      t += 0.25;
+    }
+    res.fell = +(y0 - c.y).toFixed(1);
+    res.end = c.phase;
+    res.level = G.police.level;
+    G.police.clear();
+    A._reset(c);
+    A.update(0.1);
+    res.reset = { hp: c.hp, burnt: c.burnt, smoke: c.smokeLvl };
+    return res;
+  });
+  h.log('ambient heli', JSON.stringify(shot));
+  h.assert(shot && shot.body && shot.ent && shot.registered, 'an ambient helicopter near the player carries a hit body + a damageable entity');
+  h.assert(shot.hpAfter3 < shot.hp0, 'rifle bullets damage it through G.combat (' + shot.hp0 + ' → ' + shot.hpAfter3 + ' after 3 shots)');
+  h.assert(shot.smoked >= 1, 'a damaged helicopter trails smoke (level ' + shot.smoked + ')');
+  h.assert(shot.burnt && shot.crash === 1 && shot.by === true, 'at 0 health it crashes, air:crash names the player (' + shot.shots + ' shots)');
+  h.assert(!shot.bodyAfter && shot.fell > 20 && shot.end === 'wreck', 'the shot-down helicopter falls ' + shot.fell + ' m and ends as a wreck');
+  h.assert(shot.reset.hp === shot.max && !shot.reset.burnt && shot.reset.smoke === 0, 'a recycled craft is whole again');
 
   // ---- cleanup -----------------------------------------------------------------------------------------
   const far = await h.evalG((G) => {

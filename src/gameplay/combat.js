@@ -82,6 +82,8 @@ function emitStimulus(kind, pos, radius, intensity, source) {
   stimulus.source = source || null;
   G.events.emit('stimulus', stimulus);
 }
+// police and army answer the same wanted level: they never hurt each other (or each other's vehicles)
+const LAW = { police: true, army: true };
 function isLiving(e) {
   return !!e && (e.type === 'npc' || e.type === 'animal' || e.type === 'player');
 }
@@ -93,7 +95,11 @@ function isFriendly(target, instigator) {
   if (instigator === G.player) return target.friendly === true || target.follower === true || target.faction === 'friend';
   if (target === G.player) return instigator.friendly === true || instigator.follower === true;
   const f = target.faction;
-  return !!f && f === instigator.faction && f !== 'civilian' && f !== 'animal';
+  if (!f || f === 'civilian' || f === 'animal') return false;
+  // a faction vehicle (police cruiser, APC …) the player sits in is the player's problem
+  if (target.type === 'vehicle' && G.player && (target.driver === G.player || G.player.vehicle === target)) return false;
+  const g = instigator.faction;
+  return f === g || (LAW[f] === true && LAW[g] === true);
 }
 function reportCrime(type, pos, victim, instigator, severity) {
   if (!instigator || instigator !== G.player || !G.police || typeof G.police.reportCrime !== 'function') return;

@@ -17,7 +17,13 @@ import { spawnOfficer, removeOfficer, countOnFoot } from './pol_officer.js';
 import { maybeRoadblock } from './pol_roadblock.js';
 
 let seq = 0;
-const D = { spawnT: 0, airT: 0, footT: 0, swapT: 0, npcT: -99, think: 0, heliLine: false, want: {} };
+const D = { spawnT: 0, airT: 0, footT: 0, swapT: 0, npcT: -99, think: 0, heliLine: false, want: {}, heavyAt: 0, heavyTry: 0 };
+// vehicles of the law carry a faction like their crews: same-faction fire does no damage
+// (G.combat), so officers shooting past their own cruiser no longer wreck it
+const VEHICLE_FACTION = { apc: 'army', tank: 'army', helicopter: 'army' };
+function lawFaction(def) {
+  return VEHICLE_FACTION[def] || 'police';
+}
 const counts = { veh: 0, air: 0, block: 0, foot: 0, byDef: {} };
 const _v = new THREE.Vector3();
 const _d = new THREE.Vector3();
@@ -103,6 +109,71 @@ function findLaneSpawn(minR, maxR, preferStation) {
 }
 const _lp = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
 
+/**
+ * the first heavy responder of a 4+ star level: a lane point close by that the camera does not
+ * see, heading towards the player, with the shortest drive to them (A* on the road graph for
+ * the first few candidates) — it turns up in seconds instead of half a minute
+ */
+function findRouteSpawn(minR, maxR) {
+  const P = G.player;
+  const roads = G.roads;
+  if (!P || !P.pos || !roads || !roads.randomLaneNear) return null;
+  const px = P.pos.x;
+  const pz = P.pos.z;
+  let best = null;
+  let bestLen = Infinity;
+  let paths = 0;
+  for (let i = 0; i < 14; i++) {
+    let c = null;
+    try {
+      c = roads.randomLaneNear(px, pz, minR, maxR);
+    } catch (_) {
+      c = null;
+    }
+    if (!c || !c.lane) continue;
+    if (c.lane.type === 'runway' || c.lane.type === 'taxiway') continue;
+    if (cameraSees(c.x, c.y, c.z, 4)) continue;
+    let near = false;
+    for (let k = 0; k < S.units.length && !near; k++) {
+      const u = S.units[k];
+      if (u.v && d2(u.v.pos.x, u.v.pos.z, c.x, c.z) < 16 * 16) near = true;
+    }
+    if (near) continue;
+    const tx = px - c.x;
+    const tz = pz - c.z;
+    const dist = Math.hypot(tx, tz);
+    let dot = 1;
+    try {
+      const lp = roads.lanePoint(c.lane, c.s, _lp);
+      dot = dist > 1 ? (lp.dx * tx + lp.dz * tz) / dist : 1;
+    } catch (_) {
+      dot = 0.5;
+    }
+    if (dot < 0.25) continue; // driving away: a U-turn or a lap round the block
+    let len = dist * (1.9 - dot * 0.6);
+    if (typeof roads.findPath === 'function' && paths < 5) {
+      paths++;
+      try {
+        const path = roads.findPath(c.x, c.z, px, pz);
+        len = path && path.length > 0 ? Math.max(dist, path.length) : dist * 3;
+      } catch (_) {
+        /* keep the estimate */
+      }
+    }
+    if (len < bestLen) {
+      bestLen = len;
+      best = best || { lane: null, s: 0, x: 0, y: 0, z: 0 };
+      best.lane = c.lane;
+      best.s = c.s;
+      best.x = c.x;
+      best.y = c.y;
+      best.z = c.z;
+    }
+    if (len < dist * 1.3 && paths > 0) break;
+  }
+  return best && bestLen < maxR * 2.4 ? best : null;
+}
+
 function seatCount(v) {
   return v && v.seats ? v.seats.length : 0;
 }
@@ -168,7 +239,9 @@ function spawnCar(def, opts) {
   if (!o.pos) {
     // tracked vehicles have no cheap far mode: they start inside the physics ring
     const physR = physicsRadius();
-    spot = heavy ? findLaneSpawn(o.minR || 70, o.maxR || Math.max(95, physR - 35), false) : findLaneSpawn(o.minR || 120, o.maxR || 230, S.units.length < 2);
+    if (o.fast) spot = heavy ? findRouteSpawn(42, Math.min(84, Math.max(60, physR - 30))) : findRouteSpawn(52, 104);
+    if (spot) o.fastSpot = true;
+    else spot = heavy ? findLaneSpawn(o.minR || 70, o.maxR || Math.max(95, physR - 35), false) : findLaneSpawn(o.minR || 120, o.maxR || 230, S.units.length < 2);
     if (!spot) spot = heavy ? findLaneSpawn(60, Math.max(110, physR - 20), false) : findLaneSpawn(90, 300, false);
     if (!spot) return null;
   }
@@ -182,8 +255,8 @@ function spawnCar(def, opts) {
     occupants: false,
     keep: true,
     persona: 'pro',
-    speed: heavy ? 4 : 11,
-    rail: heavy ? false : undefined,
+    speed: heavy ? (o.fastSpot ? 6 : 4) : o.fastSpot ? 15 : 11,
+    rail: heavy || o.fastSpot ? false : undefined,
     seed: (Math.random() * 1e9) | 0,
   };
   if (spot) {
@@ -215,6 +288,8 @@ function spawnCar(def, opts) {
     u.driver = null;
   }
   v._polUnit = u;
+  v.faction = lawFaction(def);
+  u.fast = !!o.fastSpot;
   if (v.locked) v.locked = false;
   const crew = CREW[def] || CREW.police;
   seatCrew(u, o.crewKind || crewKindFor(def, level), o.crew || crew.n);
@@ -263,23 +338,31 @@ function spawnHeli(kind, opts) {
   if (!Number.isFinite(y)) y = (G.world ? Math.max(G.world.groundAt(x, z), 0) : 0) + 85;
   let v = null;
   try {
-    v = G.vehicles.spawn(def, { pos: { x, y, z }, yaw: Math.atan2(P.pos.x - x, P.pos.z - z), armed: kind === 'attack', seed: (Math.random() * 1e9) | 0 });
+    // in flight from the first frame: G.vehicles.spawn(id, {airborne: true}) (vphys / vspecial:
+    // rotor at speed, collective trimmed, altitude hold until the autopilot takes over)
+    v = G.vehicles.spawn(def, { pos: { x, y, z }, yaw: Math.atan2(P.pos.x - x, P.pos.z - z), armed: kind === 'attack', airborne: true, seed: (Math.random() * 1e9) | 0 });
   } catch (err) {
     reportError(err, 'police', 'spawn heli');
   }
   if (!v) return null;
-  // spawned in the air: rotor already at speed (vspecial has no airborne spawn option)
-  try {
-    if (v.setEngine) v.setEngine(true);
-    if (v.controller && typeof v.controller.rpm === 'number') v.controller.rpm = 1;
-  } catch (_) {
-    /* controller */
+  const flying = !!(v.controller && typeof v.controller.spawnAirborne === 'function');
+  if (flying) S.stats.airborneSpawns = (S.stats.airborneSpawns || 0) + 1;
+  else {
+    // older vehicle modules have no airborne spawn: spin the rotor up by hand
+    try {
+      if (v.setEngine) v.setEngine(true);
+      if (v.controller && typeof v.controller.rpm === 'number') v.controller.rpm = 1;
+    } catch (_) {
+      /* controller */
+    }
   }
   const u = newUnit(kind, def, o.role);
   u.level = Math.max(1, o.level || S.level || 1);
   u.minLevel = kind === 'attack' ? UNIT_MIN_LEVEL.attack : UNIT_MIN_LEVEL.police_heli;
   u.v = v;
+  u.airborneSpawn = flying;
   v._polUnit = u;
+  v.faction = lawFaction(def);
   if (v.locked) v.locked = false;
   seatCrew(u, 'pilot', kind === 'attack' ? 1 : u.level >= 3 ? 2 : 1);
   const ap = v.autopilot;
@@ -492,6 +575,7 @@ export function adoptPatrol(v) {
   u.v = v;
   u.driver = v.ai || null;
   v._polUnit = u;
+  v.faction = lawFaction(u.def);
   try {
     if (u.driver && u.driver.setMode) u.driver.setMode('pursue', playerBody(), { aggression: aggressionFor(u.level), tactic: tacticFor(u.def, u.level) });
     if (v.siren) v.siren(true);
@@ -1218,6 +1302,7 @@ function direct(dt) {
     if (u.standing || u.role !== 'pursuit') continue;
     if (level < u.minLevel) standDown(u);
   }
+  if (level < D.heavyAt) D.heavyAt = level < 4 ? 0 : level;
   if (level <= 0 || !R) return;
   const c = unitCounts();
   const pk = S.stats.peak;
@@ -1240,6 +1325,30 @@ function direct(dt) {
     if ((c.byDef[d] || 0) < want[d]) def = d;
   }
   D.swapT -= dt;
+  // 4+ stars: the level's lead unit (SWAT van / APC / tank) was already rolling nearby — the
+  // first one spawns close, unseen, on the route to the player, without waiting for a gap
+  const lead = R.cars[0];
+  if (level >= 4 && D.heavyAt < level && wantVeh > 0 && (UNIT_MIN_LEVEL[lead] || 1) >= 4) {
+    if ((c.byDef[lead] || 0) > 0) D.heavyAt = level;
+    else {
+      if (c.veh >= wantVeh) {
+        const out = surplus(false, want);
+        if (out) standDown(out);
+      }
+      const u = spawnCar(lead, { level, fast: true });
+      D.heavyTry = u ? 0 : D.heavyTry + 1;
+      if (u || D.heavyTry >= 6) {
+        D.heavyAt = level;
+        D.heavyTry = 0;
+      }
+      if (u) {
+        if (u.fast) S.stats.fastHeavy = (S.stats.fastHeavy || 0) + 1;
+        D.spawnT = R.gap;
+        if (lead === 'tank') radio('tank', P.pos.x, P.pos.z, null, false);
+        def = null;
+      }
+    }
+  }
   if (def && c.veh >= wantVeh && D.swapT <= 0) {
     const out = surplus(false, want);
     if (out) {

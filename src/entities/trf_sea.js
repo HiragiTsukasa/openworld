@@ -44,9 +44,55 @@ const _r = { x: 0, y: 0, z: 0, w: 1 };
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
+// Landmark structures standing in the water are meshes + colliders, not terrain: the world
+// still reports open deep water under the container quay, its causeway and the piers. Their
+// footprints (G.landmarks.list, lot frame) are kept as obstacles: boat lanes stay clear of all
+// of them, the ferry route of the quay and the causeway (it has to reach the piers).
+const WATER_SITES = { container_port: 28, pier: 16, marina: 18, boat_dock: 14, isle_pier: 16, lighthouse: 12, shipwreck: 6 }; // type → margin (m)
+let obstacles = null;
+let avoid = 0; // 0 none, 1 big structures (quay / causeway), 2 every structure
+
+function buildObstacles() {
+  const L = G.landmarks;
+  const list = L && L.list;
+  if (!list || !list.length) return null;
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    const m = r ? WATER_SITES[r.type] : undefined;
+    if (m === undefined || !Number.isFinite(r.cx + r.cz) || !(r.w > 0) || !(r.d > 0)) continue;
+    const c = Math.cos(r.yaw || 0);
+    const s = Math.sin(r.yaw || 0);
+    const big = r.type === 'container_port';
+    out.push({ type: r.type, big, cx: r.cx, cz: r.cz, c, s, x0: -r.w * 0.5 - m, x1: r.w * 0.5 + m, z0: -r.d * 0.5 - m, z1: r.d * 0.5 + m, reach: Math.hypot(r.w, r.d) * 0.5 + m });
+    // the container terminal's causeway back to the shore (lm_great_big.js: lot x 86..112, from
+    // the quay's -z edge up to 240 m towards the beach)
+    if (big) out.push({ type: 'causeway', big: true, cx: r.cx, cz: r.cz, c, s, x0: 86 - m, x1: 112 + m, z0: -r.d * 0.5 - 250, z1: -r.d * 0.5 + 1, reach: Math.hypot(140, r.d * 0.5 + 250) + m });
+  }
+  return out;
+}
+
+/** structureAt(x, z, bigOnly) → obstacle whose (margin-padded) footprint contains the point | null */
+export function structureAt(x, z, bigOnly) {
+  if (!obstacles) obstacles = buildObstacles();
+  if (!obstacles) return null;
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i];
+    if (bigOnly && !o.big) continue;
+    const dx = x - o.cx;
+    const dz = z - o.cz;
+    if (dx * dx + dz * dz > o.reach * o.reach) continue;
+    const lx = dx * o.c - dz * o.s;
+    const lz = dx * o.s + dz * o.c;
+    if (lx >= o.x0 && lx <= o.x1 && lz >= o.z0 && lz <= o.z1) return o;
+  }
+  return null;
+}
+
 function waterOK(x, z, depth, clear) {
   const W = G.world;
   if (!W || !W.isWater || !W.isWater(x, z)) return false;
+  if (avoid && structureAt(x, z, avoid === 1)) return false;
   const wl = W.waterLevelAt(x, z);
   const h = W.heightAt(x, z);
   if (!Number.isFinite(wl) || !Number.isFinite(h) || wl - h < depth) return false;
@@ -76,7 +122,7 @@ function dockTip(p) {
 }
 
 /** A* over a water grid (generator: yields while it evaluates cells) → [{x, z}] or null */
-function* waterRoute(a, b, depth, clear, out) {
+function* waterRoute(a, b, depth, clear, out, av) {
   const pad = 3600;
   const x0 = Math.min(a.x, b.x) - pad;
   const z0 = Math.min(a.z, b.z) - pad;
@@ -96,7 +142,9 @@ function* waterRoute(a, b, depth, clear, out) {
     if (!pass[c]) {
       const i = c % nx;
       const k = (c / nx) | 0;
+      avoid = av || 0;
       pass[c] = waterOK(cx(i), cz(k), depth, clear) ? 1 : -1;
+      avoid = 0;
       evals++;
     }
     return pass[c] > 0;
@@ -195,8 +243,11 @@ function* waterRoute(a, b, depth, clear, out) {
   const los = (p, q) => {
     const d = Math.hypot(q.x - p.x, q.z - p.z);
     const n = Math.ceil(d / 15);
-    for (let j = 1; j < n; j++) if (!waterOK(p.x + ((q.x - p.x) * j) / n, p.z + ((q.z - p.z) * j) / n, depth, clear)) return false;
-    return true;
+    avoid = av || 0;
+    let clearWater = true;
+    for (let j = 1; j < n && clearWater; j++) if (!waterOK(p.x + ((q.x - p.x) * j) / n, p.z + ((q.z - p.z) * j) / n, depth, clear)) clearWater = false;
+    avoid = 0;
+    return clearWater;
   };
   const pts = [cells[0]];
   let i = 0;
@@ -213,6 +264,10 @@ function* waterRoute(a, b, depth, clear, out) {
 const BOAT_SPEED = { fishing_boat: 6, yacht: 8, speedboat: 13, jetski: 11 };
 
 export const Sea = {
+  /** structureAt(x, z, bigOnly?) → {type, …} of the landmark structure (padded footprint) standing in the water there | null */
+  structureAt(x, z, bigOnly) {
+    return structureAt(x, z, bigOnly);
+  },
   enabled: false,
   built: false,
   building: false,
@@ -283,9 +338,16 @@ export const Sea = {
         if (tip) anchors.push({ poi: p, tip });
         yield;
       }
-      // boat lanes
+      // boat lanes (clear of every structure in the water)
+      obstacles = buildObstacles();
       for (const a of anchors) {
-        const lane = this._laneFor(a);
+        avoid = 2;
+        let lane = null;
+        try {
+          lane = this._laneFor(a);
+        } finally {
+          avoid = 0;
+        }
         if (lane && !this.lanes.some((l) => Math.hypot(l.cx - lane.cx, l.cz - lane.cz) < l.r + lane.r + 250)) this.lanes.push(lane);
         yield;
       }
@@ -303,7 +365,9 @@ export const Sea = {
           continue;
         }
         const out = { pts: null };
-        yield* waterRoute(ba, bb, 6, 16, out);
+        // the ferry keeps off the container quay and its causeway (unless a dock lies inside them)
+        const av = structureAt(ba.x, ba.z, true) || structureAt(bb.x, bb.z, true) ? 0 : 1;
+        yield* waterRoute(ba, bb, 6, 16, out, av);
         this._dbg.tries.push(a.poi.name + '>' + b.poi.name + ' route ' + (out.pts ? out.pts.length : 'none'));
         if (!out.pts) continue;
         let pts = out.pts.map((p) => ({ x: p.x, y: 0, z: p.z }));
@@ -341,7 +405,12 @@ export const Sea = {
       const fx = Math.sin(ang);
       const fz = Math.cos(ang);
       let r = 60;
-      for (; r < 1200; r += 40) if (!waterOK(t.x + fx * r, t.z + fz * r, 5, 12)) break;
+      for (; r < 1200; r += 40) {
+        // the first stretch leaves the dock's own harbour: only the big structures count there
+        avoid = r < 180 ? 1 : 2;
+        if (!waterOK(t.x + fx * r, t.z + fz * r, 5, 12)) break;
+      }
+      avoid = 2;
       if (r > bestR) {
         bestR = r;
         bestA = ang;

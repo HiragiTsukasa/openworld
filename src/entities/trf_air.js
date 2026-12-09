@@ -13,11 +13,17 @@
 //   heliport as a real vehicle while the player is near.
 // * Light planes cruise around the island at a safe altitude.
 // * Everything carries navigation lights (red / green / white, beacons, strobes) visible from afar
-//   at night (NavLights), engine sound near the camera, and crashes on a close explosion.
+//   at night (NavLights) and engine sound near the camera.
+// * They can be shot down: within ~340 m of the player every craft carries a kinematic hit body
+//   and an entity with takeDamage (G.combat bullets / explosions / rams reach it). Health by kind
+//   (heli 260, light plane 220, GA 280, airliner 1500); below 60 % it trails grey smoke, below
+//   30 % black smoke and sparks, at 0 it crashes (falls, explodes on the ground, burns out).
+//   A close explosion still downs it at once.
 //
 // API: enabled, airport, liners, ga, helis, planes, timeScale, setEnabled(on), newsTo(pos, s),
-//   forceArrival(i), forceDeparture(i), stats(). Events: air:land {craft}, air:takeoff {craft},
-//   air:park {craft, vehicle?}, air:crash {craft}.
+//   forceArrival(i), forceDeparture(i), stats(), damage(craft, amount, info). Events: air:land
+//   {craft}, air:takeoff {craft}, air:park {craft, vehicle?}, air:crash {craft, instigator}.
+//   airportStandOffsets(tw, tv) (export): lateral offset of the airliner stand line.
 
 import * as THREE from 'three';
 import { G, reportError } from '../core/game.js';
@@ -25,6 +31,10 @@ import { Path3, fillet, resample, NavLights, camDist2, setYPR, quatYPR } from '.
 import { createAirliner, LINER, LINER_LIGHTS, disposeAirlinerKit } from './trf_air_model.js';
 
 const GRAV = 9.81;
+const HIT_R = 340; // m from the player: craft closer carry a hit body (bullets reach them)
+const HEALTH = { heli: 260, plane: 220, ga: 280, liner: 1500 };
+const HIT_SIZE = { heli: [1.5, 1.4, 4.2], plane: [3.6, 1.1, 3.6], ga: [3.8, 1.2, 4.2], liner: [2.4, 2.4, 17] }; // half extents x, y, z
+const CRAFT_NAME = { news_heli: '報道ヘリ', police_heli: '警察ヘリ', prop_plane: '軽飛行機', jet: 'ビジネスジェット' };
 const BODY_R = 300;
 const MODEL_R = 4200;
 const AUDIO_R = 650;
@@ -39,6 +49,7 @@ const _q = new THREE.Quaternion();
 const _t = { x: 0, y: 0, z: 0 };
 const _r = { x: 0, y: 0, z: 0, w: 1 };
 const _box = new THREE.Box3();
+const SPARKS = { count: 6, scale: 0.9 };
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -47,6 +58,19 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 // ---------------------------------------------------------------------------------------------
 // airport geometry (runway frame: u along the runway heading, v to its right)
 // ---------------------------------------------------------------------------------------------
+
+/**
+ * airportStandOffsets(tw, tv) → {v, along}: where the airliner stands are, in the runway frame.
+ * `tw` signed lateral offset of the parallel taxiway from the runway centre line, `tv` lateral
+ * distance of the terminal. `v` = unsigned lateral offset of the stand line (58 m in front of the
+ * terminal, kept 62..84 m beyond the taxiway), `along` = offsets of the three stands along the
+ * runway, relative to the terminal. Shared with the landmark that draws the apron markings.
+ */
+export function airportStandOffsets(tw, tv) {
+  const t = Math.abs(+tw || 0);
+  return { v: clamp(tv - 58, t + 62, t + 84), along: STAND_ALONG };
+}
+const STAND_ALONG = [-84, 0, 84];
 
 function airportGeo() {
   const W = G.world;
@@ -116,8 +140,9 @@ function airportGeo() {
   const term = W.pois ? W.pois.find((p) => p.type === 'airport_terminal') : null;
   const tu = term ? clamp(U(term.x, term.z), uLo + 130, uHi - 130) : (uLo + uHi) / 2;
   const tv = term ? Math.abs(V(term.x, term.z)) : Math.abs(tw) + 160;
-  const sv = side * clamp(tv - 58, Math.abs(tw) + 62, Math.abs(tw) + 84);
-  const stands = [-84, 0, 84].map((o) => ({ u: tu + o, v: sv, busy: null }));
+  const so = airportStandOffsets(tw, tv);
+  const sv = side * so.v;
+  const stands = so.along.map((o) => ({ u: tu + o, v: sv, busy: null }));
   const gaSpots = spurs.map((s) => ({ u: s.u, v: s.v - side * 8, busy: null, vehicle: null }));
   const pad = W.pois ? W.pois.find((p) => p.type === 'helipad' && Math.hypot(p.x - cx, p.z - cz) < 1500) : null;
   return {
@@ -363,6 +388,13 @@ export const Air = {
       vehicle: null,
       shown: false,
       pos: new THREE.Vector3(),
+      hp: HEALTH[kind] || 250,
+      maxHp: HEALTH[kind] || 250,
+      hit: null, // kinematic hit body while near the player
+      hitEnt: null,
+      smoke: null, // damage smoke emitter
+      smokeLvl: 0,
+      downedBy: null,
     };
     try {
       if (kind === 'liner') c.model = createAirliner(G);
@@ -379,6 +411,8 @@ export const Air = {
   _freeCraft(c) {
     navFree(c);
     this._bodyOff(c);
+    this._hitOff(c);
+    this._smoke(c, 0);
     if (c.audio) {
       c.audio.stop();
       c.audio = null;
@@ -657,9 +691,139 @@ export const Air = {
     for (const c of this.planes) if (hit(c, r + 8)) this._crash(c);
   },
 
+  /**
+   * damage(craft, amount, info) → damage taken. Bullets, blasts and rams through G.combat end
+   * here (the hit entity's takeDamage); 0 health → crash.
+   */
+  damage(c, amount, info) {
+    if (!c || c.burnt || !(amount > 0) || c.vehicle) return 0;
+    const type = info && info.type;
+    if (type === 'fall' || type === 'drown') return 0;
+    const dmg = Math.min(c.hp, amount * (type === 'melee' ? 0.25 : 1));
+    c.hp -= dmg;
+    if (info && info.instigator) c.downedBy = info.instigator;
+    if (c.hp <= 0) {
+      c.hp = 0;
+      this._crash(c);
+    } else if (dmg > 0 && c.hp < c.maxHp * 0.3 && G.particles && Math.random() < 0.5) G.particles.emit('spark', c.pos, SPARKS);
+    return dmg;
+  },
+
+  /** kinematic hit body + damageable entity for a craft near the player */
+  _hitOn(c) {
+    const P = G.physics;
+    if (!P || !P.RAPIER || !P.addBody || c.hit) return;
+    const hs = HIT_SIZE[c.kind] || HIT_SIZE.heli;
+    const air = this;
+    const ent = {
+      type: 'structure',
+      kind: 'aircraft',
+      name: c.kind === 'liner' ? 'ムゲン航空 旅客機' : CRAFT_NAME[c.modelId] || '航空機',
+      material: 'metal',
+      pos: c.pos,
+      radius: Math.max(hs[0], hs[2]),
+      height: hs[1] * 2,
+      alive: true,
+      dynamic: true,
+      craft: c,
+      get health() {
+        return c.hp;
+      },
+      maxHealth: c.maxHp,
+      takeDamage(amount, info) {
+        return air.damage(c, amount, info);
+      },
+    };
+    try {
+      quatYPR(_q, c.yaw, c.pitch, c.roll);
+      const desc = P.RAPIER.ColliderDesc.cuboid(hs[0], hs[1], hs[2]).setTranslation(0, c.kind === 'liner' ? LINER.CY : hs[1] * 0.9, 0);
+      c.hit = P.addBody({ type: 'kinematic', pos: { x: c.x, y: c.y, z: c.z }, rot: { x: _q.x, y: _q.y, z: _q.z, w: _q.w }, colliders: [desc], groups: 'STATIC', entity: ent });
+    } catch (err) {
+      c.hit = null;
+      reportError(err, 'transit', 'air hit body');
+    }
+    if (!c.hit) return;
+    ent.body = c.hit;
+    c.hitEnt = ent;
+    if (G.entities) G.entities.add(ent);
+  },
+
+  _hitOff(c) {
+    if (c.hit && G.physics) {
+      try {
+        G.physics.remove(c.hit);
+      } catch (_) {
+        /* gone */
+      }
+    }
+    c.hit = null;
+    if (c.hitEnt) {
+      c.hitEnt.alive = false;
+      if (G.entities) G.entities.remove(c.hitEnt);
+    }
+    c.hitEnt = null;
+  },
+
+  /** hit bodies follow the craft near the player (fixed step) */
+  _hitSync(c) {
+    const pl = G.player && G.player.pos;
+    const flying = c.y > -1e3 && !c.hidden && !c.vehicle && !c.body && !c.burnt && !!c.model;
+    let near = false;
+    if (flying && pl) {
+      const dx = c.x - pl.x;
+      const dz = c.z - pl.z;
+      near = dx * dx + dz * dz < (c.hit ? (HIT_R + 40) * (HIT_R + 40) : HIT_R * HIT_R) && Math.abs(c.y - pl.y) < 420;
+    }
+    if (near && !c.hit) this._hitOn(c);
+    else if (!near && c.hit) this._hitOff(c);
+    if (c.hit) {
+      _t.x = c.x;
+      _t.y = c.y;
+      _t.z = c.z;
+      quatYPR(_q, c.yaw, c.pitch, c.roll);
+      _r.x = _q.x;
+      _r.y = _q.y;
+      _r.z = _q.z;
+      _r.w = _q.w;
+      try {
+        c.hit.setNextKinematicTranslation(_t);
+        c.hit.setNextKinematicRotation(_r);
+      } catch (_) {
+        this._hitOff(c);
+      }
+    }
+  },
+
+  /** damage smoke: level 0 none, 1 grey (< 60 %), 2 black + thicker (< 30 % / going down) */
+  _smoke(c, lvl) {
+    if (lvl === c.smokeLvl && (lvl === 0 || (c.smoke && c.smoke.alive !== false))) return;
+    if (c.smoke) {
+      try {
+        c.smoke.stop();
+      } catch (_) {
+        /* dead */
+      }
+      c.smoke = null;
+    }
+    c.smokeLvl = lvl;
+    if (!lvl || !G.particles || !G.particles.emitter) return;
+    const big = c.kind === 'liner' ? 2.2 : 1;
+    try {
+      c.smoke = G.particles.emitter(lvl >= 2 ? 'smoke_black' : 'smoke', { pos: new THREE.Vector3(c.x, c.y + 2, c.z), rate: lvl >= 2 ? 26 : 12, scale: (lvl >= 2 ? 1.7 : 1.15) * big, cull: 900 });
+    } catch (_) {
+      c.smoke = null;
+    }
+  },
+
   _crash(c) {
     c.burnt = true;
-    G.events.emit('air:crash', { craft: c });
+    c.hp = 0;
+    this._hitOff(c);
+    G.events.emit('air:crash', { craft: c, instigator: c.downedBy || null });
+    if (c.downedBy && c.downedBy === G.player) {
+      if (G.police && G.police.reportCrime) G.police.reportCrime('explosion', c.pos, { instigator: c.downedBy, severity: 2 });
+      if (G.news && G.news.post) G.news.post((c.kind === 'liner' ? '旅客機' : CRAFT_NAME[c.modelId] || '航空機') + 'が撃墜されました', 'general');
+    }
     if (G.fx && G.fx.explosion) G.fx.explosion(c.pos, c.kind === 'liner' ? 3 : 2);
     if (c.model && c.model.setBurnt) c.model.setBurnt(true);
     else if (c.model && c.model.setDamage) c.model.setDamage('all', 1);
@@ -679,6 +843,9 @@ export const Air = {
 
   _reset(c) {
     c.burnt = false;
+    c.hp = c.maxHp;
+    c.downedBy = null;
+    this._smoke(c, 0);
     if (c.model && c.model.setBurnt) c.model.setBurnt(false);
     else if (c.model && c.model.setDamage) c.model.setDamage('all', 0);
     if (c.kind === 'heli') {
@@ -707,6 +874,10 @@ export const Air = {
     for (const c of this.ga) this._simSched(c, dt);
     for (const c of this.helis) this._simHeli(c, dt);
     for (const c of this.planes) this._simPlane(c, dt);
+    for (const c of this.liners) this._hitSync(c);
+    for (const c of this.ga) this._hitSync(c);
+    for (const c of this.helis) this._hitSync(c);
+    for (const c of this.planes) this._hitSync(c);
     // kinematic bodies follow the airliners on the ground
     for (const c of this.liners) {
       const near = c.y > -1e3 && (!c.leg || c.leg.ground) && camDist2(c.x, c.z) < BODY_R * BODY_R;
@@ -938,7 +1109,26 @@ export const Air = {
       descs.push(box(side * 3.6, L.CY + 0.95, -16.4, 2.9, 0.12, 1.4));
     }
     descs.push(box(0, L.CY + 4.6, -16.6, 0.2, 3.6, 1.8));
-    const ent = { type: 'structure', name: 'ムゲン航空 旅客機', pos: c.pos, radius: 20, alive: true, dynamic: true, craft: c };
+    const air = this;
+    const ent = {
+      type: 'structure',
+      kind: 'aircraft',
+      name: 'ムゲン航空 旅客機',
+      material: 'metal',
+      pos: c.pos,
+      radius: 20,
+      alive: true,
+      dynamic: true,
+      craft: c,
+      get health() {
+        return c.hp;
+      },
+      maxHealth: c.maxHp,
+      takeDamage(amount, info) {
+        return air.damage(c, amount, info);
+      },
+    };
+    this._hitOff(c);
     c.ent = ent;
     if (G.entities) G.entities.add(ent);
     quatYPR(_q, c.yaw, c.pitch, c.roll);
@@ -975,6 +1165,14 @@ export const Air = {
     if (!m) return;
     c.pos.set(c.x, c.y, c.z);
     const exists = c.y > -1e3 && !c.hidden;
+    // damage smoke trails the craft; a wreck smoulders for a while
+    const lvl = !exists || c.vehicle ? 0 : c.burnt ? (c.phase === 'falling' || c.t > 55 ? 2 : 0) : c.hp < c.maxHp * 0.3 ? 2 : c.hp < c.maxHp * 0.6 ? 1 : 0;
+    if (lvl !== c.smokeLvl || (lvl && c.smoke && c.smoke.alive === false)) this._smoke(c, lvl);
+    if (c.smoke && c.smoke.pos) {
+      // from the engine: behind the rotor mast / at the tail
+      const back = c.kind === 'heli' ? 1.2 : c.kind === 'liner' ? 6 : 1.5;
+      c.smoke.pos.set(c.x - Math.sin(c.yaw) * back, c.y + (c.kind === 'liner' ? 3.5 : 2.1), c.z - Math.cos(c.yaw) * back);
+    }
     const d2 = exists ? camDist2(c.x, c.z) : Infinity;
     const vis = exists && d2 < MODEL_R * MODEL_R;
     const g = m.group;
@@ -1132,6 +1330,7 @@ export const Air = {
       ga: this.ga.map(st),
       helis: this.helis.map((c) => c.modelId + ':' + c.phase),
       planes: this.planes.length,
+      hitBodies: this.liners.concat(this.ga, this.helis, this.planes).reduce((n, c) => n + (c.hit ? 1 : 0), 0),
       runway: this.runway ? this.runway.kind : null,
     };
   },

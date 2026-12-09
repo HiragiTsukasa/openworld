@@ -479,6 +479,7 @@ export function placeRoadblock(opts) {
     if (!v) continue;
     v._polUnit = rb;
     v._polBlock = rb;
+    v.faction = 'police'; // officers behind it do not shoot their own car to pieces (G.combat)
     if (v.locked) v.locked = false;
     try {
       if (v.siren) v.siren(true);
