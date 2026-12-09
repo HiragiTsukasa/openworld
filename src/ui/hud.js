@@ -109,7 +109,7 @@ const CSS = `
 /* ---- flow: objective + feed ---- */
 .mg-flow{position:absolute;left:calc(var(--sal,0px) + 10px);right:calc(var(--sar,0px) + 10px);top:var(--mg-flow-top);display:flex;flex-direction:column;align-items:center;gap:6px}
 .mg-objective{display:flex;align-items:flex-start;gap:9px;width:min(100%,400px);padding:8px 12px 9px 10px;border-radius:13px;transition:opacity .2s,visibility .2s;
-  background:linear-gradient(90deg,rgba(255,61,113,.22),rgba(12,14,26,.68) 38%);border:1px solid rgba(255,61,113,.35);
+  background:linear-gradient(90deg,rgba(255,61,113,.26),rgba(12,14,26,.8) 38%);border:1px solid rgba(255,61,113,.35);
   box-shadow:0 6px 18px rgba(0,0,0,.35);animation:mg-slide-down .3s}
 .mg-objective .oi{flex:none;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--mg-coral);color:#fff;margin-top:1px}
 .mg-objective .ol{font:800 10px var(--mg-font);letter-spacing:.2em;color:#ff8fae}
@@ -161,7 +161,7 @@ const CSS = `
   --dur:3s;animation:mg-ban-in .55s cubic-bezier(.2,.9,.3,1.1) both}
 .mg-banner.out{animation:mg-ban-out .45s forwards}
 .mg-banner{isolation:isolate}
-.mg-hud.mg-big .mg-feed{opacity:0;transition:opacity .25s}
+.mg-hud.mg-ban .mg-feed{opacity:0;transition:opacity .25s}
 .mg-feed{transition:opacity .25s}
 .mg-banner .bt{font-weight:900;letter-spacing:.12em;text-indent:.12em;line-height:1.1;text-shadow:0 2px 0 rgba(0,0,0,.35),0 4px 24px rgba(0,0,0,.6)}
 .mg-banner .bs{margin-top:8px;font-weight:700;font-size:14px;letter-spacing:.1em;text-indent:.1em;color:#e6e9f2;text-shadow:var(--mg-ts)}
@@ -637,11 +637,6 @@ function layoutFlow() {
       stage.top = top;
       setVar(root, '--mg-flow-top', top + 'px');
     }
-    // as many toasts as fit between the objective and the on-screen controls (≤ TOAST_MAX)
-    const obj = N.objective.classList.contains('mg-hidden') ? 0 : N.objective.offsetHeight + 6;
-    const ctl = G.touch && G.touch.clusterHeight > 0 ? G.touch.clusterHeight : 90;
-    const avail = r.height - top - obj - ctl - 12;
-    S.maxToasts = Math.max(1, Math.min(TOAST_MAX, Math.floor(avail / 50)));
   } catch (_) {
     /* ignore */
   }
@@ -703,12 +698,16 @@ function layoutStage() {
       setVar(root, '--mg-radio-b', radioB + 'px');
     }
     // hint cards sit on top of the stack (above the radio popup while it shows)
-    let hintB = radioB + 2;
-    if (N.radio.classList.contains('on') && !root.classList.contains('mg-big')) hintB += N.radio.offsetHeight + 8;
+    const radioH = N.radio.classList.contains('on') && !root.classList.contains('mg-big') ? N.radio.offsetHeight + 8 : 0;
+    const hintB = radioB + 2 + radioH;
     if (hintB !== S.hintB) {
       S.hintB = hintB;
       setVar(vars, '--mg-stack-b', hintB + 'px');
     }
+    // toasts: as many as fit (≤ TOAST_MAX, ~50 px each) between the objective and the top of the
+    // bottom stack / radio popup; with no room they wait in the queue (pumpToasts)
+    const room = stackTop - 8 - radioH - (objOn ? objB + 6 : stage.top);
+    S.maxToasts = Math.max(0, Math.min(TOAST_MAX, Math.floor((room + 6) / 50)));
     // ---- banner: under the objective, above the bottom stack; the objective yields when both
     // cannot fit
     let yieldObj = false;
@@ -1363,8 +1362,10 @@ const api = {
     bannerOutAt = 0;
     bannerStyle = style;
     S.banTop = -1;
-    // big moments clear the stage: the notification feed and radio popup step aside
-    root.classList.add('mg-big');
+    // any banner hides the toast feed; big moments (everything but area names) also hide the
+    // radio popup
+    root.classList.add('mg-ban');
+    root.classList.toggle('mg-big', style !== 'area');
     layoutStage();
   },
 
@@ -1809,7 +1810,7 @@ export const hud = registerSystem({
       bannerOutAt = 0;
       bannerStyle = '';
       N.banner.style.display = 'none';
-      root.classList.remove('mg-big');
+      root.classList.remove('mg-big', 'mg-ban');
       layoutStage();
     }
     // an area banner that waited for an intro: show it once the stage is free (if still fresh)

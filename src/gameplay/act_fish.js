@@ -79,7 +79,7 @@ function panel() {
     n.innerHTML = '<div class="st"><b>釣り</b><em></em><span></span></div><div class="meter"><i></i><div class="red"></div></div><div class="lbl"><span class="l"></span><span class="r"></span></div>';
     // the bite '!' floats above the bobber (screen-projected, kept above the panel)
     const big = el('div', { class: 'fsh-bang', parent: r, text: '!' });
-    ui = { n, title: n.querySelector('.st b'), sub: n.querySelector('.st em'), right: n.querySelector('.st span'), big, bar: n.querySelector('.meter i'), red: n.querySelector('.red'), l: n.querySelector('.lbl .l'), r: n.querySelector('.lbl .r'), _: {}, bx: -1e4, by: -1e4, panelTop: 0 };
+    ui = { n, title: n.querySelector('.st b'), sub: n.querySelector('.st em'), right: n.querySelector('.st span'), big, bar: n.querySelector('.meter i'), red: n.querySelector('.red'), l: n.querySelector('.lbl .l'), r: n.querySelector('.lbl .r'), _: {}, bx: -1e4, by: -1e4, panelTop: 0, px: 0, pw: 0, pk: 0, pph: '' };
     // compact, at the very bottom between the thumbs (joystick left, cast button right), so the
     // character and the water stay visible; its hint card goes to the top stage
   }
@@ -605,10 +605,56 @@ function landFish(s, d) {
   G.events.emit('activity:fish', { species: f.id, name: f.name, weight: w, value, first, record: isRecord });
 }
 
+/**
+ * touch: fits the panel between the thumb controls at the bottom (joystick left, buttons right):
+ * centred when it fits, else shifted / narrowed into the widest free gap. Re-checked twice a second
+ * (the buttons animate in and relabel per phase).
+ */
+function placePanel(p) {
+  const host = p.n.parentNode;
+  const root = typeof document !== 'undefined' ? document.getElementById('ui') : null;
+  if (!host || !root || !root.classList.contains('mg-touch')) {
+    if (p.px !== -1) {
+      p.px = -1;
+      p.n.style.left = '';
+      p.n.style.width = '';
+    }
+    return;
+  }
+  const hr = host.getBoundingClientRect();
+  const r = p.n.getBoundingClientRect();
+  const W = hr.width || 390;
+  const cx = W / 2;
+  let lo = 10;
+  let hi = W - 10;
+  const layer = G.ui && G.ui.layer ? G.ui.layer('controls') : null;
+  const nodes = layer ? layer.querySelectorAll('.mg-tb, .mg-sld, .mg-joy') : [];
+  for (let i = 0; i < nodes.length; i++) {
+    const b = nodes[i].getBoundingClientRect();
+    if (b.width < 2 || b.bottom < r.top - 6 || b.top > r.bottom + 6) continue;
+    const l = b.left - hr.left;
+    const rr = b.right - hr.left;
+    if ((l + rr) / 2 < cx) lo = Math.max(lo, rr + 8);
+    else hi = Math.min(hi, l - 8);
+  }
+  const width = Math.round(Math.max(168, Math.min(232, W - 158, hi - lo)));
+  const left = Math.max(8, Math.min(Math.max(lo, hi - width), cx - width / 2));
+  const x = Math.round(left + width / 2);
+  if (x === p.px && width === p.pw) return;
+  p.px = x;
+  p.pw = width;
+  p.n.style.left = x + 'px';
+  p.n.style.width = width + 'px';
+}
+
 function drawUi(d) {
   const p = panel();
   if (!p) return;
   const ph = d.phase;
+  if ((p.pk = (p.pk || 0) + 1) % 30 === 1 || p.pph !== ph) {
+    p.pph = ph;
+    placePanel(p);
+  }
   const labels = { ready: 'キャスト', fly: '…', wait: 'まつ', bite: 'アワセ!', reel: '巻く', caught: 'OK' };
   setUi('ph', ph, () => {
     d.ctl.label('attack', labels[ph] || '決定', ph === 'reel' ? 'reload' : 'fish');

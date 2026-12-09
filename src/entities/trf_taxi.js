@@ -816,7 +816,7 @@ export const Taxi = {
         b.style.cssText =
           'min-width:52px;min-height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:' +
           (color || '#fff') +
-          ';font:700 11px var(--mg-font,system-ui);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 6px;cursor:pointer;';
+          ';font:700 11px var(--mg-font,system-ui);white-space:nowrap;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 6px;cursor:pointer;';
         b.innerHTML = (ui.icon ? ui.icon(icon, 18) : '') + '<span>' + label + '</span>';
         b.addEventListener('pointerdown', (ev) => ev.stopPropagation());
         b.addEventListener('click', (ev) => {

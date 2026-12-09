@@ -56,6 +56,7 @@ export function collectLayout() {
 export default async (page, h) => {
   const want = (k) => !ONLY.length || ONLY.includes(k);
   const shot = async (name) => {
+    await page.waitForTimeout(450); // CSS transitions (fades / slides) run on the wall clock
     const lay = await page.evaluate(collectLayout);
     console.log('LAYOUT ' + name + ' hits=' + JSON.stringify(lay.hits) + ' ' + lay.items.join(' '));
     await h.shot(OUT + name + '.png');
@@ -85,15 +86,23 @@ export default async (page, h) => {
       G.debug.advance(0.3);
     });
     await shot('hud_s3_01_mission_intro');
-    await h.evalG((G) => {
-      for (let i = 0; i < 12 && (G.ui.activeDialog || G.ui.panelOpen); i++) {
+    // play the 'enter the test car' step (and its talk) through with the mission bot; one action
+    // per evaluate so the dialog promises settle in between
+    for (let i = 0; i < 60; i++) {
+      const done = await h.evalG((G) => {
+        const st = G.missions.state();
+        const busy = G.ui.activeDialog || G.ui.panelOpen;
+        if (!busy && st.stepType && st.stepType !== 'enter' && st.stepType !== 'talk') return true;
         if (G.ui.activeDialog) G.ui.activeDialog.choose(0);
-        else G.ui.closePanel();
+        else if (G.ui.panelOpen) G.ui.closePanel();
+        else G.missions.bot();
         G.debug.advance(0.4, { render: false });
-      }
-      const v = G.debug.spawnVehicle('sports', { pos: { x: G.player.pos.x + 3, y: G.player.pos.y + 0.5, z: G.player.pos.z } });
-      if (v) G.debug.enterVehicle(v);
-      G.debug.advance(4, { render: false });
+        return false;
+      });
+      if (done) break;
+    }
+    await h.evalG((G) => {
+      G.debug.advance(1, { render: false });
       G.ui.objective('レースに勝て', { sub: 'CP 1/6' });
       G.ui.notify('テッコツロック', { icon: 'radio', sub: 'ロック' });
       G.ui.subtitle('相手は黒鉄レーシングの見習い二人。2位以内でゴールしなさい。', { speaker: 'ミサキ', duration: 6 });
@@ -105,7 +114,10 @@ export default async (page, h) => {
   }
 
   if (want('race')) {
-    // s5_01 / s5_02: race intro (activity banner + countdown), area banner during the countdown
+    // s5_01 / s5_02: race intro (activity banner + countdown), area banner during the countdown.
+    // Test mode zeroes CSS animations, which would leave the countdown digit at its last keyframe
+    // (opacity 0): pin it visible for the shots.
+    await page.addStyleTag({ content: '#ui.mg-test .act-count b{animation:none!important;opacity:1!important}' });
     await h.evalG((G) => {
       G.debug.setTime(16);
       G.debug.actStart('race_race_start_2', { teleport: true });
@@ -116,7 +128,7 @@ export default async (page, h) => {
     });
     await shot('hud_s5_01_race_intro');
     await h.evalG((G) => {
-      G.debug.advance(1.9, { render: false });
+      G.debug.advance(2.4, { render: false });
       G.ui.banner('東の平野', null, { style: 'area' });
       G.debug.advance(0.1);
     });
@@ -163,6 +175,8 @@ export default async (page, h) => {
       P.respawn();
       G.missions.jobs && G.missions.jobs.rescan && G.missions.jobs.rescan();
       G.debug.advance(1.2, { render: false });
+      G.ui.banner(null); // a district banner from the teleport would hide the feed
+      G.debug.advance(0.6, { render: false });
       for (const t of ['実績解除: 指名手配', '手配が解除された', '保険適用で治療費 ¥5,300 が戻った', '治療費 ¥13,300 を支払った', '手配が解除された']) G.ui.notify(t, { type: 'info' });
       G.debug.advance(0.3);
     });
@@ -218,8 +232,13 @@ export default async (page, h) => {
       G.debug.advance(0.8, { render: false });
       if (!G.markers.lockTarget && npcs[1]) G.markers.setLock(npcs[1]);
       G.debug.advance(0.1);
-      console.log('AIM ' + JSON.stringify({ aiming: G.player.aiming, target: !!G.player.aimTarget, lock: !!G.markers.lockTarget, bubbles: G.markers.counts.bubbles }));
     });
+    const aim = await h.evalG((G) => {
+      const n = document.querySelector('.mg-lock');
+      const r = n && n.getBoundingClientRect();
+      return { aiming: G.player.aiming, target: !!G.player.aimTarget, lock: !!G.markers.lockTarget, bubbles: G.markers.counts.bubbles, lockNode: n ? [n.style.display, n.style.transform, n.style.getPropertyValue('--s'), r && Math.round(r.left)] : null };
+    });
+    console.log('AIM ' + JSON.stringify(aim));
     await shot('hud_s8_01_aim_lock');
     await h.evalG((G) => G.markers.setLock(null));
     await h.evalG((G) => G.input.simulate(null));

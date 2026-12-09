@@ -480,9 +480,19 @@ function frame() {
     const overlapY = n2.y > n1.y - h1 - 4 && n2.y - h2 < n1.y + 4;
     if (overlapX && overlapY) n2.y = n1.y - h1 - 4;
   }
+  // keep them on screen and out of the top clusters / objective card (view.top - 22 is its bottom)
+  const bTop = view.top - 14;
   for (let i = 0; i < bubbles.length; i++) {
     const b = bubbles[i];
     if (!b.on || (b !== n1 && b !== n2)) continue;
+    const hw = (b.bw * b.s) / 2 + 6;
+    const bh = b.bh * b.s;
+    if (b.y < bTop + bh * 0.5) {
+      show(b, false);
+      continue;
+    }
+    if (b.y - bh < bTop) b.y = bTop + bh;
+    b.x = Math.max(hw, Math.min(view.w - hw, b.x));
     place(b.node, b, b.x, b.y, 'translate(-50%,-100%) scale(' + b.s.toFixed(2) + ')');
     const left = b.expire - now;
     const op = left < 0.35 ? Math.round((left / 0.35) * 10) / 10 : 1;
@@ -549,7 +559,7 @@ function lockFrame(cam, hidden) {
   const size = Math.round(Math.max(28, Math.min(36, 28 + (((h * fovK) / dist) - 60) * 0.08)) / 2) * 2;
   if (lock.target !== t) {
     lock.target = t;
-    lockNode.style.display = '';
+    lockNode.style.display = 'block'; // the stylesheet default is display:none
     if (lockNode.animate && !G.flags.test) lockNode.animate([{ opacity: 0, filter: 'blur(2px)' }, { opacity: 1, filter: 'none' }], { duration: 180 });
     if (G.audio) G.audio.play('ui_tap', { volume: 0.25, pitch: 1.6 });
   }
