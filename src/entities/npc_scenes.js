@@ -87,6 +87,8 @@ class Scene {
     this.data = {};
     this.poi = (o && o.poi) || null;
     this.forced = !!(o && o.forced);
+    /** staged by a world event (start opt `event`): members vanish out of view after it ends */
+    this.event = !!(o && o.event);
     this.dur = def.dur ? rnd(def.dur[0], def.dur[1]) : 400;
   }
 
@@ -179,17 +181,23 @@ class Scene {
     if (serious) this.disperse(next);
   }
 
-  /** break the scene up: members wander off as ambient pedestrians */
+  /**
+   * break the scene up: members wander off as ambient pedestrians. Event crowds (scenes started
+   * with `event: true`, e.g. the celebrity / performer world events) do not join the ambient
+   * population: they walk off and are despawned as soon as they are out of view (`npc.vanish`).
+   */
   disperse(reason) {
     if (!this.active) return;
     this.active = false;
     this.state = 'dispersed';
+    const vanish = this.event || reason === 'event';
     let said = 0;
     for (const n of this.members) {
       this.detachAll(n);
       n.scene = null;
       n.sceneRole = null;
-      n.ambient = true;
+      if (vanish && !n.persistent && !n.hired) n.vanish = true;
+      else n.ambient = true;
       if (!n.alive) continue;
       n.base = 'wander';
       if (n.act === 'scene') {
@@ -1686,7 +1694,7 @@ function place(def, px, pz, ctx, forced) {
   }
 }
 
-/** start(kind, {x, z, yaw, poi, forced}) → Scene | null */
+/** start(kind, {x, z, yaw, poi, forced, near, event}) → Scene | null (event: crowd vanishes after it ends) */
 export function startScene(kind, o) {
   const def = DEF[kind];
   if (!def || !G.npcs) return null;
@@ -1696,7 +1704,7 @@ export function startScene(kind, o) {
   if (Number.isFinite(opt.x) && Number.isFinite(opt.z)) spot = { x: opt.x, z: opt.z, yaw: Number.isFinite(opt.yaw) ? opt.yaw : 0, poi: opt.poi || null };
   else if (P && P.pos) spot = place(def, P.pos.x, P.pos.z, context(P.pos.x, P.pos.z), !!opt.forced || opt.near);
   if (!spot) return null;
-  const sc = new Scene(kind, def, spot.x, spot.z, spot.yaw, { poi: spot.poi, forced: opt.forced });
+  const sc = new Scene(kind, def, spot.x, spot.z, spot.yaw, { poi: spot.poi, forced: opt.forced, event: opt.event });
   let ok = false;
   try {
     ok = def.setup(sc) !== false;

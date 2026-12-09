@@ -606,7 +606,7 @@ function sceneEvent(id, name, kind, when) {
       if (!S || !S.start) return false;
       const q = walk(ev, 20, 45);
       if (!q) return false;
-      const sc = safe(() => S.start(kind, { x: q.x, z: q.z, yaw: Math.random() * 6.28, forced: true, near: true }), 'scene');
+      const sc = safe(() => S.start(kind, { x: q.x, z: q.z, yaw: Math.random() * 6.28, forced: true, near: true, event: true }), 'scene');
       if (!sc) return false;
       ev.pos = { x: q.x, y: 0, z: q.z };
       ev.data = { sc };

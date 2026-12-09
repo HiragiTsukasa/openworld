@@ -404,7 +404,12 @@ export function onHurt(n, amount, info, src) {
   const armed = !!n.weapon;
   const fighter = n.hired || armed || n.faction === 'police' || n.faction === 'gang_a' || n.faction === 'gang_b' || n.archetype === 'guard' || S.rioting;
   if (src && src.alive !== false && src.pos && fighter && !(n.hired && src === G.player)) {
-    if (n.act !== 'fight' || n.actP.target !== src) startFight(n, src, n.hired ? 'followerFight' : 'retaliate');
+    if (n.act !== 'fight' || n.actP.target !== src) {
+      // officers are driven by the police module (base 'scripted', react off): like the gunfire
+      // reaction, damage never hijacks them, nor pre-empts a reaction of priority >= 6
+      if (n.faction === 'police' && ((n.base === 'scripted' && !n.baseP.react) || !prioOk(n, 6))) return;
+      startFight(n, src, n.hired ? 'followerFight' : 'retaliate');
+    }
     return;
   }
   if (n.hired) return;
@@ -427,6 +432,7 @@ export function onDeath(n, info, src) {
   }
   const fi = S.followers.indexOf(n);
   if (fi >= 0) S.followers.splice(fi, 1);
+  if (n.hired) clearFollowerFlags(n);
   n.hired = false;
   dropLoot(n);
   queueStimulus('scream', n.pos, 14, 0.8, n);
@@ -1915,8 +1921,15 @@ export function hireFollower(n) {
   if (!n.alive || n.hired) return false;
   if (S.followers.length >= C.MAX_FOLLOWERS) return false;
   n.hired = true;
+  // combat friendly-fire rule (combat.isFriendly): the player never hurts a recruited follower
+  n.follower = true;
+  if (n.friendly !== true) {
+    n.friendly = true;
+    n.hireFriendly = true;
+  }
   n.persistent = true;
   n.ambient = false;
+  n.vanish = false;
   n.leader = null;
   if (n.group) {
     const g = n.group;
@@ -1944,10 +1957,20 @@ export function hireFollower(n) {
   return true;
 }
 
+/** drops the follower / friendly flags hireFollower set (a mission's own `friendly` stays) */
+function clearFollowerFlags(n) {
+  n.follower = false;
+  if (n.hireFriendly) {
+    n.friendly = false;
+    n.hireFriendly = false;
+  }
+}
+
 export function dismissFollower(n, silent) {
   const i = S.followers.indexOf(n);
   if (i >= 0) S.followers.splice(i, 1);
   if (G.ui && G.ui.minimap && G.ui.minimap.removeBlip) G.ui.minimap.removeBlip('npc_follower_' + (n.id || n.seed));
+  clearFollowerFlags(n);
   if (!n.hired) return;
   n.hired = false;
   n.persistent = false;

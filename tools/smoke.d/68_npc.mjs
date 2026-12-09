@@ -394,6 +394,10 @@ export default async (page, h) => {
     G.debug.advance(0.5, { render: false });
     const out = {};
     out.hired = N.hire(n) && n.hired && N.followers.includes(n) && n.behavior === 'follow';
+    out.friendly = n.friendly === true && n.follower === true;
+    const hp0 = n.health;
+    out.ffDealt = G.combat && G.combat.dealDamage ? G.combat.dealDamage(n, 20, { type: 'bullet', instigator: P, source: P }) : 0;
+    out.ffHp = n.health === hp0;
     P.teleport(spot.x + 2.5, NaN, spot.z, 0);
     G.debug.advance(1, { render: false });
     out.followDist0 = n.pos.distanceTo(P.pos);
@@ -406,12 +410,15 @@ export default async (page, h) => {
     out.outAgain = !n.vehicle && n.alive;
     N.dismiss(n);
     out.dismissed = !n.hired && !N.followers.includes(n);
+    out.flagsCleared = n.friendly !== true && n.follower !== true;
     G.vehicles.clear();
     N.clear();
     return out;
   });
   h.log('follower: ' + JSON.stringify(fol));
   h.assert(fol.hired, 'hire() makes a follower');
+  h.assert(fol.friendly && fol.ffDealt === 0 && fol.ffHp, 'a hired follower is friendly: the player cannot hurt them (' + fol.ffDealt + ')');
+  h.assert(fol.flagsCleared, 'dismissing clears friendly / follower');
   h.assert(fol.inCar, 'the follower gets into the player\'s vehicle (' + fol.seat + ')');
   h.assert(fol.outAgain && fol.dismissed, 'the follower gets out with the player and can be dismissed');
 
@@ -600,6 +607,111 @@ export default async (page, h) => {
   h.assert(riot.rioting >= 6, 'riot(true) turns the crowd violent (' + riot.rioting + ')');
   h.assert(riot.hits > 0, 'rioters hit each other (' + riot.hits + ')');
   h.assert(!riot.flag && riot.still === 0, 'riot(false) calms them down');
+
+  // ---- police guard, kill attribution, event crowds ---------------------------------------------
+  const fx = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    N.clear();
+    N.ambient = false;
+    const out = {};
+    const at = (dx, dz) => ({ x: P.pos.x + dx, y: NaN, z: P.pos.z + dz });
+    // officers driven by the police module (base scripted, react off) keep walking when hit
+    const thug = N.spawn({ pos: at(-4, 3), archetype: 'gang', faction: 'gang_a', behavior: 'idle' });
+    const cop = N.spawn({ pos: at(3, 3), preset: 'police', faction: 'police', behavior: 'scripted' });
+    G.debug.advance(0.3, { render: false });
+    cop.goTo({ x: P.pos.x + 12, y: P.pos.y, z: P.pos.z + 3 }, { run: false });
+    G.debug.advance(0.2, { render: false });
+    out.copAct0 = cop.act;
+    cop.takeDamage(5, { type: 'bullet', instigator: thug, source: thug });
+    G.debug.advance(0.3, { render: false });
+    out.copAct = cop.act;
+    // a free officer (not scripted) still fights back; one in a priority-6 reaction does not
+    const cop2 = N.spawn({ pos: at(5, -3), preset: 'police', faction: 'police', behavior: 'idle' });
+    const cop3 = N.spawn({ pos: at(6, 3), preset: 'police', faction: 'police', behavior: 'idle' });
+    G.debug.advance(0.3, { render: false });
+    cop3.setBehavior('cower', { duration: 6 });
+    cop2.takeDamage(5, { type: 'bullet', instigator: thug, source: thug });
+    cop3.takeDamage(5, { type: 'bullet', instigator: thug, source: thug });
+    out.cop2Act = cop2.act;
+    out.cop3Act = cop3.act;
+    // a death without an instigator is attributed to the recent attacker (combat _lastHit)
+    const vic = N.spawn({ pos: at(-3, -3), behavior: 'idle' });
+    G.debug.advance(0.3, { render: false });
+    let deathBy = null;
+    const off = G.events.on('death', (e) => {
+      if (e.entity === vic) deathBy = e.info && e.info.instigator;
+    });
+    G.combat.dealDamage(vic, 5, { type: 'melee', instigator: thug, source: thug });
+    G.debug.advance(0.5, { render: false });
+    vic.takeDamage(500, { type: 'fall' });
+    off();
+    out.deathByAttacker = deathBy === thug;
+    N.clear();
+    // event crowd: after the event its members vanish out of view instead of turning ambient
+    const sc = N.scenes.start('celebrity', { x: P.pos.x + 8, z: P.pos.z + 8, yaw: 0, forced: true, near: true, event: true });
+    out.crowd = sc ? sc.members.length : 0;
+    if (sc) {
+      G.debug.advance(1, { render: false });
+      const mem = sc.members.slice();
+      const amb0 = N.stats().ambient;
+      sc.disperse('event');
+      out.vanishFlag = mem.every((n) => !n.alive || n.vanish === true);
+      out.ambAfter = N.stats().ambient - amb0;
+      // look away (straight up): the crowd is out of view and despawns
+      G.debug.cam(P.pos.x, P.pos.y + 3, P.pos.z, P.pos.x + 0.01, P.pos.y + 60, P.pos.z);
+      G.debug.advance(1.2, { render: false });
+      out.left = mem.filter((n) => N.list.includes(n)).length;
+      G.debug.camRelease();
+    }
+    N.scenes.clear();
+    N.clear();
+    return out;
+  });
+  h.log('fixes: ' + JSON.stringify(fx));
+  h.assert(fx.copAct0 === 'goto' && fx.copAct !== 'fight', 'a scripted officer is not hijacked by a damage reaction (' + fx.copAct0 + ' → ' + fx.copAct + ')');
+  h.assert(fx.cop2Act === 'fight' && fx.cop3Act === 'cower', 'a free officer fights back; a priority-6 reaction is kept (' + fx.cop2Act + ', ' + fx.cop3Act + ')');
+  h.assert(fx.deathByAttacker, 'a death without instigator falls back to target._lastHit');
+  h.assert(fx.crowd >= 4 && fx.vanishFlag && fx.ambAfter === 0 && fx.left === 0, 'an event crowd despawns out of view after the event (' + JSON.stringify(fx) + ')');
+
+  // ---- busy downtown: ambient pedestrians fill the street at q=high --------------------------------
+  const busy = await h.evalG((G) => {
+    const N = G.npcs;
+    const P = G.player;
+    const q0 = G.quality.level;
+    N.clear();
+    N.setDensity(1);
+    G.debug.setQuality('high');
+    G.debug.setTime(12);
+    const s = G.debug.findDriveSpot ? G.debug.findDriveSpot(-20, 120, { length: 60 }) : null;
+    const x = s ? s.x : -20;
+    const z = s ? s.z : 120;
+    G.debug.teleport(x, z);
+    P.teleport(x, NaN, z, s ? s.yaw || 0 : 0);
+    G.debug.settle(20000);
+    N.ambient = true;
+    G.debug.advance(6, { render: false });
+    let k80 = 0;
+    let inView = 0;
+    const cam = G.camera;
+    cam.updateMatrixWorld();
+    for (const n of N.list) {
+      if (!n.alive) continue;
+      if (Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z) < 80) k80++;
+      const v = n.pos.clone();
+      v.y += 1;
+      v.project(cam);
+      if (Math.abs(v.x) < 1 && Math.abs(v.y) < 1 && v.z < 1) inView++;
+    }
+    const out = { k80, inView, target: N.stats().target, cap: G.quality.get('npcCap'), district: (G.world.districtAt(P.pos.x, P.pos.z) || {}).type };
+    N.ambient = false;
+    N.clear();
+    G.debug.setQuality(q0);
+    return out;
+  });
+  h.log('busy downtown: ' + JSON.stringify(busy));
+  h.assert(busy.k80 >= 10, 'at least 10 pedestrians within 80 m downtown by day at q=high (' + busy.k80 + ')');
+  h.assert(busy.inView >= 5, 'the street in view is populated after arriving (' + busy.inView + ' in view)');
 
   // ---- tidy up ------------------------------------------------------------------------------------
   await h.evalG((G) => {
