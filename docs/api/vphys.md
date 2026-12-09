@@ -153,7 +153,7 @@ for audio + HUD, CVT for scooters / electric), reverse on held brake, burnout on
 nitro (`controls.boost`, 3.5 s charge, recharges in 14 s). Slopes: a crawl gear (`tune.gradeCrawl`,
 below `tune.crawlSpeed` ≈ 3.5–6 m/s) pushes the body uphill with what the tyres cannot transmit, so
 every wheeled vehicle — buses, vans, trucks included — pulls away from a standstill on 30 % and
-45 % ramps; a hill hold keeps a vehicle without input from rolling back (stronger for parked /
+45 % ramps; a hill hold keeps a vehicle without input from rolling back (AI cars: stock strength; stronger for parked /
 driverless ones) and the brakes add the slope's pull, so stopping on a 45 % grade works.
 Chassis colliders (`veh_registry.js colliderDescs`): cars / trucks / buses carry two shells — the
 plain box (and model boxes) for everything dynamic, and a convex hull with chamfered nose and
