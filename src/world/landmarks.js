@@ -534,7 +534,7 @@ function* buildItem(rec, buckets, mode) {
   const out = { rooms: [], doors: [], shutters: [], panes: [], pumps: [], vehicles: [], lights: [], spots: {}, anims: [], uses: [], soaks: [], fx: [] };
   const cells = dry ? null : new Set();
   const ctx = {
-    B, rec, rng: new RNG(rec.seed), detail, dry, out, lod: mode === 'far2' ? 2 : farMode ? 1 : 0,
+    B, rec, rng: new RNG(rec.seed), detail, dry, out, lod: mode === 'far2' ? 2 : farMode ? 1 : 0, lit: 0,
     /** spot(kind, x, y, z, yaw) — a mission / gameplay spot in the current (sub-)frame */
     spot(kind, x, y, z, yaw) {
       const p = B.rootPoint(x, y, z);
@@ -710,7 +710,7 @@ function* buildItem(rec, buckets, mode) {
   if (dry) return null;
   return {
     rec, frame, detail, out, spots, colliders: B.colliders, bodies: [], offs: [], byKey: null, dyn: [],
-    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], customers: [], customersDone: false, interiorIds: [], tris: B.tris, signCells: cells,
+    entity: null, paneEntities: [], pumpEntities: [], vlive: [], clerks: [], customers: [], customersDone: false, interiorIds: [], tris: B.tris, signCells: cells, lit: ctx.lit, lod: ctx.lod,
     anims: null, animGeos: null, useEntities: null, fxs: null, soaks: out.soaks.length ? out.soaks : null, big: !!rec.big,
     pos: new THREE.Vector3(frame.cx, frame.y, frame.cz), radius: Math.hypot(rec.w, rec.d) * 0.5,
   };
@@ -1707,9 +1707,30 @@ export const landmarks = registerSystem({
     return {
       poi: rec.poi, type: rec.type, name: rec.name, lot: rec.lot,
       bounds: { cx: rec.cx, cz: rec.cz, y: rec.y, yaw: rec.yaw, w: rec.w, d: rec.d },
-      spots: rec.spots, built: !!rec.item, lod: rec.item ? rec.item.lod : -1,
+      spots: rec.spots, built: !!rec.item, lod: rec.item ? rec.item.lod : -1, lit: rec.item ? rec.item.lit : 0,
       interiors: rec.item ? rec.item.interiorIds.slice() : [],
     };
+  },
+
+  /**
+   * lighting → night lighting state (tests / debug): {night 0..1, glowBase, glowNight (lamp glow
+   * levels), poolK (ground light pools), pools (visible pool meshes), lit (lamp emitters in the
+   * built items), lit0 / lit1 (at LOD0 / in the LOD1-2 shells)}
+   */
+  get lighting() {
+    let pools = 0;
+    for (let i = 0; i < chunkDatas.length; i++) {
+      const pm = chunkDatas[i].byKey.get('ext_pool');
+      if (pm && pm.visible) pools++;
+    }
+    let lit0 = 0;
+    let lit1 = 0;
+    for (const it of active) {
+      if (it.lod === 0) lit0 += it.lit || 0;
+      else lit1 += it.lit || 0;
+    }
+    const night = G.sky && typeof G.sky.nightFactor === 'number' ? G.sky.nightFactor : 0;
+    return { night, glowBase: U.uGlowBase.value, glowNight: U.uGlowNight.value, poolK: U.uPoolK.value, pools, lit: lit0 + lit1, lit0, lit1 };
   },
 
   /**

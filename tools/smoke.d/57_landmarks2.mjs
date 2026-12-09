@@ -411,6 +411,40 @@ async function run(page, h) {
     G.debug.setTime(12);
   });
 
+  // ---- night lighting at q=low: LOD0 ends at 160 m, the far shells must keep the lamps -------------------
+  const low = await h.evalG((G) => {
+    const prevQ = G.quality.level;
+    G.quality.set('low');
+    G.debug.setTime(21.5);
+    const out = { prevQ, rows: [] };
+    for (const type of ['ferris_wheel', 'shrine']) {
+      const r = G.landmarks.list.find((q) => q.type === type);
+      if (!r) continue;
+      const row = { type };
+      for (const [k, dist] of [['near', 30], ['far', 300]]) {
+        G.debug.teleport(r.cx, r.cz + r.d * 0.5 + dist);
+        G.debug.settle(30000);
+        G.debug.advance(0.3);
+        const g = G.landmarks.get(r.poi ? r.poi.id : r.id);
+        row[k] = g ? { lod: g.lod, lit: g.lit } : null;
+        if (k === 'near') row.lighting = G.landmarks.lighting;
+      }
+      out.rows.push(row);
+    }
+    return out;
+  });
+  h.log('night q=low: ' + JSON.stringify(low));
+  for (const row of low.rows) {
+    const L = row.lighting || {};
+    h.assert(L.night > 0.8 && L.glowNight > 1 && L.poolK > 0.3 && L.pools > 0, row.type + ': night glow + light pools on at q=low (' + JSON.stringify(L) + ')');
+    h.assert(row.near && row.near.lod === 0 && row.near.lit > 0, row.type + ': lit at LOD0 (' + JSON.stringify(row.near) + ')');
+    h.assert(row.far && row.far.lod >= 1 && row.far.lit >= Math.max(1, row.near.lit * 0.5), row.type + ': the LOD1 shell keeps at least half of the lamps (' + JSON.stringify(row.far) + ' vs ' + row.near.lit + ')');
+  }
+  await h.evalG((G, q) => {
+    G.quality.set(q || 'high');
+    G.debug.setTime(12);
+  }, low.prevQ);
+
   const errs = await h.errors();
   h.assert(errs.length === 0, 'no runtime errors (' + errs.map((e) => e.msg).slice(0, 3).join('; ') + ')');
 }

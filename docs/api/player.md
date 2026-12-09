@@ -81,9 +81,38 @@ Modes `follow | aim | first | vehicle | cinematic (sub 'title' | 'death') | free
 `setMode(mode, {blend, sub})`, `cycle()`, `snap()`, `kick(pitch)`, `shake(a, d)` (routes to
 `G.fx.shake` — `consumesFxShake`), `getForward(out)`, `free {pos, yaw, pitch, roll, fov}`, `yaw`,
 `pitch` (positive = down). Portrait framing: FOV 72, character in the lower third, shoulder
-offset; aim shoulder adapts to the aspect. Spherecast collision, auto-align, aim assist (setting
-`aimAssist`), first person hides the head bone, per-class chase rigs, water surface avoidance,
-near / far per mode (far ≥ `CONFIG.CAMERA_FAR`), `G.audio.setListener`.
+offset. Spherecast collision, auto-align, first person hides the head bone, per-class chase rigs,
+water surface avoidance, near / far per mode (far ≥ `CONFIG.CAMERA_FAR`), `G.audio.setListener`.
+
+- **Aim** (portrait): FOV 60, the boom length is solved from the aspect so the character spans
+  ≤ 25 % of the frame width, left of the crosshair (62_player measures ~18 %); indoors 0.8 × that.
+  Aim pull towards `G.player.aimTarget` reads the setting **`autoAim`** (自動照準 0..1; the old
+  `aimAssist` key is not read); `aimPull` = the pull applied this frame (0 when off / off-target).
+- **Scoped zoom**: while aiming a weapon with `G.weapons.aimFov > 0` (sniper 26°, any def with
+  `zoomFov`) the lens moves to the eye and the FOV becomes `aimFov`; `scoped` (bool). The head is
+  hidden while scoped; shake is damped to 0.4 ×.
+- **Shake**: `G.fx` trauma (`consumesFxShake`) and the own `shake()` are both multiplied by the
+  setting **`cameraShake`** (画面の揺れ 0..1, read every frame) → `shakeScale`; `shakeApplied` =
+  the offset magnitude applied in the last frame (tests).
+- **Vehicles**: `vehicle.cameraHints {dist, height, pitch, lag, fov, turret}` (vspecial: boats,
+  plane, heli, tank, hover car, UFO) win over the `def.dims` defaults per class; `turret: true`
+  = lag 0 + the view stays on the turret. `rig` (read only) = the last chase rig `{kind, dist,
+  height, pitch, lag, fov, hinted, turret, minDist}`. The UFO auto-follows like a helicopter.
+- **Indoors** (`indoors`, while `G.interiors.isIndoors` / `interior:enter`…`exit`): boom ≤ 3 m
+  (2.6 crouched), lens height 1.32, FOV 78, boom radius 0.26, the lens is clamped inside the room
+  rectangle (glass fronts / open doors do not let it out), a ceiling probe keeps it 0.3 m under the
+  ceiling, and after 1.5 s standing still without look input whisker probes swing it toward the
+  open side of the room.
+- **Title** (`setMode('cinematic', {sub:'title'})`, menus): slow dolly (±0.06 rad yaw sway, 5.6–6.3
+  m boom), the player in the lower third left of centre, aimed at the best visible landmark
+  (200–2600 m, LOS-checked) or the skyline, else the most open street heading; re-validated
+  every 2 s (`title` = its state: `{ok, target, tx, ty, tz, …}`), never through a wall.
+- `shotClear(from, to, {margin=1.5, skipEnd=2.5, excludeBody, veg=true})` → bool: the shared
+  line-of-sight probe for scripted cameras (stunt cinematic, title): ground check, a 0.25 m
+  spherecast (TERRAIN | STATIC | PROP), 9 rays at `margin` around the line, and the vegetation
+  crowns / trunks along it (`G.vegetation.treesNear`; trees far from the player have no
+  colliders). `lastBlock` = why the last probe failed (`ground | los | margin | tree | canopy |
+  trunk`).
 
 ## Interaction (`G.interaction`)
 
@@ -97,3 +126,11 @@ Carried entities: `onCarry, onDrop, onThrow(player, vel)`; thrown ones get `thro
 Fields: `current, target, holdProgress (0..1), charge (0..1)`; `refresh(), trigger(), list(e),
 menu(e), carry(e), drop(), throwCarried(speed), shove(e), sit(e)`. Carrying: attack held =
 charge with a dotted arc preview, release = throw; interact = put down.
+
+Pausing prompts and taps:
+- `enabled` (get / set): the plain base switch. Reads `false` while any suspend token is out.
+- `suspend(token = 'default')` → nesting count; `resume(token)` → `enabled`. Reentrant per token
+  (every suspend needs one resume), owners with different tokens never undo each other, unknown
+  tokens are ignored. `suspendedBy` → the tokens out. Prefer tokens over toggling `enabled` (a
+  cutscene that saves and restores `enabled` can clobber another owner). Holds are cleared on
+  `debug:resetState`.

@@ -554,6 +554,31 @@ async function run(page, h) {
     h.assert(atl.cells <= atl.cap + 30 && atl.same, 'the cell map stays bounded and a cached text is reused (' + atl.cells + ' cells)');
   }
 
+  // ---- sign atlas uploads: > 32 new cells in one frame are queued, mipmaps at most once a frame --------
+  const bat = await h.evalG((G) => {
+    const A = G.landmarks.atlas;
+    if (!A) return { missing: true };
+    G.debug.advance(0.05); // the texture is live on the GPU
+    const u0 = Object.assign({}, A.uploads);
+    const tag = 'b' + G.time.frame + ' ';
+    for (let i = 0; i < 80; i++) A.sign(tag + i, 'shop');
+    // several flushes in one frame (chunk builds flush as they go)
+    A.flush();
+    A.flush();
+    A.flush();
+    const u1 = Object.assign({}, A.uploads);
+    for (let k = 0; k < 6 && A.uploads.queued > 0; k++) G.debug.advance(1 / 30);
+    const u2 = Object.assign({}, A.uploads);
+    return { u0, u1, u2 };
+  });
+  h.log('atlas uploads: ' + JSON.stringify(bat));
+  if (!bat.missing) {
+    const { u0, u1, u2 } = bat;
+    h.assert(u1.full === u0.full && u1.cells - u0.cells <= 32 && u1.queued >= 80 - 32, '80 new cells in one frame: ≤ 32 sub-uploads, the rest queued, no full upload (' + (u1.cells - u0.cells) + ' up, ' + u1.queued + ' queued, full ' + u0.full + '→' + u1.full + ')');
+    h.assert(u2.queued === 0 && u2.full === u0.full && u2.cells - u0.cells >= 80, 'the queue drains over the next frames by sub-uploads (' + (u2.cells - u0.cells) + ' cells, ' + u2.queued + ' left)');
+    h.assert(u2.mipsMaxFrame <= 1 && u2.mips > u0.mips, 'mipmaps regenerated at most once per frame (max ' + u2.mipsMaxFrame + ', ' + (u2.mips - u0.mips) + ' generations)');
+  }
+
   // ---- memory plateau over a round trip --------------------------------------------------------------
   const mem = await h.evalG((G) => {
     const spots = ['hospital', 'casino', 'convenience_store', 'fire_station'].map((t) => G.world.poisOfType(t).slice().sort((p, q) => Math.hypot(p.x, p.z) - Math.hypot(q.x, q.z))[0]).filter(Boolean);

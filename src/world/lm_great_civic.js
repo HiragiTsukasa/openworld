@@ -93,6 +93,12 @@ function carousel(ctx, x, z) {
   B.collide(x - 0.7, 0.5, z - 0.7, x + 0.7, 6.5, z + 0.7);
 }
 
+/** ferris park lamp posts (both LODs: postLamp keeps only the lantern in a far shell) */
+function parkLamps(ctx, rec, hw, hd) {
+  for (let i = 0; i < 6; i++) postLamp(ctx, -hw + 14 + i * ((rec.w - 16) / 5), -hd + 8, 4.2);
+  for (let i = 0; i < 5; i++) postLamp(ctx, -hw + 10 + i * 30, hd - 10, 4.2);
+}
+
 function* ferris_wheel(ctx) {
   const { B, rec } = ctx;
   const hw = rec.w * 0.5;
@@ -182,6 +188,10 @@ function* ferris_wheel(ctx) {
   ctx.spot('wheel', 0, HC, ZC, 0);
   if (!ctx.detail) {
     luckyCat(ctx, -hw + 16, hd - 18, 0.5);
+    // the shell keeps the park's night lights (gate strips, lamp posts): at q=low LOD0 ends at
+    // 160 m and the park would otherwise go dark around the lit wheel
+    for (const x of [-9, 9]) for (let y = 1; y < 7; y += 1.2) lampBox(ctx, x, y, hd - 4 + 0.52, 0.12, 0.12, 0.03, HUE[(y | 0) % 6], -2);
+    parkLamps(ctx, rec, hw, hd);
     return;
   }
   rail(ctx, [[-7, ZC + 1.4], [-7, ZC + 10], [-3, ZC + 10]], PY, 1.05, { col: P.white });
@@ -211,12 +221,8 @@ function* ferris_wheel(ctx) {
   yield;
   const stalls = [['たこ焼き', P.red], ['りんご飴', col(0xff3d71)], ['クレープ', col(0xf2c41d)], ['射的', col(0x2d7fd0)]];
   for (let i = 0; i < stalls.length; i++) yatai(ctx, -30 + i * 9, 0, hd - 36, 0, stalls[i][1], stalls[i][0]);
-  for (let i = 0; i < 6; i++) {
-    const x = -hw + 8 + i * ((rec.w - 16) / 5);
-    tree(ctx, x, 0, -hd + 6, 1.1, 'round');
-    postLamp(ctx, x + 6, -hd + 8, 4.2);
-  }
-  for (let i = 0; i < 5; i++) postLamp(ctx, -hw + 10 + i * 30, hd - 10, 4.2);
+  for (let i = 0; i < 6; i++) tree(ctx, -hw + 8 + i * ((rec.w - 16) / 5), 0, -hd + 6, 1.1, 'round');
+  parkLamps(ctx, rec, hw, hd);
   for (let i = 0; i < 4; i++) bench(ctx, -36 + i * 24, 0, hd - 46, 'x');
   for (const x of [-hw + 6, hw - 6]) for (let z = -hd + 16; z < hd - 10; z += 16) tree(ctx, x, 0, z, 1.0, 'round');
   ctx.spot('plaza', 0, 0, hd - 12, PI);
@@ -331,6 +337,8 @@ function* stadium(ctx) {
     lampBox(ctx, 0, 0, 0.65, 2.8, 1.3, 0.06, [3.2, 3.2, 3], ctx.lod ? -2 : -3);
     B.pop();
   }
+  // far shell: the forecourt lamp row stays lit at night (lantern only)
+  if (!ctx.detail) for (let i = 0; i < 8; i++) postLamp(ctx, -hw + 12 + i * ((rec.w - 24) / 7), hd - 2, 5);
   // pitch markings, goals
   if (ctx.detail) {
     const L = 52;
@@ -630,12 +638,13 @@ function* shrine(ctx) {
     for (let i = 0; i < 8; i++) B.box('wood', -1.1 + i * 0.29, 1.0, 0.1, -0.88 + i * 0.29, 1.3, 0.13, { col: col(0xe8d7b0), faces: 's' });
     for (const x of [-1.2, 1.2]) B.box('wood', x - 0.05, 0, -0.05, x + 0.05, 1.7, 0.05, { col: P.cedar });
     B.pop();
-    // lanterns strung along the front, name board on a post
-    for (let i = 0; i < 6; i++) chochin(ctx, -hx + 0.8 + i * ((2 * hx - 1.6) / 5), top + 5.0, zh + 1.1, 0.7);
+    // name board on a post
     B.box('wood', hw - 1.6, top, zFront - 0.3, hw - 1.4, top + 2.6, zFront - 0.1, { col: P.cedar });
     K.signBoard(ctx, hw - 1.5, top + 1.6, zFront + 0.0, 0.45, 's', ctx.sign(rec.name, ST.woodV), { h: 1.8, depth: 0.05 });
     K.lightPool(ctx, 0, zh + 2, 4, C.warmwhite, 0.35);
   }
+  // lanterns strung along the hall front (also in the far shell: the night silhouette)
+  for (let i = 0; i < 6; i++) chochin(ctx, -hx + 0.8 + i * ((2 * hx - 1.6) / 5), top + 5.0, zh + 1.1, 0.7);
   ctx.spot('torii', 0, top, zFront + 1, PI);
 }
 
@@ -652,8 +661,9 @@ function pagoda(ctx, x, z, y, base, n, storey) {
         B.box('plaster', x - w * 0.16, yy + 0.3, z + s * w * 0.42 - 0.02, x + w * 0.16, yy + h * 0.8, z + s * w * 0.42 + 0.02, { col: col(0xf0e8d0), faces: s > 0 ? 's' : 'n' });
         B.box('plaster', x + s * w * 0.42 - 0.02, yy + 0.3, z - w * 0.16, x + s * w * 0.42 + 0.02, yy + h * 0.8, z + w * 0.16, { col: col(0xf0e8d0), faces: s > 0 ? 'e' : 'w' });
       }
-      if (i === 0) lampBox(ctx, x, yy + 1.2, z + w * 0.43, 0.6, 0.6, 0.02, P.warm, -1.2);
     }
+    // lit doorway on the ground storey (kept in the far shell)
+    if (i === 0) lampBox(ctx, x, yy + 1.2, z + w * 0.43, 0.6, 0.6, 0.02, P.warm, -1.2);
     yy += h;
     S.jroof(B, 'roof_tile', x - w * 0.42, z - w * 0.42, x + w * 0.42, z + w * 0.42, yy, w * 0.16, { over: w * 0.3, lift: 0.45, sag: 0.35, col: P.kawara, under: col(0xa63c2a), steps: ctx.lod ? 2 : 4, ridge: 0.01 });
     yy += w * 0.12;
@@ -705,6 +715,11 @@ function* temple(ctx) {
     for (let i = 0; i < 4; i++) chochin(ctx, -1.5 + i, top + 3.6, gz + 0.95, 0.55);
     K.lightPool(ctx, px, -hd + base + 4, 5, C.warmwhite, 0.3);
     ctx.spot('pagoda', px, top, -hd + base + 3.5, PI);
+  } else {
+    // far shell: the gate lanterns and the bell-tower lamp keep the temple readable at night
+    const gz = rec.lotless ? hd - 7 : hd - 2;
+    for (let i = 0; i < 4; i++) lampBox(ctx, -1.5 + i, top + 3.3, gz + 0.95, 0.22, 0.28, 0.22, [1, 0.3, 0.14], -1.4);
+    lampBox(ctx, bx, top + 3.6, bz, 0.35, 0.35, 0.35, P.warm, -1.2);
   }
 }
 

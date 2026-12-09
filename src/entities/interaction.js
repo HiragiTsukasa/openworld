@@ -351,12 +351,54 @@ function updateArc(player) {
   if (landed) a.ring.position.set(x, y + 0.01, z);
 }
 
+/** suspend tokens → nesting count (G.interaction.suspend / resume) */
+const holds = new Map();
+let baseEnabled = true;
+
 export const interaction = registerSystem({
   name: 'interaction',
   order: 66,
 
-  /** false disables prompts and taps (cutscenes) */
-  enabled: true,
+  /**
+   * true while prompts and taps work: the base switch (assignable: `enabled = false` for a
+   * cutscene, restore the saved value after) AND no outstanding suspend() token.
+   */
+  get enabled() {
+    return baseEnabled && holds.size === 0;
+  },
+  set enabled(v) {
+    baseEnabled = !!v;
+  },
+
+  /**
+   * suspend(token = 'default') — reentrant pause of prompts and taps: every suspend(token) needs
+   * one resume(token); different owners use different tokens and never undo each other.
+   * @returns {number} nesting count of that token
+   */
+  suspend(token) {
+    const k = token === undefined || token === null ? 'default' : token;
+    const n = (holds.get(k) || 0) + 1;
+    holds.set(k, n);
+    this.holdProgress = 0;
+    return n;
+  },
+
+  /**
+   * resume(token = 'default') — ends one suspend(token). Unknown tokens are ignored.
+   * @returns {boolean} true when interaction is active again
+   */
+  resume(token) {
+    const k = token === undefined || token === null ? 'default' : token;
+    const n = holds.get(k) || 0;
+    if (n <= 1) holds.delete(k);
+    else holds.set(k, n - 1);
+    return this.enabled;
+  },
+
+  /** tokens currently suspending interaction (copy) */
+  get suspendedBy() {
+    return Array.from(holds.keys());
+  },
   /** best interaction right now: {id, label, icon, ...} or null */
   current: null,
   /** the entity `current` belongs to */
@@ -777,6 +819,11 @@ export const interaction = registerSystem({
 
   init() {
     G.events.on('tap:world', (hit) => this._onTap(hit));
+    // tests: a scenario never leaves interaction suspended for the next one
+    G.events.on('debug:resetState', () => {
+      holds.clear();
+      baseEnabled = true;
+    });
     G.events.on('player:state', () => {
       scanTimer = 0;
     });

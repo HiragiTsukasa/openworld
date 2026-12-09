@@ -819,36 +819,40 @@ function* airfield(ctx) {
   const half = (d.width || 45) * 0.5 + 1.5;
   const L = rec.d;
   const end = d.end || 0; // -1: first piece (threshold at −z), 1: last piece
-  // lamps grow with distance so the rows still read at night from afar (bloom does the rest)
+  // lamps grow with distance so the rows still read at night from afar (bloom does the rest).
+  // Airfield lighting burns day and night (always-on glow, base level by day): the edge rows read
+  // as bright points on a dark post against the pale concrete, not as grey boxes
   const big = ctx.lod === 2 ? 7 : ctx.lod === 1 ? 3.5 : 2.4;
   const step = ctx.lod === 2 ? 60 : 30;
   for (let z = -L / 2 + 10; z <= L / 2 - 5; z += step) {
     for (const x of [-half, half]) {
       const y = gy(ctx, x, z);
-      if (ctx.detail) B.cyl('metal_painted', x, y, z, 0.08, 0.35, { col: P.steel, segs: 4 });
-      lampBox(ctx, x, y + 0.3 + 0.08 * big, z, 0.14 * big, 0.08 * big, 0.14 * big, [2.6, 2.4, 1.6], -3.5);
+      if (ctx.detail) B.cyl('metal_painted', x, y, z, 0.09, 0.35, { col: P.darksteel, segs: 4 });
+      // caution zone: the end pieces burn amber (the classic last-600 m yellow), white elsewhere
+      lampBox(ctx, x, y + 0.3 + 0.08 * big, z, 0.14 * big, 0.08 * big, 0.14 * big, end ? [3.2, 2.1, 0.5] : [2.8, 2.6, 1.7], 2.6);
     }
   }
   yield;
   if (end) {
     const zt = end < 0 ? -L / 2 + 4 : L / 2 - 4;
     // threshold bar (green) + approach lights beyond (red / white crossbars)
-    for (let x = -half + 2; x <= half - 2; x += 3) lampBox(ctx, x, gy(ctx, x, zt) + 0.3, zt, 0.25 * big, 0.12 * big, 0.25 * big, P.greenHot, -2.5);
+    for (let x = -half + 2; x <= half - 2; x += 3) lampBox(ctx, x, gy(ctx, x, zt) + 0.3, zt, 0.25 * big, 0.12 * big, 0.25 * big, P.greenHot, 1.9);
+    // (end −1: the threshold is at the piece's −z edge, so "beyond" is further −z, and back)
     for (let k = 1; k <= 6; k++) {
-      const z = zt - end * (k * 30);
+      const z = zt + end * (k * 30);
       for (let x = -6; x <= 6; x += 3) {
         const y = gy(ctx, x, z);
         if (ctx.detail) B.cyl('metal_painted', x, y, z, 0.07, 1.2, { col: col(0xd85a1a), segs: 4 });
-        lampBox(ctx, x, y + 1.3, z, 0.2 * big, 0.12 * big, 0.2 * big, k > 4 ? P.redHot : [3, 2.8, 2], -2.5);
+        lampBox(ctx, x, y + 1.3, z, 0.2 * big, 0.12 * big, 0.2 * big, k > 4 ? P.redHot : [3, 2.8, 2], 1.9);
       }
     }
-    // PAPI (4 boxes, left side)
+    // PAPI (4 boxes, left side, 60 m in from the threshold, lamps facing the approach)
     for (let i = 0; i < 4; i++) {
       const x = -half - 12 - i * 9;
-      const z = zt + end * 60;
+      const z = zt - end * 60;
       const y = gy(ctx, x, z);
       B.box('metal_painted', x - 1, y, z - 0.6, x + 1, y + 0.9, z + 0.6, { col: P.white });
-      lampBox(ctx, x, y + 0.6, z - end * 0.62, 0.5 * big, 0.2 * big, 0.04, i < 2 ? P.redHot : P.whiteHot, -3);
+      lampBox(ctx, x, y + 0.6, z + end * 0.62, 0.5 * big, 0.2 * big, 0.04, i < 2 ? P.redHot : P.whiteHot, 2.2);
     }
   }
   // spots: runway centre line at the piece centre (+ the threshold on the end pieces)

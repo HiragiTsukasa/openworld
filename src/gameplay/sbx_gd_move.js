@@ -63,12 +63,18 @@ function turnTo(p, want, rate, dt) {
   p.yaw += d * Math.min(1, rate * dt);
   return d;
 }
-function anim(p, name) {
-  if (p._gdAnim === name || !p.character) return;
-  p._gdAnim = name;
-  p.character.setState(name);
+/** character state for a gadget; `seat` = a SEATS gadget pose ridden through the 'ride' state */
+function anim(p, name, seat) {
+  const key = seat || name;
+  if (p._gdAnim === key || !p.character) return;
+  p._gdAnim = key;
+  if (seat) p._gdSeat = true;
+  p.character.setState(name, seat ? { seat } : undefined);
 }
 function leaveAnim(p) {
+  // a gadget seat override must not leak into the next car / bike the player gets on
+  if (p._gdSeat && p.character) p.character.setParams({ seat: null });
+  p._gdSeat = false;
   p._gdAnim = '';
   if (p.motion) p.motion.animState = null; // the foot state re-applies its pose
   const g = p.character && p.character.group;
@@ -529,8 +535,9 @@ export const skateState = {
     const ch = p.character;
     if (!ch) return;
     const air = K.air > 0.15;
-    anim(p, air ? (K.vy > 0 ? 'jump' : 'fall') : K.boost ? 'crouch' : K.s > 1 ? 'walk' : 'idle');
-    ch.setParams({ speed: K.boost ? 0 : Math.min(1.3, K.s * 0.12), lean: 0, turn: K.lean });
+    if (air) anim(p, K.vy > 0 ? 'jump' : 'fall');
+    else anim(p, 'ride', 'skate');
+    ch.setParams({ speed: air ? Math.min(1.3, K.s * 0.12) : K.s, lean: K.boost ? 1 : 0, turn: K.lean });
     if (ch.group) ch.group.rotation.z = -K.lean * 0.25;
     if (K.boots) {
       for (const b of K.boots) {
@@ -576,8 +583,9 @@ export const hoverboardState = {
     const ch = p.character;
     if (!ch) return;
     const air = K.air > 0.25;
-    anim(p, air ? 'jump' : 'idle');
-    ch.setParams({ speed: 0, lean: 0, turn: K.lean });
+    anim(p, 'ride', 'hoverboard');
+    K.tuck = damp(K.tuck || 0, air ? 1 : K.boost ? 0.35 : 0, 6, dt);
+    ch.setParams({ speed: 0, lean: K.tuck, turn: K.lean });
     K.bob += dt;
     const lift = 0.38 + Math.sin(K.bob * 2.6) * 0.035;
     const g = ch.group;

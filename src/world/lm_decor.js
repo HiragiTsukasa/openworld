@@ -144,29 +144,32 @@ export function waterCooler(ctx, x, z) {
  * workbench(ctx, x, z, len, dir, opts) — garage workbench standing against the wall line through
  * (x, z), front facing `dir`: steel frame, wooden top with a vice and clutter, lower shelf,
  * painted tool pegboards above (goods kind `tools`), optional roll-cab tool chest at the +u end
- * (`opts.chest`, colour `opts.chestCol`).
+ * (`opts.chest`, colour `opts.chestCol`). `opts.depth` (0.38–0.72 m, default 0.72) makes the
+ * narrow wall-bench variant for tight spots.
  */
 export function workbench(ctx, x, z, len, dir, opts) {
   const B = ctx.B;
   const rng = ctx.rng;
   const o = opts || {};
   const h = len * 0.5;
-  wallBox(B, 'int_furn', x, z, dir, -h, 0.86, h, 0.92, 0.02, 0.72, { col: C.wood, faces: 'nsewtb' });
-  wallBox(B, 'int_furn', x, z, dir, -h + 0.04, 0.3, h - 0.04, 0.34, 0.06, 0.66, { col: C.darkgrey });
+  // depth: 0.72 m full bench, down to ~0.4 m for the narrow wall-bench variant (tight gaps)
+  const D = Math.max(0.38, Math.min(0.72, o.depth || 0.72));
+  wallBox(B, 'int_furn', x, z, dir, -h, 0.86, h, 0.92, 0.02, D, { col: C.wood, faces: 'nsewtb' });
+  wallBox(B, 'int_furn', x, z, dir, -h + 0.04, 0.3, h - 0.04, 0.34, 0.06, D - 0.06, { col: C.darkgrey });
   for (const u of [-h + 0.06, h - 0.1]) {
-    for (const d of [0.06, 0.62]) wallBox(B, 'int_furn', x, z, dir, u, 0.04, u + 0.05, 0.86, d, d + 0.05, { col: C.charcoal });
+    for (const d of [0.06, D - 0.1]) wallBox(B, 'int_furn', x, z, dir, u, 0.04, u + 0.05, 0.86, d, d + 0.05, { col: C.charcoal });
   }
   // vice + clutter on top
-  wallBox(B, 'int_furn', x, z, dir, h - 0.45, 0.92, h - 0.2, 1.06, 0.5, 0.74, { col: C.navy });
+  wallBox(B, 'int_furn', x, z, dir, h - 0.45, 0.92, h - 0.2, 1.06, D - 0.22, D + 0.02, { col: C.navy });
   for (let i = 0; i < 3; i++) {
     const u = -h + 0.25 + rng.range(0, Math.max(0.1, len - 1.1));
     const w = 0.12 + rng.range(0, 0.25);
-    wallBox(B, 'int_furn', x, z, dir, u, 0.92, u + w, 0.92 + 0.05 + rng.range(0, 0.14), 0.15, 0.15 + 0.1 + rng.range(0, 0.2), { col: rng.pick([C.red, C.steel, C.charcoal, C.orange, C.yellow]) });
+    wallBox(B, 'int_furn', x, z, dir, u, 0.92, u + w, 0.92 + 0.05 + rng.range(0, 0.14), 0.15, Math.min(D - 0.05, 0.15 + 0.1 + rng.range(0, 0.2)), { col: rng.pick([C.red, C.steel, C.charcoal, C.orange, C.yellow]) });
   }
   // under-bench boxes
-  wallBox(B, 'int_furn', x, z, dir, -h + 0.2, 0.34, -h + 0.75, 0.62, 0.12, 0.6, { col: C.red });
-  wallBox(B, 'int_furn', x, z, dir, -h + 0.85, 0.34, -h + 1.3, 0.55, 0.12, 0.6, { col: C.steel });
-  wallSolid(ctx, x, z, dir, -h, h, 0, 0.74, 0.95);
+  wallBox(B, 'int_furn', x, z, dir, -h + 0.2, 0.34, -h + 0.75, 0.62, 0.12, D - 0.12, { col: C.red });
+  if (len > 1.9) wallBox(B, 'int_furn', x, z, dir, -h + 0.85, 0.34, -h + 1.3, 0.55, 0.12, D - 0.12, { col: C.steel });
+  wallSolid(ctx, x, z, dir, -h, h, 0, D + 0.02, 0.95);
   // pegboards (4:1 cells) a finger off the wall
   const nseg = Math.max(1, Math.round(len / 2.2));
   const sl = len / nseg;
