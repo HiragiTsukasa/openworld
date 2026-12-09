@@ -470,7 +470,7 @@ export default async (page, h) => {
     G.ui.banner('工業地帯', '港湾エリア', { style: 'area' }); // waits for the mission banner
     G.ui.objective('テスト車に乗れ', { sub: '残り 02:45' });
     G.ui.notify('テッコツロック', { icon: 'radio', sub: 'ロック' });
-    G.ui.subtitle('相手は黒鉄レーシングの見習い二人。2位以内でゴールしなさい。', { speaker: 'ミサキ', duration: 9 });
+    G.ui.subtitle('相手は黒鉄レーシングの見習い二人。2位以内でゴールしなさい。', { speaker: 'ミサキ', duration: 6 });
     G.police.setLevel(2);
     const T = G.transit && G.transit.taxi;
     if (T && T._meter) T._meter(true);
@@ -481,13 +481,16 @@ export default async (page, h) => {
   h.assert(misOk, 'mission layout check runs in a car with the taxi meter');
   const mis = await sample('mission', [0, 1, 1.2, 1.2]);
   await h.evalG((G) => G.ui.notify('ラジオ: テッコツロック', { icon: 'radio', sub: 'ロック' }));
-  const mis2 = await sample('mission', [0.2, 1, 1.5]);
+  // the district name waits for room (radio popup + subtitle in a car), then shows
+  const mis2 = await sample('mission', [0.2, 1, 1.5, 1.5, 1.5]);
   mis.styles.push(...mis2.styles);
   mis.hits.push(...mis2.hits);
   for (const k of mis2.blocks) mis.blocks.add(k);
   h.assert(mis.hits.length === 0, 'mission + area banner + objective + radio + subtitle + taxi meter + activity panel + wanted 2 never overlap ' + mis.hits.join(' || '));
-  h.assert(mis.styles[0] === 'mission' && mis.styles.includes('area'), 'the area banner follows the mission banner (' + mis.styles.join(',') + ')');
+  h.assert(mis.styles[0] === 'mission' && mis.styles.includes('area'), 'the area banner follows the mission banner once there is room (' + mis.styles.join(',') + ')');
   h.assert(has(mis.blocks, ['banner', 'radio', 'subtitle', 'objective', 'wanted', 'taxi', 'actpanel']), 'mission layout check saw every block (' + [...mis.blocks].join(',') + ')');
+
+  h.log('layout banners: race ' + race.styles.join(',') + ' | mission ' + mis.styles.join(','));
 
   // 3) helicopter on touch: the job chip finds a slot clear of the touch buttons (and has no [J])
   const heli = await h.evalG((G) => {

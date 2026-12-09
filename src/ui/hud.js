@@ -163,7 +163,7 @@ const CSS = `
   --dur:3s;animation:mg-ban-in .55s cubic-bezier(.2,.9,.3,1.1) both}
 .mg-banner.out{animation:mg-ban-out .45s forwards}
 .mg-banner{isolation:isolate}
-.mg-hud.mg-ban .mg-feed{opacity:0;transition:opacity .25s}
+.mg-hud.mg-ban .mg-feed,.mg-hud.mg-feed-hold .mg-feed{opacity:0;transition:opacity .25s}
 .mg-feed{transition:opacity .25s}
 .mg-banner .bt{font-weight:900;letter-spacing:.12em;text-indent:.12em;line-height:1.1;text-shadow:0 2px 0 rgba(0,0,0,.35),0 4px 24px rgba(0,0,0,.6)}
 .mg-banner .bs{margin-top:8px;font-weight:700;font-size:14px;letter-spacing:.1em;text-indent:.1em;color:#e6e9f2;text-shadow:var(--mg-ts)}
@@ -284,6 +284,7 @@ let bannerStyle = '';
 let pendingArea = null;
 /** keys holding area banners back (race countdown, intros …) */
 const areaHolds = new Set();
+const feedHolds = new Set();
 /**
  * Docked panels laid out by the HUD: 'right' = stacked under the top-right cluster (taxi meter,
  * activity panels), 'top' = first in the top-centre stage (pushes the objective flow down),
@@ -734,6 +735,9 @@ function layoutStage() {
     const pref = banOn ? Math.round(H * (st === 'area' ? 0.39 : st === 'down' || st === 'busted' ? 0.4 : 0.34)) : Math.round(H * 0.3);
     const need = bh + (midH ? gapB + midH : 0);
     const stageBot = stackTop - radioH; // the radio popup (when it shows) tops the bottom stack
+    // room for a district (area) banner under the objective: area names never make the objective
+    // yield, they wait for room instead (banner / update loop)
+    stage.areaSpace = Math.round(stageBot - 10 - (free + 6));
     const lim = stageBot - (midH ? 8 : pad + 4);
     let yieldObj = false;
     let yieldDocks = false;
@@ -1164,7 +1168,7 @@ function pumpToasts() {
   const now = G.time.now;
   // while a banner holds the stage (or a panel covers the HUD) the feed is hidden: visible toasts
   // keep their time and queued ones wait
-  const held = bannerExpire > 0 || bannerOutAt > 0 || !!ui.panelOpen;
+  const held = bannerExpire > 0 || bannerOutAt > 0 || !!ui.panelOpen || feedHolds.size > 0;
   for (let i = toasts.length - 1; i >= 0; i--) {
     const t = toasts[i];
     if (held && !t.out) {
@@ -1378,7 +1382,7 @@ const api = {
     }
     const o = opts || {};
     const style = o.style || 'area';
-    if (style === 'area' && areaHeld()) {
+    if (style === 'area' && (areaHeld() || !areaFits(subtitle))) {
       pendingArea = { title, sub: subtitle, opts: o, t: G.time.now };
       return;
     }
@@ -1419,6 +1423,18 @@ const api = {
     if (!key) return;
     if (on) areaHolds.add(key);
     else areaHolds.delete(key);
+  },
+
+  /**
+   * holdFeed(key, on) — while any key is held the toast feed steps aside like during a banner
+   * (visible toasts keep their time, queued ones wait). For short critical moments: the fishing
+   * bite '!' uses it.
+   */
+  holdFeed(key, on) {
+    if (!key) return;
+    if (on) feedHolds.add(key);
+    else feedHolds.delete(key);
+    if (root) root.classList.toggle('mg-feed-hold', feedHolds.size > 0);
   },
 
   /**
@@ -1647,6 +1663,11 @@ function areaHeld() {
   return (bannerExpire > 0 || bannerOutAt > 0) && bannerStyle !== 'area';
 }
 
+/** an area banner (title + line [+ sub]) fits under the objective without making it yield */
+function areaFits(sub) {
+  return !(stage.areaSpace < (sub ? 74 : 56));
+}
+
 Object.assign(ui, api);
 /** true while a banner is on screen (markers fade speech bubbles, toasts wait) */
 Object.defineProperty(ui, 'bannerShown', { get: () => bannerExpire > 0 || bannerOutAt > 0, configurable: true });
@@ -1856,10 +1877,18 @@ export const hud = registerSystem({
       layoutStage();
     }
     // an area banner that waited for an intro: show it once the stage is free (if still fresh)
+    if (pendingArea && (now - pendingArea.t >= 12 || now < pendingArea.t)) pendingArea = null;
     if (pendingArea && bannerExpire === 0 && bannerOutAt === 0 && !areaHeld()) {
-      const pa = pendingArea;
-      pendingArea = null;
-      if (now - pa.t < 12 && now >= pa.t) ui.banner(pa.title, pa.sub, pa.opts);
+      // waiting for room (radio popup / subtitle / tall vehicle controls): re-measure twice a second
+      if (!areaFits(pendingArea.sub) && !(now - S.areaCheck < 0.5)) {
+        S.areaCheck = now;
+        layoutStage();
+      }
+      if (areaFits(pendingArea.sub)) {
+        const pa = pendingArea;
+        pendingArea = null;
+        ui.banner(pa.title, pa.sub, pa.opts);
+      }
     }
     if (S.bloom > 0) S.bloom = Math.max(0, S.bloom - rdt * 3);
     if (!this.visible) return;

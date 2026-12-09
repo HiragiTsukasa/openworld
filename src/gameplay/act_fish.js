@@ -281,6 +281,7 @@ const fishing = {
       if (G.hud && G.hud.relayout) G.hud.relayout();
     }
     s.defer(() => {
+      if (G.ui && G.ui.holdFeed) G.ui.holdFeed('act_fish', false);
       if (!ui) return;
       ui.n.classList.remove('on');
       ui.big.classList.remove('on');
@@ -659,6 +660,8 @@ function drawUi(d) {
   setUi('ph', ph, () => {
     d.ctl.label('attack', labels[ph] || '決定', ph === 'reel' ? 'reload' : 'fish');
     p.big.classList.toggle('on', ph === 'bite');
+    // the bite is short: the toast feed steps aside so nothing covers the '!'
+    if (G.ui && G.ui.holdFeed) G.ui.holdFeed('act_fish', ph === 'bite');
     p.red.style.display = ph === 'reel' ? '' : 'none';
     if (ph === 'bite') {
       // one layout read per bite: the '!' must stay above the panel
