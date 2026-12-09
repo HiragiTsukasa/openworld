@@ -3,7 +3,10 @@
 //   node tools/shot.mjs --out /abs/path.png [--w 390 --h 844] [--q high] [--pos x,z] [--time 18]
 //        [--weather rain] [--seed N] [--eval "<js; has G; may be async>"] [--advance 2]
 //        [--frames 3] [--script file.mjs] [--release] [--touch 0|1] [--dpr 1] [--settle 15000]
+//        [--gc]
 //
+// --gc launches Chromium with `window.gc()` exposed and precise performance.memory (heap
+// budgets: tools/shot.d/stab_budget.mjs).
 // Order: load (?test=1) → settle → --eval → advance → settle → render --frames frames →
 // screenshot. Prints console errors, G.debug.errors and a stats JSON line; exits 1 when the
 // page reported errors (the PNG is still written).
@@ -48,6 +51,7 @@ async function main() {
     dpr: flags.dpr,
     touch: flags.touch !== '0',
     readyTimeout: (Number(flags.timeout) || 240) * 1000,
+    args: flags.gc ? ['--js-flags=--expose-gc', '--enable-precise-memory-info'] : undefined,
   });
   const { page, problems } = game;
   const h = makeHelpers(page);

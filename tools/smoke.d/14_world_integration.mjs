@@ -290,10 +290,12 @@ export default async (page, h) => {
       const { st, ang, spd } = a;
       G.vehicles.clear();
       if (G.traffic && G.traffic.clearNear) G.traffic.clearNear({ x: st.x, y: 0, z: st.z }, 80);
-      G.debug.teleport(st.x, st.z);
+      const yaw = st.yaw;
+      // the player waits 6 m behind the start (a car spawned onto the player capsule gets
+      // pushed / tipped by the depenetration) and is seated instantly below
+      G.debug.teleport(st.x - Math.sin(yaw) * 6, st.z - Math.cos(yaw) * 6);
       G.debug.advance(0.1, { render: false });
       G.debug.seedRandom(1400 + Math.round(ang * 100));
-      const yaw = st.yaw;
       const car = G.vehicles.spawn('sedan', { pos: { x: st.x, z: st.z }, yaw });
       // diagnostics: what the car touched besides the ground (a failure names the obstacle)
       const touched = [];
@@ -301,6 +303,7 @@ export default async (page, h) => {
         if (touched.length < 6 && other && other.type !== 'player') touched.push((other.type || '?') + ':' + (other.kind || (other.def && other.def.id) || '') + '@' + (c && c.impulse ? c.impulse.toFixed(0) : '?'));
       }, { minImpulse: 200 }) : null;
       G.debug.advance(0.6, { render: false });
+      const up0 = !car.upsideDown;
       G.player.enterVehicle(car, 0, { instant: true });
       car.body.setLinvel({ x: Math.sin(yaw) * spd, y: 0, z: Math.cos(yaw) * spd }, true);
       let maxVy = 0;
@@ -331,7 +334,7 @@ export default async (page, h) => {
       const up = !car.upsideDown;
       G.player.exitVehicle({ instant: true });
       G.vehicles.clear();
-      return { ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up, touched: touched.join(' '), start: { x: +st.x.toFixed(1), z: +st.z.toFixed(1), yaw: +yaw.toFixed(2) }, end, ticks };
+      return { ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up, up0, touched: touched.join(' '), start: { x: +st.x.toFixed(1), z: +st.z.toFixed(1), yaw: +yaw.toFixed(2) }, end, ticks };
     }, { st: starts[i], ang, spd });
     kb.push(run);
   }

@@ -1,0 +1,148 @@
+// MUGEN CITY — performance budget probe (stab-core).
+//
+//   node tools/shot.mjs --gc --q high --script tools/shot.d/stab_budget.mjs
+//   node tools/shot.mjs --gc --q low  --script tools/shot.d/stab_budget.mjs
+//   env: STAB_OUT=/abs/dir (screenshots + budget-<q>.json; default shots/stab), STAB_VIEWS=day,night,heli
+//
+// Three views with ambient traffic / pedestrians on: downtown day (findDriveSpot(-20, 120) at
+// 13:00, street level), neon night (findDriveSpot(774, 236) at 22:00) and a helicopter view 240 m
+// over downtown. Per view: G.debug.stats() (draw calls, triangles, geometries, textures, bodies),
+// performance.memory after a forced GC (`--gc`), the CPU-side bytes of every geometry / texture
+// reachable from the scene (the biggest heap consumers) and module stats. Budgets (ARCHITECTURE
+// §3.8 + stab-core): high ≤ 900k tris / 250 draws, low ≤ 400k tris / 100 draws.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { SHOTS } from '../lib.mjs';
+
+const BUDGET = { high: { tris: 900000, draws: 250 }, low: { tris: 400000, draws: 100 }, medium: { tris: 650000, draws: 170 }, ultra: { tris: 1400000, draws: 350 } };
+
+export default async (page, h) => {
+  const out = process.env.STAB_OUT || path.join(SHOTS, 'stab');
+  fs.mkdirSync(out, { recursive: true });
+  const want = String(process.env.STAB_VIEWS || 'day,night,heli').split(',');
+  const q = await h.evalG((G) => G.quality.level);
+  const rows = [];
+  for (const view of want) {
+    const setup = await h.evalG((G, view) => {
+      G.debug.camRelease();
+      const V = {
+        day: { x: -20, z: 120, hour: 13 },
+        night: { x: 774, z: 236, hour: 22 },
+        heli: { x: -20, z: 120, hour: 13 },
+      }[view];
+      if (!V) return null;
+      G.debug.setTime(V.hour);
+      G.debug.setWeather('clear');
+      const spot = G.debug.findDriveSpot(V.x, V.z, { length: 60 }) || { x: V.x, z: V.z, yaw: 0 };
+      G.debug.teleport(spot.x, spot.z);
+      G.player.teleport(spot.x, NaN, spot.z, spot.yaw || 0);
+      if (G.cameraRig) {
+        G.cameraRig.yaw = spot.yaw || 0;
+        if (G.cameraRig.snap) G.cameraRig.snap();
+      }
+      // a lived-in city: ambient traffic and pedestrians as in a real session
+      if (G.traffic) G.traffic.ambient = true;
+      if (G.npcs) G.npcs.ambient = true;
+      if (G.animals) G.animals.ambient = true;
+      G.debug.settle(40000);
+      return { x: Math.round(spot.x), z: Math.round(spot.z), yaw: spot.yaw || 0 };
+    }, view);
+    if (!setup) continue;
+    // populate (traffic / npcs spawn over a few seconds), keep streaming settled
+    for (let i = 0; i < 4; i++) {
+      await h.advance(2, { render: false });
+      await h.settle(20000);
+    }
+    if (view === 'heli') {
+      await h.evalG((G, s) => {
+        const gy = G.world.groundAt(s.x, s.z);
+        const fx = Math.sin(s.yaw);
+        const fz = Math.cos(s.yaw);
+        G.debug.cam(s.x - fx * 160, gy + 240, s.z - fz * 160, s.x + fx * 120, gy, s.z + fz * 120);
+      }, setup);
+      await h.advance(0.5, { render: false });
+      await h.settle(20000);
+    }
+    const file = await h.shot(path.join(out, 'budget_' + q + '_' + view + '.png'));
+    const m = await h.evalG((G) => {
+      if (typeof window.gc === 'function') {
+        window.gc();
+        window.gc();
+      }
+      const s = G.debug.stats();
+      const mem = performance.memory ? { used: Math.round(performance.memory.usedJSHeapSize / 1048576), total: Math.round(performance.memory.totalJSHeapSize / 1048576) } : null;
+      // CPU-side bytes of geometries / textures reachable from the scene, by owner name
+      const seenG = new Set();
+      const seenT = new Set();
+      let geoB = 0;
+      let texB = 0;
+      const byOwner = {};
+      const ownerOf = (o) => {
+        let p = o;
+        for (let i = 0; i < 6 && p; i++, p = p.parent) if (p.parent === G.scene) return p.name || p.type;
+        return o.name || o.type;
+      };
+      const texBytes = (t) => {
+        const img = t && t.image;
+        if (!img) return 0;
+        if (img.data && img.data.byteLength) return img.data.byteLength;
+        if (img.width && img.height) return img.width * img.height * 4 * (Array.isArray(img) ? img.length : 1);
+        return 0;
+      };
+      G.scene.traverse((o) => {
+        const g = o.geometry;
+        if (g && !seenG.has(g)) {
+          seenG.add(g);
+          let b = 0;
+          for (const k in g.attributes) {
+            const a = g.attributes[k];
+            if (a && a.array) b += a.array.byteLength;
+          }
+          if (g.index && g.index.array) b += g.index.array.byteLength;
+          if (o.isInstancedMesh && o.instanceMatrix) b += o.instanceMatrix.array.byteLength;
+          geoB += b;
+          const k = ownerOf(o);
+          byOwner[k] = (byOwner[k] || 0) + b;
+        }
+        const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+        for (const mt of mats) {
+          for (const key of ['map', 'normalMap', 'roughnessMap', 'emissiveMap', 'metalnessMap', 'aoMap', 'alphaMap']) {
+            const t = mt[key];
+            if (t && !seenT.has(t)) {
+              seenT.add(t);
+              texB += texBytes(t);
+            }
+          }
+        }
+      });
+      const top = Object.entries(byOwner).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => k + ':' + Math.round(v / 1048576) + 'MB');
+      const sys = {};
+      for (const name of ['buildings', 'props', 'vegetation', 'chunks', 'traffic', 'npcs', 'characters', 'terrain', 'roadmesh', 'landmarks']) {
+        const x = G[name];
+        if (!x || typeof x.stats !== 'function') continue;
+        try {
+          const st = x.stats();
+          const flat = {};
+          for (const k in st) if (typeof st[k] === 'number') flat[k] = Math.round(st[k] * 100) / 100;
+          sys[name] = flat;
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      return {
+        draws: s.drawCalls, tris: s.tris, geometries: s.geometries, textures: s.textures, programs: s.programs,
+        bodies: s.bodies, npcs: s.npcs, vehicles: s.vehicles, chunks: s.chunks, heapMB: mem ? mem.used : s.heapMB, heapTotalMB: mem ? mem.total : null,
+        sceneGeoMB: Math.round(geoB / 1048576), sceneTexMB: Math.round(texB / 1048576), sceneGeos: seenG.size, sceneTex: seenT.size, top,
+        radii: Object.assign({}, G.chunks && G.chunks.radii), sys,
+      };
+    });
+    const b = BUDGET[q] || BUDGET.high;
+    const row = Object.assign({ q, view, ok: m.tris <= b.tris && m.draws <= b.draws, file }, m);
+    rows.push(row);
+    console.log('BUDGET ' + q + ' ' + view + '  draws ' + m.draws + '/' + b.draws + '  tris ' + Math.round(m.tris / 1000) + 'k/' + Math.round(b.tris / 1000) + 'k  heap ' + m.heapMB + ' MB  sceneGeo ' + m.sceneGeoMB + ' MB  tex ' + m.sceneTexMB + ' MB  npcs ' + m.npcs + ' veh ' + m.vehicles + (row.ok ? '  OK' : '  OVER'));
+    console.log('   top ' + m.top.join(' '));
+    await h.evalG((G) => G.debug.camRelease());
+  }
+  fs.writeFileSync(path.join(out, 'budget-' + q + '.json'), JSON.stringify(rows, null, 1));
+};

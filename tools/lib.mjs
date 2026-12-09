@@ -53,14 +53,15 @@ export function gameUrl({ file = 'dev.html', params = {} } = {}) {
 
 /**
  * openGame(opts) → {browser, context, page, problems, url, close()}.
- * opts: {file, params, width=390, height=844, touch=true, dpr=1, readyTimeout=180000, wait=true}
+ * opts: {file, params, width=390, height=844, touch=true, dpr=1, readyTimeout=180000, wait=true,
+ *        args: extra Chromium flags (e.g. ['--js-flags=--expose-gc'])}
  * `problems` collects console errors and uncaught page errors: [{type, text, stack}].
  */
 export async function openGame(opts = {}) {
   const width = Number(opts.width) || 390;
   const height = Number(opts.height) || 844;
   const touch = opts.touch !== false;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(opts.args ? { args: opts.args } : undefined);
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: Number(opts.dpr) || 1,

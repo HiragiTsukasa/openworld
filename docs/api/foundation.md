@@ -26,6 +26,14 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `G.time.pushScale(v)` → `release()`: temporary time-scale request (slow motion, kill cams,
   cheats). `G.time.scale` (read) is the minimum of the base value and all active requests;
   assigning `G.time.scale` only sets the base. `fx.slowmo()` and the slow-motion cheat use it.
+  `G.time.scaleRequests` (count) and `G.time.resetScale()` (tests only: drops every request, base
+  1 — the smoke harness calls it between scenarios).
+* `G.setFpsCap(30 | 60)` → active cap; `G.fpsCap`. At 30 the requestAnimationFrame loop skips
+  refreshes that arrive earlier than 33.3 − 4 ms after the last processed one (≈ 30 fps on 60 /
+  90 / 120 Hz displays; the processed frame gets the whole dt) and calls
+  `G.quality.setFrameCap(33.3)` so dynamic resolution holds 33 ms instead of 60 Hz. Invalid
+  values → 60. `G.run()` applies the saved `fpsCap` setting (`G.settings`) before the first
+  frame; `ui/settingsui.js` calls it on change. `G.frame()` / `G.debug.advance()` ignore it.
 * World limit: `CONFIG.WORLD_LIMIT` (8160) / `CONFIG.WORLD_EDGE_ZONE` (200). The player capsule
   and `player.teleport` clamp |x|, |z| to the limit; `G.physics.keepInWorld(body)` (called by
   `G.vehicles` for every physics-mode vehicle) brakes / pushes dynamic bodies back inside the
@@ -101,6 +109,11 @@ Everything in the contract is implemented as written unless listed under **Devia
   `getInteractions`).
 * `simulate(state)` **replaces** the simulated state (`move`, `buttons`, axes persist until the
   next call; `look`, `taps` are one-shot); `simulate(null)` clears it.
+* `bike` context only: `pitch` = rider lean from the stick's vertical axis (touch stick +
+  simulated `move.y`, pull back = +1; 25 % dead zone, rescaled) plus Ctrl / C (lean back = +1).
+  `player_vehicle` forwards it as `controls.pitch` → `bike.js` wheelie (> 0.35 with throttle) /
+  stoppie (< −0.35 with hard braking). Tests: `simulate({move: {x: 0, y: -0.9}, throttle: 1,
+  brake: 0})` (the explicit axes override the move-derived pedals). Cars never get a pitch.
 * Desktop keys: WASD / arrows, Space, Shift, C, E, F, R, Q (next weapon), Z (previous), T
   (weapon wheel), X, H, L, N (radio; also R in vehicles), V, Tab, M, Esc / P, B, G, 1 / 2
   (special1 / special2), J / K (attack / aim without pointer lock), mouse buttons while the
@@ -149,6 +162,8 @@ Everything in the contract is implemented as written unless listed under **Devia
   faster, the frame rate is capped by the display / browser (30 Hz power saving, throttled
   iframe): the scale is restored and the cap (`G.quality.frameCapMs`) becomes the target until
   frames run clearly faster again.
+* `G.quality.setFrameCap(ms)` (0 = none) — a deliberate frame cap the resolution controller
+  targets; `frameCapMs` reports max(learned cap, set cap).
 * Quality keys beyond §3.8: `minRenderScale, shadowSoft, bloomLevels, fxaa, anisotropy,
   textureSize, lod0Radius, lod1Radius, lod2Radius, physicsRadius, parkedCap, animalCap, decalCap,
   debrisCap, vegetationDensity, propDensity, waterQuality, cloudQuality, dynamicLights,
@@ -194,6 +209,18 @@ Everything in the contract is implemented as written unless listed under **Devia
 
 * Test mode (`?test=1`): no realtime loop (add `&live=1` to keep it), pixel ratio 1, seeded
   `Math.random`, no storage writes, no CSS animations, instant fades, no pointer lock.
+* `G.debug.advance(s, {render = true, renderEach = false})`: `renderEach` renders every simulated
+  frame (recordings, render-dependent checks; slow headless). While frames run unrendered
+  `G.debug.simNoRender` is true — `characters` then keeps posing every character within 90 m of
+  the camera (normally a character nobody saw for 3 frames is posed every 12th frame), so riders
+  and pedestrians are in their real pose after `advance(…, {render: false})`. Other systems that
+  skip work for unseen objects may read the same flag. `G.debug.renderedFrames` counts frames
+  rendered through the debug API (tests).
+* `G.debug.showcase(obj, {time})`: `'night'` (also `'dusk'`, `'dawn'`, `'day'` or an hour 0..24,
+  night from 20:00 to 04:30 with ramps) dims and cools the studio lights, darkens the backdrop,
+  turns the environment down and drives `G.materials.setNight(k)` (re-applied every frame while the
+  showcase is up) so lamps, lenses, windows and signs light up; `showcase(null)` hands the night
+  factor back to the sky.
 * `G.debug` extras: `render()`, `screenStats()`, `clearErrors(match?)`, `setOverlay(on)`,
   `camActive`, `log(tag, ...)`. `showcase()` hides the HUD unless `{ui: true}`.
   `seedRandom(seed)` replaces `Math.random` with a seeded generator (mulberry32) so an
@@ -207,9 +234,25 @@ Everything in the contract is implemented as written unless listed under **Devia
 * Bound objects (`G.physics.bind`) are interpolated: with exact 1/60 s frames (`advance`) they
   trail the body by one tick.
 * `tools/lib.mjs` helpers passed to scenarios / scripts: `evalG, advance, settle, assert,
-  assertNear, shot, stats, errors, simulate, reset, wait, expectProblem(regex), log`.
-  `node tools/smoke.mjs [filter] [--q low] [--release]`; scenarios may
-  `export const timeout = seconds`. `40_robustness` covers the engine edge cases (world edge,
+  assertNear, shot, stats, errors, simulate, reset, snapshotBoot, wait, expectProblem(regex),
+  log`; exports `seedFor(name)`, `openGame({args})` (extra Chromium flags).
+  `node tools/smoke.mjs [filter] [--q low] [--release] [--ordered] [--repeat N] [--no-isolate]`;
+  scenarios may `export const timeout = seconds`. **Isolation:** after the base checks the
+  harness records the boot values (`h.snapshotBoot()`: traffic / npcs / animals `density` +
+  `ambient`, `animals.sharksEnabled`, vehicles `holdOutsidePhysics` / `runOverPlayer` /
+  `maxVehicles`, `police.ignorePlayer`, `weather.auto`, `missions.results`, `chunks.viewScale`,
+  clock, day length, weather, quality) and runs the **standard reset** before every scenario
+  (`h.reset({full: true, seed: seedFor(file)})`, every step guarded: simulated input, debug cam,
+  showcase, panels, phone, minimap, pause menu, time scale, mission abort, activity stop, world
+  events, gadget, chaos, wanted level, player on foot / respawned / healthy / scale 1 / no
+  abilities, non-persistent vehicles despawned, `G.debug.resetState()`, boot values restored,
+  teleport to `G.world.spawnPoint` + settle + 0.25 s, `seedRandom`). After every scenario it runs
+  the light reset (`h.reset()`). `--ordered` runs the filters in the given order (repeats allowed)
+  to reproduce order-dependent failures; `--repeat N` runs the list N times in one page.
+* `node tools/shot.mjs --gc …` exposes `window.gc()` and precise `performance.memory`;
+  `tools/shot.d/stab_budget.mjs` measures draw calls, triangles, retained heap and the CPU-side
+  geometry / texture bytes reachable from the scene at downtown day, neon night and a 240 m
+  helicopter view (`STAB_OUT`, `STAB_VIEWS`), against the budgets in *Performance budgets*. `40_robustness` covers the engine edge cases (world edge,
   saves, settings, jobs, time scale, dynamic resolution); `50_production` boots `index.html`
   without `?test=1` in its own browser context (title → はじめる → real frames → save → reload →
   つづきから) and `artifact.html` inside `<iframe sandbox="allow-scripts">`. All scenarios share one page: the harness calls `h.reset()`
@@ -253,6 +296,21 @@ foot, drive, night, map, bird, coast and the 360x640 / 430x932 layouts → `shot
 * Chunk providers after boot, in order: `terrain` (46), `roadmesh` (48), `buildings` (50),
   `props` (52), `vegetation` (54), `landmarks` (56), `interiors` (58) — the last five are the
   empty stubs their module owners replace.
+
+## Streaming view distance (`G.chunks`)
+
+* `G.chunks.setViewScale(k)` (0.5..1.5, default 1) → applied scale; `G.chunks.viewScale`. The
+  user's 描画距離: `lod1 = preset × min(1.25, k)`, `lod2 = preset × k`; lod0 / physics stay at the
+  preset (detail and colliders). The scale lives in chunks and `readRadii()` re-applies it on
+  every `quality:change` (level / detect), so a quality switch never drops it.
+  `ui/settingsui.js` calls it for the `viewDistance` setting.
+
+## Test hooks in gameplay modules
+
+* `G.inventory` listens to `debug:resetState`: back to the new-game loadout (fists equipped,
+  phone, no other weapons / items / ammo; a running reload is cancelled).
+* `G.animals.spawn(kind, {calm: true})`: a dog never barks at or walks up to the player on its
+  own (it still reacts to petting, feeding, damage and gunfire) — deterministic pet tests.
 
 ## Deviations / open points
 

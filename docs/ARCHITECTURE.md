@@ -199,6 +199,10 @@ Game starts 08:00; the clock is saved by core (save key `time`). Temporary slow 
 Page visibility: core suspends the loop while the page is hidden (`G.suspend('hidden')`) and
 emits `app:hidden` / `app:visible` (audio stops / resumes on them).
 
+Frame-rate cap: `G.setFpsCap(30 | 60)` (`G.fpsCap`) — at 30 the realtime loop skips every other
+display refresh (any refresh rate) and dynamic resolution targets 33 ms; applied from the saved
+`fpsCap` setting at boot and by the settings UI. `G.frame()` / `G.debug.advance()` are unaffected.
+
 ### 3.3 Events (`G.events.on(name, fn)`, `.off`, `.emit(name, payload)`, `.once`)
 
 Canonical events (payload fields). Emit them when relevant; listen freely. Emitters may reuse
@@ -319,7 +323,7 @@ Unified action state, identical for touch and keyboard/mouse:
 G.input.move        // {x, y}  -1..1 (y = forward)
 G.input.look        // {dx, dy} radians accumulated this frame (consumed by camera)
 G.input.steer, G.input.throttle, G.input.brake      // -1..1 / 0..1 / 0..1 (vehicle contexts)
-G.input.pitch, G.input.roll, G.input.yaw, G.input.lift   // aircraft contexts
+G.input.pitch, G.input.roll, G.input.yaw, G.input.lift   // aircraft contexts (pitch also 'bike': lean)
 G.input.btn(name)   // {down, pressed, released, heldTime}
 G.input.setContext(ctx)   // gameplay base context: 'foot'|'car'|'bike'|'boat'|'heli'|'plane'|'tank'|'passenger'|...
 G.input.pushContext(ctx) → restore()   // UI overlay ('menu'|'photo'|...) on top of the base
@@ -354,7 +358,9 @@ Desktop: WASD move, mouse look (pointer lock on canvas click, optional), Space j
 sprint, C crouch, E interact, F enter/exit, LMB attack, RMB aim, R reload, Q/E-wheel weapons,
 Tab phone, M map, Esc pause, H horn, L lights, V camera, G gadget, B emote, X handbrake.
 Vehicles: W/S throttle/brake, A/D steer, Space handbrake. Aircraft: W/S pitch, A/D roll, Q/E yaw,
-Shift/Ctrl throttle.
+Shift/Ctrl throttle. Two-wheelers (`bike` context only): the stick's vertical axis is the rider's
+lean → `G.input.pitch` (pull back = +1 nose up → wheelie with throttle; push forward + hard
+braking = stoppie; 25 % dead zone), keyboard Ctrl / C = lean back. Cars never get a pitch.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -849,20 +855,32 @@ news, garage, contacts, creative/spawn, photo, radio, stats, settings), full map
 
 ```js
 G.debug.errors                       // [{msg, stack, system, t}] — any entry fails smoke
-G.debug.advance(seconds, {render})   // run fixed ticks + updates synchronously (no wall clock)
+G.debug.advance(seconds, {render, renderEach})   // run fixed ticks + updates synchronously (no
+                                     // wall clock); renders once at the end (render:false: never,
+                                     // renderEach: every frame). Unrendered frames set
+                                     // G.debug.simNoRender: characters near the camera keep posing
 G.debug.settle(maxMs)                // flush jobs (chunk generation) around the camera target
 G.debug.teleport(x, z, y?)           // + ensureLoadedAround
 G.debug.setTime(hour), G.debug.setWeather(name), G.debug.setQuality(level)
 G.debug.cam(px,py,pz, tx,ty,tz) / G.debug.camRelease()     // free camera override for screenshots
 G.debug.spawnVehicle(id, opts), G.debug.enterVehicle(v), G.debug.spawnNpc(opts), G.debug.give(item, n)
-G.debug.showcase(object3d | null, {distance, yaw, pitch, bg})   // isolated model viewer
+G.debug.showcase(object3d | null, {distance, yaw, pitch, bg, time})   // isolated model viewer;
+                                     // time 'night' | 'dusk' | hour → dim moonlit studio + night-lit emissives
 G.debug.stats()                      // {fps, frameMs, drawCalls, tris, bodies, entities, npcs, vehicles, chunks, jobs, heapMB}
 G.debug.register(name, fn)           // modules add their own helpers: G.debug.<name>
 G.debug.seedRandom(seed | null)      // tests: seeded Math.random from here on (null restores)
 G.debug.resetState()                 // tests: emits `debug:resetState` — modules drop persistent
-                                     // gameplay bookkeeping (npc reputation …); the smoke harness
-                                     // calls it after every scenario (scenarios stay independent)
+                                     // gameplay bookkeeping (npc reputation, inventory → new-game
+                                     // loadout …); the smoke harness calls it around every scenario
 ```
+
+Smoke isolation: every scenario starts from the harness's *standard reset* (`h.reset({full: true,
+seed})`, tools/lib.mjs): simulated input / debug camera / showcase / panels / phone / pause off,
+mission / activity / world events / gadget ended, wanted level cleared, player on foot and
+healthy, non-persistent vehicles removed, `G.debug.resetState()`, boot flags (traffic / npc /
+animal density + ambient, vehicle holds, view scale …), boot clock / weather / quality restored,
+player at `G.world.spawnPoint` and settled, then `Math.random` seeded from the scenario name.
+Scenarios still set up what they measure explicitly (teleport → settle → verify colliders → seed).
 
 URL params (dev/test only; production never requires them): `?test=1` (skip title, no audio,
 no save, fixed pixel ratio 1, deterministic), `&q=low|medium|high|ultra`, `&seed=N`,
