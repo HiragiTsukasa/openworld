@@ -3,6 +3,10 @@
 // 1. Stunt jumps at every `stunt_jump` POI: driving off the ramp lip fast launches a scored jump
 //    with slow motion, a letterbox and a side camera; scored on distance, height, rotation and
 //    landing quality (パーフェクト / ナイス / ラフ / クラッシュ) → medals, first-clear money, records.
+//    The side camera is picked among candidates with line-of-sight probes (G.cameraRig.shotClear:
+//    physics + tree crowns, ≥ 1.5 m from blockers), keeps re-checking its sight line while it
+//    travels with the car and falls back to the chase cam; the HUD, the touch controls
+//    (G.touch.setVisible) and the toast feed (G.ui.holdFeed) step aside for the whole cinematic.
 // 2. Free-form stunt combos anywhere while driving (outside missions / activities): air time,
 //    flips, barrel rolls, spins, near misses, drifts and wheelies add points and a multiplier on
 //    the combo meter; the combo banks into money after a calm moment, a crash loses it.
@@ -235,8 +239,19 @@ function launch(J, v) {
     safe(() => G.ui.hud.setVisible(false), 'hud');
     jump.hud = true;
   }
+  // touch buttons and the toast feed leave the letterboxed shot (restored by endJumpFx)
+  const T = G.touch;
+  if (slow && T && typeof T.setVisible === 'function') {
+    jump.touchWas = T.visible !== false;
+    safe(() => T.setVisible(false), 'touch');
+    jump.touch = true;
+  }
+  if (slow && G.ui && typeof G.ui.holdFeed === 'function') {
+    safe(() => G.ui.holdFeed('stunt_jump', true), 'feed');
+    jump.feed = true;
+  }
   const R = G.cameraRig;
-  if (slow && R && R.setMode && R.free) {
+  if (slow && R && R.setMode && R.free && pickSide(jump)) {
     jump.prevMode = R.mode;
     safe(() => R.setMode('free', { blend: 0 }), 'cam');
     jump.cam = true;
@@ -247,30 +262,223 @@ function launch(J, v) {
 }
 
 const _cp = new THREE.Vector3();
+const _ct = new THREE.Vector3();
+const _cs = new THREE.Vector3();
+const _cm = new THREE.Vector3();
+// side-camera candidates: [side (+1 = right of the run-up), lateral m, along m (from the lip), height m]
+const SIDE_CANDS = [
+  [1, 16, 12, 4],
+  [-1, 16, 12, 4],
+  [1, 20, 6, 6],
+  [-1, 20, 6, 6],
+  [1, 13, 18, 5],
+  [-1, 13, 18, 5],
+  [1, 24, 14, 9],
+  [-1, 24, 14, 9],
+  [1, 18, -2, 7],
+  [-1, 18, -2, 7],
+  // crane shots over the tree line, then steep overhead shots (forest ramps)
+  [1, 20, 12, 13],
+  [-1, 20, 12, 13],
+  [1, 28, 14, 18],
+  [-1, 28, 14, 18],
+  [1, 10, 12, 24],
+  [-1, 10, 12, 24],
+  [1, 6, 4, 22],
+  [-1, 6, 4, 22],
+  [1, 14, 16, 32],
+  [-1, 14, 16, 32],
+  // behind and above the run-up, looking along the flight (ramps hemmed in by trees)
+  [1, 3, -11, 8],
+  [-1, 3, -11, 8],
+  [1, 4, -15, 13],
+  [-1, 4, -15, 13],
+];
+
+// sample points of a typical flight: [m past the lip, m above the lip]
+const FLIGHT = [
+  [0, 0.8],
+  [3, 1.6],
+  [6, 2.2],
+  [9, 2.6],
+  [13, 3.0],
+  [18, 3.2],
+  [23, 2.6],
+  [28, 1.4],
+];
+
+function shotClear(from, to, v, margin) {
+  const R = G.cameraRig;
+  if (!R || typeof R.shotClear !== 'function') return true;
+  return R.shotClear(from, to, { margin: margin === undefined ? 1.5 : margin, excludeBody: v && v.body ? v.body : null, skipEnd: 2.2 });
+}
+
+/** chooses the side camera: sees the lip and the mid-flight point, clear of trees and walls */
+function pickSide(jp) {
+  const J = jp.J;
+  const W = G.world;
+  const lx = J.fz;
+  const lz = -J.fx;
+  // score: the lens clear of everything (≥ 1.5 m) and seeing the lip, then the number of
+  // visible flight samples (the early ones count double: that is when the car is closest
+  // to the trees the ramp stands among); the first candidate seeing the whole flight wins
+  let best = -1;
+  let bestScore = 0;
+  for (let i = 0; i < SIDE_CANDS.length; i++) {
+    const c = SIDE_CANDS[i];
+    const x = J.lipX + J.fx * c[2] + lx * c[0] * c[1];
+    const z = J.lipZ + J.fz * c[2] + lz * c[0] * c[1];
+    const gy = W && W.heightAt ? W.heightAt(x, z) : J.lipY;
+    _cs.set(x, Math.max(J.lipY + c[3], (Number.isFinite(gy) ? gy : J.lipY) + 2.5), z);
+    let score = 0;
+    let all = true;
+    for (let k = 0; k < FLIGHT.length; k++) {
+      const f = FLIGHT[k];
+      _cm.set(J.lipX + J.fx * f[0], J.lipY + f[1], J.lipZ + J.fz * f[0]);
+      const ok = shotClear(_cs, _cm, jp.v, k === 0 ? 1.5 : 0);
+      if (k === 0 && !ok) {
+        score = -1;
+        break;
+      }
+      if (ok) score += k < 4 ? 2 : 1;
+      else all = false;
+    }
+    if (stunts.debugCams) stunts.debugCams.push(i + ':' + score);
+    if (score > bestScore) {
+      best = i;
+      bestScore = score;
+      jp.camStart = jp.camStart || { x: 0, y: 0, z: 0 };
+      jp.camStart.x = _cs.x;
+      jp.camStart.y = _cs.y;
+      jp.camStart.z = _cs.z;
+      if (all) break;
+    }
+  }
+  // at least the launch and part of the climb in view, else the chase cam stays
+  jp.cand = bestScore >= 6 ? best : -1;
+  if (jp.cand < 0) return false;
+  const c = SIDE_CANDS[best];
+  jp.side = c[0];
+  jp.lat = c[1];
+  jp.along = c[2];
+  jp.hgt = c[3];
+  // side cams let the car fly past them; close (behind / overhead) cams keep their offset
+  jp.follow = c[1] >= 10 ? 'side' : 'offset';
+  jp.ox = jp.camStart.x - J.lipX;
+  jp.oy = jp.camStart.y - J.lipY;
+  jp.oz = jp.camStart.z - J.lipZ;
+  return true;
+}
+
+/** a clear angle around the car's current position (car-relative candidates) → jp.goal */
+function reacquire(jp) {
+  const J = jp.J;
+  const v = jp.v;
+  const W = G.world;
+  const vx = v.velocity ? v.velocity.x : J.fx;
+  const vz = v.velocity ? v.velocity.z : J.fz;
+  const hl = Math.hypot(vx, vz) || 1;
+  const fx = vx / hl;
+  const fz = vz / hl;
+  _ct.set(v.pos.x, v.pos.y + 0.8, v.pos.z);
+  _cm.set(v.pos.x + fx * 6, v.pos.y + 1, v.pos.z + fz * 6);
+  for (let i = 0; i < SIDE_CANDS.length; i++) {
+    const c = SIDE_CANDS[i];
+    const along = c[2] * 0.5;
+    _cs.set(v.pos.x + fx * along + fz * c[0] * c[1], v.pos.y + c[3], v.pos.z + fz * along - fx * c[0] * c[1]);
+    const gy = W && W.heightAt ? W.heightAt(_cs.x, _cs.z) : -Infinity;
+    if (Number.isFinite(gy) && _cs.y < gy + 2.5) _cs.y = gy + 2.5;
+    if (shotClear(_cs, _ct, v) && shotClear(_cs, _cm, v, 0)) {
+      jp.goal.x = _cs.x;
+      jp.goal.y = _cs.y;
+      jp.goal.z = _cs.z;
+      jp.follow = 'offset';
+      jp.ox = _cs.x - v.pos.x;
+      jp.oy = _cs.y - Math.max(v.pos.y, J.lipY);
+      jp.oz = _cs.z - v.pos.z;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** back to the chase camera (sight line lost) — the rest of the cinematic stays */
+function dropCam(jp) {
+  const R = G.cameraRig;
+  if (!jp.cam || !R || !R.setMode) return;
+  safe(() => R.setMode(jp.prevMode && jp.prevMode !== 'free' ? jp.prevMode : 'vehicle', { blend: 0.35 }), 'camDrop');
+  jp.cam = false;
+  jp.dropped = true;
+}
+
 function camPose(jp, dt) {
   const R = G.cameraRig;
   if (!R || !R.free || !jp.cam) return;
   const J = jp.J;
   const v = jp.v;
-  const lx = J.fz;
-  const lz = -J.fx;
+  const lx = J.fz * jp.side;
+  const lz = -J.fx * jp.side;
   const f = R.free;
-  // side shot beside the flight path: starts level with the lip, then travels with the car
-  _cp.set(v.pos.x + lx * 15 - J.fx * 5, Math.max(v.pos.y + 3.5, J.lipY + 2), v.pos.z + lz * 15 - J.fz * 5);
+  const W = G.world;
+  const rdt = dt || 0.016;
+  _ct.set(v.pos.x, v.pos.y + 0.8, v.pos.z);
   if (!jp.camInit) {
-    f.pos.set(J.lipX + J.fx * 12 + lx * 16, J.lipY + 4, J.lipZ + J.fz * 12 + lz * 16);
+    f.pos.set(jp.camStart.x, jp.camStart.y, jp.camStart.z);
     jp.camInit = true;
+    jp.goal = { x: f.pos.x, y: f.pos.y, z: f.pos.z };
+    jp.chk = 0;
+    jp.lost = 0;
   } else {
-    const k = 1 - Math.exp(-(dt || 0.016) * 2.2);
-    f.pos.lerp(_cp, k);
+    // travel with the car on the chosen side; only towards points that keep the sight line
+    jp.chk -= rdt;
+    if (jp.chk <= 0) {
+      jp.chk = 0.15;
+      // car-relative side point; when it is blocked, the same point craned up 5 / 10 m
+      let found = false;
+      for (let up = 0; up <= 10 && !found; up += 5) {
+        if (jp.follow === 'offset') _cp.set(v.pos.x + jp.ox, Math.max(v.pos.y, J.lipY) + jp.oy + up, v.pos.z + jp.oz);
+        else _cp.set(v.pos.x + lx * jp.lat - J.fx * 5, Math.max(v.pos.y + 3.5, J.lipY + jp.hgt * 0.6) + up, v.pos.z + lz * jp.lat - J.fz * 5);
+        const gy = W && W.heightAt ? W.heightAt(_cp.x, _cp.z) : -Infinity;
+        if (Number.isFinite(gy) && _cp.y < gy + 2.5) _cp.y = gy + 2.5;
+        found = shotClear(_cp, _ct, v);
+      }
+      if (found) {
+        jp.goal.x = _cp.x;
+        jp.goal.y = _cp.y;
+        jp.goal.z = _cp.z;
+      }
+      // the lens itself must keep seeing the car (a lighter margin: it is already placed);
+      // lost → a hard cut to a clear angle around the car (at most twice), else the chase cam
+      if (shotClear(f.pos, _ct, v, 0.6)) jp.lost = 0;
+      else jp.lost += 0.15;
+      if (jp.lost > 0.45) {
+        if ((jp.cuts || 0) < 2 && reacquire(jp)) {
+          jp.cuts = (jp.cuts || 0) + 1;
+          jp.lost = 0;
+          f.pos.set(jp.goal.x, jp.goal.y, jp.goal.z);
+        } else {
+          dropCam(jp);
+          return;
+        }
+      }
+    }
+    const k = 1 - Math.exp(-rdt * 2.2);
+    f.pos.x += (jp.goal.x - f.pos.x) * k;
+    f.pos.y += (jp.goal.y - f.pos.y) * k;
+    f.pos.z += (jp.goal.z - f.pos.z) * k;
   }
-  const gy = G.world && G.world.heightAt ? G.world.heightAt(f.pos.x, f.pos.z) : 0;
+  const gy = W && W.heightAt ? W.heightAt(f.pos.x, f.pos.z) : 0;
   if (f.pos.y < gy + 2) f.pos.y = gy + 2;
   const dx = v.pos.x - f.pos.x;
   const dy = v.pos.y + 0.8 - f.pos.y;
   const dz = v.pos.z - f.pos.z;
   f.yaw = Math.atan2(dx, dz);
   f.pitch = -Math.atan2(dy, Math.hypot(dx, dz));
+  // after the landing the result card docks at the top: frame the car lower (ease ~0.4 s)
+  if (jp.done) {
+    jp.lowK = Math.min(1, (jp.lowK || 0) + rdt * 2.5);
+    f.pitch -= 0.17 * jp.lowK * jp.lowK * (3 - 2 * jp.lowK);
+  }
   f.roll = 0;
   f.fov = 62;
 }
@@ -284,6 +492,15 @@ function endJumpFx(jp) {
   if (jp.hud && G.ui && G.ui.hud && G.ui.hud.setVisible) {
     safe(() => G.ui.hud.setVisible(true), 'hud');
     jp.hud = false;
+  }
+  if (jp.touch) {
+    const T = G.touch;
+    if (T && typeof T.setVisible === 'function' && jp.touchWas !== false) safe(() => T.setVisible(true), 'touch');
+    jp.touch = false;
+  }
+  if (jp.feed) {
+    if (G.ui && typeof G.ui.holdFeed === 'function') safe(() => G.ui.holdFeed('stunt_jump', false), 'feed');
+    jp.feed = false;
   }
   const R = G.cameraRig;
   if (jp.cam && R && R.setMode) {
@@ -567,7 +784,7 @@ export const stunts = {
   },
 
   state() {
-    return { combo: C.on, pts: C.pts, mult: C.mult, tricks: C.tricks, jump: jump ? { id: jump.J.id, air: jump.air, t: jump.t, done: jump.done } : null, jumps: jumps.length, cleared: Object.keys(done).length, last: this.last };
+    return { combo: C.on, pts: C.pts, mult: C.mult, tricks: C.tricks, jump: jump ? { id: jump.J.id, air: jump.air, t: jump.t, done: jump.done, cam: jump.cam, cand: jump.cand === undefined ? null : jump.cand, dropped: !!jump.dropped, touch: !!jump.touch, feed: !!jump.feed } : null, jumps: jumps.length, cleared: Object.keys(done).length, last: this.last };
   },
 
   save() {

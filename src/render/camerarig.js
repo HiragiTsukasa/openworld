@@ -5,14 +5,19 @@
 //              lower third, small shoulder offset, sphere-cast collision (fast push-in, slow
 //              ease-out), vertical lag on jumps, gentle auto-align behind the movement when the
 //              player does not touch the look control
-//   aim        tight over-the-shoulder, lower look sensitivity, optional aim assist (setting
-//              'aimAssist' 0..1) pulling towards G.player.aimTarget, sniper zoom
+//   aim        over-the-shoulder; in portrait the character keeps to ≤ 25 % of the frame width,
+//              left of the crosshair; lower look sensitivity; aim pull (setting 'autoAim' 0..1)
+//              towards G.player.aimTarget; scoped weapons (G.weapons.aimFov > 0) zoom from the eye
+//   indoors    while G.interiors.isIndoors: shorter, lower boom, wider lens, ceiling-aware
 //   first      first person from the head bone (head hidden); also inside vehicles
 //   vehicle    chase cam: spring arm per class (car / truck / bike / boat / heli / plane / tank
-//              turret), speed FOV + distance, look-into-turn, reverse flip, crash shake
-//   cinematic  slow orbit ({sub:'title'}) or the death cam ({sub:'death'})
+//              turret), or the vehicle's own `cameraHints {dist, height, pitch, lag, fov, turret}`;
+//              speed FOV + distance, look-into-turn, reverse flip, crash shake
+//   cinematic  title shot ({sub:'title'}: slow dolly, the player in the lower third, a landmark or
+//              the skyline behind, picked with line-of-sight probes) or the death cam ({sub:'death'})
 //   free/photo detached camera driven by `free {pos, yaw, pitch, roll, fov}` (fly input)
-// Shake: trauma from G.fx (`consumesFxShake`), own shake(), recoil kick(). Calls
+// Shake: trauma from G.fx (`consumesFxShake`), own shake(), both × setting 'cameraShake' (0..1);
+// recoil kick(). shotClear(from, to) is the shared line-of-sight probe for scripted cameras. Calls
 // G.audio.setListener each frame and drives the `speedLines` post parameter. The water module
 // sets the `underwater` post parameter from the camera position; the rig keeps the lens out of
 // the surface band and exposes `underwater`.
@@ -47,7 +52,31 @@ const _q = new THREE.Quaternion();
 const _qv = new THREE.Quaternion();
 const _v = new THREE.Vector3();
 const _vb = { x: 0, y: 0, z: 0 };
+const _sa = new THREE.Vector3();
+const _sb = new THREE.Vector3();
+const _sd = new THREE.Vector3();
+const _sp = new THREE.Vector3();
+const _sq = new THREE.Vector3();
+const _sc = new THREE.Vector3();
 const castOpts = { groups: 0, excludeBody: null };
+const losOpts = { groups: 0, excludeBody: null };
+const treeBuf = [];
+/** the vegetation record behind the last 'canopy' / 'trunk' / 'tree' refusal (debug) */
+const BLOCK = { x: 0, y: 0, z: 0, h: 0, species: '' };
+const PROBE_DIRS = [
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+  [0, 1, 0],
+  [0.7071, 0, 0.7071],
+  [-0.7071, 0, 0.7071],
+  [0.7071, 0, -0.7071],
+  [-0.7071, 0, -0.7071],
+];
+/** title shot: chosen heading + what it looks at */
+const TITLE = { ok: false, scanT: 0, px: NaN, pz: NaN, yaw: NaN, want: 0, tx: 0, ty: 0, tz: 0, target: '', tries: 0, D: 0 };
+const TITLE_TYPES = ['ferris_wheel', 'radio_tower', 'lighthouse', 'stadium', 'temple', 'observatory', 'train_station', 'airport_terminal', 'dam', 'wind_turbine', 'radio_telescope', 'container_port'];
 
 /** desired pose of the current mode */
 const want = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: BASE_FOV, near: 0.12 };
@@ -82,6 +111,11 @@ const R = {
   cineT: 0,
   sub: 'title',
   vehicleId: null,
+  shakeScale: 1,
+  scoped: false,
+  indoor: false,
+  ceilY: NaN,
+  ceilT: 0,
 };
 
 function damp(cur, target, lambda, dt) {
@@ -147,8 +181,271 @@ function vehicleKind(v) {
   if (ctx === 'heli') return 'heli';
   if (ctx === 'plane') return 'plane';
   if (ctx === 'tank') return 'tank';
+  const c = d.flags && d.flags.controller;
+  if (c === 'ufo' || d.engine === 'ufo') return 'ufo';
   if (d.class === 'truck' || d.class === 'bus' || d.dims.height > 2.4) return 'truck';
   return 'car';
+}
+
+/** crown of a vegetation record as a vertical capsule a→b (returns its radius) */
+function crownOf(tr, a, b) {
+  const h = tr.height > 0 ? tr.height : 6;
+  const r = h * 0.3 + 0.45;
+  a.set(tr.x, tr.y + Math.max(h * 0.3, 0.6), tr.z);
+  b.set(tr.x, tr.y + Math.max(h - r * 0.6, h * 0.5), tr.z);
+  return r;
+}
+
+const _u = new THREE.Vector3();
+const _w = new THREE.Vector3();
+const _r0 = new THREE.Vector3();
+/** squared distance between segments p1→q1 and p2→q2 (Ericson, closest points) */
+function segSegDist2(p1, q1, p2, q2) {
+  _u.subVectors(q1, p1);
+  _w.subVectors(q2, p2);
+  _r0.subVectors(p1, p2);
+  const a = _u.lengthSq();
+  const e = _w.lengthSq();
+  const f = _w.dot(_r0);
+  let s = 0;
+  let t = 0;
+  if (a <= 1e-9 && e <= 1e-9) return _r0.lengthSq();
+  if (a <= 1e-9) t = clamp(f / e, 0, 1);
+  else {
+    const c = _u.dot(_r0);
+    if (e <= 1e-9) s = clamp(-c / a, 0, 1);
+    else {
+      const b = _u.dot(_w);
+      const den = a * e - b * b;
+      s = den > 1e-9 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = clamp(-c / a, 0, 1);
+      } else if (t > 1) {
+        t = 1;
+        s = clamp((b - c) / a, 0, 1);
+      }
+    }
+  }
+  const dx = p1.x + _u.x * s - (p2.x + _w.x * t);
+  const dy = p1.y + _u.y * s - (p2.y + _w.y * t);
+  const dz = p1.z + _u.z * s - (p2.z + _w.z * t);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/** distance² from point c to segment a→b */
+function segDist2(a, b, c) {
+  _sq.subVectors(b, a);
+  const L2 = _sq.lengthSq();
+  let t = L2 > 1e-9 ? ((c.x - a.x) * _sq.x + (c.y - a.y) * _sq.y + (c.z - a.z) * _sq.z) / L2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const dx = a.x + _sq.x * t - c.x;
+  const dy = a.y + _sq.y * t - c.y;
+  const dz = a.z + _sq.z * t - c.z;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/**
+ * line of sight from a camera position to a subject point: physics ray / sphere sweep against
+ * terrain, buildings and props, a clearance ring of `margin` m around the lens, and the
+ * vegetation crowns / trunks (trees far from the player may have no colliders).
+ * → '' when clear, else the reason ('los' | 'margin' | 'tree' | 'canopy' | 'ground').
+ */
+function shotBlock(from, to, o) {
+  const P = G.physics;
+  const margin = o && o.margin >= 0 ? o.margin : 1.5;
+  const skip = o && o.skipEnd >= 0 ? o.skipEnd : 2.5;
+  losOpts.excludeBody = (o && o.excludeBody) || null;
+  const W = G.world;
+  if (W && W.heightAt) {
+    const gy = W.heightAt(from.x, from.z);
+    if (Number.isFinite(gy) && from.y < gy + 0.6) return 'ground';
+  }
+  _sd.subVectors(to, from);
+  const len = _sd.length();
+  if (P && P.raycast && len > skip + 0.1) {
+    const G0 = P.GROUPS;
+    losOpts.groups = G0.TERRAIN | G0.STATIC | G0.PROP;
+    _sa.copy(_sd).multiplyScalar(1 / len);
+    // the sweep stops short of the subject (its own wheels / ground contact)
+    const hit = P.spherecast(from, _sa, 0.25, len - skip, losOpts);
+    if (hit) return 'los';
+    losOpts.groups = G0.STATIC | G0.PROP;
+    for (let i = 0; i < PROBE_DIRS.length && margin > 0; i++) {
+      const d = PROBE_DIRS[i];
+      _sb.set(d[0], d[1], d[2]);
+      if (P.raycast(from, _sb, margin, losOpts)) return 'margin';
+    }
+  }
+  losOpts.excludeBody = null;
+  const V = G.vegetation;
+  if (V && typeof V.treesNear === 'function' && (!o || o.veg !== false)) {
+    // crowns along the sight line (sampled every 8 m) and around the lens
+    const steps = Math.max(1, Math.ceil(len / 8));
+    for (let s = 0; s <= steps; s++) {
+      const k = s / steps;
+      if (len * (1 - k) < skip && s > 0) break;
+      _sp.copy(from).addScaledVector(_sd, k);
+      treeBuf.length = 0;
+      let list;
+      try {
+        list = V.treesNear(_sp, s === 0 ? margin + 7 : 7, treeBuf);
+      } catch (_) {
+        list = null;
+      }
+      if (!list) break;
+      for (let i = 0; i < list.length; i++) {
+        const tr = list[i];
+        if (!tr || tr.broken) continue;
+        const cr = crownOf(tr, _sb, _sc);
+        if (s === 0) {
+          // the lens itself: outside the crown + margin and clear of the trunk
+          if (segDist2(_sb, _sc, from) < (cr + margin) * (cr + margin)) {
+            BLOCK.species = tr.species;
+            return 'tree';
+          }
+          const tdx = from.x - tr.x;
+          const tdz = from.z - tr.z;
+          if (tdx * tdx + tdz * tdz < (margin + (tr.radius || 0.3)) ** 2 && from.y < tr.y + (tr.height || 6)) return 'tree';
+        }
+        // the sight line through a crown (the last metres at the subject are allowed)
+        _sp.copy(to).addScaledVector(_sd, -skip / Math.max(len, 0.01));
+        BLOCK.x = tr.x;
+        BLOCK.y = tr.y;
+        BLOCK.z = tr.z;
+        BLOCK.h = tr.height;
+        BLOCK.species = tr.species;
+        // (the outer leaves are sparse: only the inner ~3/4 of the crown counts)
+        if (segSegDist2(from, _sp, _sb, _sc) < cr * cr * 0.56) return 'canopy';
+        // trunk: a vertical segment from the ground into the crown
+        _sb.set(tr.x, tr.y, tr.z);
+        if (segSegDist2(from, _sp, _sb, _sc) < ((tr.radius || 0.3) + 0.35) ** 2) return 'trunk';
+      }
+    }
+  }
+  return '';
+}
+
+// ---- title shot ------------------------------------------------------------------------------------
+const LM_HEIGHT = { ferris_wheel: 62, radio_tower: 120, lighthouse: 26, stadium: 32, temple: 22, observatory: 22, train_station: 20, airport_terminal: 26, dam: 40, wind_turbine: 80, radio_telescope: 34, container_port: 46 };
+const TITLE_DIST = 6.3;
+const TITLE_OFF = 0.6;
+const TITLE_H = 1.5;
+
+function titleCam(px, py, pz, yaw, sc, out) {
+  const fx = Math.sin(yaw);
+  const fz = Math.cos(yaw);
+  return out.set(px - fx * TITLE_DIST * sc - fz * TITLE_OFF * sc, py + TITLE_H * sc, pz - fz * TITLE_DIST * sc + fx * TITLE_OFF * sc);
+}
+
+/** terrain / near colliders between the lens and a far point (far buildings have no colliders) */
+function farBlocked(from, tx, ty, tz) {
+  const W = G.world;
+  const dx = tx - from.x;
+  const dy = ty - from.y;
+  const dz = tz - from.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (!(len > 1)) return false;
+  if (W && W.heightAt) {
+    for (let i = 1; i <= 16; i++) {
+      const k = i / 17;
+      const gy = W.heightAt(from.x + dx * k, from.z + dz * k);
+      if (Number.isFinite(gy) && gy > from.y + dy * k) return true;
+    }
+  }
+  const P = G.physics;
+  if (P && P.raycast) {
+    losOpts.groups = P.GROUPS.STATIC | P.GROUPS.PROP;
+    losOpts.excludeBody = null;
+    _sb.set(dx / len, dy / len, dz / len);
+    if (P.raycast(from, _sb, Math.min(len, 420), losOpts)) return true;
+  }
+  return false;
+}
+
+/** chooses the title heading: a visible landmark, else the skyline, else the clearest street view */
+function pickTitleShot(t, sc) {
+  const px = t.pos.x;
+  const py = t.pos.y;
+  const pz = t.pos.z;
+  TITLE.px = px;
+  TITLE.pz = pz;
+  TITLE.tries++;
+  const W = G.world;
+  const body = t.body;
+  const cands = [];
+  if (W && W.pois) {
+    for (let i = 0; i < W.pois.length; i++) {
+      const p = W.pois[i];
+      const r = TITLE_TYPES.indexOf(p.type);
+      if (r < 0) continue;
+      const d = Math.hypot(p.x - px, p.z - pz);
+      if (d < 200 || d > 2600) continue;
+      const gy = Number.isFinite(p.y) ? p.y : W.heightAt ? W.heightAt(p.x, p.z) : 0;
+      cands.push({ yaw: Math.atan2(p.x - px, p.z - pz), x: p.x, y: gy + (LM_HEIGHT[p.type] || 30) * 0.55, z: p.z, score: r * 0.15 + d / 2600, name: p.type });
+    }
+  }
+  cands.sort((a, b) => a.score - b.score);
+  if (cands.length > 6) cands.length = 6;
+  // the downtown skyline (セントラル at the origin)
+  const dd = Math.hypot(px, pz);
+  if (dd > 450) cands.push({ yaw: Math.atan2(-px, -pz), x: 0, y: (W && W.heightAt ? W.heightAt(0, 0) : 0) + 60, z: 0, score: 9, name: 'skyline' });
+  const y0 = t.yaw || 0;
+  const street = [0, 0.45, -0.45, 0.9, -0.9, Math.PI, 1.6, -1.6];
+  for (let i = 0; i < street.length; i++) cands.push({ yaw: y0 + street[i], x: NaN, y: 0, z: 0, score: 10 + i, name: 'street' });
+  let best = null;
+  let fallback = null;
+  _sp.set(px, py + 1.45 * sc, pz);
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    titleCam(px, py, pz, c.yaw, sc, _sa);
+    const why = shotBlock(_sa, _sp, { margin: 0.9, skipEnd: 0.5, excludeBody: body });
+    if (why) continue;
+    if (c.name === 'street') {
+      // an open street view: nothing solid for 25 m ahead at eye height
+      const P = G.physics;
+      let open = true;
+      if (P && P.raycast) {
+        losOpts.groups = P.GROUPS.STATIC;
+        losOpts.excludeBody = null;
+        _sb.set(Math.sin(c.yaw), 0, Math.cos(c.yaw));
+        open = !P.raycast(_sp, _sb, 25, losOpts);
+      }
+      if (open) {
+        best = c;
+        break;
+      }
+      if (!fallback) fallback = c;
+      continue;
+    }
+    if (!farBlocked(_sa, c.x, c.y, c.z)) {
+      best = c;
+      break;
+    }
+  }
+  best = best || fallback;
+  TITLE.ok = !!best;
+  const c = best || { yaw: y0, x: NaN, y: 0, z: 0, name: 'street' };
+  if (!Number.isFinite(TITLE.yaw) || TITLE.tries <= 1) TITLE.yaw = c.yaw;
+  TITLE.want = c.yaw;
+  TITLE.tx = c.x;
+  TITLE.ty = c.y;
+  TITLE.tz = c.z;
+  TITLE.target = c.name;
+}
+
+/** zoom FOV of the equipped scoped weapon (G.weapons.aimFov), 0 when none */
+function scopeFov() {
+  const W = G.weapons;
+  if (!W) return 0;
+  let f = 0;
+  try {
+    f = Number(W.aimFov);
+  } catch (_) {
+    f = 0;
+  }
+  return f > 5 && f < 60 ? f : 0;
 }
 
 // ---- first-person head hiding -------------------------------------------------------------------
@@ -216,6 +513,42 @@ export const cameraRig = registerSystem({
   sub: 'title',
   /** blend time (s) used by the next mode switch when not given explicitly */
   blendTime: 0.45,
+  /** setting 'cameraShake' (0..1) as applied this frame */
+  shakeScale: 1,
+  /** shake offset applied to the lens this frame (m; after the setting) — tests / tuning */
+  shakeApplied: 0,
+  /** aim pull strength applied this frame (setting 'autoAim' 0..1; 0 when no target) */
+  aimPull: 0,
+  /** true while a scoped weapon zooms from the eye (G.weapons.aimFov > 0) */
+  scoped: false,
+  /** true while the indoor framing is active (G.interiors.isIndoors) */
+  indoors: false,
+  /** last vehicle rig {dist, height, fov, pitch, lag, hinted, turret, kind} (read only) */
+  rig: null,
+  /** title shot {target: landmark type | 'skyline' | 'street', ok, yaw} (read only) */
+  title: TITLE,
+  /** reason of the last shotClear() refusal ('' = clear) and the tree behind it (debug) */
+  lastBlock: '',
+  blockInfo: BLOCK,
+
+  /**
+   * shotClear(from, to, {margin = 1.5, excludeBody, skipEnd = 2.5, veg = true}) → true when a
+   * camera at `from` sees `to`: no terrain / building / prop on the sight line (sphere sweep,
+   * stopping `skipEnd` m short of the subject), nothing solid within `margin` m of the lens, the
+   * lens outside every tree crown (+ margin) and no crown / trunk across the line
+   * (G.vegetation.treesNear, so trees without colliders count too). Allocation-free; a few casts.
+   */
+  shotClear(from, to, opts) {
+    let why = 'error';
+    try {
+      why = from && to ? shotBlock(from, to, opts || null) : 'error';
+    } catch (_) {
+      why = 'error';
+    }
+    losOpts.excludeBody = null;
+    this.lastBlock = why;
+    return why === '';
+  },
 
   /**
    * setMode(mode, {blend (s), sub}) — switches the camera mode with a smooth blend (unknown
@@ -230,10 +563,21 @@ export const cameraRig = registerSystem({
       return;
     }
     const o = opts || null;
-    if (mode === 'cinematic') this.sub = R.sub = (o && o.sub) || 'title';
+    if (mode === 'cinematic') {
+      const sub = (o && o.sub) || 'title';
+      if (sub === 'title' && (this.mode !== 'cinematic' || R.sub !== 'title')) {
+        TITLE.tries = 0;
+        TITLE.scanT = 0;
+        TITLE.yaw = NaN;
+        TITLE.D = 0;
+        R.cineT = 0;
+      }
+      this.sub = R.sub = sub;
+    }
     if (mode === this.mode) return;
     const prev = this.mode;
     this.mode = mode;
+    if (mode !== 'aim') R.scoped = this.scoped = false;
     const cam = G.camera;
     if (mode === 'first') hideHead(this.target || G.player);
     else restoreHead();
@@ -252,8 +596,9 @@ export const cameraRig = registerSystem({
     }
     if (mode === 'vehicle') {
       R.idleLook = 10;
-      this.pitch = 0.22;
       const t = resolveTarget(this);
+      const hp = t && t.vehicle && t.vehicle.cameraHints ? Number(t.vehicle.cameraHints.pitch) : NaN;
+      this.pitch = Number.isFinite(hp) ? clamp(hp, -0.6, 1.2) : 0.22;
       if (t && t.vehicle) this.yaw = t.vehicle.yaw || t.yaw;
       R.revT = 0;
       R.boatY = NaN;
@@ -364,6 +709,14 @@ export const cameraRig = registerSystem({
       const dv = e.dv || (e.impulse ? e.impulse / Math.max(500, p2.vehicle.def.mass || 1200) : 0);
       if (dv > 2) this.shake(Math.min(1, dv / 18), 0.5);
     });
+    // indoor framing (the interiors module may also be polled: isIndoors)
+    G.events.on('interior:enter', () => {
+      R.indoor = true;
+      R.ceilT = 0;
+    });
+    G.events.on('interior:exit', () => {
+      R.indoor = false;
+    });
   },
 
   start() {
@@ -381,6 +734,10 @@ export const cameraRig = registerSystem({
     const rdt = G.time.paused || freeMode ? Math.min(0.1, G.time.realDt || dt) : dt;
     const input = G.input;
     const p = G.player;
+    const ss = Number(setting('cameraShake', 1));
+    this.shakeScale = R.shakeScale = Number.isFinite(ss) ? clamp(ss, 0, 1) : 1;
+    const I = G.interiors;
+    this.indoors = !!(I && typeof I.isIndoors === 'boolean' ? I.isIndoors : R.indoor) && !this.target;
 
     // look input (sensitivity: the user's setting is applied by input; aim is slower)
     let ldx = input.look.dx;
@@ -464,13 +821,16 @@ export const cameraRig = registerSystem({
     }
     if (R.kick !== 0) cam.rotateX(clamp(R.kick, -0.2, 0.2));
 
-    // shake
+    // shake (× the 画面の揺れ setting)
+    let applied = 0;
     if (mode !== 'photo') {
       const fx = G.fx;
-      if (this.consumesFxShake && fx && fx.shakeOffset && fx.shakeRot) {
+      const sk = R.shakeScale;
+      if (this.consumesFxShake && fx && fx.shakeOffset && fx.shakeRot && sk > 0) {
         const o = fx.shakeOffset;
         const r = fx.shakeRot;
-        const k = mode === 'first' ? 0.4 : 1;
+        const k = (mode === 'first' || this.scoped ? 0.4 : 1) * sk;
+        applied += Math.hypot(o.x, o.y, o.z) * k;
         cam.position.x += o.x * k;
         cam.position.y += o.y * k;
         cam.position.z += o.z * k;
@@ -482,8 +842,9 @@ export const cameraRig = registerSystem({
         R.shakeTime += dt;
         const k = 1 - R.shakeTime / R.shakeDur;
         if (k <= 0) R.shakeAmp = 0;
-        else {
-          const a = R.shakeAmp * k * k;
+        else if (sk > 0) {
+          const a = R.shakeAmp * k * k * sk;
+          applied += a * 0.12;
           const t = G.time.now * 31;
           cam.position.x += Math.sin(t * 1.3) * a * 0.12;
           cam.position.y += Math.sin(t * 1.7 + 1) * a * 0.12;
@@ -492,6 +853,7 @@ export const cameraRig = registerSystem({
         }
       }
     }
+    this.shakeApplied = applied;
 
     // keep the lens out of the water surface band (the water module tints the view)
     const wl = G.world && G.world.waterLevelAt ? G.world.waterLevelAt(cam.position.x, cam.position.z) : -Infinity;
@@ -580,6 +942,47 @@ export const cameraRig = registerSystem({
     }
     R.vehYawPrev = NaN;
 
+    // ---- scoped zoom (G.weapons.aimFov > 0): the lens moves to the eye ----------------------------
+    const zf = mode === 'aim' && !v && !this.target ? scopeFov() : 0;
+    const scoped = zf > 0 && !!p && p.state !== 'swim';
+    if (scoped !== R.scoped) {
+      R.scoped = this.scoped = scoped;
+      if (scoped) hideHead(p);
+      else restoreHead();
+      const cam = G.camera;
+      if (cam && dt > 0 && G.ready) {
+        blend.pos.copy(cam.position);
+        blend.quat.copy(cam.quaternion);
+        blend.fov = cam.fov;
+        blend.t = 0;
+        blend.dur = 0.18;
+      }
+      R.curDist = -1;
+    }
+    if (scoped) {
+      const ch = p.character;
+      let ok = false;
+      if (ch && ch.bone) {
+        const head = ch.bone('head');
+        if (head) {
+          ch.group.updateMatrixWorld();
+          head.getWorldPosition(want.pos);
+          ok = Number.isFinite(want.pos.x);
+        }
+      }
+      if (!ok) want.pos.set(t.pos.x, t.pos.y + (p.crouching ? 1.05 : 1.62) * sc, t.pos.z);
+      want.pos.y += 0.07 * sc;
+      want.pos.x += Math.sin(this.yaw) * 0.16 * sc;
+      want.pos.z += Math.cos(this.yaw) * 0.16 * sc;
+      _e.set(-pitch, this.yaw + Math.PI, 0, 'YXZ');
+      want.quat.setFromEuler(_e);
+      want.fov = zf;
+      want.near = 0.05;
+      this.distance = 0;
+      R.fovP = zf;
+      return true;
+    }
+
     let dist;
     let focusH;
     let shoulder = 0;
@@ -597,6 +1000,8 @@ export const cameraRig = registerSystem({
         dist = 5.2 * sc;
         focusH = 0.4 * sc;
         fov = 58;
+      } else if (!v && p) {
+        return this._poseTitle(t, p, dt, sc);
       } else {
         if (dt > 0) this.yaw += dt * 0.07;
         this.pitch = 0.1 + 0.05 * Math.sin(R.cineT * 0.15);
@@ -635,17 +1040,25 @@ export const cameraRig = registerSystem({
       } else if (p && (p.state === 'glide' || p.state === 'jetpack')) dWant = 6.5;
       let fWant = BASE_FOV + (p && p.sprinting ? 4 : 0);
       let frWant = FOOT_FRAME;
+      const indoor = this.indoors && !aim;
+      if (indoor) {
+        // rooms: a shorter, lower boom and a wider lens (walls / ceiling handled below)
+        dWant = Math.min(dWant, crouch ? 2.6 : 3.0);
+        hWant = crouch ? 1.0 : 1.32;
+        fWant = BASE_FOV + 6;
+        frWant = 0.06;
+      }
       if (aim) {
-        dWant = 2.5;
-        // over the right shoulder: the character sits left of centre, never off-screen on
-        // narrow portrait frames (half the visible half-width)
+        // over the right shoulder. Portrait: far enough that the character (≈ 0.5 m wide) keeps
+        // to ≤ 25 % of the frame width, centred at a quarter of the width (crosshair area clear)
         const cam = G.camera;
         const aspect = cam && cam.aspect > 0 ? cam.aspect : 0.46;
-        sWant = clamp(0.5 * dWant * Math.tan((29 * Math.PI) / 180) * aspect, 0.22, 0.6);
-        hWant = crouch ? 1.15 : 1.56;
-        frWant = 0.055;
-        const inv = G.inventory;
-        fWant = inv && inv.current === 'sniper' ? 26 : 58;
+        fWant = 60;
+        const halfW = Math.tan((fWant * Math.PI) / 360) * aspect; // visible half-width per metre
+        dWant = clamp(0.5 / (0.235 * 2 * halfW), 2.5, 4.6) * (this.indoors ? 0.8 : 1);
+        sWant = clamp(0.5 * dWant * halfW, 0.22, 0.75);
+        hWant = crouch ? 1.15 : 1.58;
+        frWant = 0.04;
       }
       const k = dt > 0 ? 1 - Math.exp(-11 * dt) : 1;
       R.dist += (dWant * sc - R.dist) * k;
@@ -666,15 +1079,17 @@ export const cameraRig = registerSystem({
         if (Math.abs(diff) < 2.0) this.yaw = dampAngle(this.yaw, mv, 0.35 + Math.min(1.4, hs * 0.16), dt);
         this.pitch = damp(this.pitch, FOOT_PITCH, 0.9, dt);
       }
-      // aim assist: pull towards the player's target
+      // aim pull towards the player's target (setting 自動照準 'autoAim' 0..1)
+      this.aimPull = 0;
       if (aim && dt > 0 && p && p.aimTarget && p.aimTarget.pos) {
-        const s = clamp(Number(setting('aimAssist', 0.5)) || 0, 0, 1);
+        const s = clamp(Number(setting('autoAim', 0.5)) || 0, 0, 1);
         if (s > 0) {
           const ap = p.aimTarget.pos;
           const ty = Math.atan2(ap.x - t.pos.x, ap.z - t.pos.z);
           const dh = Math.hypot(ap.x - t.pos.x, ap.z - t.pos.z);
           const tp = Math.atan2(t.pos.y + 1.5 * sc - (ap.y + (p.aimTarget.height || 1.6) * 0.62), Math.max(0.5, dh));
           if (Math.abs(wrap(ty - this.yaw)) < 0.4) {
+            this.aimPull = s;
             this.yaw = dampAngle(this.yaw, ty, s * 6, dt);
             this.pitch = damp(this.pitch, tp, s * 4, dt);
           }
@@ -711,10 +1126,12 @@ export const cameraRig = registerSystem({
       const s = h ? Math.max(0, h.distance - 0.05) : shoulder;
       _shoulder.addScaledVector(_right, s);
     }
-    // boom collision: sweep a small sphere from the shoulder back towards the camera
+    // boom collision: sweep a small sphere from the shoulder back towards the camera (wider
+    // indoors so the lens never grazes a wall or shelf)
     _back.copy(_fwd).multiplyScalar(-1);
     let allowed = dist;
-    const hit = G.physics.spherecast(_shoulder, _back, 0.2, dist, castOpts);
+    const indoorNow = this.indoors && !v && mode !== 'cinematic';
+    const hit = G.physics.spherecast(_shoulder, _back, indoorNow ? 0.26 : 0.2, dist, castOpts);
     if (hit) allowed = Math.max(minDist, hit.distance - 0.05);
     if (R.curDist < 0 || dt <= 0) R.curDist = allowed;
     else if (allowed < R.curDist) R.curDist = damp(R.curDist, allowed, 28, dt);
@@ -729,6 +1146,19 @@ export const cameraRig = registerSystem({
       const gy = world.heightAt(_pos.x, _pos.z);
       if (Number.isFinite(gy) && _pos.y < gy + 0.3) _pos.y = gy + 0.3;
     }
+    // indoors: stay under the ceiling (probed straight up from the pivot a few times a second)
+    if (indoorNow) {
+      R.ceilT -= dt;
+      if (R.ceilT <= 0 || !Number.isFinite(R.ceilY)) {
+        R.ceilT = 0.25;
+        _v.set(0, 1, 0);
+        castOpts.excludeBody = t.body;
+        const up = G.physics.raycast(_pivot, _v, 6, castOpts);
+        castOpts.excludeBody = null;
+        R.ceilY = up ? up.point.y : NaN;
+      }
+      if (Number.isFinite(R.ceilY) && _pos.y > R.ceilY - 0.3) _pos.y = Math.max(_pivot.y - 0.2, R.ceilY - 0.3);
+    } else R.ceilY = NaN;
     want.pos.copy(_pos);
     _look.set(_shoulder.x, _shoulder.y + R.curDist * frame, _shoulder.z);
     _m.lookAt(_pos, _look, UPV);
@@ -741,9 +1171,79 @@ export const cameraRig = registerSystem({
     return true;
   },
 
+  /**
+   * title shot: a slow dolly behind the player towards a visible landmark (else the downtown
+   * skyline, else the clearest street view), the player in the lower third and left of centre;
+   * the boom is collision-checked every frame and the shot re-picked while chunks stream in.
+   */
+  _poseTitle(t, p, dt, sc) {
+    const px = t.pos.x;
+    const py = t.pos.y;
+    const pz = t.pos.z;
+    TITLE.scanT -= dt;
+    const moved = !(Math.abs(px - TITLE.px) < 1.5 && Math.abs(pz - TITLE.pz) < 1.5);
+    if (moved || (TITLE.scanT <= 0 && (!TITLE.ok || TITLE.tries < 4))) {
+      TITLE.scanT = TITLE.ok ? 2.5 : 1;
+      if (moved) TITLE.tries = 0;
+      pickTitleShot(t, sc);
+      if (moved) TITLE.yaw = TITLE.want;
+    }
+    if (!Number.isFinite(TITLE.yaw)) TITLE.yaw = TITLE.want;
+    TITLE.yaw = dt > 0 ? dampAngle(TITLE.yaw, TITLE.want, 0.6, dt) : TITLE.want;
+    const k = R.cineT;
+    // dolly: a slow push-in / pull-out with a sideways truck and a breath of height
+    const yaw = TITLE.yaw + 0.06 * Math.sin(k * 0.031);
+    let D = (TITLE_DIST - 0.7 * (0.5 - 0.5 * Math.cos(k * 0.045))) * sc;
+    const off = (TITLE_OFF + 0.22 * Math.sin(k * 0.027)) * sc;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    _pivot.set(px, py + 1.45 * sc, pz);
+    // boom collision (sphere from the head back to the lens)
+    _pos.set(px - fx * D - fz * off, py + (TITLE_H + 0.06 * Math.sin(k * 0.05)) * sc, pz - fz * D + fx * off);
+    _back.subVectors(_pos, _pivot);
+    const bl = _back.length();
+    _back.multiplyScalar(1 / Math.max(bl, 1e-4));
+    castOpts.excludeBody = t.body;
+    const hit = G.physics.spherecast(_pivot, _back, 0.25, bl, castOpts);
+    castOpts.excludeBody = null;
+    const allowed = hit ? Math.max(1.2 * sc, hit.distance - 0.1) : bl;
+    if (!(TITLE.D > 0) || dt <= 0) TITLE.D = allowed;
+    else TITLE.D = allowed < TITLE.D ? damp(TITLE.D, allowed, 12, dt) : damp(TITLE.D, allowed, 1.5, dt);
+    _pos.copy(_pivot).addScaledVector(_back, Math.min(TITLE.D, bl));
+    const W = G.world;
+    if (W && W.heightAt) {
+      const gy = W.heightAt(_pos.x, _pos.z);
+      if (Number.isFinite(gy) && _pos.y < gy + 0.4) _pos.y = gy + 0.4;
+    }
+    D = Math.hypot(_pos.x - px, _pos.z - pz);
+    // heading: the landmark stays put while the lens trucks; pitch puts the chest at ~60 %
+    let hy = yaw;
+    if (Number.isFinite(TITLE.tx)) hy = Math.atan2(TITLE.tx - _pos.x, TITLE.tz - _pos.z);
+    const fov = 54;
+    const chest = Math.atan2(_pos.y - (py + 1.2 * sc), Math.max(0.5, D));
+    let pitch = chest - Math.atan(0.2 * Math.tan((fov * Math.PI) / 360));
+    if (Number.isFinite(TITLE.tx)) {
+      // keep the landmark below the logo band (top 40 %) when it stands tall and near
+      const lm = -Math.atan2(TITLE.ty - _pos.y, Math.hypot(TITLE.tx - _pos.x, TITLE.tz - _pos.z));
+      const topK = Math.atan(0.25 * Math.tan((fov * Math.PI) / 360));
+      if (lm < pitch - topK) pitch = Math.max(pitch - 0.08, lm + topK);
+    }
+    pitch = clamp(pitch, -0.3, 0.35);
+    this.yaw = hy;
+    this.pitch = pitch;
+    want.pos.copy(_pos);
+    _e.set(-pitch, hy + Math.PI, 0, 'YXZ');
+    want.quat.setFromEuler(_e);
+    want.fov = fov;
+    this.distance = D;
+    R.curDist = -1;
+    R.pivotY = NaN;
+    return true;
+  },
+
   /** vehicle chase rig: distance, height, fov, auto-follow, look-into-turn, reverse flip */
   _vehicleRig(v, dt) {
-    const out = this._vrig || (this._vrig = { dist: 6, height: 1.5, fov: BASE_FOV, minDist: 2, roll: 0, lagY: 12, near: 0.2 });
+    const out = this._vrig || (this.rig = this._vrig = { dist: 6, height: 1.5, fov: BASE_FOV, minDist: 2, roll: 0, lagY: 12, near: 0.2, pitch: 0.2, lag: 4, hinted: false, turret: false, kind: 'car' });
     const d = v.def.dims;
     const kind = vehicleKind(v);
     const sp = Math.abs(v.speed || 0);
@@ -805,34 +1305,61 @@ export const cameraRig = registerSystem({
         lag = 0;
         fovBoost = 4;
         break;
+      case 'ufo':
+        dist = d.length * 1.4 + 6;
+        height = d.height + 0.6;
+        pitch0 = 0.24;
+        lag = 1.4;
+        fovBoost = 8;
+        break;
       default:
         dist = d.length * 0.85 + 3.3;
         height = d.height * 0.62 + 0.32;
         pitch0 = 0.2;
         lag = 4.5;
     }
+    // the vehicle's own framing (vspecial: boats, aircraft, tank turret, hover car, UFO) wins over
+    // the def.dims defaults above
+    let baseFov = BASE_FOV - 1;
+    let turret = false;
+    const hint = v.cameraHints;
+    out.hinted = false;
+    if (hint && typeof hint === 'object') {
+      out.hinted = true;
+      if (hint.dist > 0) dist = clamp(hint.dist, 2, 80);
+      if (Number.isFinite(hint.height)) height = clamp(hint.height, -2, 30);
+      if (Number.isFinite(hint.pitch)) pitch0 = clamp(hint.pitch, -0.6, 1.2);
+      if (Number.isFinite(hint.lag) && hint.lag >= 0) lag = hint.lag;
+      if (hint.fov > 20 && hint.fov < 120) baseFov = hint.fov;
+      turret = !!hint.turret;
+    }
+    if (turret) lag = 0;
+    out.kind = kind;
+    out.turret = turret;
+    out.pitch = pitch0;
+    out.lag = lag;
     if (R.vehicleZoom === 1) dist *= 1.55;
     dist *= 1 + distBoost * f;
     out.dist = dist;
     out.height = height;
-    out.fov = BASE_FOV - 1 + fovBoost * f;
-    out.minDist = Math.max(1.2, d.length * 0.5);
+    out.fov = baseFov + fovBoost * f;
+    out.minDist = Math.max(1.2, Math.min(d.length * 0.5, dist * 0.6));
     // altitude: coarser depth precision is fine far above the ground
-    if ((kind === 'heli' || kind === 'plane') && v.telemetry && v.telemetry.agl > 60) out.near = 0.5;
+    if ((kind === 'heli' || kind === 'plane' || kind === 'ufo') && v.telemetry && v.telemetry.agl > 60) out.near = 0.5;
     // auto-follow behind the heading
     if (dt > 0 && lag > 0) {
       let heading = v.yaw || 0;
       if (kind === 'plane' && v.velocity && sp > 8) heading = Math.atan2(v.velocity.x, v.velocity.z);
       // reverse: flip to look backwards after a moment
-      if ((v.speed || 0) < -2.5 && kind !== 'heli' && kind !== 'plane') R.revT += dt;
+      if ((v.speed || 0) < -2.5 && kind !== 'heli' && kind !== 'plane' && kind !== 'ufo') R.revT += dt;
       else R.revT = Math.max(0, R.revT - dt * 3);
       if (R.revT > 0.7) heading += Math.PI;
       // look into the turn
-      if (v.body && v.body.angvel && kind !== 'heli') {
+      if (v.body && v.body.angvel && kind !== 'heli' && kind !== 'ufo') {
         const av = v.body.angvel(_vb);
         heading += clamp(av.y * 0.2, -0.32, 0.32) * (R.revT > 0.7 ? -1 : 1);
       }
-      if (R.idleLook > 1.1 && (sp > 1.5 || kind === 'heli')) {
+      if (R.idleLook > 1.1 && (sp > 1.5 || kind === 'heli' || kind === 'ufo')) {
         this.yaw = dampAngle(this.yaw, heading, lag * (0.45 + f), dt);
         let pw = pitch0;
         if (kind === 'plane' && v.velocity && sp > 8) pw = pitch0 - Math.atan2(v.velocity.y, Math.hypot(v.velocity.x, v.velocity.z)) * 0.7;
