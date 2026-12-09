@@ -222,6 +222,76 @@ export default async (page, h) => {
   h.assert(ik.finite && ik.ragdoll === 'ragdoll', 'upper layers, recoil, look-at and ragdoll stay finite');
   h.assert(ik.attached && ik.detached && ik.anchors === 0, 'bone anchors, attach / detach');
 
+  // ---- gadget rides (skates / hoverboard / drone pilot) and the surrender pose ---------------------
+  const gad = await h.evalG((G) => {
+    const ch = window.__chars[2];
+    const THREE = G.renderer.THREE;
+    const k = ch.height / 1.75;
+    const out = { seats: ['skate', 'hoverboard', 'dronePilot'].filter((s) => G.characters.seats.includes(s)), poses: {} };
+    ch.group.rotation.y = 0;
+    const at = (n) => {
+      ch.group.updateMatrixWorld(true);
+      const w = new THREE.Vector3();
+      ch.bone(n).getWorldPosition(w);
+      return w.sub(ch.group.position).divideScalar(k);
+    };
+    ch.setState('idle', { fade: 0 });
+    for (let i = 0; i < 20; i++) ch.update(1 / 60);
+    const idleHips = at('hips').y;
+    let finite = true;
+    for (const seat of out.seats) {
+      ch.setState('ride', { seat, speed: seat === 'skate' ? 8 : 0, fade: 0 });
+      let x0 = Infinity;
+      let x1 = -Infinity;
+      for (let i = 0; i < 90; i++) {
+        ch.update(1 / 60);
+        const fl = at('footL');
+        x0 = Math.min(x0, fl.x);
+        x1 = Math.max(x1, fl.x);
+      }
+      const hp = at('hips');
+      const fl = at('footL');
+      const fr = at('footR');
+      const hl = at('handL');
+      const hr = at('handR');
+      finite = finite && [hp, fl, fr, hl, hr].every((v) => Number.isFinite(v.x + v.y + v.z));
+      out.poses[seat] = {
+        state: ch.state, hipsDrop: +(idleHips - hp.y).toFixed(3), stroke: +(x1 - x0).toFixed(3),
+        feetDz: +Math.abs(fl.z - fr.z).toFixed(3), feetDx: +Math.abs(fl.x - fr.x).toFixed(3),
+        handsGap: +hl.distanceTo(hr).toFixed(3), handsZ: +Math.min(hl.z, hr.z).toFixed(3), handsY: +((hl.y + hr.y) / 2).toFixed(3),
+      };
+    }
+    ch.setParams({ seat: null, speed: 0 });
+    // handsUp: hands above the head, elbows bent (not a T-pose)
+    ch.setState('handsUp', { fade: 0 });
+    for (let i = 0; i < 30; i++) ch.update(1 / 60);
+    const head = at('head');
+    const hu = {};
+    for (const s of ['L', 'R']) {
+      const ua = at('upperArm' + s);
+      const la = at('lowerArm' + s);
+      const hd = at('hand' + s);
+      hu[s] = { above: +(hd.y - head.y).toFixed(3), elbow: Math.round(la.clone().sub(ua).angleTo(hd.clone().sub(la)) * 57.2958), out: +Math.abs(hd.x).toFixed(3) };
+    }
+    out.handsUp = hu;
+    out.finite = finite;
+    ch.setState('idle', { fade: 0 });
+    for (let i = 0; i < 10; i++) ch.update(1 / 60);
+    return out;
+  });
+  h.log('gadget rides: ' + JSON.stringify(gad));
+  h.assert(gad.seats.length === 3 && gad.finite, 'gadget ride poses skate / hoverboard / dronePilot exist and stay finite (' + gad.seats.join(',') + ')');
+  {
+    const P = gad.poses;
+    if (P.skate) h.assert(P.skate.state === 'ride' && P.skate.hipsDrop > 0.05 && P.skate.stroke > 0.12, 'skate: crouched stride, the feet push out to the side (' + JSON.stringify(P.skate) + ')');
+    if (P.hoverboard) h.assert(P.hoverboard.feetDz > 0.35 && P.hoverboard.feetDx < 0.25 && P.hoverboard.hipsDrop > 0.05, 'hoverboard: sideways stance, feet along the deck, knees bent (' + JSON.stringify(P.hoverboard) + ')');
+    if (P.dronePilot) h.assert(P.dronePilot.handsGap < 0.35 && P.dronePilot.handsZ > 0.12 && P.dronePilot.handsY > 0.85 && P.dronePilot.handsY < 1.3, 'drone pilot: both hands on a controller in front of the belly (' + JSON.stringify(P.dronePilot) + ')');
+    for (const s of ['L', 'R']) {
+      const a = gad.handsUp[s];
+      h.assert(a.above > 0.15 && a.elbow >= 25 && a.elbow <= 120, 'handsUp ' + s + ': hand above the head with a bent elbow, not a T-pose (' + JSON.stringify(a) + ')');
+    }
+  }
+
   // ---- LOD, outfits, appearance ------------------------------------------------------------------
   const lod = await h.evalG((G) => {
     const ch = window.__chars[3];
