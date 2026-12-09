@@ -1,6 +1,6 @@
-# missions — `G.missions`, `G.missions.jobs`, `G.news`
+# missions — `G.missions`, `G.missions.jobs`, `G.news`, `G.activities`, `G.worldEvents`
 
-Module `missions` (stage 1). Files: `src/gameplay/missions.js` (system, order 84),
+Module `missions` (stage 1 + stage 2, see the end for activities / world events). Files: `src/gameplay/missions.js` (system, order 84),
 `mis_core.js` (`Run`: one running mission / shift), `mis_obj.js` (objective types),
 `mis_util.js` (place helpers), `mis_props.js` (cargo items, flight rings), `mis_world.js`
 (givers, blips, phone app, contacts), `mis_jobs.js` (13 repeatable jobs), `content/story.js`
@@ -188,3 +188,114 @@ local stories every few minutes.
 * A story start shows the chapter title card (`G.ui.banner`, style `mission`); the HUD objective
   is held back ~3.3 s so the two never overlap (`run.objText` / `state().objective` are set at once).
 * Giver pins (`misg3d_<role>`) hide while the player is within 9 m (speech bubble + chip instead).
+
+
+---
+
+# Stage 2 — `G.activities` (order 86) and `G.worldEvents` (order 87)
+
+Files: `src/gameplay/activities.js` (registry, records, start points, app), `act_util.js`
+(`Session`, helpers), `act_hud.js` (race / stunt / activity HUD, splash), `act_mg.js` (minigame
+controls), `act_race.js`, `act_stunt.js`, `act_collect.js`, `act_fish.js`, `act_minis.js`,
+`act_club.js`; `src/gameplay/worldevents.js` (director), `we_street.js`, `we_sky.js`,
+`we_memory.js` (district memory). Places come from POIs / landmarks / roads / water queries.
+
+## G.activities
+
+| member | |
+|---|---|
+| `register(def)`, `get(id)`, `list`, `active` (def \| null), `session`, `elapsed` | registry; one activity at a time |
+| `start(id, opts)` → bool | refused while a mission / another activity runs or `def.canStart(opts)` returns a reason (`opts.force` skips it) |
+| `stop(result?)` → bool, `finish(result)` | `result` `{failed, reason, quiet, …}`; the `Session` cleans up everything it spawned |
+| `record(id)` → `{best, medal, count, wins}`, `setRecord(id, value, medal, {lower, win})` → `{improved, medal}`, `medalCount()` | records / medals (0 none, 1 bronze, 2 silver, 3 gold) |
+| `offer(id)`, `travelTo(def)` | start card / route to the start point |
+| `appItems(tab)`, `recordItems()` | phone app rows (tabs `race stunt collect mini`) |
+| `bot()` | debug: performs the current activity's next step (races drive the checkpoints, fishing casts / hooks / reels, …) |
+| `state()` | `{active, t, data, shown, defs, medals, stunts, collect: {found, total}}` |
+| `results` | result screens on / off (tests switch them off) |
+| `parts` | `{race, stunts, collect, minis, fish, club}` (below) |
+
+Definition: `{id, name, cat, type, icon, color, desc, area, spot: {x, y, z, yaw, radius, label,
+show, vehicleOk}, canStart(opts) → reason | null, start(session, opts) → false aborts,
+update(session, dt) → result, end(session, result), bot(session), appHidden}`.
+
+**Session** (act_util.js) tracks vehicles / NPCs / objects / entities / markers / blips / FX /
+listeners / disposers and the camera (`s.cam(blend)` → `{look(px,py,pz, tx,ty,tz, k, fov),
+release()}`) and removes all of it in `cleanup()`. `act_mg.js` `mgControls({primary, secondary,
+quit})` relabels the on-screen attack / jump / enter buttons and hides the rest while a minigame
+runs (player control off); `mgPressed('a'|'b'|'q')`.
+
+Content (ids derive from POIs):
+
+* `race_*` circuit / sprint / off-road / expressway / touge with 3 AI racers (tiers ルーキー / プロ
+  / エース, no rubber band, bet × odds, place prizes priced with `G.economy.jobs.rewardFor`) or
+  タイムアタック (medal times, ghost of the best run); `boat_*`, `air_city` (rings), flight school
+  `school_*`. Countdown, live place, laps, splits. Event `activity:race {id, place, time, mode,
+  tier}`. `parts.race.followRoad(x, z, yaw, len, spacing, pref, keepName)` → `{pts, length}`.
+* Stunt jumps at `stunt_jump` POIs (`parts.stunts.jumps`, slow-mo + cinematic camera, distance /
+  height / rotation / landing quality → score, medals) and free-form combos anywhere
+  (`parts.stunts.trick(label, value, pts)`; air, flips, spins, near misses, drifts, wheelies).
+  Events `activity:jump {id, phase: launch|land, dist, height, rot, landing, medal, score,
+  money}`, `activity:combo {points, mult, money, failed}`. Debug `botJump(index, speed)`.
+* 100 招き猫 (`parts.collect`: `cats`, `found` Set, `total()`, `botNext()`) — glow + chime,
+  rewards every 10, purchasable map hints. Event `activity:collect {index, count, total}`.
+* `rmp_*` rampages (timed chaos with a loaned weapon), `bj_*` base jumps (bullseye landing
+  targets), `dive_*` treasure diving (3 chests, `old_coin` sells at the pawn shop), `bounty`
+  (capture the outlaw alive), hitchhikers (ambient on rural roads, some tell rumours), photo
+  safari (12 animal kinds via `photo:shot`). Events `activity:rampage {district, pos, kills, ok}`,
+  `activity:safari {count, total}`.
+* `fish_*` fishing (cast power, bite timing, reel tension; species by region / hour / weather;
+  records; fish sell at the pawn shop). Event `activity:fish {species, name, weight, value,
+  first, record}`.
+* `dance_*` dance battles (rhythm lanes, PERFECT / GOOD timing vs a rival) and `arm_*` arm
+  wrestling in bars at night.
+
+Phone app アクティビティ (tabs レース / スタント / 収集 / ミニゲーム / 記録), medal pins on the
+full map. Save key `activities` `{v: 1, rec, parts}`.
+
+## G.worldEvents
+
+| member | |
+|---|---|
+| `register(def)`, `get(id)`, `list`, `active`, `isActive(id)` | registry / running events |
+| `trigger(id, opts)` → ev \| null | `opts.force` ignores `when` / `canStart` / cooldowns and replaces a running instance |
+| `stop(idOrEvent?, reason)` → n, `stopAll()` | always despawns everything the event spawned |
+| `rumour(id, delay)` | queue a follow-up (hitchhiker / meteor shower → strike, UFO …) |
+| `candidates(ctx?)`, `look()` → started id \| null | the director's choice now |
+| `director` | `{enabled, every 12 s, gap 75 s, perTen 5, maxActive 2, chance 0.55, starts, history}`; off in test mode |
+| `memory` | district memory (below) |
+| `stats()`, `clock`, `resetAll()` | |
+
+Definition: `{id, name, cat, weight, cooldown, life, radius, calm, when(ctx), canStart(ctx),
+start(ev, opts) → false aborts, update(ev, dt) → truthy ends, stop(ev), bot(ev)}`; `ctx` =
+`{pos, district, type, hour, night, evening, weather, rain, onFoot, vehicle, speed, wanted,
+mission, activity, urban}`. Missions stop every non-`calm` event.
+
+Events: purse_snatch, police_chase, gang_shootout, street_race (join it), cash_van (rob it),
+accident (+ ambulance, first aid), building_fire / forest_fire (+ fire brigade, rescue),
+runaway_bus, celebrity, performer, lost_dog, drunk_driver, prison_break, ufo_sighting (desert /
+farm nights), meteor_shower, meteor_strike (meteorite pickup), festival (old town nights:
+lanterns, stalls, crowd, fireworks), beach_fireworks, power_cut, earthquake (no tsunami), whale,
+treasure_rumour. Each posts a news headline (`G.news.addKind`) and pays heroics with
+`G.economy.jobs.rewardFor`.
+
+**memory** (`we_memory.js`): `heat(pos)`, `hero(pos)`, `addHeat(pos, v, reason)`, `addHero(pos,
+v, reason)`, `discountAt(pos)` → 0..0.15, `addWreck(pos)`, `stats()`. Rampages / player crimes
+raise heat (boarded shop windows at ≥ 0.35, a parked police post at ≥ 0.5, wary pedestrians via
+`G.npcs.reputationAdd`, news); heroics raise hero (cheers, discount); burnt-out wrecks and scorch
+marks linger at remembered wreck sites. Decays over time. Event `district:memory`.
+
+Save key `worldEvents` `{v: 1, mem}`. Events: `worldevent:start {event}`, `worldevent:stop
+{event, reason}`.
+
+## Stage 2 debug + tools
+
+`G.debug.actStart(id, opts)` (forced), `actStop(result)`, `actBot()`, `actState()`,
+`actList(cat?)`; `G.debug.weTrigger(id, opts)` (forced), `weStop(id?)`, `weBot(id)`,
+`weList()`, `weState()`. Smoke: `tools/smoke.d/85_activities.mjs`.
+
+## Stage 2 notes for other modules
+
+* `G.economy` may read `G.worldEvents.memory.discountAt(pos)` for hero-district discounts.
+* Hitchhikers / meteor rumours call `G.worldEvents.rumour(id)`.
+* `G.news.addKind(kind, category, texts)` / `hasKind(kind)` register extra headline kinds.

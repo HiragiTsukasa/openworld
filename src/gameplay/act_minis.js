@@ -79,7 +79,7 @@ const RAMPAGE_KINDS = {
   wreck: { name: '解体ショー', weapon: 'rpg', ammo: 14, goal: 8, time: 90, desc: 'ロケットランチャーで車を壊しまくれ' },
   blade: { name: '刀の嵐', weapon: 'katana', ammo: 0, goal: 10, time: 90, desc: '刀一本でギャングを蹴散らせ' },
 };
-const CARS = ['sedan', 'kei', 'hatch', 'van', 'suv', 'pickup', 'taxi', 'wagon'];
+const CARS = ['sedan', 'compact', 'wagon', 'kei_car', 'van', 'suv', 'pickup', 'taxi', 'minivan'];
 
 function aroundPoint(cx, cz, r0, r1, tries) {
   for (let i = 0; i < (tries || 14); i++) {
@@ -464,7 +464,7 @@ const dive = {
       const g = s.add(chestMesh());
       g.position.set(p.x, fy, p.z);
       g.rotation.y = Math.random() * 6.28;
-      const c = { i, x: p.x, z: p.z, y: fy, lvl: Number.isFinite(lvl) ? lvl : 0, g, got: false, value: Math.round((reward(0.7, 0.2) * (0.6 + Math.random())) / 100) * 100, rare: Math.random() < 0.15 };
+      const c = { i, x: p.x, z: p.z, y: fy, lvl: Number.isFinite(lvl) ? lvl : 0, g, got: false, value: Math.round((reward(0.7, 0.2) * (0.6 + Math.random()) * (site.bonus ? 2 : 1)) / 100) * 100, rare: Math.random() < 0.15 };
       c.em = s.emitter('bubbles', { pos: { x: p.x, y: fy + 0.8, z: p.z }, rate: 5, scale: 1.2 });
       const ent = {
         type: 'marker', name: '沈没した宝箱', pos: new THREE.Vector3(p.x, c.lvl - 0.6, p.z), radius: 2.5, alive: true, dynamic: false,
@@ -478,7 +478,8 @@ const dive = {
       chests, got: 0, t: 0, limit: 240, money: 0, rare: 0,
       state: () => ({ got: s.data.got, total: chests.length, t: s.data.t }),
     };
-    splash('トレジャーダイビング', '沈んだ宝箱を 3 つ引き上げろ', GOLD);
+    splash('トレジャーダイビング', site.bonus ? '噂の沈没船! 宝箱の価値は倍' : '沈んだ宝箱を 3 つ引き上げろ', GOLD);
+    site.bonus = false;
     return true;
   },
   update(s, dt) {
