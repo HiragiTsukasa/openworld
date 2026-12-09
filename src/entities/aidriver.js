@@ -762,7 +762,7 @@ class Driver {
     // siren pull-over / special speed caps
     if (this.pullT > 0) {
       // a siren close behind: creep to the kerb, then stop until it has passed
-      const atKerb = Math.abs(this.latOff - this.latGoal) < 0.15;
+      const atKerb = Math.abs(this.latOff - this.latGoal) < 0.15 && Math.abs(this.latErr) < 0.6;
       vDes = Math.min(vDes, this._pullDist() < 30 ? (atKerb || this.leadGap < 4 ? 0 : 2.5) : 5);
     }
     if (this.mode === 'stop' || (this.mode === 'park' && this.arrivedPark)) vDes = 0;
@@ -1273,9 +1273,12 @@ class Driver {
     if (this.leadKind === 1 && this.leadGap < 28 + speed && this.leadGap > 7 + speed * 1.2 && this.leadV < this.vDes * 0.75 && this.vDes > 6 && P.overtake > 0) {
       const ld = this.lead && this.lead.ai;
       const queue = ld && ld.leadGap < 12 && ld.leadKind === 1;
-      if (!queue && Math.random() < P.overtake * 0.6) {
+      // (under a siren never on the kerb side: the cars ahead are pulling over there, and the
+      // emergency vehicle runs along the centre line instead)
+      const siren = this.emergency && this.vehicle.sirenOn;
+      if (!queue && Math.random() < P.overtake * 0.6 && (!siren || lane.right !== null)) {
         const dir = lane.right !== null ? -1 : 1;
-        if (!this._tryLC(dir, speed, false) && lane.left !== null) this._tryLC(1, speed, false);
+        if (!this._tryLC(dir, speed, false) && lane.left !== null && !siren) this._tryLC(1, speed, false);
       }
       this.lcCool = 2.5;
       return;
@@ -1434,8 +1437,12 @@ class Driver {
       if (!this.blockPos) this.blockPos = { x: 0, z: 0 };
       this.blockPos.x = v.pos.x + fx * (this.leadGap + this.frontOff);
       this.blockPos.z = v.pos.z + fz * (this.leadGap + this.frontOff);
-      const ow = L && L.halfWidth ? Math.max(L.halfWidth, Math.min(L.halfLength || 2, 1.6)) : 1;
-      this.latGoal = side * (this.halfW + ow + 1.15);
+      // clear the leader where it actually stands across the lane (a car pulled over to the kerb
+      // needs only half the swerve: a full one ran police cars into the far kerb on narrow roads)
+      const aligned = L && Number.isFinite(L.yaw) && Math.abs(Math.cos(L.yaw - v.yaw)) > 0.9;
+      const ow = L && L.halfWidth ? (aligned ? L.halfWidth : Math.max(L.halfWidth, Math.min(L.halfLength || 2, 1.6))) : 1;
+      const ll = L && L.pos ? (L.pos.x - v.pos.x) * fz - (L.pos.z - v.pos.z) * fx + this.latOff : 0;
+      this.latGoal = clamp(ll + side * (this.halfW + ow + 1.0), -5, 5);
       this.latRate = 2.5;
       if (this.lod === 'physics' && this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {
         this.recT = 1.6;

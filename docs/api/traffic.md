@@ -59,7 +59,7 @@ Nothing allocates per frame:
 - `reactScale`: multiplies every reaction radius.
 
 **Telemetry and debugging**
-- `telemetry` fields: `vehicleSeconds`, `collisions` (vehicle-vs-vehicle contacts with dv ≥ 2 involving an AI), `latErrSum` / `latErrN` / `latErrMax`, `signalCrossings`, `redRuns`, `redRunsIntended` (reckless personas), `lateAmber`, `paths`, `pathMs`, `tickMs`, `peakMs`.
+- `telemetry` fields: `vehicleSeconds`, `collisions` (vehicle-vs-vehicle contacts with dv ≥ 2 involving an AI), `latErrSum` / `latErrN` / `latErrMax`, `signalCrossings`, `redRuns`, `redRunsIntended` (reckless personas), `lateAmber`, `paths`, `pathMs`, `tickMs`, `peakMs`, `mutual` (mutual-leader standoffs resolved), `kturns` (three-point turns started), `dodges` (in-lane swerves round small obstacles), `recovers` (reverse-and-steer recoveries), `reroutes` (a stuck `goto` / `race` / `pursue` car tried a new route instead of giving up), `giveUps` (`stuck` give-ups).
 - `resetTelemetry()`
 - `debugLog`: an array to collect anomalies, or null.
 
@@ -86,7 +86,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 - `pullOver(sec)`: kerbside stop.
 - `panic(from, sec)`: switches to flee.
 - `detach()`
-- Read-only fields: `mode`, `persona`, `lod` (`physics` or `rail`), `react`, `curSpeed`, `cur` (a `PathCursor`), `latOff`, `latErr`, `leadGap`, `stopGap`.
+- Read-only fields: `mode`, `persona`, `lod` (`physics` or `rail`), `react`, `curSpeed`, `cur` (a `PathCursor`), `latOff`, `latErr`, `leadGap`, `stopGap`, `stopKind` (`rule`, `lc`, `lat`, `kturn`, …), `yieldTo` / `yieldWhy` (the vehicle this car gives way to at a junction this think, and why, e.g. `exit` for spill-back; null when none), `kturn` (the three-point turn in progress, `{phase, …}`, or null), `long` (length > 7 m or heavy: buses, trucks), `tracked` (tanks).
 - `describe()`: a one-line state string for debugging.
 
 ### Driving model
@@ -104,14 +104,17 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 **Leaders**
 - Vehicles: their footprint is rotated into the path frame, so a car standing across the road blocks it.
 - Characters on or stepping into the path.
-- A ray probe for static, prop and debris colliders inside the corridor. Four rays take turns (knee and bonnet height at the centre, knee height at both front corners). They follow the road grade and ignore the road surface. Off the lanes (direct driving) a sphere cast nearly as wide as the car is used instead, so trunks and posts beside the centre line are seen.
+- A probe for static, prop and debris colliders inside the corridor. Six slots take turns every 0.1 s: the centre at knee and bonnet height, both front corners and half-way to them at knee height. Each is a thin sphere cast (r 0.16 m) that follows the road grade and ignores the road surface, and it remembers where across the lane it hit. Off the lanes (direct driving) a sphere cast nearly as wide as the car is used instead, so trunks and posts beside the centre line are seen.
+- **Dodging small obstacles:** when the probe hits (a bin, a bicycle rack, a fallen sign) with more than 25 m of lane left, the car moves its lateral goal past the hits on the freer side, within the lane plus a little of the next lane or kerb strip, and only when a side check sees that side empty. It returns to the lane centre once the obstacle is behind. No discretionary lane change starts while dodging.
 
 **Junctions and signals.** Left-hand traffic.
 - **Signal:** stop at red. On yellow, go only when the car cannot stop comfortably (the "amber gamble"); a car that took the gamble clears the line during the all-red. Right turns yield to oncoming traffic. Spill-back: a car does not enter when its exit is blocked.
 - **Stop sign:** full stop of at least 0.7 s, then gap acceptance.
 - **Yield:** slows down, then gap acceptance.
 - **Priority / none:** right turns and unmarked junctions check for conflicts.
-- **Gap acceptance** looks at cars already inside the junction on crossing connectors, approaching cars with priority within the persona's time gap, and non-AI vehicles near the node.
+- **Gap acceptance** looks at cars already inside the junction on crossing connectors, approaching cars with priority within the persona's time gap, and non-AI vehicles near the node. A car never yields to one that is itself yielding to it or queued behind it (`o.yieldTo === this` / `o.lead === this`): such pairs used to wait for each other in the box for ever.
+- **Patience:** the junction wait timer counts real time in both rail (about 4 Hz) and physics thinking, and only while the car is stopped at the line.
+- **Mutual leaders:** two cars that each see the other as the vehicle ahead (crossing paths in a junction cluster) are resolved after 2.5 s. The one on a connector (else the lower id) ignores the other for 6 s and creeps through at ≤ 4 m/s.
 - Connectors that loop back, which occur in overlapping junction clusters, are avoided whenever there is a choice.
 - Emergency vehicles and panicking drivers cross reds slowly, yielding only to traffic already in the box.
 
@@ -121,6 +124,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 - Every change is checked against gaps ahead and behind in the target lane.
 
 **Blocked**
+- A queue is not a blockage. A leader stopped at a red light, waiting for a lane change, queued behind an active car, or a bus dwelling at a stop does not count as blocking, however long it waits. Only a parked, stopped, hopeless or reacting leader, or one still for more than 10 s that is not queued (75 s in any case), lets the car pass or back out. An emergency vehicle under siren (or a fleeing car) treats a queue still for 1.5 s as a blockage, so it overtakes queues.
 - Honks, with an annoyed speech bubble at a player blocking the road.
 - Road rage: a reckless driver gets out and confronts the player.
 - After a delay based on patience (shorter in panic or under siren), the car backs up a little, passes on the free side, and returns once the obstacle is behind it.
@@ -128,8 +132,16 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 
 **Hill starts:** grade feed-forward on the throttle, and the brakes stop a roll-back before the car pulls away.
 
+**Pulling away:** below 4 m/s on plain lanes the steering lock is capped (0.25 + 0.12·v). A car starting from the kerb or after a stop aligns with the lane tangent instead of swinging wide across the road.
+
+**Bicycles:** the speed cap (0.45 of the lane-limit factor) rises with the climb ahead (+3 × grade, measured over about 12 m of path), so an AI bicycle holds ≥ 3 m/s up a 6 % street. Bicycles keep to the kerb side of the lane (not while dodging) and never three-point turn.
+
+**Three-point turns:** a U-turn connector narrower than the vehicle's turning circle (`w/2 + 0.6 < turnRadius(2)`, typically at dead ends) is not driven as one arc. The car stops 1.5 m short of the lane end and turns round in moves: forward on full lock, reverse on the opposite lock, forward again. It switches move when a bumper ray (static, prop, vehicle, debris) or the kerb edge is within 0.8 m, after 1.4 s stuck, or after 8 s. It finishes when the heading is within 0.3 rad of the exit lane and rejoins it there, and gives up after 40 s or 4 cycles. A car promoted to physics half-way round a tight U-turn finishes it the same way. Physics is held for the whole manoeuvre.
+
+**Tracked vehicles (tanks, `def.class === 'tank'`):** the controller reads throttle as a target-speed fraction and steer as a yaw rate, and brake at a standstill means reverse. The AI therefore never brakes below 1.3 m/s (it holds with zero throttle), pivots on the spot when the target direction is more than 0.7 rad off, and steers proportionally otherwise. Every U-turn fits (a pivot turn), and stuck recovery pivots away from the contact instead of reversing.
+
 **Recovery**
-- Stuck: reverses with steering, never into a vehicle behind it, at most 3 times per 30 s. Stuck
+- Stuck: reverses with steering away from the contact, never into a vehicle behind it, at most 3 times per 30 s (4 for long vehicles, which also reverse longer, 2.6–3.4 s instead of 1.4–2.2 s, with more throttle). The contact side comes from the last collision point within 6 s, else from two front-corner feeler rays; the reverse steers so the nose swings away from it. After the reverse the cursor is re-snapped to the nearest lane (`acquire(30)`). Stuck
   means "not moving" (speed), "pushing" (throttle, no speed) or **no progress**: wanting to go
   with < 1 m covered in 4 s (a car wedged on debris jitters and reads as speed).
 - Dead ends: cruising cars avoid lanes that only continue by a U-turn (weight × 0.02 when there
@@ -137,7 +149,9 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
   tighter than a car's turning circle.
 - Flipped for more than 3 s: hopeless.
 - Off the road: re-acquires the nearest lane, or drives directly.
-- Stuck when long blocked with no way round: backs out towards the lane, then gives up.
+- Stuck when long blocked with no way round (and the leader is not just queued or at a stop): backs out towards the lane, then gives up.
+- Before giving up `stuck`, a car with a destination (`goto`, `race`, `pursue`) drops its route and asks for a new one, once (`telemetry.reroutes`). Only a second failure makes it hopeless.
+- **Invalid cursor in recovery (root cause):** `_physTick` invalidates the cursor when the car is more than 30 m off its path with no lane within 30 m (pushed off the road, thrown by an explosion). The think step then kept the last `vDes` and steering target, so the stuck detector fired and `_recover` walked an invalid cursor. Now a car with an invalid cursor that cannot `acquire(40)` drives directly towards the nearest lane within 160 m (`_rejoin`, 6 m/s) until it can re-acquire. The recovery guard (`cur.valid ? cur.walk() : null`) stays, and every recovery ends with a re-snap.
 - Hopeless cars emit `traffic:hopeless {driver, vehicle, why}`. They stop with hazards on and become a frozen body (free, still solid); others pass them. A stuck car retries every 14 s. The traffic manager despawns hopeless cars once unseen.
 
 **Rail mode (far):**
@@ -160,7 +174,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 ### Reactions (`trf_react.js`, from `stimulus` and `vehicle:collision`)
 
 - **Gunfire, explosion or scream:** panic (flee mode with hazards). A driver boxed in within 22 m abandons the car instead: they get out and run, and the car is left with its doors open (`traffic:abandoned`).
-- **Siren from behind on the same carriageway, or oncoming:** pulls over to the kerb and stops until the vehicle has passed, then merges back when the lane behind is clear. The emergency vehicle runs along the centre line.
+- **Siren from behind on the same carriageway, or oncoming:** pulls over to the kerb and stops until the vehicle has passed, then merges back when the lane behind is clear. Only cars within 10 m of the emergency vehicle's line react (not a parallel street). On a multi-lane carriageway the car changes to the kerb lane promptly. The emergency vehicle runs along the centre line and, when a queue still blocks it for 1.5 s, overtakes it at up to 9 m/s.
 - **Honked at from behind:** moves on, or gets annoyed (speech bubble, honks back). Honk chains form in jams.
 - **Aimed at (player within 14 m):** hands up (stays still), or floors it.
 - **Player on the roof or bonnet:** brake-check and swerves.
@@ -172,19 +186,20 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 **Members**
 - `setDensity(d)` (0..1)
 - `setAmbient(on)`: ambient traffic, parked cars and automatic service dispatch. Off in test mode (`?test=1`); tests call `setAmbient(true)`. Turning it off removes the ambient and parked cars.
-- `spawnAI(defId, opts) → Vehicle | null`. Takes `{lane, s}` or `{pos, yaw}`, plus `mode`, `persona` / `preset`, `target`, `dest`, `speedFactor`, `aggression`, `tactic`, `siren`, `rail`, `keep` (never auto-despawned, never LOD-swapped), `color`, `seed`, `lod`, `speed` (initial m/s), `occupants` (false = no visible NPCs), `checkpoints`, `onArrive`, `persistent`.
+- `spawnAI(defId, opts) → Vehicle | null`. Takes `{lane, s}` or `{pos, yaw}`, plus `mode`, `persona` / `preset`, `target`, `dest`, `speedFactor`, `aggression`, `tactic`, `siren`, `rail`, `keep` (never auto-despawned, never LOD-swapped), `color`, `seed`, `lod`, `speed` (initial m/s), `occupants` (false = no visible NPCs), `checkpoints`, `onArrive`, `persistent`, `armed` (passed to `G.vehicles.spawn`: weapons on helicopters, boats and jets that support them; omitted = the def's default).
 - `spawn(id, opts)`: legacy alias with `keep: true`.
 - `remove(v)`, `clear()` (all traffic, parked cars and service jobs), `clearParked()`, `clearNear(pos, r)` (not persistent vehicles, not the player's).
 - `dispatch(kind, pos, {target, delay, onDone, force}) → job | null`
 - `stageAccident(pos?)`: two damaged cars arguing.
 - `spawnStarter(id)`
-- `spawnRacer(defId, route, skill, opts) → {vehicle, driver, skill, finished, progress(), remove()}`. `route` = checkpoints `[{x, z, radius?}]`; the racer starts on the lane nearest `route[0]` (or `opts.lane/s`, `opts.pos/yaw`). `skill` 0..1 scales speed factor (0.86–1.12), aggression and nitro use. `opts`: `loops`, `color`, `seed`, `occupants`, `onCheckpoint(i, lap)`, `onFinish(racer)`. `progress()` → `{checkpoint, lap, loops, fraction, distToNext, finished}`. Emits `traffic:raceFinish {racer}`.
-- `convoy(defs[], route, opts) → {vehicles, drivers, leader, wp, arrived, alive(), clear()}`. The first def leads (`goto` through the route waypoints one by one), the others `escort` the vehicle ahead, 13 m apart on the start lane. A destroyed member is bridged (a destroyed leader is replaced by the next one). `opts`: `speedFactor`, `siren`, `onArrive(convoy)`, `onBroken(convoy, vehicle)`. Emits `traffic:convoyArrive {convoy}`.
+- `spawnRacer(defId, route, skill, opts) → {vehicle, driver, skill, finished, progress(), remove()}`. `route` = checkpoints `[{x, z, radius?}]`; the racer starts on the lane nearest `route[0]` (or `opts.lane/s`, `opts.pos/yaw`). `skill` 0..1 scales speed factor (0.86–1.12), aggression and nitro use. `opts`: `loops`, `color`, `seed`, `occupants`, `onCheckpoint(i, lap)`, `onFinish(racer)`, `rail` (default false; true allows cheap rail driving while far from the player), `pace` (default 1, multiplies the speed factor). `racer.setPace(p)` changes the pace later (rubber-banding). `progress()` → `{checkpoint, lap, loops, fraction, distToNext, finished}`. Emits `traffic:raceFinish {racer}`.
+- `convoy(defs[], route, opts) → {vehicles, drivers, leader, wp, arrived, alive(), clear()}`. The first def leads (`goto` through the route waypoints one by one), the others `escort` the vehicle ahead, 13 m apart on the start lane. A destroyed member is bridged (a destroyed leader is replaced by the next one). `opts`: `speedFactor`, `siren`, `rail` (default false), `pace` (× speed factor), `armed`, `onArrive(convoy)`, `onBroken(convoy, vehicle)`. Emits `traffic:convoyArrive {convoy}`.
 - Read-only: `starter`, `list`, `parked`, `playerUsed`, `target`, `cap`
 - `stats()`: `{traffic, physics, rail, parked, target, cap, density, occupants, orphans, jobs, playerUsed, aiMs, drivers}`
 
 **Population**
-- **Cap:** quality `trafficCap` (10, 16, 24 or 36), multiplied by `density`, a district factor and a time-of-day factor (rush hours busy, night thin). The result is clamped to the cap.
+- **Cap:** quality `trafficCap` (10, 16, 24 or 36), multiplied by `density`, a district factor and a time-of-day factor (rush hours busy, night thin). The result is clamped to the cap. Busy centres (downtown 7:30–20:30, the entertainment district by day and at night) use district factor 1.35 and never drop below the full time factor, so the cap is reached there.
+- **Near the camera first:** `nearShare` (0.6) of the target should be within `nearR` (150 m) of the camera. When the population is at target with fewer than that nearby, one far (> 175 m) unseen car that is not near the player is despawned per pass, and new spawns try rings within `nearR` first (4 of 6 tries). Spawns are thinned by the district factor, so busy districts fill first. `G.traffic._nearCount` is the current count (debug).
 - **Spawning**
   - At most 2 per 0.35 s pass, on lanes `spawnMin`–`spawnMax` m away (75–240), never in view within 190 m, at least 16 m from other cars.
   - The model comes from `pickVehicleId` (district, hour, purpose). Expressways get cars and trucks only. Up to 2 ambient police patrols are marked `v.patrol`.
@@ -334,6 +349,15 @@ that keeps aircraft, boats and the ferry visible from afar at night.
 - `pursue` closes the distance.
 - An ambulance is dispatched to a corpse stub.
 - After a teleport and `clear()`, nothing leaks.
+- A 4-way signal released from all-red with two cars queued on every approach (rail and physics mixed) clears completely, with no give-ups and no red runs.
+- An AI bicycle climbs a ~6 % lane at ≥ 3 m/s.
+- A sedan at a dead end narrower than its turning circle turns round in moves and drives back out.
+- A tank reaches a `goto` target 90–140 m away by road, reversing ≤ 5 s.
+- Under a siren the car ahead eases to the kerb and slows, and the police car overtakes it.
+- `spawnAI({armed})`, `spawnRacer({rail, pace})` and `racer.setPace`.
+- Downtown at 13:00 with q=high: ≥ 8 moving cars within 150 m.
+
+The scenario starts clean (`setAmbient(false)`, `clear()`, `vehicles.clear()`, `npcs.clear()`, `debug.resetState()`, seeded random). The old "1 red run" and junction-deadlock flake came from queued cars treating a leader stopped at a long red as a blockage: after 10 s they tried to pass or back out across the stop line. Rail cars' junction patience also ran 2.5× slow, and two cars could each yield to the other in the box. All three are fixed in `aidriver.js` (queue-aware blocking, real-time patience, no mutual yields).
 
 The smoke run uses a stand-alone junction and measures 0 collisions and 0 red runs. Seeded 3-minute runs at the overlapping 1054/3320 junction cluster near spawn measure 0–0.09 collisions per vehicle-minute, a mean lane error of about 0.05–0.3 m and 0 red runs, with a few late-amber entries.
 
