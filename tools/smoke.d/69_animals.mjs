@@ -289,7 +289,9 @@ export default async (page, h) => {
     const kinds = Object.keys(G.npcs.scenes.defs);
     const countEnts = () => G.entities.all.filter((e) => e.type === 'npc' || e.type === 'animal' || e.scene).length;
     const ents0 = countEnts();
-    const objs0 = G.scene.children.length;
+    // world UI markers (layer 2, e.g. proximity rings) may stream in near the spot; they are not scene leftovers
+    const countObjs = () => G.scene.children.filter((o) => o.layers.mask !== 1 << 2).length;
+    const objs0 = countObjs();
     let started = 0;
     let ended = 0;
     G.events.on('npc:sceneStart', () => started++);
@@ -341,7 +343,7 @@ export default async (page, h) => {
     G.npcs.clear();
     G.debug.advance(0.5, { render: false });
     const st = G.npcs.scenes.stats();
-    return { kinds: kinds.length, started, ended, bkMembers, tipItem: !!tipItem, tipped, stopItem: !!stopItem, r0, r1, mgState, activeBefore, activeAfter, fleeing, failed, left: st.scenes, entsLeft: countEnts() - ents0, objsLeft: G.scene.children.length - objs0, npcsLeft: G.npcs.list.length };
+    return { kinds: kinds.length, started, ended, bkMembers, tipItem: !!tipItem, tipped, stopItem: !!stopItem, r0, r1, mgState, activeBefore, activeAfter, fleeing, failed, left: st.scenes, entsLeft: countEnts() - ents0, objsLeft: countObjs() - objs0, npcsLeft: G.npcs.list.length };
   });
   h.log('scenes: ' + JSON.stringify(scenes));
   h.assert(scenes.kinds >= 15, 'many scene kinds (' + scenes.kinds + ')');
