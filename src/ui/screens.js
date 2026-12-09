@@ -79,7 +79,7 @@ const CSS = `
 .mg-wd-foot .tot small{display:block;font:700 11px var(--mg-font);color:var(--mg-dim)}
 /* ---- hint cards ---- */
 .mg-hintcard{position:absolute;left:50%;width:min(calc(100% - 24px),400px);bottom:var(--mg-stack-b,calc(var(--sab,0px) + var(--mg-ctl-h,190px) + 14px));transition:bottom .25s;
-  transform:translateX(-50%);display:flex;gap:12px;align-items:flex-start;padding:13px 12px 14px 14px;border-radius:18px;pointer-events:auto;overflow:hidden;
+  transform:translateX(-50%);display:flex;gap:12px;align-items:flex-start;padding:13px 12px 14px 14px;border-radius:18px;pointer-events:none;overflow:hidden;
   background:linear-gradient(160deg,rgba(24,30,52,.92),rgba(10,12,24,.92));border:1px solid rgba(45,226,230,.35);
   box-shadow:0 14px 34px rgba(0,0,0,.5),0 0 22px rgba(45,226,230,.12);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   animation:mg-hint-in .38s cubic-bezier(.2,1.2,.4,1) both}
@@ -90,7 +90,8 @@ const CSS = `
 .mg-hintcard .bd{flex:1;min-width:0}
 .mg-hintcard .tt{font:900 11.5px/1 var(--mg-font);letter-spacing:.28em;color:var(--mg-cyan);margin:3px 0 6px}
 .mg-hintcard .tx{font-size:14px;line-height:1.6;color:#eef1f8;line-break:strict;word-break:auto-phrase;text-wrap:pretty}
-.mg-hintcard .ok{flex:none;align-self:center}
+/* the card body lets camera drags through (it can sit mid-screen on top of the bottom stack); only OK is tappable */
+.mg-hintcard .ok{flex:none;align-self:center;pointer-events:auto}
 .mg-hintcard .tm{position:absolute;left:0;bottom:0;height:3px;width:100%;transform-origin:left center;background:linear-gradient(90deg,var(--mg-cyan),var(--mg-coral))}
 @keyframes mg-hint-in{from{transform:translate(-50%,26px) scale(.96);opacity:0}to{transform:translate(-50%,0) scale(1);opacity:1}}
 @keyframes mg-hint-out{to{transform:translate(-50%,16px);opacity:0}}

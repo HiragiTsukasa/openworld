@@ -245,7 +245,9 @@ const basejump = {
       state: () => ({ phase: s.data.phase, air: s.data.air, dist: s.data.dist, chute: s.data.chute }),
     };
     countdown('3', s.def.name);
-    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_bj', '飛び出したら「パラシュート」(ジャンプ)で開傘。スティックで方向を合わせて、的の中心に着地しよう!'), 'hint');
+    // tutorial hint tied to this jump: dropped (queued or visible) when it ends
+    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_bj', '飛び出したら「パラシュート」(ジャンプ)で開傘。スティックで方向を合わせて、的の中心に着地しよう!', { context: 'act_bj', while: () => !!(G.activities && G.activities.session === s) }), 'hint');
+    s.defer(() => G.ui && G.ui.clearHints && safe(() => G.ui.clearHints('act_bj'), 'clearHints'));
     return true;
   },
   update(s, dt) {

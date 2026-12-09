@@ -1368,10 +1368,11 @@ const api = {
    * banner(title | null, subtitle?, {style='area', duration=3, kicker}) — big animated announcement.
    * style: 'area' (district entry) | 'mission' | 'activity' (races, minigames) | 'pass' | 'fail' |
    * 'down' | 'busted'. `kicker` is the small label above the title (defaults: ミッション開始 /
-   * アクティビティ / クリア / 失敗). The banner takes the slot under the objective card (the card
-   * fades while both cannot fit); toasts, the radio popup and speech bubbles step aside while it
-   * shows. Area banners wait while another banner, a hold (`holdAreaBanners`, e.g. a race
-   * countdown) or a panel is up, then show if still fresh (latest wins). `banner(null)` dismisses
+   * アクティビティ / 失敗; none for 'area' and 'pass'). The banner takes the slot under the
+   * objective card (the card fades while both cannot fit); toasts, the radio popup (not for 'area')
+   * and speech bubbles step aside while it shows. Area banners wait while another banner, a hold
+   * (`holdAreaBanners`, e.g. a race countdown), a panel is up or there is no room under the
+   * objective, then show if still fresh (latest wins). `banner(null)` dismisses
    * the current banner early.
    */
   banner(title, subtitle, opts) {
@@ -1388,7 +1389,7 @@ const api = {
     }
     if (style === 'area') pendingArea = null;
     const b = N.banner;
-    let kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'activity' ? 'アクティビティ' : style === 'pass' ? 'クリア' : style === 'fail' ? '失敗' : '';
+    let kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'activity' ? 'アクティビティ' : style === 'fail' ? '失敗' : '';
     if (kick === title) kick = '';
     let html = '';
     if (style !== 'area') html += '<div class="band"></div>';
