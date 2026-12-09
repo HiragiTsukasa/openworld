@@ -262,6 +262,54 @@ export class Session {
     return release;
   }
 
+  /**
+   * cam(blend) → {look(px,py,pz, tx,ty,tz, k, fov), release()} — takes the camera rig into `free`
+   * mode for a staged shot; look() eases the camera (k = 0..1 per call, 1 = snap) to the pose; the
+   * normal follow / vehicle camera comes back on release() or session cleanup.
+   */
+  cam(blend) {
+    const R = G.cameraRig;
+    const noop = { look() {}, release() {}, active: false };
+    if (!R || !R.setMode || !R.free) return noop;
+    const prev = R.mode;
+    safe(() => R.setMode('free', { blend: blend === undefined ? 0.6 : blend }), 'camFree');
+    let init = false;
+    let done = false;
+    const c = {
+      active: true,
+      look(px, py, pz, tx, ty, tz, k, fov) {
+        if (done) return;
+        const f = R.free;
+        if (!init || k >= 1) {
+          f.pos.set(px, py, pz);
+          init = true;
+        } else {
+          const a = Math.max(0, Math.min(1, k));
+          f.pos.x += (px - f.pos.x) * a;
+          f.pos.y += (py - f.pos.y) * a;
+          f.pos.z += (pz - f.pos.z) * a;
+        }
+        const dx = tx - f.pos.x;
+        const dy = ty - f.pos.y;
+        const dz = tz - f.pos.z;
+        f.yaw = Math.atan2(dx, dz);
+        f.pitch = -Math.atan2(dy, Math.hypot(dx, dz));
+        f.roll = 0;
+        if (fov) f.fov = fov;
+      },
+      release() {
+        if (done) return;
+        done = true;
+        c.active = false;
+        const P = G.player;
+        const back = prev && prev !== 'free' && prev !== 'photo' ? prev : P && P.vehicle ? 'vehicle' : 'follow';
+        safe(() => R.setMode(back, { blend: 0.5 }), 'camBack');
+      },
+    };
+    this._x.push(c.release);
+    return c;
+  }
+
   cleanup() {
     for (const [n, fn] of this._ev) safe(() => G.events.off(n, fn), 'off');
     this._ev.length = 0;

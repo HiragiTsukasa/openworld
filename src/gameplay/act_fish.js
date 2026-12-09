@@ -237,6 +237,16 @@ const fishing = {
         else P.teleport(spot.x, NaN, spot.z, spot.yaw);
       }
       yaw = spot.yaw;
+      // step up to the water's edge
+      if (waterAhead(spot.x, spot.z, yaw, o) && o.d > 2.5) {
+        const k = o.d - 1.8;
+        const nx = spot.x + Math.sin(yaw) * k;
+        const nz = spot.z + Math.cos(yaw) * k;
+        if (!G.world.isWater(nx, nz)) {
+          if (G.debug && G.debug.teleport) G.debug.teleport(nx, nz);
+          else P.teleport(nx, NaN, nz, yaw);
+        }
+      }
       if (P.teleport) safe(() => P.teleport(P.pos.x, NaN, P.pos.z, yaw), 'face');
       P.yaw = yaw;
     } else {
@@ -253,6 +263,7 @@ const fishing = {
       state: () => ({ phase: d.phase, power: d.power, tension: d.tension, dist: d.dist, fish: d.fish ? d.fish.id : null, catches: d.catches, hab: d.hab, last: d.last }),
     });
     d.rig = makeRig(s);
+    d.cam = s.cam(0.7);
     d.ctl = mgControls({ primary: 'キャスト', primaryIcon: 'fish', quit: 'やめる' });
     s.defer(() => d.ctl.release());
     const p = panel();
@@ -420,6 +431,7 @@ const fishing = {
       a.setXYZ(1, rig.bob.position.x, rig.bob.position.y, rig.bob.position.z);
       a.needsUpdate = true;
     }
+    fishCam(d, dt);
     drawUi(d);
     return undefined;
   },
@@ -446,25 +458,43 @@ const fishing = {
   },
 };
 
+const _ro = { x: 0, y: 0, z: 0 };
+const _rd = { x: 0, y: -1, z: 0 };
+/** open water at (x, z): water and no deck / pontoon / hull above the surface */
+function openWater(x, z) {
+  const W = G.world;
+  if (!W.isWater(x, z)) return false;
+  const Ph = G.physics;
+  if (!Ph || !Ph.raycast) return true;
+  const lvl = W.waterLevelAt(x, z);
+  const wl = Number.isFinite(lvl) ? lvl : 0;
+  _ro.x = x;
+  _ro.y = wl + 12;
+  _ro.z = z;
+  const hit = safe(() => Ph.raycast(_ro, _rd, 14), 'ray');
+  return !(hit && hit.point && hit.point.y > wl + 0.25);
+}
+
 function cast(d) {
   const P = G.player;
   const W = G.world;
   const pw = Math.max(0.15, d.power);
-  let dist = 5 + pw * 20;
+  const want = 5 + pw * 20;
   const base = d.boat ? d.boat.pos : P.pos;
-  // stay over water: shorten until the point is water
-  let x = base.x + Math.sin(d.yaw) * dist;
-  let z = base.z + Math.cos(d.yaw) * dist;
-  for (let i = 0; i < 10 && !W.isWater(x, z); i++) {
-    dist *= 0.8;
-    x = base.x + Math.sin(d.yaw) * dist;
-    z = base.z + Math.cos(d.yaw) * dist;
+  // land on open water: the wanted distance, else the nearest open spot further out, else closer in
+  let dist = -1;
+  for (let i = 0; i < 24 && dist < 0; i++) {
+    const t = i % 2 ? want + Math.ceil(i / 2) * 1.5 : want - (i / 2) * 1.2;
+    if (t < 3 || t > 34) continue;
+    if (openWater(base.x + Math.sin(d.yaw) * t, base.z + Math.cos(d.yaw) * t)) dist = t;
   }
-  if (!W.isWater(x, z)) {
+  if (dist < 0) {
     toast('水面に届かない', 'info', 'fish');
     d.power = 0;
     return;
   }
+  const x = base.x + Math.sin(d.yaw) * dist;
+  const z = base.z + Math.cos(d.yaw) * dist;
   const lvl = W.waterLevelAt(x, z);
   d.bob.x = x;
   d.bob.y = (Number.isFinite(lvl) ? lvl : 0) + 0.02;
@@ -494,6 +524,24 @@ function hook(d) {
   if (d.react < 0.35) splash('ナイスアワセ!', null, CYAN);
   if (d.bait && G.inventory && G.inventory.remove) safe(() => G.inventory.remove('bait', 1), 'bait');
   sfx('ui_tap', { volume: 0.8, pitch: 0.7 });
+}
+
+// staged over-the-shoulder shot: behind / right of the angler, framing the water and the float
+function fishCam(d, dt) {
+  const c = d.cam;
+  if (!c || !c.active) return;
+  const P = G.player;
+  const base = d.boat ? d.boat.pos : P.pos;
+  const fx = Math.sin(d.yaw);
+  const fz = Math.cos(d.yaw);
+  const rx = -fz; // right of the facing direction
+  const rz = fx;
+  const far = d.phase === 'ready' || d.phase === 'caught' ? 7 : Math.min(16, Math.max(6, (d.castD || 10) * 0.55));
+  const tx = base.x + fx * far;
+  const tz = base.z + fz * far;
+  const wl = Number.isFinite(d.bob.y) && d.phase !== 'ready' ? d.bob.y : base.y - 0.5;
+  c.look(base.x - fx * 5.2 + rx * 0.8, base.y + 3.1, base.z - fz * 5.2 + rz * 0.8, tx + rx * 0.6, Math.min(base.y, wl + 0.4), tz + rz * 0.6, d.camInit ? 1 - Math.exp(-dt * 2.5) : 1, 62);
+  d.camInit = true;
 }
 
 function landFish(s, d) {

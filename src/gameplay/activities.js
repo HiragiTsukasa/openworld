@@ -26,6 +26,7 @@
 //   `activity:record {id, value, medal}`.
 // Save key `activities`: {v: 1, rec, parts: {name: data}}.
 
+import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { Session, safe, d2, sfx, toast, MEDAL, MEDAL_COL, fmtMs, yen, spend } from './act_util.js';
 import { hideAll, tickHud } from './act_hud.js';
@@ -72,7 +73,7 @@ function spotEntity(sys, def) {
   const ent = {
     type: 'marker',
     name: def.name,
-    pos: { x: sp.x, y: sp.y, z: sp.z },
+    pos: new THREE.Vector3(sp.x, sp.y, sp.z),
     radius: sp.radius || 6,
     alive: true,
     dynamic: false,
