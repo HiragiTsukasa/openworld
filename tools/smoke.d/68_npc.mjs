@@ -81,10 +81,19 @@ export default async (page, h) => {
     let onRoad = 0;
     let graph = 0;
     let maxTotal = 0;
+    let mix = {};
     const bad = [];
     for (let i = 0; i < 40; i++) {
       G.debug.advance(0.5, { render: false });
-      maxTotal = Math.max(maxTotal, N.list.length);
+      if (N.list.length > maxTotal) {
+        maxTotal = N.list.length;
+        // who they are (a failure names the group that broke the bound)
+        mix = {};
+        for (const n of N.list) {
+          const k = n.ambient ? (n.vehicle ? 'ambient:vehicle' : 'ambient') : (n.persistent ? 'persistent:' : '') + (n.archetype || '?') + (n.vehicle ? ':vehicle' : '') + ':' + (n.name || '');
+          mix[k] = (mix[k] || 0) + 1;
+        }
+      }
       for (const n of N.list) {
         if (!n.alive || n.vehicle || n.state === 'ragdoll' || n.nav.mode !== 'graph' || !n.nav.edge) continue;
         graph++;
@@ -98,11 +107,11 @@ export default async (page, h) => {
     }
     const st = N.stats();
     off();
-    return { counts, minSpawn: spawns.length ? Math.min(...spawns) : -1, nSpawns: spawns.length, samples, onRoad, graph, bad, maxTotal, st };
+    return { counts, minSpawn: spawns.length ? Math.min(...spawns) : -1, nSpawns: spawns.length, samples, onRoad, graph, bad, maxTotal, mix, st };
   });
   h.log('population: ' + JSON.stringify(pop));
   h.assert(pop.counts[pop.counts.length - 1] >= 4, 'ambient pedestrians appear (' + pop.counts + ')');
-  h.assert(pop.maxTotal <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxTotal + ' / ' + setup.cap + ')');
+  h.assert(pop.maxTotal <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxTotal + ' / ' + setup.cap + ') ' + JSON.stringify(pop.mix));
   h.assert(pop.minSpawn >= 12, 'ambient NPCs spawn away from the player (min ' + pop.minSpawn + ' m)');
   h.assert(pop.samples > 50 && pop.onRoad / pop.samples < 0.04, 'sidewalk walkers stay off the road (' + pop.onRoad + ' / ' + pop.samples + ' ' + JSON.stringify(pop.bad) + ')');
   h.assert(pop.st.ms < 4, 'npc update cost is low (' + pop.st.ms + ' ms)');
