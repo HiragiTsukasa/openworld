@@ -338,49 +338,60 @@ export default async (page, h) => {
   h.assert(rb.none || (rb.after === 0 && rb.units === 0), 'the roadblock is removed on reset');
 
   // ---- 4 stars: the first heavy unit is on the scene within 12 s ------------------------------------------
-  const hv = await h.evalG((G) => {
-    const P = G.player;
-    const h0 = window.__polHome;
-    G.police.reset();
-    G.vehicles.clear();
-    P.teleport(h0.x, NaN, h0.z, 0);
-    G.debug.settle(8000);
-    G.debug.advance(0.3, { render: false });
-    G.debug.seedRandom(7904);
-    const f0 = G.police.stats().fastHeavy || 0;
-    G.police.setLevel(4);
-    const out = { spawnT: -1, spawnD: -1, arriveT: -1, fast: false, minD: 1e9, def: '' };
-    let van = null;
-    const dist = (v) => Math.hypot(v.pos.x - P.pos.x, v.pos.z - P.pos.z);
-    for (let t = 0.25; t <= 20 && out.arriveT < 0; t += 0.25) {
-      G.debug.advance(0.25, { render: false });
-      if (!van) {
-        van = G.police.units.find((u) => u.v && (u.def === 'swat_van' || u.def === 'apc') && !u.standing) || null;
-        if (van) {
-          out.spawnT = t;
-          out.spawnD = Math.round(dist(van.v));
-          out.fast = !!van.fast;
-          out.def = van.def;
-          out.faction = van.v.faction || null;
+  // three wanted episodes in a row (the lead unit must come fast every time, not only the first):
+  // it spawns close on the route, already rolling, comes round by road and stops by the player
+  const hvs = [];
+  for (const seed of [7904, 7911, 7922]) {
+    hvs.push(
+      await h.evalG((G, seed) => {
+        const P = G.player;
+        const h0 = window.__polHome;
+        G.police.reset();
+        G.vehicles.clear();
+        P.teleport(h0.x, NaN, h0.z, 0);
+        G.debug.settle(8000);
+        G.debug.advance(0.3, { render: false });
+        G.debug.seedRandom(seed);
+        const f0 = G.police.stats().fastHeavy || 0;
+        G.police.setLevel(4);
+        const out = { spawnT: -1, spawnD: -1, v1: -1, arriveT: -1, fast: false, minD: 1e9, def: '', trace: [] };
+        let van = null;
+        const dist = (v) => Math.hypot(v.pos.x - P.pos.x, v.pos.z - P.pos.z);
+        for (let t = 0.25; t <= 16 && out.arriveT < 0; t += 0.25) {
+          G.debug.advance(0.25, { render: false });
+          if (!van) {
+            van = G.police.units.find((u) => u.v && (u.def === 'swat_van' || u.def === 'apc') && !u.standing) || null;
+            if (van) {
+              out.spawnT = t;
+              out.spawnD = Math.round(dist(van.v));
+              out.fast = !!van.fast;
+              out.def = van.def;
+              out.faction = van.v.faction || null;
+            }
+          } else if (out.v1 < 0) out.v1 = Math.round(Math.abs(van.v.speed || 0));
+          if (van && van.v && van.v.alive !== false) {
+            const d = dist(van.v);
+            out.minD = Math.min(out.minD, d);
+            if (d < 32) out.arriveT = t;
+            if (Math.abs(t - Math.round(t)) < 0.01) out.trace.push(Math.round(d) + '/' + Math.round(Math.abs(van.v.speed || 0)) + '/' + van.state + '/' + (van.driver ? van.driver.mode : '-'));
+          }
         }
-      }
-      if (van && van.v && van.v.alive !== false) {
-        const d = dist(van.v);
-        out.minD = Math.min(out.minD, d);
-        if (d < 32) out.arriveT = t;
-      }
-    }
-    out.minD = Math.round(out.minD);
-    out.fastHeavy = (G.police.stats().fastHeavy || 0) - f0;
-    out.first = G.police.stats().firstResponse[4];
-    out.units = G.police.units.map((u) => u.def || u.kind).join(',');
-    G.police.reset();
-    return out;
-  });
-  h.log('heavy unit at 4 stars: ' + JSON.stringify(hv));
+        if (out.arriveT > 0) delete out.trace; // kept for a failure report only
+        out.minD = Math.round(out.minD);
+        out.fastHeavy = (G.police.stats().fastHeavy || 0) - f0;
+        out.first = G.police.stats().firstResponse[4];
+        out.units = G.police.units.map((u) => u.def || u.kind).join(',');
+        G.police.reset();
+        return out;
+      }, seed)
+    );
+  }
+  const hv = hvs[0];
+  h.log('heavy unit at 4 stars: ' + JSON.stringify(hvs));
   h.assert(hv.spawnT > 0 && hv.spawnT <= 3 && hv.def === 'swat_van', 'the SWAT van is rolling at once at 4 stars (' + hv.spawnT + ' s)');
-  h.assert(hv.fast && hv.fastHeavy >= 1 && hv.spawnD >= 38 && hv.spawnD <= 110, 'it spawns close, out of view, on the route (' + hv.spawnD + ' m)');
-  h.assert(hv.arriveT > 0 && hv.arriveT <= 12, 'the first heavy unit arrives within 12 s (' + hv.arriveT + ' s, closest ' + hv.minD + ' m)');
+  h.assert(hvs.every((r) => r.fast && r.fastHeavy >= 1 && r.spawnD >= 38 && r.spawnD <= 110), 'it spawns close, out of view, on the route, in every episode (' + hvs.map((r) => r.spawnD + ' m' + (r.fast ? '' : ' slow')).join(', ') + ')');
+  h.assert(hvs.every((r) => r.v1 >= 6), 'it is already rolling when it appears (' + hvs.map((r) => r.v1).join(', ') + ' m/s)');
+  h.assert(hvs.every((r) => r.arriveT > 0 && r.arriveT <= 12), 'the first heavy unit arrives within 12 s (' + hvs.map((r) => r.arriveT + ' s').join(', ') + '; closest ' + hvs.map((r) => r.minD + ' m').join(', ') + ')');
 
   // ---- friendly fire: officers' bullets do not damage police vehicles ----------------------------------------
   const ff = await h.evalG((G) => {

@@ -41,7 +41,7 @@ function newUnit(kind, def, role) {
   const u = {
     id: ++seq, kind, def, role: role || 'pursuit', v: null, driver: null, crew: [], state: 'enroute', standing: false, gone: false, recall: false,
     born: G.time.game, t: 0, thinkT: Math.random() * 0.25, fireT: rnd(2, 4), gunT: 0, burstT: 0, rocketT: rnd(4, 7), megaT: rnd(4, 9),
-    sees: false, seeT: -99, recallT: 0, leaveT: 0, wreckT: 0, stopT: 0, searchT: 0, orbitT: 0, alt: 0, altT: 0, slot: 0, path: null, pathI: 0, pathT: 0, gx: 0, gz: 0, approachT: 0, stuckT: 0, minLevel: UNIT_MIN_LEVEL[def] || 1,
+    sees: false, seeT: -99, recallT: 0, leaveT: 0, wreckT: 0, stopT: 0, searchT: 0, orbitT: 0, alt: 0, altT: 0, slot: 0, path: null, pathI: 0, pathT: 0, gx: 0, gz: 0, approachT: 0, stuckT: 0, dest: { x: 0, z: 0 }, cx: 0, cz: 0, closeIn: false, roadEnd: false, rollV: 0, fast: false, minLevel: UNIT_MIN_LEVEL[def] || 1,
     sx: 0, sz: 0, sweep: new THREE.Vector3(), offender: null, scene: null, level: 0,
   };
   S.units.push(u);
@@ -108,6 +108,7 @@ function findLaneSpawn(minR, maxR, preferStation) {
   return null;
 }
 const _lp = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
+const _roll = { x: 0, y: 0, z: 0 };
 
 /**
  * the first heavy responder of a 4+ star level: a lane point close by that the camera does not
@@ -162,7 +163,7 @@ function findRouteSpawn(minR, maxR) {
     }
     if (len < bestLen) {
       bestLen = len;
-      best = best || { lane: null, s: 0, x: 0, y: 0, z: 0 };
+      best = best || { lane: null, s: 0, x: 0, y: 0, z: 0, len: 0 };
       best.lane = c.lane;
       best.s = c.s;
       best.x = c.x;
@@ -171,6 +172,7 @@ function findRouteSpawn(minR, maxR) {
     }
     if (len < dist * 1.3 && paths > 0) break;
   }
+  if (best) best.len = bestLen;
   return best && bestLen < maxR * 2.4 ? best : null;
 }
 
@@ -229,6 +231,26 @@ function aggressionFor(level) {
 // spawning
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * "already rolling": G.traffic.spawnAI's `speed` only seeds the cheap rail mode — a unit spawned
+ * straight into physics would start from rest and lose two or three seconds getting under way
+ */
+function rollStart(u) {
+  const v = u.v;
+  const b = v && v.body;
+  if (!b || typeof b.setLinvel !== 'function' || v.mode !== 'physics' || !Number.isFinite(v.yaw)) return;
+  try {
+    if (Math.abs(v.speed || 0) < u.rollV * 0.5) {
+      _roll.x = Math.sin(v.yaw) * u.rollV;
+      _roll.z = Math.cos(v.yaw) * u.rollV;
+      b.setLinvel(_roll, true);
+    }
+  } catch (_) {
+    /* body gone */
+  }
+  u.rollV = 0;
+}
+
 /** a road unit (car / van / apc / tank) on a lane out of sight, or at opts.pos */
 function spawnCar(def, opts) {
   const o = opts || {};
@@ -240,7 +262,10 @@ function spawnCar(def, opts) {
     // tracked vehicles have no cheap far mode: they start inside the physics ring
     const physR = physicsRadius();
     if (o.fast) spot = heavy ? findRouteSpawn(42, Math.min(84, Math.max(60, physR - 30))) : findRouteSpawn(52, 104);
+    // o.fastLen: only a spot with a way round this short will do (no far fallback)
+    if (spot && o.fastLen > 0 && spot.len > o.fastLen * (heavy ? 0.8 : 1)) spot = null;
     if (spot) o.fastSpot = true;
+    else if (o.fastLen > 0) return null;
     else spot = heavy ? findLaneSpawn(o.minR || 70, o.maxR || Math.max(95, physR - 35), false) : findLaneSpawn(o.minR || 120, o.maxR || 230, S.units.length < 2);
     if (!spot) spot = heavy ? findLaneSpawn(60, Math.max(110, physR - 20), false) : findLaneSpawn(90, 300, false);
     if (!spot) return null;
@@ -290,6 +315,8 @@ function spawnCar(def, opts) {
   v._polUnit = u;
   v.faction = lawFaction(def);
   u.fast = !!o.fastSpot;
+  u.rollV = o.fastSpot ? spec.speed : 0;
+  if (u.rollV) rollStart(u);
   if (v.locked) v.locked = false;
   const crew = CREW[def] || CREW.police;
   seatCrew(u, o.crewKind || crewKindFor(def, level), o.crew || crew.n);
@@ -531,6 +558,8 @@ export function unitsReset() {
   D.footT = 0;
   D.swapT = 0;
   D.heliLine = false;
+  D.heavyAt = 0;
+  D.heavyTry = 0;
 }
 
 /** after a teleport: units far behind vanish, the police lose track of the player */
@@ -751,6 +780,33 @@ function exitCrew(u, keepDriver, room = Infinity) {
   return out;
 }
 
+/**
+ * A player on foot. The driver's `pursue` steers straight at a target on foot from any distance
+ * and stops for the first wall or fence on that line — a unit coming up a side street would halt
+ * 40–50 m short and only dismount. So the unit comes round by road (`goto` the player's position)
+ * and closes in directly for the last metres only: with a clear run, or where the road ends.
+ * → true while the road approach is on.
+ */
+function footByRoad(u, dr, dist) {
+  const P = G.player;
+  const v = u.v;
+  if (u.closeIn) {
+    // closing in: back to the road when the player has got away from there
+    const moved = d2(u.cx, u.cz, P.pos.x, P.pos.z);
+    if (moved > 30 * 30 || (!u.roadEnd && dist > 50)) u.closeIn = false;
+    else return false;
+  }
+  const roadEnd = dr.mode === 'goto' && dr.arrived;
+  if (roadEnd || dist < 14 || (dist < 36 && lineOfSight(v.pos.x, v.pos.y + 0.8, v.pos.z, P.pos.x, P.pos.y + 0.8, P.pos.z, v.body))) {
+    u.closeIn = true;
+    u.roadEnd = roadEnd && dist >= 36;
+    u.cx = P.pos.x;
+    u.cz = P.pos.z;
+    return false;
+  }
+  return true;
+}
+
 function carThink(u, dt) {
   const v = u.v;
   const P = G.player;
@@ -900,13 +956,29 @@ function carThink(u, dt) {
       }
     }
   } else {
+    if (u.rollV) rollStart(u);
+    if (!pOnFoot) u.closeIn = false;
     if (dist > 130 && !u.sees) {
       // far away: drive towards the player on the road network (cheap far mode allowed)
+      u.closeIn = false;
       u.approachT -= dt;
       if (dr.mode !== 'goto' || dr.arrived || u.approachT <= 0) {
         u.approachT = 3;
         try {
           dr.setMode('goto', { x: P.pos.x, z: P.pos.z }, { speedFactor: 1 });
+        } catch (err) {
+          reportError(err, 'police', 'approach');
+        }
+      }
+    } else if (pOnFoot && footByRoad(u, dr, dist)) {
+      // a player on foot: round by road (see footByRoad), a new route when the player has moved on
+      u.approachT -= dt;
+      if (dr.mode !== 'goto' || u.approachT <= 0 || d2(u.dest.x, u.dest.z, P.pos.x, P.pos.z) > 12 * 12) {
+        u.approachT = 6;
+        u.dest.x = P.pos.x;
+        u.dest.z = P.pos.z;
+        try {
+          dr.setMode('goto', u.dest, { speedFactor: u.fast ? 1.4 : 1.1 });
         } catch (err) {
           reportError(err, 'police', 'approach');
         }
@@ -1365,11 +1437,17 @@ function direct(dt) {
         const out = surplus(false, want);
         if (out) standDown(out);
       }
-      const u = spawnCar(lead, { level, fast: true });
+      // the first tries insist on a short way round (a van covers ~100 m of streets in 10 s), then
+      // a longer one, then any route spot / the normal spawn
+      const u = spawnCar(lead, { level, fast: true, fastLen: D.heavyTry < 4 ? 95 : D.heavyTry < 6 ? 135 : 0 });
       D.heavyTry = u ? 0 : D.heavyTry + 1;
-      if (u || D.heavyTry >= 6) {
+      if (u || D.heavyTry >= 7) {
         D.heavyAt = level;
         D.heavyTry = 0;
+      } else {
+        // no spot this time: look again shortly, and keep the lead unit out of the normal (far) spawn
+        D.think = Math.min(D.think, 0.15);
+        if (def === lead) def = null;
       }
       if (u) {
         if (u.fast) S.stats.fastHeavy = (S.stats.fastHeavy || 0) + 1;

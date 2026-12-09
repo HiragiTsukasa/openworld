@@ -132,8 +132,13 @@ Heat adds up to levels (`LEVEL_HEAT`), every change emits `wanted:change {level,
 
 Units spawn out of the camera's view (frustum + occlusion ray), on lanes leading towards the
 player, preferring a nearby police station for the first cars. Far cars approach in `goto` mode
-(cheap rail mode), switch to `pursue` within 130 m or on sight. Cars stopped 18 s more than 55 m
-away and unseen are replaced. Tanks / APCs start inside the physics ring and use the module's own
+(cheap rail mode), switch to `pursue` within 130 m or on sight. Against a player **on foot** a
+car keeps to the road (`goto` the player's position, re-routed when the player has moved 12 m)
+and hands over to the driver's direct `pursue` only for the last metres — within 36 m with a clear
+line, within 14 m, or where the road ends (`unit.closeIn`; back to the road once the player is
+30 m from there). The driver's `pursue` steers straight at a target on foot and stops for the
+first wall on that line, so a unit left to it halts a block short and merely dismounts. Cars
+stopped 18 s more than 55 m away and unseen are replaced. Tanks / APCs start inside the physics ring and use the module's own
 tracked-vehicle driver (pivot turns, hold at ~40 m from a player on foot).
 
 | level | road units (in priority order) | foot | air | extra |
@@ -156,9 +161,13 @@ A teleport (> 250 m jump) removes everything left far behind (`police:relocate`)
 The first heavy unit of a level: at 4+ stars the row's lead unit (SWAT van / APC / tank) does not
 wait for the usual spawn gap or a free slot — as soon as the level is reached it spawns once,
 unseen (frustum + occlusion), on a lane of the route towards the player 52–104 m out (tracked
-units 42–84 m, inside the physics ring), already rolling at 15 m/s and in physics mode, a lower
-unit standing down for it when the cap is full. It reaches the player within ~12 s
-(`stats.fastHeavy`; `unit.fast`). Later units of the row use the normal spawn rules.
+units 42–84 m, inside the physics ring), already rolling at 15 m/s and in physics mode (the body
+gets the velocity: `spawnAI`'s `speed` only seeds rail mode), a lower unit standing down for it
+when the cap is full. The director insists on a short way round first (road path ≤ 95 m for four
+tries 0.15 s apart, then ≤ 135 m for two, × 0.8 for tracked units), then takes any route spot,
+then the normal spawn. It reaches the player within ~12 s, typically 4–9 s (`stats.fastHeavy`;
+`unit.fast`). Later units of the row use the normal spawn rules. `reset()` re-arms it, so every
+wanted episode gets its fast lead unit.
 
 Vehicles of the law carry a faction like their crews (`vehicle.faction`: `'police'`; `'army'` for
 `apc`, `tank` and the attack `helicopter`; roadblock cars too) for as long as a unit owns them:
