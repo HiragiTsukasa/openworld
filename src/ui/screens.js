@@ -84,6 +84,7 @@ const CSS = `
   box-shadow:0 14px 34px rgba(0,0,0,.5),0 0 22px rgba(45,226,230,.12);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   animation:mg-hint-in .38s cubic-bezier(.2,1.2,.4,1) both}
 .mg-hintcard.out{animation:mg-hint-out .25s both}
+.mg-hintcard.top{bottom:auto;top:var(--mg-flow-top,190px);transition:top .25s}
 .mg-hintcard .ic{width:40px;height:40px;flex:none;border-radius:13px;display:flex;align-items:center;justify-content:center;color:#04181b;
   background:linear-gradient(160deg,#7af7f9,#2DE2E6);box-shadow:0 4px 14px rgba(45,226,230,.35)}
 .mg-hintcard .bd{flex:1;min-width:0}
@@ -385,6 +386,7 @@ const hint = { node: null, left: 0, dur: 0, bar: null, spec: null };
  * showHintCard(text, {title='ヒント', icon='help', duration=8, context, while, onDrop}) — queued
  * tutorial card above the bottom stack (controls, docked bottom panels, prompt, subtitle); one at
  * a time, held while a panel / the title / a cinematic covers the HUD.
+ * `place: 'top'` puts it first in the top-centre stage instead (activities with a bottom panel).
  * Context: `context` (string id, or `{id, while}`) tags the card so `clearHints(id)` drops it;
  * `while()` is polled and the card (queued or visible) is dropped as soon as it returns false
  * (e.g. the activity that asked for it ended). `onDrop(shown)` runs when a card is dropped that way
@@ -402,6 +404,7 @@ export function showHintCard(text, opts) {
     context: ctx ? ctx.id || null : o.context || null,
     alive: typeof o.while === 'function' ? o.while : ctx && typeof ctx.while === 'function' ? ctx.while : null,
     onDrop: typeof o.onDrop === 'function' ? o.onDrop : null,
+    place: o.place === 'top' ? 'top' : 'bottom',
     shown: false,
   };
   hintQ.push(spec);
@@ -412,6 +415,7 @@ export function showHintCard(text, opts) {
 function dismissHint() {
   const n = hint.node;
   if (!n) return;
+  if (n.classList.contains('top') && G.hud && typeof G.hud.undock === 'function') G.hud.undock(n);
   hint.node = null;
   hint.bar = null;
   hint.spec = null;
@@ -478,6 +482,12 @@ function showNextHint() {
   const bar = el('i', { class: 'tm' });
   n.appendChild(bar);
   ui.layer('hint', 34).appendChild(n);
+  // place: 'top' — first in the top-centre stage (the objective / toasts move below it), for
+  // activities whose panel and character fill the lower screen
+  if (h.place === 'top' && G.hud && typeof G.hud.dock === 'function') {
+    n.classList.add('top');
+    G.hud.dock(n, { slot: 'top', order: 5 });
+  }
   h.shown = true;
   hint.node = n;
   hint.bar = bar;
@@ -530,6 +540,7 @@ export function tickScreens(rdt) {
         hintQ.unshift(h);
       }
       const n = hint.node;
+      if (n.classList.contains('top') && G.hud && typeof G.hud.undock === 'function') G.hud.undock(n);
       hint.node = null;
       hint.spec = null;
       n.remove();

@@ -50,8 +50,9 @@ let total = 0;
 let earnedFirst = 0;
 
 const CSS = `
-.fsh{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,190px) + 8px);width:min(244px,calc(100% - 150px));min-width:200px;transform:translate(-50%,8px);padding:7px 12px 8px;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;border-radius:14px}
+.fsh{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 14px);width:min(232px,calc(100% - 190px));min-width:180px;transform:translate(-50%,8px);padding:7px 12px 8px;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;border-radius:14px}
 .fsh.on{opacity:1;transform:translate(-50%,0)}
+#ui:not(.mg-touch) .fsh{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 10px)}
 .fsh-bang{position:absolute;left:0;top:0;display:none;font:900 italic 46px/1 var(--mg-font);color:#FF3D71;will-change:transform;pointer-events:none;
   text-shadow:0 0 18px rgba(255,61,113,.85),0 3px 0 rgba(0,0,0,.45);-webkit-text-stroke:1.5px #fff;animation:fshBlink .35s steps(2) infinite}
 .fsh-bang.on{display:block}
@@ -79,8 +80,8 @@ function panel() {
     // the bite '!' floats above the bobber (screen-projected, kept above the panel)
     const big = el('div', { class: 'fsh-bang', parent: r, text: '!' });
     ui = { n, title: n.querySelector('.st b'), sub: n.querySelector('.st em'), right: n.querySelector('.st span'), big, bar: n.querySelector('.meter i'), red: n.querySelector('.red'), l: n.querySelector('.lbl .l'), r: n.querySelector('.lbl .r'), _: {}, bx: -1e4, by: -1e4, panelTop: 0 };
-    // HUD layout model: the panel sits right on the controls; prompt / subtitle / hint cards stack above it
-    if (G.hud && typeof G.hud.dock === 'function') G.hud.dock(n, { slot: 'bottom', order: 10, visible: () => n.classList.contains('on') });
+    // compact, at the very bottom between the thumbs (joystick left, cast button right), so the
+    // character and the water stay visible; its hint card goes to the top stage
   }
   return ui;
 }
@@ -291,7 +292,7 @@ const fishing = {
     const ch = P.character;
     if (ch && ch.setState) safe(() => ch.setState('idle'), 'idle');
     const sess = s;
-    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_fish', '長押しでパワーをためて離すとキャスト。ウキが沈んだらすぐアワセ。巻くときは糸の張りに注意!', { context: 'act_fish', while: () => !!(G.activities && G.activities.session === sess) }), 'hint');
+    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_fish', '長押しでパワーをためて離すとキャスト。ウキが沈んだらすぐアワセ。巻くときは糸の張りに注意!', { context: 'act_fish', place: 'top', while: () => !!(G.activities && G.activities.session === sess) }), 'hint');
     return true;
   },
 
