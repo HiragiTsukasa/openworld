@@ -285,7 +285,8 @@ export const worldEvents = registerSystem({
     // rumours
     if (pending) {
       pending.t -= dt;
-      if (pending.t <= 0) {
+      if (pending.t <= 0 && G.missions && G.missions.active) pending.t = 30; // wait until the mission is over
+      else if (pending.t <= 0) {
         const id = pending.id;
         pending = null;
         if (!this.isActive(id)) this.trigger(id, { force: true, rumour: true });

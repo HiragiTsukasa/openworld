@@ -235,7 +235,7 @@ Content (ids derive from POIs):
 * Stunt jumps at `stunt_jump` POIs (`parts.stunts.jumps`, slow-mo + cinematic camera, distance /
   height / rotation / landing quality → score, medals) and free-form combos anywhere
   (`parts.stunts.trick(label, value, pts)`; air, flips, spins, near misses, drifts, wheelies).
-  Events `activity:jump {id, phase: launch|land, dist, height, rot, landing, medal, score,
+  Events `activity:jump {id, phase: launch|land|fail, dist, height, rot, landing, medal, score,
   money}`, `activity:combo {points, mult, money, failed}`. Debug `botJump(index, speed)`.
 * 100 招き猫 (`parts.collect`: `cats`, `found` Set, `total()`, `botNext()`) — glow + chime,
   rewards every 10, purchasable map hints. Event `activity:collect {index, count, total}`.

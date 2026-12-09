@@ -43,7 +43,7 @@ const CSS = `
 .act-combo.fail .hd b{color:#8a90a2;text-shadow:none}
 @keyframes actBank{0%{transform:scale(1.08)}100%{transform:none}}
 @keyframes actFail{0%,100%{transform:none}20%{transform:translateX(-8px)}40%{transform:translateX(8px)}60%{transform:translateX(-5px)}80%{transform:translateX(4px)}}
-.act-panel{position:absolute;left:50%;top:calc(var(--sat,0px) + 10px);transform:translateX(-50%);min-width:150px;max-width:62%;padding:7px 14px 8px;opacity:0;transition:opacity .25s}
+.act-panel{position:absolute;right:10px;top:calc(var(--sat,0px) + 104px);min-width:132px;max-width:60%;padding:7px 12px 8px;opacity:0;transition:opacity .25s}
 .act-panel.on{opacity:1}
 .act-panel .t{display:flex;align-items:center;gap:6px;font:800 11px/1.2 var(--mg-font);color:#FF3D71;letter-spacing:.1em;white-space:nowrap}
 .act-panel .t svg{flex:none}
