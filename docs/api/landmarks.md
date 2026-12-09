@@ -20,7 +20,7 @@ walks the player in through the door with simulated input, then stands at the co
 | `src/world/lm_types.js` | one **generator** per POI type (stage 1: the 16 types below), footprints, lot finishing (`site`), sign styles |
 | `src/world/lm_kit.js` | `SignAtlas`, palettes, interior kit (`room`, `counter`, `shelfUnit` (stocked with goods strips: `goods: kind | [kind per level]`), `fridgeWall` (`bento` option), `clothesRack`, `mannequin`, `fittingBooth`, `chairRow`, `desk`, `displayCase`, `ropeLine`, `bars`, `planter`, `poster`), exterior kit (`massing`, `facadeBox`, `fascia`, `signBoard`, `pylon`, `verticalSign`, `canopy`, `lampPost`, `entranceLight`, `bollards`, `bayLine`, `steps`, `helipadMarking`, `windsock`, `roofKit` — condensers / duct / stair hut / water tank on flat roofs, `avoid` rect; `massing` calls it unless `roofKit: false`), baked shading (`shadeRing`, `shadeEdge`, `shadeWall`, `lightPool`, `lightSpill`) |
 | `src/world/lm_goods.js` | `drawGoods(c2d, x, y, w, h, kind, seed)`: painted shelf strips (front view of stocked goods with facings, labels, price rail, shelf shadow) for `snack, box, drink, cup, book, ammo, oil, parts, bento`, `tools` (garage pegboard, front view), `rifles` (wall rack, front view), `arms` (showcase bed seen from above: `displayCase({goods: 'arms'})`) and `slots` (four slot-machine faces per cell) |
-| `src/world/lm_decor.js` | lobby decor: `wallDoor`, `noticeBoard`, `wallScreen`, `bench`, `bin`, `hangingSign`, `waterCooler`, `workbench` (garage bench + painted `tools` pegboards + roll cab), `oilDrums` |
+| `src/world/lm_decor.js` | lobby decor: `wallDoor`, `noticeBoard`, `wallScreen`, `bench`, `bin`, `hangingSign`, `waterCooler`, `workbench` (garage bench + painted `tools` pegboards + roll cab; `opts.depth` 0.38–0.72 for a narrow bench, the second under-bench box only on benches > 1.9 m), `oilDrums` |
 | `src/world/lm_great.js` | stage-2 entry: small set pieces (lighthouse, observatory, radio tower, viewpoint, stunt jump, race start, piers, marinas, boat docks, wind turbine, radio telescope, crater, shipwreck, ruins, island jetty, airfield lights), `virtualPois(W)`, `GREAT_BUILDERS / GREAT_LOTLESS / GREAT_SHELL / GREAT_FAR / ZONE_TYPES`; the ctx contract is documented in its header |
 | `src/world/lm_great_civic.js` | ferris wheel park (+ carousel, lucky cat, stalls), stadium, train station, shrine, temple, onsen, farm, lumber mill, dam |
 | `src/world/lm_great_big.js` | airport terminal (+ control tower, jet bridges, radar, fuel farm, apron), hangars, container terminal (gantry cranes, stacks, moored ship), military base, prison |
@@ -85,7 +85,10 @@ shallows west of the causeway stay open for coast tests / boats), `wind_turbine`
 `G.vegetation.densityAt`), `radio_telescope` on the summit plateau, `crater` (lava lake that
 burns, crust, steam / embers / smoke), `shipwreck` and `ruins` on the sea bed, `isle_pier`
 (lighthouse island jetty out past the surf), `airfield` x6 (runway edge lights, threshold /
-approach lights, PAPI; lamps grow with LOD so the rows read at night from afar).
+approach lights, PAPI; lamps grow with LOD so the rows read at night from afar). Airfield
+lighting burns day and night (always-on glow: bright points on dark posts against the pale
+concrete by day, amber caution-zone edge lights on the end pieces); the approach light bars
+stand beyond the threshold (off the runway) and the PAPI 60 m in from it, facing the approach.
 
 ## Stage 2 build contract (ctx additions)
 
@@ -142,9 +145,12 @@ approach lights, PAPI; lamps grow with LOD so the rows read at night from afar).
   the oldest cell no built landmark uses is redrawn for the new text, so a long session across
   the island never ends up with blank signs (`stats().atlasCells / atlasFree / atlasRecycled`,
   `G.landmarks.atlas`). Once the atlas is on the GPU, cells drawn later go up one by one
-  (`texSubImage2D` of the cell + mipmap regeneration) instead of re-sending the whole canvas;
-  more than 32 new cells in one frame fall back to a full upload (`stats().atlasUploads =
-  {full, cells}`).
+  (`texSubImage2D`) instead of re-sending the whole canvas: at most 32 cells per frame, the rest
+  stay queued for the next frames (no full upload), and the mip chain is regenerated at most
+  once per frame however often `flush()` runs (chunk builds flush as they go). A full upload only
+  happens while the texture is not on the GPU yet. `stats().atlasUploads = {full, cells, mips,
+  mipsMaxFrame, deferred, queued}` (56_landmarks: 80 cells in one frame → ≤ 32 up, queue drains,
+  `mipsMaxFrame` ≤ 1).
 - Sign glow at night: light-box cells (lit, non-neon) get a capped emission (near-white texels
   low, coloured texels with a hue-preserving cap) so night exposure and bloom keep the lettering
   readable; neon cells (`style.base === 'neon'`, flagged through vertex glow 1.5) keep the full
@@ -154,13 +160,26 @@ approach lights, PAPI; lamps grow with LOD so the rows read at night from afar).
   fronts throw baked light pools / spill onto the forecourt at night. One real `PointLight`
   (always in the scene, intensity 0 when idle — no shader recompiles) follows the interior the
   player is in, or the nearest closed interior within 30 m.
+- Night lamps in far shells: post lamps in a LOD1 / LOD2 shell (`!ctx.detail`, which is what
+  q=low shows past 160 m) still emit their lantern box, and the park ring / gate pillars of the
+  ferris wheel, shrine lanterns, pagoda doorway, temple gate lanterns + bell lamp and stadium
+  perimeter posts are emitted in both LODs, so a site keeps its night silhouette when the shell
+  swaps in (57_landmarks2 checks far lamps ≥ half of near at q=low). Every `lampBox` /
+  `chochin` counts into the item's `lit`.
+- Garage workbench: the bench goes on the side wall when the gap beside the bay is ≥ 0.75 m;
+  gaps under 1.2 m get a short 1.6 m bench of depth `min(0.45, gap − 0.33)` (no roll cab), wider
+  gaps the full 2.4 m bench + cab.
 - `G.landmarks.tune` — live look knobs: `fillDay / fillNight`, `ambDay / ambNight`, `dirDay /
   dirNight` (interior), `signDay / signNight` (0.08 / 2.0), `glowDay / glowNight`, `poolNight`.
 
 ## `G.landmarks`
 
 - `list` — every record `{poi, lot, type, name, cx, cz, y, yaw, w, d, lotless, seed, key, item, spots}`.
-- `get(poiOrId)` → `{poi, type, name, lot, bounds {cx, cz, y, yaw, w, d}, spots, built, lod (-1 | 0 | 1), interiors [ids]}` | null.
+- `get(poiOrId)` → `{poi, type, name, lot, bounds {cx, cz, y, yaw, w, d}, spots, built, lod (-1 | 0 | 1), lit, interiors [ids]}` | null
+  (`lit` = lamp boxes in the built item at its current LOD).
+- `lighting` → `{night, glowBase, glowNight, poolK, pools, lit, lit0, lit1}` — night glow state
+  for checks: sky night factor, landmark glow uniforms (base / night gain), light-pool gain,
+  chunks whose `ext_pool` mesh is visible, and lamp counts over built items (total / LOD0 / LOD1+).
 - `spots(poiOrId)` → `{door, clerk, counter, bay, pump, helipad, wait, deck, browse}` world spots
   `{x, y, z, yaw, kind}` (lists per kind). Computed by a dry run when the chunk is not built,
   cached per POI; `spots(type)` → `[{poi, spots}]` for every POI of a type.
@@ -286,6 +305,7 @@ frame, bounds (lot frame), light, door, clerk, counter, preset}`).
 - The ride is free; economy may charge 500 yen on `landmark:ride {on: true}` if wanted.
 - Small exterior props drawn with the interior furniture material (shop awnings, the casino
   carpet) disappear with the interiors beyond 125 m.
-- Airport terminal: transit parks airliners 254 m off the runway centreline (trf_air.js stands);
+- Airport terminal: transit parks airliners 254 m off the runway centreline (stands owned by
+  transit — `airportStandOffsets` in src/entities/trf_air.js; lm_great_big.js mirrors the numbers);
   the terminal derives its airside facade from the same formula (nose + 1.5 m) and places the jet
   bridges beside the noses — keep the two in sync if either changes.

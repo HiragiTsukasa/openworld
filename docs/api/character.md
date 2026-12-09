@@ -112,6 +112,9 @@ ragdoll`. Unknown names fall back to `idle`.
   keep the legs walking when the character moves.
 * `die` falls in the direction of `setState('die', {dir})` (the direction the blow travels) and
   ends lying; `lie` is the lying pose.
+* `handsUp` (surrender): upper arms raised ~50° above the shoulders, elbows bent ~55°, open hands
+  ~0.3 m above the head bone and ~0.22 m out, shoulders shrugged, a nervous tremble (45_character
+  checks hand height and elbow angle).
 
 ### One-shots (`G.characters.oneShots`)
 
@@ -151,6 +154,19 @@ wheel / yoke / cyclic) and `motorcycle bike scooter bicycle jetski horse` (ridin
 bars, feet on pegs or pedalling at the vehicle's speed). For two-wheelers the seat point is 0.3 m
 under the saddle, as `vehicles/models_road.js` builds them. Override with `setParams({seat})`
 (e.g. a park bench: `setState('sit', {seat: 'sit'})` with the group on the ground in front of it).
+
+Gadget rides (`SEATS` entries with a `pose`; the origin stays on the ground / deck under the feet,
+ridden through `setState('ride', {seat})`, cleared with `setParams({seat: null})` so the override
+never leaks into the next vehicle):
+
+| seat | pose | params |
+|---|---|---|
+| `skate` | rocket roller skates: speed-skater stroke (each foot pushes out sideways and back, then lifts back under the hips), crouched torso, alternating arm swing; the stride follows the measured speed and turns into long glides at top speed | `lean` 1 = boost tuck (lower, arms behind the back), `turn` = carve |
+| `hoverboard` | sideways surf stance (left foot forward along the deck, knees soft), upper body turned back to the travel direction, arms out for balance | `lean` 0..1 = air / boost tuck, `turn` |
+| `dronePilot` | standing, both thumbs on a controller held at the belly, head down to its screen | — |
+
+`sbx_gd_move.js` rides `skate` on the ground (`jump` / `fall` in the air) and `hoverboard` all the
+time; `sbx_gd_drone.js` rides `dronePilot` and parents a small controller prop to the group.
 
 ### Expressions
 
