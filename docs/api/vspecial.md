@@ -124,8 +124,9 @@ Settable flags:
 |---|---|
 | `searchOn` | `null` = automatic (on at night when crewed); `true` / `false` force it |
 | `searchTarget` | an entity or position for the AI to aim the light at; the player's light follows the camera look |
-| `ownsSpecial1` | true when special1 is the magnet; a player-side siren toggle should skip it |
-| `noHold` | set while flying high, so vphys should not hold the body outside physics chunks |
+| `ownsSpecial1` | true when special1 belongs to the controller (every helicopter: magnet / searchlight; jets: gear). `player_vehicle.js` then never toggles the siren on special1 — on a siren vehicle (police_heli) the horn button works the siren instead (no honk) |
+| `noHold` | set while flying (helis / planes > 20 m AGL, UFO > 15 m): vphys does not hold the body over chunks without colliders while it is more than 8 m above the analytic ground |
+| `spawnAirborne(opts)` | `G.vehicles.spawn(id, {airborne: true, alt, speed?})`: rotor at speed, collective trimmed, altitude hold at the spawn height (optional forward `speed`); hovers hands-off (±0.1 m over 5 s) with the engine kept alive until it lands or someone takes the stick |
 
 Flight model:
 
@@ -190,8 +191,16 @@ Aerodynamics and propulsion:
     holds its brakes.
   - It works on runways, roads, fields and beaches.
   - Belly landings scrape on the hull colliders.
-- **Thrust.** Propeller thrust falls off with speed. The jet keeps its thrust, and the afterburner
-  (×1.45) takes it to about 150 m/s.
+- **Thrust.** Propeller thrust falls off with speed. The jet keeps its thrust and gains with speed
+  (ram term ∝ (u / Vmax)², `controller.ram`): the airframe drag is sized for `KINDS.jet.vref`
+  125 m/s, so take-off, approach, flare and roll-out are unchanged, while the dry balance point
+  is `vcap` 190 m/s (684 km/h). The afterburner (×1.3 on the static thrust) takes it to the def's
+  216.7 m/s (780 km/h). The pitch stick is limited to `gLim` 5.5 g, so it stays usable at speed.
+- **Airborne spawn** (`spawnAirborne({speed})`, `G.vehicles.spawn(id, {airborne: true, alt,
+  speed?})`). In flight along the spawn yaw at `speed` (default ≈ 0.62 Vmax, never below
+  1.45 Vs), engine spooled, throttle trimmed for level flight, retractable gear up. With nobody
+  aboard it flies straight and level at that speed (`controller.cruise`) until a pilot, the
+  autopilot or an AI takes over — altitude within ±1.5 m over 5 s.
 - **Engine out.** The aircraft glides.
 - **Seaplane.** Float buoyancy and a step/hump water drag that unloads with lift, plus keel and
   water rudder, allow water take-offs and landings.
@@ -224,8 +233,12 @@ Positions are `{x, z}` and altitudes are metres above the surface (ground or wat
 - State: `active`, `mode` (`''` when off), `done`, `phase` (land: 0 fix, 1 final, 2 flare, 3 roll).
 - While active it keeps the engine on and the vehicle in physics mode, and it suppresses
   vphys' idle shut-off.
-- Planes need a clear approach. Land from the east on the main runway (`runwayYaw = -π/2`): a
-  tall structure blocks the west approach.
+- Planes need a clear approach. Both ends of the main runway are clear since world-geo's
+  `RUNWAY_CLEAR` zone (verified 2026-12-09, q=low, autopilot `land` from an airborne spawn 2.6 /
+  3.6 km out at 220 m): from the west (`runwayYaw = +π/2`, heading east) the prop plane touches
+  down at 139 km/h, −0.4 m/s and rolls 112 m; the jet at 182 km/h, −0.7 m/s, 155 m, no damage.
+  From the east (`runwayYaw = −π/2`) prop 142 km/h / 119 m, jet 188 km/h / 162 m (the jet took
+  5 % damage on that touchdown in this run — a firm landing, not an obstacle).
 
 ## Tank / APC (`tank.js`, class `tank`)
 
@@ -270,7 +283,7 @@ spring `k = m·g / n / sag`, critical-ish damping, bump stops.
 
   Touch buttons: `attack` fires the main gun; `special1` / `aim` fire the MG.
 - **APC extras.**
-  - 2 extra troop seats are appended to `defs.apc.seats` at init, so 6 seats in all.
+  - 6 seats, all in `defs.apc.seats` (driver, gunner, 4 troops); nothing is appended at run time.
   - The rear ramp opens on enter / exit.
   - It swims (hydro hull) with water-jets up to 3.2 m/s and a trim vane, and sets
     `handlesWater` (`flags.amphibious`).
@@ -334,7 +347,16 @@ Anti-gravity flight: gravity is cancelled and the stick is a velocity command in
   - The first boarding shows the notification 未確認飛行物体を手に入れた….
   - It despawns by day once the player is more than 600 m away.
   - `G.debug.noSecrets = true` disables it.
-  - Statics: `UfoController.secret`, `secretSite()`.
+  - Statics: `UfoController.secret`, `secretSite()`. Public: `G.vehicles.ufoSecretSite()` →
+    `{x, y, z, id: 'ufo_site', poi}` (copy) or `null` — the field 70–205 m from the first farm
+    POI (sorted by id), the same site the secret tick uses.
+- **Night read.** The underside carries two emissive rings, an emitter ring, lens studs and two
+  additive glow discs just below the hull skin, so the craft reads from below at night at q=low
+  and q=high. Below 55 m AGL (engine on, not cloaked, within 300 m of the view) a soft additive
+  pool lights the ground under it (`controller.poolMesh`, radius 4.2 m + 0.3 × AGL, stronger at
+  night).
+- **Airborne spawn.** `G.vehicles.spawn('ufo', {airborne: true, alt})` hovers at `alt` with the
+  drive on.
 
 ## Vehicle weapons (`vs_weapons.js`, system `vehicleWeapons` 62.7)
 
@@ -385,7 +407,9 @@ Hitscan guns go through `G.combat.fire(shooter, gun, origin, dir, {spread, range
 Every shot emits `weapon:fire {weapon, shooter, origin, dir}`, a `gunfire` stimulus and, for the
 player, `G.police.reportCrime('gunfire')`. Helpers: `launch(kind, owner, origin, dir, opts)`,
 `castShot(owner, origin, dir, maxDist)`, `ballisticDir(from, to, speed, gravK, out)`,
-`G.vehicleWeapons.count / active() / clear()`.
+`G.vehicleWeapons.count / active() / clear()`, `clearOwner(vehicle)` → number removed. A despawned
+vehicle takes its in-flight projectiles with it (`vehicle:despawn` → `clearOwner`; projectiles
+homing on it lose their target).
 
 **Gunner sight** (`vs_sight.js`). A DOM overlay in `G.ui.layer('hud')` while the player crews an
 armed vehicle. It shows:
@@ -441,9 +465,10 @@ Vehicles still use the generic vehicle events (`vehicle:spawn`, `vehicle:despawn
 | helicopter autorotation | about −11 m/s, survivable landing |
 | prop plane | take-off roll 220–270 m at about 110 km/h; climb about 6 m/s; cruise 252 km/h |
 | prop plane (stall, turn) | stall 80 km/h; 60° bank turn holds altitude |
-| prop plane autopilot landing | touchdown 112 km/h at −0.5 m/s, roll 71 m |
-| jet | take-off 510 m at 200 km/h; about 450 km/h clean, 485–520 km/h with afterburner at low altitude |
-| jet autopilot landing | touchdown 203 km/h, roll 169 m |
+| prop plane autopilot landing | touchdown 139–142 km/h at −0.4..−0.6 m/s, roll 112–119 m (from an airborne spawn, both runway directions; 112 km/h / 71 m from a low circuit) |
+| jet | take-off roll 411 m, lift-off at 189 km/h, 13.7 m/s climb 12 s later; level flight from 172 m/s: 185 m/s (666 km/h) dry after 30 s (balance point 190 m/s = 684 km/h), 206.5 m/s (743 km/h) after 22 s of afterburner (balance point 216.7 m/s = 780 km/h, the def); altitude drift < 10 m hands-off |
+| jet autopilot landing | touchdown 182–188 km/h, roll 155–162 m (both runway directions) |
+| airborne spawn (5 s hands-off) | helicopter / police_heli ±0.1 m; prop_plane −1.3 m at 45 m/s; jet +0.5 m at 118 m/s, gear up |
 | seaplane | water take-off about 31 s / 500 m at 98 km/h; water landing at 139 km/h stops afloat |
 
 | tank | 38 km/h after 6 s; neutral turn 1.9 rad / 3 s, 0.01 m drift; cannon shell lands within ≈ 4 m of a ground point 90 m away |
@@ -453,5 +478,7 @@ Vehicles still use the generic vehicle events (`vehicle:spawn`, `vehicle:despawn
 | ufo | holds 14 m; beam lifts a kei car + cow > 10 m in 4 s, drops them; 288 km/h after 3 s, damped to 28 km/h in 3 s |
 | attack heli | rockets (2-round salvo) + chin gun at 30 m hover; police_heli unarmed |
 
-Smoke scenarios: `tools/smoke.d/66_vspecial.mjs` (boats, heli, planes), `tools/smoke.d/67_vspecial2.mjs`
+Smoke scenarios: `tools/smoke.d/66_vspecial.mjs` (boats, heli, planes; final wave: police heli
+siren button, jet top speed, airborne spawns, projectile cleanup, `ufoSecretSite`, apc seats),
+`tools/smoke.d/67_vspecial2.mjs`
 (tank / apc / ufo / hover car / armed heli / armed jet).
