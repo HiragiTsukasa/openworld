@@ -219,8 +219,10 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `G.debug.showcase(obj, {time})`: `'night'` (also `'dusk'`, `'dawn'`, `'day'` or an hour 0..24,
   night from 20:00 to 04:30 with ramps) dims and cools the studio lights, darkens the backdrop,
   turns the environment down and drives `G.materials.setNight(k)` (re-applied every frame while the
-  showcase is up) so lamps, lenses, windows and signs light up; `showcase(null)` hands the night
-  factor back to the sky.
+  showcase is up) so lamps, lenses, windows and signs light up, plus a night grade on
+  `G.renderer.grade` (cool gain / lift, lower saturation, no light shafts); `showcase(null)`
+  restores the world grade and hands the night factor back to the sky. Vehicle lamps follow the
+  vehicle (`v.lightsMode = 'on'` before showcasing shows head / tail lights).
 * `G.debug` extras: `render()`, `screenStats()`, `clearErrors(match?)`, `setOverlay(on)`,
   `camActive`, `log(tag, ...)`. `showcase()` hides the HUD unless `{ui: true}`.
   `seedRandom(seed)` replaces `Math.random` with a seeded generator (mulberry32) so an

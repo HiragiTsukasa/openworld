@@ -42,8 +42,10 @@ const showcaseState = {
   hemi: null,
   key: null,
   rim: null,
-  /** 0 = studio day light, 1 = night (dim moonlit studio, night-lit emissives) */
+  /** 0 = studio day light, 1 = night (dim moonlit studio, night-lit emissives, night grade) */
   night: 0,
+  /** world grade saved while the night grade is on */
+  grade: null,
 };
 // studio light presets: [hemi sky, hemi ground, hemi intensity, key colour, key, rim colour, rim, env]
 const STUDIO_DAY = [0xffffff, 0x7c8088, 1.15, 0xfff4e6, 2.8, 0xbfd8ff, 0.9, 1];
@@ -87,6 +89,37 @@ function applyShowcaseNight() {
   if (M && typeof M.setNight === 'function') M.setNight(s.night);
   const u = M && M.uniforms;
   if (u && u.uNight && typeof u.uNight.value === 'number') u.uNight.value = Math.max(u.uNight.value, s.night);
+  // night grade (cool gain / lift, less saturation, no shafts); the world grade is restored by
+  // showcase(null) and the sky sets it again on its next refresh
+  const gr = G.renderer && G.renderer.grade;
+  if (gr && gr.gain && gr.lift) {
+    const n = s.night;
+    if (!s.grade) s.grade = { exposure: gr.exposure, saturation: gr.saturation, contrast: gr.contrast, rays: gr.rays, gain: gr.gain.clone(), lift: gr.lift.clone(), gamma: gr.gamma.clone(), tint: gr.tint.clone() };
+    gr.exposure = 1 + 0.3 * n;
+    gr.saturation = 1 - 0.12 * n;
+    gr.contrast = 1.04;
+    gr.rays = 0;
+    gr.gain.setRGB(1 - 0.05 * n, 1 - 0.01 * n, 1 + 0.08 * n);
+    gr.lift.setRGB(0, 0.002 * n, 0.012 * n);
+    gr.gamma.setRGB(1, 1, 1);
+    gr.tint.setRGB(1, 1, 1);
+  }
+}
+
+/** puts back the world grade saved by applyShowcaseNight */
+function restoreShowcaseGrade() {
+  const s = showcaseState;
+  const gr = G.renderer && G.renderer.grade;
+  if (!s.grade || !gr) return;
+  gr.exposure = s.grade.exposure;
+  gr.saturation = s.grade.saturation;
+  gr.contrast = s.grade.contrast;
+  gr.rays = s.grade.rays;
+  gr.gain.copy(s.grade.gain);
+  gr.lift.copy(s.grade.lift);
+  gr.gamma.copy(s.grade.gamma);
+  gr.tint.copy(s.grade.tint);
+  s.grade = null;
 }
 
 function focusPoint(out) {
@@ -404,6 +437,7 @@ export const debug = registerSystem({
       s.prevParent = null;
     }
     const uiRoot = typeof document !== 'undefined' ? document.getElementById('ui') : null;
+    restoreShowcaseGrade();
     if (!object3d) {
       // the sky sets the world's night factor again on the next update
       s.night = 0;

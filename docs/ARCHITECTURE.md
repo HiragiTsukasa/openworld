@@ -874,7 +874,7 @@ G.debug.setTime(hour), G.debug.setWeather(name), G.debug.setQuality(level)
 G.debug.cam(px,py,pz, tx,ty,tz) / G.debug.camRelease()     // free camera override for screenshots
 G.debug.spawnVehicle(id, opts), G.debug.enterVehicle(v), G.debug.spawnNpc(opts), G.debug.give(item, n)
 G.debug.showcase(object3d | null, {distance, yaw, pitch, bg, time})   // isolated model viewer;
-                                     // time 'night' | 'dusk' | hour → dim moonlit studio + night-lit emissives
+                                     // time 'night' | 'dusk' | hour → dim moonlit studio, night-lit emissives, night grade
 G.debug.stats()                      // {fps, frameMs, drawCalls, tris, bodies, entities, npcs, vehicles, chunks, jobs, heapMB}
 G.debug.register(name, fn)           // modules add their own helpers: G.debug.<name>
 G.debug.seedRandom(seed | null)      // tests: seeded Math.random from here on (null restores)
