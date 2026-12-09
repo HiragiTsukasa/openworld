@@ -153,8 +153,24 @@ likewise). Units above the current level stand down when it drops; standing unit
 and are removed out of view, wrecks after a while, officers walk back or are despawned unseen.
 A teleport (> 250 m jump) removes everything left far behind (`police:relocate`).
 
+The first heavy unit of a level: at 4+ stars the row's lead unit (SWAT van / APC / tank) does not
+wait for the usual spawn gap or a free slot — as soon as the level is reached it spawns once,
+unseen (frustum + occlusion), on a lane of the route towards the player 52–104 m out (tracked
+units 42–84 m, inside the physics ring), already rolling at 15 m/s and in physics mode, a lower
+unit standing down for it when the cap is full. It reaches the player within ~12 s
+(`stats.fastHeavy`; `unit.fast`). Later units of the row use the normal spawn rules.
+
+Vehicles of the law carry a faction like their crews (`vehicle.faction`: `'police'`; `'army'` for
+`apc`, `tank` and the attack `helicopter`; roadblock cars too) for as long as a unit owns them:
+`G.combat` treats same-faction fire as friendly, so officers shooting past their own cruiser no
+longer wreck it. The faction is dropped when the unit gives the vehicle up (stolen by the player,
+stood down), so a stolen cruiser takes police fire like any car.
+
 Aircraft spawn in the air inside the physics ring, each on its own orbit lane (radius / height),
-above the roofs under the orbit and on the way there. The police helicopter's searchlight is
+above the roofs under the orbit and on the way there. They are created with
+`G.vehicles.spawn(id, {pos, yaw, airborne: true})` — rotor at flight speed and lift on from the
+first frame, no drop at the spawn (`unit.airborneSpawn`, `stats.airborneSpawns`); when the
+vehicles module has no airborne spawn the unit spins the rotor up by hand as before. The police helicopter's searchlight is
 forced on at night and sweeps the search area while searching; it uses the megaphone.
 
 Explosive weapons (tank gun, APC autocannon, rockets) hold fire while another unit or officer is

@@ -66,7 +66,9 @@ G.combat.stats()
 
 * **dealDamage** — refuses dead targets, `invincible` (except the player, who absorbs through
   `player.takeDamage`), friendly fire (player ↔ entities with `friendly` / `follower` / faction
-  `'friend'`; same non-civilian faction) for everything but fire and collisions; applies `info.mul`,
+  `'friend'`; same non-civilian faction — police vehicles carry faction `'police'` while a unit
+  owns them, so officers' stray rounds do not wreck their own cars; a stolen one is fair game
+  again) for everything but fire and collisions; applies `info.mul`,
   armor absorption (60 % for non-player targets with `armor`), the `oneHitKill` cheat; calls
   `target.takeDamage(amount, info)` (or lowers `health` and emits `death` for plain entities);
   records `target._lastHit = {instigator, source, type, weapon, amount, time, zone}` for kill
@@ -132,7 +134,8 @@ G.weapons.showcaseGroup(ids?, {spacing, perRow}) → THREE.Group (userData.dispo
 G.weapons.current, model, spin, cooking, charge, bloom, holding, aimFov, activeWheel, stats(), clear()
 G.weapons.projectiles  // {launch(kind, {owner, instigator, origin, dir, speed, def, weapon, fuse, target, velocity}), detonate(owner?), count, list, clear()}
 G.weapons.gravity      // {grab(owner, origin, dir, range), beginCharge(), launch(), drop(silent), held, owner, charge, massLimit (3500 kg)}
-G.weapons.jets         // {tick(shooter, def, muzzle, dir, eye), stop(), active, weapon}
+G.weapons.jets         // {tick(shooter, def, muzzle, dir, eye), stop(), active, weapon,
+                       //  ground → {ignitions, refreshed, capped, burning, cap, spacing, size, fuel}}
 G.weapons.pickups      // {spawn, remove, clear, list, count, stats()}
 ```
 
@@ -196,6 +199,16 @@ Spread model: single rounds sample a triangular distribution of half-width `spre
 spread), pellets fill a uniform disc of radius `spread`; the torso target is a 0.35 m disc. The
 table is printed by `tools/smoke.d/76_combat.mjs` ("TTK (10/30/80 m)") after every retune.
 
+Flamethrower on the ground: every jet hit on a surface at least 1 m from the pools it already
+lit starts a small ground fire through `G.fire.ignite` (size 1.3, ~10 s of fuel, also on tarmac /
+concrete); holding the jet on one spot refreshes that pool (every 2.5 s) instead of stacking new
+ones; ≤ 24 jet pools burn at a time (`G.weapons.jets.ground`). A 3 s sweep lays a ~10 m line.
+
+Grenades in flight: the thrown model is about twice life size (entity radius 0.15), drags a thin
+smoke ribbon that draws the arc and carries a red fuse light (`fuseRed`, emissive, blooms) that
+blinks faster towards the bang (13 → 24 → 46 Hz); each blink throws a short red light flash on
+the surroundings when the camera is within 45 m.
+
 Explosions: rpg 7.5 m radius / 240 dmg, grenade 7 m / 170, sticky 6.5 m / 180; damage falls off
 with `(1 − d/r)^0.85`, × 0.35 behind cover (the smoke prints the measured 3-NPC falloff). NPC
 accuracy: `aimError(skill, dist, targetSpeed, shooterSpeed)` (exported from `cmb_ai.js`) is the
@@ -239,9 +252,17 @@ Behaviour:
   tries its 8 neighbours with probability `0.09 × fuel^0.6 × wind × dryness` (faster downwind,
   slower upwind, by `G.weather.windSpeed` / `windDir`); above 5.5 m/s embers spot a few cells
   ahead. Burnt cells never burn again this session; behind the front the vegetation is charred
-  per 8 m block through `G.vegetation.burnAt(pos, 6)` (≤ 1 call / 0.3 s) and every burnt-out
-  cell leaves a terrain-aligned charcoal patch of the fire's own (a ring of 280 / 480 / 800 / 1200
-  instances, one draw call, independent of the shared decal budget; `stats().chars`).
+  per 8 m block through `G.vegetation.burnAt(pos, 6, {decal: false})` (≤ 1 call / 0.3 s,
+  `stats().vegQueue` pending; the vegetation records the ground in its burnt-cell grid, so it stays
+  bare however large the fire gets) and every burnt-out cell leaves a terrain-aligned charcoal
+  patch of the fire's own (a ring of 280 / 480 / 800 / 1200 instances, one draw call, independent
+  of the shared decal budget; `stats().chars`) — one char mark per place, no extra scorch decal.
+* **Crown fire**: a cell that burns under a tree ≥ ~4 m owns that tree (`cell.crownH`, ≤ 26 m):
+  after ~1 s the flames climb the trunk and torch the crown (one or two tall flame billboards at
+  0.2–0.95 × tree height + a trunk flame near the camera, crown embers, the light / loop anchors
+  prefer torching trees and sit at crown height), and when the cell burns out the tree is charred
+  to a snag at once (`burnAt` at the trunk). `stats()`: `crowns`, `crownFlames`, `crownTop` (m
+  above the ground).
 * **Lightning**: `weather:lightning {dir, distance}` within ~420 m of the player lights the
   ground where it strikes with probability `0.1 + 1.3 × risk` when there is fuel (≤ 1 fire per
   25 s) — dry thunder over the desert or farmland starts wildfires, rain keeps `risk` near 0.
@@ -264,7 +285,11 @@ Behaviour:
   3.5 s, props char and break. Buildings only get soot decals.
 * **Out**: rain (a 160-cell wildfire is out in ~15 s of steady rain), water bodies, `extinguish()`
   — which is what hydrant jets (props), fire crews (traffic) and the water gun / extinguisher call
-  — and fire trucks: a `fire_truck` standing within 36 m hoses the nearest flames with its monitor.
+  — and fire trucks: a `fire_truck` standing (≤ 2 m/s) within 45 m of flames hoses the burning
+  cell nearest to it with its roof monitor (one 3.2 m spot per 0.5 s). Fire engines take no heat
+  damage from ground fire (a leaking tank, bullets and blasts still hurt them).
+  `nearest(pos, maxDist = 60, out?)` → `{x, y, z, dist}` of the burning cell closest to `pos`
+  (null when none) is what crews use to follow a moving front.
 * **Explosions** light spilled fuel within 0.8 × radius; only incendiary blasts
   (`G.combat.explode(…, {fire: true})`, molotovs, burning wrecks) light the ground itself.
 * **Consequences**: stimulus `'fire'` every 2.5 s per hearth, crime `arson` when a fire the player
@@ -296,7 +321,13 @@ face rims, per-kind roughness / metalness) — no textures, no extra draw calls.
 `DEBRIS`: collide with the world and vehicles only) ≤ 14 / 24 / 40 / 60 by quality; a chunk that
 lies still loses its body and stays as rubble (≤ 30 / 60 / 110 / 160) until it shrinks away. When
 one blast frees more pieces than the budget, the biggest pieces get the bodies and the rest goes
-up in dust.
+up in dust. Rubble at rest is not just decoration: pieces are binned into 1.6 m cells and every
+cell with enough of them gets one static box collider (≤ 0.42 m high — something to climb or
+bump over, never a wall), ≤ 8 / 12 / 18 / 24 heaps by quality, oldest heap dropped first, removed
+with its last piece (`stats().heaps`, `rubbleColliders`, `rubbleCap`). Charred pieces
+(`debris.char(piece, k)`: burnt structures, burning wrecks) stay ~170 s and are readable at night:
+thin ember cracks along the grain that breathe and cool over the first ~2 minutes (emissive, HDR
+bloom) plus a pale ash rim and flecks (`stats().charred`).
 
 ## Combat feel (`cmb_feel.js`, cosmetic only)
 
@@ -333,13 +364,12 @@ up in dust.
 * **vspecial**: helicopter water drops / fire-truck cannons driven by the player can call
   `G.fire.extinguish(pos, radius, strength)`; a `fire_truck` standing within 36 m of a fire already
   hoses it by itself.
-* **traffic**: `dispatch('fire', pos, {target: fireEntity})` is repeated every 35 s while a fire
-  keeps ≥ 10 cells, with `pos` on the hottest cell; crews that follow `target.pos` (the centroid of
-  the burning area) instead of the first `pos` stay with a moving front.
+* **traffic** (done in `trf_services.js`): `dispatch('fire', pos, {target: fireEntity})` is
+  repeated every 35 s while a fire keeps ≥ 10 cells, with `pos` on the hottest cell. A crew on the
+  scene looks for the burning cell nearest to its truck every 3 s (`G.fire.nearest`), aims the
+  monitor / hoses there, and when the front is more than 30 m away packs up (`regroup`) and
+  drives on (`enroute` again, ≤ 6 moves per job). Off the tarmac the truck stands on the road
+  next to the flames (`job.stand`, ≤ 40 m from them) instead of driving into the verge.
 * **npc**: `G.fire.heatAt(pos)` / `G.fire.at(pos, r)` for path costs and bystander distance.
 * **sandbox**: `G.destruction.spawn`, `G.fire.spill / trail / ignite` are ready for the spawner.
 * **props**: `src/world/props.js` has a duplicate `_shove` key (esbuild warning).
-* **vegetation**: `burns` keeps only the last 64 `burnAt` circles, so the grass of the oldest
-  burnt blocks grows back while a very large wildfire (> ~4000 m²) is still moving; a larger ring
-  (or merging overlapping circles) would keep it gone. The scorch decal `burnAt` adds is no
-  longer needed where `G.fire` burns (it draws its own charred ground).

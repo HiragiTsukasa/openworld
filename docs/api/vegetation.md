@@ -9,7 +9,8 @@ Files: `src/world/vegetation.js` (system, chunk data, rebuilds, physics, interac
 (procedural models: trunk tubes + leaf cards, rocks, grass tuft), `veg_tex.js` (2048² foliage /
 bark-strip atlas built from the `leaves_*` / `bark_*` textures + own painted cards),
 `veg_render.js` (materials, instanced pools, impostor bake, far cards, canopy dome),
-`veg_grass.js` (grass field). Smoke: `tools/smoke.d/54_veg.mjs`.
+`veg_grass.js` (grass field, burnt-ground grid). Smoke: `tools/smoke.d/54_veg.mjs` (+ burnt
+ground in `78_fire.mjs`). Shots: `tools/shot.d/fire_foliage.mjs` (close-range crowns).
 
 ## API
 
@@ -18,7 +19,8 @@ bark-strip atlas built from the `leaves_*` / `bark_*` textures + own painted car
 | `treesNear(pos, r, out?)` | `out` (array, entries pooled — copy what you keep): `{x, y, z, species, jp, radius (trunk m, 0 = passable), height, scale, burnt, broken, key}` for every tree / stump within `r` (chunks at LOD ≤ 1) |
 | `densityAt(x, z)` | 0..1 natural tree cover (works anywhere, also for unloaded areas; lots / roads not subtracted) |
 | `fuelAt(x, z)` | 0..1 flammable material at a point (trees within 7 m, plants, grass, dry grass; burnt ground ≈ 0) |
-| `burnAt(pos, r = 4)` | count. Trees inside `r` become blackened snags (stay as charred dead trees, colliders kept), plants and grass are removed, scorch decal; emits `vegetation:burn {pos, radius, count}`. Persists for the session. |
+| `burnAt(pos, r = 4, opts?)` | count. Trees inside `r` become blackened snags (stay as charred dead trees, colliders kept), plants and grass are removed, the ground is recorded as burnt, scorch decal unless `opts.decal === false` (callers that draw their own charred ground — `G.fire`); emits `vegetation:burn {pos, radius, count}`. Persists for the session. |
+| `burntAt(x, z)` | true when the ground there has burnt this session. `burnGrid` (`{mark(x, z, r), at(x, z), count, clear()}`): one 128 × 128 bitmap of 2 m cells per 256 m chunk, allocated on the first burn in it (2 KB each, ≤ 1536 chunks) — a wildfire of any size stays bare; the grass field and `fuelAt` read it (O(1)) |
 | `breakAt(pos, r = 3, info?)` | count of breakable trees felled (fall as dynamic bodies, `prop:break`) |
 | `setDensity(d)` | 0..1 render / collider density multiplier (by per-record rank; 0 hides all vegetation) |
 | `find(kind)` | `{x, z, yaw?}` deterministic spot for screenshots / tests: `forest`, `cedar`, `sakura`, `maple`, `bamboo`, `cactus` / `desert`, `wetland`, `palm` / `beach`, `farm` / `orchard`, `park` (largest park lot), `street` (arterial with a raised median) — also `G.debug.findVegetation(kind)` |
@@ -31,7 +33,8 @@ swept box of a fast vehicle whose momentum (mass × speed / 1000) exceeds specie
 so it ploughs through (the trunk becomes a dynamic body pushed ahead).
 Events listened: `vehicle:collision` (fallback for slower hits: vehicle mass × Δv / 1000 > species
 `brk` × scale; weaker hits shake leaves, palms drop coconuts), `explosion` (fells breakable trees
-within 0.6 × radius, shakes the rest), `fire:start` (`burnAt(pos, fire.radius || 3)`),
+within 0.6 × radius, shakes the rest), `fire:start` (`burnAt(pos, fire.radius || 3)` — only for fires that are not ground fires: those
+char what they burn cell by cell through `G.fire`),
 `quality:change`, `world:heights` (re-seat trees on the new ground).
 Events emitted: `prop:break {prop, kind:'wood', pos, info}` (through `G.destruction.break` when
 present), `vegetation:burn`.
@@ -84,6 +87,17 @@ of 32 m; LOD 0 chunks re-seat trees on `groundAt`.
 * Every transition is a complementary dithered crossfade by 3D distance to the real camera
   (`uVgCam`, also in the shadow pass) — no pops. Wind: `G.materials.applyWind` (+
   `windDepth` as `customDepthMaterial`); bark strips wrap around trunks (atlas strip mode).
+* Leaf cards up close: every leaf card in the atlas is finished at build time — the cluster
+  fades out before the cell border along a noise-warped distance (leaf-sized lobes; the stem on
+  the anchor edge is kept), so no card shows the straight edge of its quad, and alpha is smoothed
+  (3 × 3 binomial) so the alpha-tested contour stays round under magnification. Half-size
+  texture sources (`textureSize` 0.5 on low) are resampled bilinearly in both axes. On the MSAA
+  tiers (high / ultra) the atlas materials use alpha-to-coverage with a ~1.4 px ramp centred on
+  the alpha-test contour (`syncCoverage()` in `veg_render.js`, re-run on `quality:change`): leaf
+  edges are resolved by the scene's samples instead of 1 px steps, same silhouette on every tier;
+  low / medium keep the plain alpha test (FXAA). Crown cards seen edge-on fade out (near / falling
+  tree materials, `graze`), which removes the dotted lines of grazing cards. The atlas stays
+  2048² on every tier (no extra heap).
 * Shadows: near trees, hedges / driftwood, near rocks (mid trees only on ultra).
 * Budget (high, dense forest): ~30–35 draw calls incl. shadow passes, ~150–260k triangles.
 
