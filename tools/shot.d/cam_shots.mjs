@@ -7,7 +7,8 @@
 // aim    pistol aimed at an NPC (hands up)
 // veh    chase cameras: helicopter, plane, boat, tank turret, UFO (cameraHints)
 // anim   skates, hoverboard, drone pilot
-// lm     airport runway by day; ferris wheel + temple at night (run with --q low for the low check)
+// lm     airport runway by day; ferris wheel + temple at night (run with --q low for the low check;
+//        CAM_LM=ferris_wheel CAM_LM_R=250 CAM_LM_H=90 for a far LOD1 view, CAM_TAG names the file)
 const OUT = (process.env.CAM_OUT || '/tmp').replace(/\/$/, '') + '/';
 const WANT = new Set((process.env.CAM || 'title,stunt,aim,veh,anim,lm').split(','));
 
@@ -235,7 +236,7 @@ export default async (page, h) => {
     const shots = (process.env.CAM_LM || 'runway,ferris_wheel,temple').split(',');
     for (const what of shots) {
       const st = await h.evalG((G, a) => {
-        const [what, R] = a;
+        const [what, R, H] = a;
         const W = G.world;
         let px, pz, tx, ty, tz, py;
         if (what === 'runway') {
@@ -267,7 +268,7 @@ export default async (page, h) => {
           pz = poi.z + Math.cos(a) * r;
           G.debug.teleport(px, pz);
           G.debug.settle(8000);
-          py = W.heightAt(px, pz) + (what === 'temple' ? 26 : 20);
+          py = W.heightAt(px, pz) + (H || (what === 'temple' ? 26 : 20));
           tx = poi.x;
           tz = poi.z;
           ty = W.heightAt(tx, tz) + (what === 'temple' ? 4 : 30);
@@ -275,7 +276,7 @@ export default async (page, h) => {
         G.debug.cam(px, py, pz, tx, ty, tz);
         G.debug.advance(1.0);
         return { what, q: G.quality && G.quality.level, hour: +G.time.hour.toFixed(1) };
-      }, [what, Number(process.env.CAM_LM_R) || 0]);
+      }, [what, Number(process.env.CAM_LM_R) || 0, Number(process.env.CAM_LM_H) || 0]);
       log('lm', JSON.stringify(st));
       await h.shot(OUT + 'cam_lm_' + what + (process.env.CAM_TAG ? '_' + process.env.CAM_TAG : '') + '.png');
       await clean();
