@@ -542,14 +542,22 @@ function controlRects(out) {
     const r = nodes[i].getBoundingClientRect();
     if (r.width > 0 && r.height > 0) out.push(r);
   }
+  // the HUD's bottom stack too (prompt, subtitle, radio popup, hint card)
+  const hud = G.ui.layer('hud');
+  const stack = hud ? hud.querySelectorAll('.mg-radio.on, .mg-sub-line:not(.mg-hidden), .mg-prompt:not(.mg-hidden)') : [];
+  for (let i = 0; i < stack.length; i++) {
+    const r = stack[i].getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && getComputedStyle(stack[i]).visibility !== 'hidden') out.push(r);
+  }
   return out;
 }
 const _rects = [];
 
 /**
  * placeChip() — touch: the lowest free slot (centre, left or right) above the bottom of the screen
- * that intersects no visible touch control (heli lift slider, 降りる …) and stays under the HUD's
- * objective / banner stage; desktop: centred on top of the HUD's bottom stack (CSS).
+ * that intersects no visible touch control (heli lift slider, 降りる …) nor the HUD's bottom stack
+ * (prompt, subtitle, radio popup) and stays under the objective / banner stage; desktop: centred on
+ * top of the HUD's bottom stack (CSS).
  */
 function placeChip() {
   if (!chip) return;

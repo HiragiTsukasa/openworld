@@ -24,10 +24,10 @@ const CSS = `
 .act-race .ttl{font:800 10px/1.2 var(--mg-font);color:#FF3D71;letter-spacing:.12em;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .act-race .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.12);margin-top:8px;overflow:hidden}
 .act-race .bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#FF3D71,#2DE2E6);transform-origin:0 50%;transform:scaleX(0)}
-.act-count{position:absolute;left:0;right:0;top:max(30%,var(--mg-stage-top,30%));text-align:center;pointer-events:none}
-.act-count b{display:inline-block;font:900 italic clamp(72px,15vh,128px)/1 var(--mg-num,monospace);color:#fff;text-shadow:0 0 24px rgba(255,61,113,.9),0 0 60px rgba(255,61,113,.5),0 6px 0 rgba(0,0,0,.35);animation:actPop .9s ease-out both}
-.act-count b.go{color:#2DE2E6;text-shadow:0 0 24px rgba(45,226,230,.95),0 0 70px rgba(45,226,230,.55),0 6px 0 rgba(0,0,0,.35);font-size:clamp(64px,12.5vh,104px)}
-.act-count small{display:block;margin-top:8px;font:800 14px/1.2 var(--mg-font);letter-spacing:.3em;color:rgba(255,255,255,.75)}
+.act-count{position:absolute;left:0;right:0;top:min(max(30%,var(--mg-stage-top,30%)),calc(var(--mg-stack-top,100%) - 160px));text-align:center;pointer-events:none}
+.act-count b{display:inline-block;font:900 italic clamp(64px,12vh,112px)/1 var(--mg-num,monospace);color:#fff;text-shadow:0 0 24px rgba(255,61,113,.9),0 0 60px rgba(255,61,113,.5),0 6px 0 rgba(0,0,0,.35);animation:actPop .9s ease-out both}
+.act-count b.go{color:#2DE2E6;text-shadow:0 0 24px rgba(45,226,230,.95),0 0 70px rgba(45,226,230,.55),0 6px 0 rgba(0,0,0,.35);font-size:clamp(56px,10.5vh,92px)}
+.act-count small{display:block;margin-top:4px;font:800 14px/1.2 var(--mg-font);letter-spacing:.3em;color:rgba(255,255,255,.75)}
 @keyframes actPop{0%{transform:scale(1.9);opacity:0}18%{transform:scale(1);opacity:1}75%{opacity:1}100%{transform:scale(.86);opacity:0}}
 .act-combo{position:absolute;left:50%;top:var(--mg-stage-top,calc(var(--sat,0px) + 150px));width:232px;margin-left:-116px;padding:9px 12px 10px;opacity:0;transform:translateY(-8px) scale(.96);transition:opacity .2s,transform .2s}
 .act-combo.on{opacity:1;transform:none}
@@ -53,7 +53,7 @@ const CSS = `
 .act-panel .rows b.warn{color:#FF3D71}.act-panel .rows b.gd{color:#FFD23F}
 .act-panel .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.12);margin-top:6px;overflow:hidden}
 .act-panel .bar i{display:block;height:100%;background:linear-gradient(90deg,#2DE2E6,#FF3D71);transform-origin:0 50%}
-.act-splash{position:absolute;left:0;right:0;top:max(41%,var(--mg-stage-top,41%));text-align:center;pointer-events:none}
+.act-splash{position:absolute;left:0;right:0;top:min(max(41%,var(--mg-stage-top,41%)),calc(var(--mg-stack-top,100%) - 120px));text-align:center;pointer-events:none}
 .act-splash div{display:inline-block;animation:actSplash 1.6s ease-out both}
 .act-splash b{display:block;font:900 italic 34px/1.1 var(--mg-font);color:#fff;letter-spacing:.04em;text-shadow:0 0 18px var(--c,#FF3D71),0 3px 0 rgba(0,0,0,.4)}
 .act-splash small{display:block;margin-top:4px;font:800 14px/1.2 var(--mg-num,monospace);color:var(--c,#FF3D71)}
@@ -165,18 +165,31 @@ export function countdown(text, sub, go) {
   W.cdT = text && go ? 1.1 : 0;
   const r = ensure();
   if (!r) return;
-  if (!W.count) W.count = el('div', { class: 'act-count', parent: r });
+  if (!W.count) {
+    const n = el('div', { class: 'act-count', parent: r });
+    W.count = n;
+    // HUD layout model: a 'mid' dock under the banner (the objective / right panels make room)
+    if (G.hud && typeof G.hud.dock === 'function') G.hud.dock(n, { slot: 'mid', order: 10, visible: () => !!n.firstChild });
+  }
+  const was = !!W.count.firstChild;
   W.count.innerHTML = text ? '<b class="' + (go ? 'go' : '') + '">' + esc(text) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') : '';
+  if (was !== !!text && G.hud && typeof G.hud.relayout === 'function') G.hud.relayout();
 }
 
 let splashT = 0;
 export function splash(text, sub, color) {
   const r = ensure();
   if (!r) return;
-  if (!W.splash) W.splash = el('div', { class: 'act-splash', parent: r });
+  if (!W.splash) {
+    const n = el('div', { class: 'act-splash', parent: r });
+    W.splash = n;
+    if (G.hud && typeof G.hud.dock === 'function') G.hud.dock(n, { slot: 'mid', order: 20, visible: () => !!n.firstChild });
+  }
+  const was = !!W.splash.firstChild;
   W.splash.style.setProperty('--c', color || '#FF3D71');
   W.splash.innerHTML = '<div><b>' + esc(text) + '</b>' + (sub ? '<small>' + esc(sub) + '</small>' : '') + '</div>';
   splashT = 1.7;
+  if (!was && G.hud && typeof G.hud.relayout === 'function') G.hud.relayout();
 }
 
 // ---- combo meter ------------------------------------------------------------------------------------------
@@ -294,7 +307,10 @@ export function letterbox(on) {
 export function tickHud(dt) {
   if (splashT > 0) {
     splashT -= dt;
-    if (splashT <= 0 && W.splash) W.splash.innerHTML = '';
+    if (splashT <= 0 && W.splash) {
+      W.splash.innerHTML = '';
+      if (G.hud && typeof G.hud.relayout === 'function') G.hud.relayout();
+    }
   }
   if (cardT > 0) {
     cardT -= dt;

@@ -125,6 +125,8 @@ const CSS = `
 .mg-objective.flash{animation:mg-obj-flash .9s}
 /* a big banner that cannot fit under the objective fades it for its duration */
 .mg-hud.mg-obj-yield .mg-objective{opacity:0;visibility:hidden}
+/* a banner that cannot fit under a tall right column fades the docked panels for its duration */
+.mg-dock-yield{opacity:0!important;visibility:hidden!important;transition:opacity .2s,visibility .2s}
 @keyframes mg-obj-flash{0%{box-shadow:0 0 0 0 rgba(255,61,113,.8)}100%{box-shadow:0 0 0 14px rgba(255,61,113,0)}}
 .mg-feed{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:min(100%,400px)}
 @container mghud (max-width: 560px){#ui.mg-touch .mg-feed{width:calc(100% - 62px);align-self:flex-start}}
@@ -623,7 +625,8 @@ function layoutFlow() {
         y += hh + 6;
       }
     }
-    // top-centre stage starts below the taller column
+    // top-centre stage starts below the taller column (baseTop: without the right docks)
+    stage.baseTop = Math.round(Math.max(a.bottom - r.top, b.bottom - r.top) + 10);
     let top = Math.round(Math.max(a.bottom - r.top, colBottom) + 10);
     for (let i = 0; i < docks.length; i++) {
       const d = docks[i];
@@ -692,6 +695,10 @@ function layoutStage() {
     }
     stackTop = Math.round(stackTop);
     stage.stackTop = stackTop;
+    if (stackTop !== S.stackTop) {
+      S.stackTop = stackTop;
+      setVar(vars, '--mg-stack-top', stackTop + 'px');
+    }
     const radioB = Math.round(H - stackTop + 8);
     if (radioB !== S.radioB) {
       S.radioB = radioB;
@@ -708,23 +715,41 @@ function layoutStage() {
     // bottom stack / radio popup; with no room they wait in the queue (pumpToasts)
     const room = stackTop - 8 - radioH - (objOn ? objB + 6 : stage.top);
     S.maxToasts = Math.max(0, Math.min(TOAST_MAX, Math.floor((room + 6) / 50)));
-    // ---- banner: under the objective, above the bottom stack; the objective yields when both
-    // cannot fit
+    // ---- middle stage: banner under the objective, then the 'mid' docks (activity countdown /
+    // splash) under the banner, all above the bottom stack. When they cannot fit: 1) the objective
+    // card yields (fades) for the moment, 2) the right / top docks yield too and the stage starts
+    // under the bare top clusters, 3) the mid docks are clamped above the bottom stack.
+    let midH = 0;
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      if (d.slot !== 'mid' || !dockOn(d)) continue;
+      const hh = d.node.offsetHeight;
+      if (hh > 0) midH += (midH ? 8 : 0) + hh;
+    }
+    const banOn = N.banner.style.display !== 'none';
+    const st = bannerStyle;
+    const bh = banOn ? N.banner.offsetHeight : 0;
+    const pad = !banOn ? 0 : st === 'area' ? 6 : 22; // the skewed band reaches ~20 px beyond the text
+    const gapB = !banOn ? 0 : st === 'area' ? 8 : 24; // banner → countdown
+    const pref = banOn ? Math.round(H * (st === 'area' ? 0.39 : st === 'down' || st === 'busted' ? 0.4 : 0.34)) : Math.round(H * 0.3);
+    const need = bh + (midH ? gapB + midH : 0);
+    const stageBot = stackTop - radioH; // the radio popup (when it shows) tops the bottom stack
+    const lim = stageBot - (midH ? 8 : pad + 4);
     let yieldObj = false;
+    let yieldDocks = false;
     stage.bannerTop = 0;
     stage.bannerBottom = 0;
-    if (N.banner.style.display !== 'none') {
-      const bh = N.banner.offsetHeight;
-      const st = bannerStyle;
-      const pad = st === 'area' ? 6 : 22; // the skewed band reaches ~20 px beyond the text
-      const pref = Math.round(H * (st === 'area' ? 0.39 : st === 'down' || st === 'busted' ? 0.4 : 0.34));
-      const lim = stackTop - pad - 4;
-      let top = Math.max(pref, free + pad);
-      if (top + bh > lim) {
-        yieldObj = objOn;
-        top = Math.max((objOn ? stage.top : free) + pad, Math.min(pref, lim - bh));
+    let top = Math.max(pref, free + pad);
+    if (need > 0 && top + need > lim) {
+      yieldObj = objOn;
+      top = Math.max((objOn ? stage.top : free) + pad, Math.min(pref, lim - need));
+      if (top + need > lim && stage.baseTop > 0 && stage.baseTop < stage.top) {
+        yieldDocks = true;
+        top = Math.max(stage.baseTop + pad, Math.min(pref, lim - need));
       }
-      top = Math.round(top);
+    }
+    top = Math.round(top);
+    if (banOn) {
       if (top !== S.banTop) {
         S.banTop = top;
         N.banner.style.top = top + 'px';
@@ -736,12 +761,26 @@ function layoutStage() {
       S.objYield = yieldObj;
       root.classList.toggle('mg-obj-yield', yieldObj);
     }
-    // first free y of the middle stage (activity countdown / splash): under the objective and banner
-    const mid = Math.max(yieldObj ? stage.top : free, stage.bannerBottom ? stage.bannerBottom + (bannerStyle === 'area' ? 8 : 24) : 0);
+    if (yieldDocks !== S.dockYield) {
+      S.dockYield = yieldDocks;
+      for (let i = 0; i < docks.length; i++) if (docks[i].slot === 'right' || docks[i].slot === 'top') docks[i].node.classList.toggle('mg-dock-yield', yieldDocks);
+    }
+    // first free y of the middle stage: under the objective and banner (`--mg-stage-top`)
+    const base0 = yieldDocks ? stage.baseTop : yieldObj ? stage.top : free;
+    const mid = Math.round(banOn ? Math.max(base0, top + bh + gapB) : Math.max(base0, midH ? top : base0));
     stage.free = mid;
     if (mid !== S.midTop) {
       S.midTop = mid;
       setVar(vars, '--mg-stage-top', mid + 'px');
+    }
+    // mid docks stack from there, never into the bottom stack
+    let my = midH ? Math.min(mid, stageBot - 8 - midH) : mid;
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      if (d.slot !== 'mid' || !dockOn(d)) continue;
+      placeDock(d, 'top', Math.round(my));
+      const hh = d.node.offsetHeight;
+      if (hh > 0) my += hh + 8;
     }
   } catch (_) {
     /* ignore */
@@ -749,9 +788,10 @@ function layoutStage() {
 }
 
 /**
- * dock(node, {slot = 'right' | 'top' | 'bottom', order = 0, visible()}) → undock function. Lets the
- * HUD lay out a panel owned by another module (it keeps its own horizontal placement; the HUD
- * writes `top` — or `bottom` for the bottom slot — in css px of the full-frame layers). Call
+ * dock(node, {slot = 'right' | 'top' | 'mid' | 'bottom', order = 0, visible()}) → undock function.
+ * Lets the HUD lay out a panel owned by another module (it keeps its own horizontal placement; the
+ * HUD writes `top` — or `bottom` for the bottom slot — in css px of the full-frame layers). 'mid'
+ * docks (activity countdown / splash) stack under the banner and make room for themselves. Call
  * `G.hud.relayout()` after showing / hiding it unless it toggles `display` (size changes are
  * observed). `visible()` overrides the default test (`display != none` and no `mg-hidden`).
  */
@@ -759,8 +799,9 @@ function dock(node, opts) {
   if (!node || !node.style) return () => {};
   undock(node, true);
   const o = opts || {};
-  const slot = o.slot === 'top' || o.slot === 'bottom' ? o.slot : 'right';
+  const slot = o.slot === 'top' || o.slot === 'bottom' || o.slot === 'mid' ? o.slot : 'right';
   docks.push({ node, slot, order: Number(o.order) || 0, visible: typeof o.visible === 'function' ? o.visible : null, y: NaN, prop: '' });
+  if (S.dockYield && (slot === 'right' || slot === 'top')) node.classList.add('mg-dock-yield');
   docks.sort((p, q) => p.order - q.order);
   if (ro) {
     try {
@@ -778,6 +819,7 @@ function undock(node, quiet) {
   for (let i = docks.length - 1; i >= 0; i--) {
     if (docks[i].node !== node) continue;
     docks.splice(i, 1);
+    node.classList.remove('mg-dock-yield');
     if (ro) {
       try {
         ro.unobserve(node);
