@@ -83,6 +83,7 @@ export function beacon(ctx, x, y, z, s) {
 /** lampBox(ctx, x, y, z, hx, hy, hz, colour, glow) — light source box (glow < 0: night only) */
 export function lampBox(ctx, x, y, z, hx, hy, hz, c, glow) {
   ctx.B.box('int_glow', x - hx, y - hy, z - hz, x + hx, y + hy, z + hz, { col: c || P.lamp, glow: glow === undefined ? 1.6 : glow, faces: 'nsewtb' });
+  ctx.lit++;
 }
 
 /** post lamp: slim pole + lantern head (night lit) + light pool */
@@ -91,7 +92,12 @@ export function postLamp(ctx, x, z, h, opts) {
   const o = opts || {};
   const y0 = o.y !== undefined ? o.y : 0;
   B.cyl('metal_painted', x, y0, z, 0.07, h, { col: o.col || P.darksteel, segs: 6 });
-  if (!ctx.detail) return;
+  if (!ctx.detail) {
+    // LOD1 / LOD2 shells keep the lantern (one glow box, a bit larger so it reads from afar):
+    // at q=low the LOD0 ring is only 160 m, and a park whose lamps vanish there goes dark at night
+    lampBox(ctx, x, y0 + h - 0.22, z, 0.22, 0.26, 0.22, o.light || P.lamp, 1.8);
+    return;
+  }
   B.box('metal_painted', x - 0.2, y0 + h, z - 0.2, x + 0.2, y0 + h + 0.08, z + 0.2, { col: o.col || P.darksteel });
   lampBox(ctx, x, y0 + h - 0.22, z, 0.14, 0.2, 0.14, o.light || P.lamp, 1.8);
   if (o.collide !== false) B.collide(x - 0.1, y0, z - 0.1, x + 0.1, y0 + h, z + 0.1);
@@ -185,6 +191,7 @@ export function chevrons(ctx, x, y, z, w, h, dir) {
 export function chochin(ctx, x, y, z, s, c) {
   const k = s || 1;
   S.lathe(ctx.B, 'int_glow', x, y - 0.55 * k, z, [[0.05 * k, 0], [0.2 * k, 0.08 * k], [0.26 * k, 0.28 * k], [0.2 * k, 0.48 * k], [0.05 * k, 0.55 * k]], { segs: 8, col: c || [1, 0.25, 0.12], glow: 1.1 });
+  ctx.lit++;
 }
 
 /** yatai(ctx, x, z, yaw, colour, name) — festival stall with a cloth awning and lanterns */

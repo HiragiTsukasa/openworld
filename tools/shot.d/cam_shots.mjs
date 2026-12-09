@@ -234,7 +234,8 @@ export default async (page, h) => {
     // at night (run with --q low for the low-quality night check)
     const shots = (process.env.CAM_LM || 'runway,ferris_wheel,temple').split(',');
     for (const what of shots) {
-      const st = await h.evalG((G, what) => {
+      const st = await h.evalG((G, a) => {
+        const [what, R] = a;
         const W = G.world;
         let px, pz, tx, ty, tz, py;
         if (what === 'runway') {
@@ -259,21 +260,22 @@ export default async (page, h) => {
           G.debug.setTime(21.5);
           const poi = W.pois.find((p) => p.type === what);
           if (!poi) return { what, err: 'no poi' };
-          const a = what === 'temple' ? 0.6 : 2.2;
-          const r = what === 'temple' ? 55 : 120;
+          // in front of the lot (POI yaw = the street side)
+          const a = poi.yaw || 0;
+          const r = R || (what === 'temple' ? 60 : 95);
           px = poi.x + Math.sin(a) * r;
           pz = poi.z + Math.cos(a) * r;
           G.debug.teleport(px, pz);
           G.debug.settle(8000);
-          py = W.heightAt(px, pz) + (what === 'temple' ? 6 : 12);
+          py = W.heightAt(px, pz) + (what === 'temple' ? 26 : 20);
           tx = poi.x;
           tz = poi.z;
-          ty = W.heightAt(tx, tz) + (what === 'temple' ? 6 : 28);
+          ty = W.heightAt(tx, tz) + (what === 'temple' ? 4 : 30);
         }
         G.debug.cam(px, py, pz, tx, ty, tz);
         G.debug.advance(1.0);
         return { what, q: G.quality && G.quality.level, hour: +G.time.hour.toFixed(1) };
-      }, what);
+      }, [what, Number(process.env.CAM_LM_R) || 0]);
       log('lm', JSON.stringify(st));
       await h.shot(OUT + 'cam_lm_' + what + (process.env.CAM_TAG ? '_' + process.env.CAM_TAG : '') + '.png');
       await clean();
