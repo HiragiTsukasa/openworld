@@ -32,6 +32,7 @@ const playerUsed = [];
 const parkChunks = new Map();
 const takenSpots = new Set();
 const _pt = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
+const _ahead = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
 const ROAD_CLASSES = ['car', 'truck', 'bus', 'bike', 'bicycle'];
 const EXOTIC = ['supercar', 'sports', 'limo', 'muscle'];
 const CHUNK = 256;
@@ -61,6 +62,29 @@ function rng(seed) {
 
 function visible(pos, r) {
   return G.aiDrivers ? G.aiDrivers._visible(pos, r || 4) : false;
+}
+
+const _losDir = { x: 0, y: 0, z: 0 };
+const _vl = {};
+const _vp = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
+const _vc = { lane: null, s: 0, x: 0, y: 0, z: 0 };
+let _losOpts = null;
+/** a clear line from the camera to ~1.2 m above a ground point (buildings and terrain block it) */
+function seenFromCam(p) {
+  const cam = G.camera;
+  const P = G.physics;
+  if (!cam || !P || !P.raycast || !P.GROUPS) return true;
+  const o = cam.position;
+  const dx = p.x - o.x;
+  const dy = (p.y || 0) + 1.2 - o.y;
+  const dz = p.z - o.z;
+  const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (!(d > 4)) return true;
+  if (!_losOpts) _losOpts = { groups: P.GROUPS.STATIC | P.GROUPS.TERRAIN };
+  _losDir.x = dx / d;
+  _losDir.y = dy / d;
+  _losDir.z = dz / d;
+  return !P.raycast(o, _losDir, d - 3, _losOpts);
 }
 
 function playerPos() {
@@ -102,9 +126,18 @@ function timeFactor(h) {
   return 0.55;
 }
 
-function districtFactor(dist) {
+/** busy centre: downtown by day, the neon (entertainment) district day and night */
+function busyCentre(dist, h) {
+  if (!dist) return false;
+  const t = dist.type;
+  const day = h >= 7.5 && h < 20.5;
+  return (t === 'downtown' && day) || (t === 'entertainment' && (day || h >= 20.5 || h < 3));
+}
+
+function districtFactor(dist, h) {
   if (!dist) return 0.25;
   const t = dist.type;
+  if (busyCentre(dist, h === undefined ? 12 : h)) return 1.35;
   if (t === 'downtown' || t === 'entertainment') return 1.15;
   if (t === 'industrial' || t === 'port' || t === 'residential' || t === 'oldtown' || t === 'campus' || t === 'resort' || t === 'airport') return 0.85;
   if (t === 'hills') return 0.65;
@@ -161,8 +194,17 @@ export const traffic = registerSystem({
     const cap = this.cap;
     const W = G.world;
     const dist = W && W.districtAt ? W.districtAt(pp.x, pp.z) : null;
-    return Math.min(cap, Math.round(cap * this.density * districtFactor(dist) * timeFactor(hourNow())));
+    const h = hourNow();
+    // (a busy centre is never thinned by the off-peak factor: downtown at 13:00 stays full)
+    const tf = busyCentre(dist, h) ? Math.max(1, timeFactor(h)) : timeFactor(h);
+    return Math.min(cap, Math.round(cap * this.density * districtFactor(dist, h) * tf));
   },
+
+  /** share of the target kept within `nearR` of the camera (the visible streets) */
+  nearShare: 0.6,
+  nearR: 150,
+  /** share of the target wanted on screen (in the view, within nearR of the camera) */
+  viewShare: 0.3,
 
   /** hard cap of moving traffic vehicles (quality `trafficCap`: low 10 … ultra 36) */
   get cap() {
@@ -173,7 +215,8 @@ export const traffic = registerSystem({
    * spawnAI(defId, opts) → Vehicle with an AI driver (`vehicle.ai`) or null.
    * opts: {lane, s} (start on a lane) | {pos, yaw}; mode ('cruise' default, any aiDrivers mode),
    * preset / persona, target, dest, speedFactor, aggression, siren, rail (default true),
-   * keep (never auto-despawned), color, seed, lod, speed (initial m/s).
+   * keep (never auto-despawned), color, seed, lod, speed (initial m/s), armed (passed to
+   * G.vehicles.spawn: weapons on helicopters / boats / jets that support them).
    */
   spawnAI(defId, opts) {
     if (!G.vehicles) return null;
@@ -224,6 +267,7 @@ export const traffic = registerSystem({
         lod: o.lod !== undefined ? o.lod : far > this.lodFar ? 1 : 0,
         engineOn: true,
         persistent: !!o.persistent,
+        armed: o.armed === undefined ? undefined : !!o.armed,
       });
     } catch (err) {
       reportError(err, 'traffic', 'spawn');
@@ -262,6 +306,8 @@ export const traffic = registerSystem({
   /**
    * spawnRacer(defId, route [{x, z}], skill 0..1, opts) → {vehicle, driver, progress()} | null —
    * an AI street racer for missions (race mode over the checkpoints; see trf_race.js).
+   * opts.rail (default false): allow cheap rail mode while far from the player; opts.pace
+   * (default 1): multiplies the skill's speed factor (rubber-banding by the mission).
    */
   spawnRacer(defId, route, skill, opts) {
     return spawnRacer(this, defId, route, skill, opts);
@@ -361,6 +407,12 @@ export const traffic = registerSystem({
         if (G.decals && G.decals.add) G.decals.add('glass', { x: b.pos.x, y: b.pos.y + 0.02, z: b.pos.z }, { x: 0, y: 1, z: 0 }, 1.6);
       } catch (_) {
         /* cosmetic */
+      }
+      // (the damage above can disable a car and detach its driver: nothing to stage then)
+      if (!a.ai || !b.ai) {
+        this.remove(a);
+        this.remove(b);
+        return null;
       }
       a.ai.accident = b.ai.accident = { t: 0, until: 32 + Math.random() * 12 };
       startArgue(a.ai, b);
@@ -575,18 +627,117 @@ export const traffic = registerSystem({
     }
     if (!this.ambient || !G.roads || !G.roads.randomLaneNear || !G.vehicles) return;
     const target = this.target;
+    // the budget goes to the streets around the camera first: count the ambient cars near it,
+    // and when the target is reached with too few of them close, recycle one far, unseen car
+    const cam = G.camera ? G.camera.position : pp;
+    const cx = Number.isFinite(cam.x) ? cam.x : pp.x;
+    const cz = Number.isFinite(cam.z) ? cam.z : pp.z;
+    const nr2 = this.nearR * this.nearR;
+    // camera forward (ground plane): cars behind the camera are the first to be recycled
+    let kx = 0;
+    let kz = 0;
+    if (G.camera && G.camera.matrixWorld) {
+      const e = G.camera.matrixWorld.elements;
+      kx = -e[8];
+      kz = -e[10];
+    }
     let ambient = 0;
-    for (let i = 0; i < list.length; i++) if (list[i]._trfAmbient) ambient++;
+    let near = 0;
+    let inView = 0;
+    let farV = null;
+    let farD = 0;
+    let backV = null;
+    let backD = 0;
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (!v._trfAmbient) continue;
+      ambient++;
+      const dx = v.pos.x - cx;
+      const dz = v.pos.z - cz;
+      const d2 = dx * dx + dz * dz;
+      const free = !v._trfRide && !(v.ai && v.ai.distP < 60);
+      if (d2 < nr2) {
+        near++;
+        // on screen = in the view and not behind a building
+        const inFr = visible(v.pos, 3);
+        if (inFr && seenFromCam(v.pos)) inView++;
+        else if (!inFr && free && d2 > 70 * 70 && dx * kx + dz * kz < 0 && d2 > backD) {
+          backD = d2;
+          backV = v;
+        }
+      } else if (d2 > farD && d2 > (this.nearR + 25) * (this.nearR + 25) && free) {
+        farD = d2;
+        farV = v;
+      }
+    }
+    const wantNear = Math.round(target * this.nearShare);
+    const wantView = Math.round(target * this.viewShare);
+    this._nearCount = near;
+    this._viewCount = inView;
+    if (ambient >= target && (near < wantNear || inView < wantView)) {
+      // a far car first, else (too few on screen) one out of sight behind the camera
+      const r = farV && !visible(farV.pos, 5) ? farV : inView < wantView && backV ? backV : null;
+      if (r && this._recycleT <= 0) {
+        this.remove(r);
+        ambient--;
+        this._recycleT = 1.5;
+      }
+    }
+    this._recycleT = (this._recycleT || 0) - 0.35;
     // spawn (two per pass at most; spawns are cheap with cached blueprints)
     for (let n = 0; n < 2 && ambient < target; n++) {
-      if (this._spawnAmbient(pp)) ambient++;
+      if (this._spawnAmbient(pp, near < wantNear || inView < wantView, inView < wantView)) {
+        ambient++;
+        near++;
+      }
     }
   },
 
-  _spawnAmbient(pp) {
+  /**
+   * A lane the camera looks at (a point sampled in the view, not behind a building), backed up
+   * along the lane to where it is out of the view: a car spawned there drives into the picture.
+   */
+  _viewLane(pp) {
+    const cam = G.camera;
+    if (!cam || !cam.matrixWorld || !G.roads.nearestLane) return null;
+    const e = cam.matrixWorld.elements;
+    let fx = -e[8];
+    let fz = -e[10];
+    const fl = Math.hypot(fx, fz);
+    if (fl < 0.25) return null;
+    fx /= fl;
+    fz /= fl;
+    const r = 25 + Math.random() * 110;
+    const off = (Math.random() - 0.5) * r * 0.5;
+    const c = G.roads.nearestLane(cam.position.x + fx * r - fz * off, cam.position.z + fz * r + fx * off, 20, _vl);
+    if (!c || !c.lane || !visible(c, 3) || !seenFromCam(c)) return null;
+    for (let back = 30; back <= 150; back += 15) {
+      const s = c.s - back;
+      if (s < 6) break;
+      const p = polyPoint(c.lane, s, _vp);
+      if (visible(p, 5) || Math.hypot(p.x - pp.x, p.z - pp.z) < 30) continue;
+      _vc.lane = c.lane;
+      _vc.s = s;
+      _vc.x = p.x;
+      _vc.y = p.y;
+      _vc.z = p.z;
+      return _vc;
+    }
+    return null;
+  },
+
+  _spawnAmbient(pp, nearFirst, viewFirst) {
     const roads = G.roads;
-    for (let tries = 0; tries < 4; tries++) {
-      const c = roads.randomLaneNear(pp.x, pp.z, this.spawnMin, this.spawnMax);
+    const W = G.world;
+    const hour = hourNow();
+    for (let tries = 0; tries < 6; tries++) {
+      // near the camera first (just out of view), the outer ring otherwise
+      const rMax = nearFirst && tries < 4 ? Math.min(this.spawnMax, this.nearR) : this.spawnMax;
+      // (for the view: a street in the picture, entered from out of sight; else closer in,
+      // out of sight behind / beside the camera, on a lane driving into the view)
+      const vf = viewFirst && tries < 3;
+      const vl = vf && tries < 2 ? this._viewLane(pp) : null;
+      const c = vl || roads.randomLaneNear(pp.x, pp.z, vf ? 35 : this.spawnMin, rMax);
       if (!c || !c.lane || c.lane.traffic === false) continue;
       const lane = c.lane;
       if (lane.type === 'runway' || lane.type === 'taxiway') continue;
@@ -597,10 +748,15 @@ export const traffic = registerSystem({
       if (lane.turns && lane.turns.length && lane.turns.every((t) => t === 'uturn')) continue;
       c.y = c.y || 0;
       if (visible(c, 5) && Math.hypot(c.x - pp.x, c.z - pp.z) < 190) continue;
+      // too few cars on screen: a lane that drives into the view within ~30 m (never popping in)
+      if (vf && !vl) {
+        const a = polyPoint(lane, Math.min(lane.length, c.s + 45), _ahead);
+        if (!visible(a, 3) || !seenFromCam(a)) continue;
+      }
       if (nearVehicle(c.x, c.z, 16)) continue;
-      const W = G.world;
       const dist = W && W.districtAt ? W.districtAt(c.x, c.z) : null;
-      const hour = hourNow();
+      // quiet side districts take fewer of the cars than the busy centre (a soft weight)
+      if (tries < 5 && Math.random() > Math.min(1, districtFactor(dist, hour) / 1.15)) continue;
       let id = pickVehicleId(Math.random, { district: dist, hour, purpose: 'traffic', classes: ROAD_CLASSES });
       if (lane.type === 'expressway' && (VEHICLE_DEFS[id].maxSpeed < 24 || VEHICLE_DEFS[id].class === 'bicycle')) id = Math.random() < 0.3 ? 'semi' : 'sedan';
       // ambient police patrol: at most two

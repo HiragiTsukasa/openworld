@@ -4,7 +4,8 @@
 // spawnRacer(defId, route, skill, opts) → {vehicle, driver, progress(), finished, remove()}
 //   route: [{x, z, radius?}] checkpoints (the race starts at route[0] unless opts.pos/yaw/lane);
 //   skill 0..1 scales speed factor (0.86–1.12), aggression and nitro use; opts: {loops, lane, s,
-//   pos, yaw, color, onCheckpoint(i, lap), onFinish(racer)}.
+//   pos, yaw, color, onCheckpoint(i, lap), onFinish(racer), rail (default false: cheap rail mode
+//   while far from the player), pace (default 1: multiplies the speed factor)}.
 // convoy(defs, route, opts) → {vehicles, drivers, leader, alive(), arrived, clear()}
 //   defs: vehicle ids (first = leader). The leader drives `goto` along the route waypoints (one
 //   after the other), the others `escort` the vehicle ahead of them. opts: {speedFactor, siren,
@@ -31,10 +32,11 @@ export function spawnRacer(traffic, defId, route, skill, opts) {
     mode: 'race',
     persona: 'racer',
     checkpoints: route,
-    speedFactor: 0.86 + k * 0.26,
+    speedFactor: (0.86 + k * 0.26) * (o.pace > 0 ? o.pace : 1),
     aggression: 0.35 + k * 0.6,
     keep: true,
-    rail: false,
+    // (rail: cheap kinematic driving while far from the player — the same race line)
+    rail: o.rail === true,
     occupants: o.occupants,
     color: o.color,
     seed: o.seed,
@@ -61,6 +63,12 @@ export function spawnRacer(traffic, defId, route, skill, opts) {
     skill: k,
     finished: false,
     finishT: 0,
+    pace: o.pace > 0 ? o.pace : 1,
+    /** setPace(p) — rubber-banding: multiplies the skill's speed factor (1 = as spawned) */
+    setPace(p) {
+      racer.pace = p > 0 ? p : 1;
+      d.speedFactor = (0.86 + k * 0.26) * racer.pace;
+    },
     progress() {
       const n = route.length;
       const loops = d.loops || 1;
@@ -110,7 +118,7 @@ export function convoy(traffic, defs, route, opts) {
   let lane = st.lane;
   let s = st.s;
   for (let i = 0; i < defs.length; i++) {
-    const v = traffic.spawnAI(defs[i], { lane, s: Math.max(2, s), mode: i === 0 ? 'goto' : 'escort', keep: true, rail: false, siren: !!o.siren, speedFactor: o.speedFactor || 0.85, persistent: true });
+    const v = traffic.spawnAI(defs[i], { lane, s: Math.max(2, s), mode: i === 0 ? 'goto' : 'escort', keep: true, rail: o.rail === true, siren: !!o.siren, speedFactor: (o.speedFactor || 0.85) * (o.pace > 0 ? o.pace : 1), persistent: true, armed: o.armed });
     if (!v) break;
     vehicles.push(v);
     drivers.push(v.ai);
