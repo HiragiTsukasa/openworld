@@ -164,6 +164,16 @@ export const news = registerSystem({
     this.unread = 0;
   },
 
+  /** addKind(kind, category, texts) — content (activities, world events) adds headline templates */
+  addKind(kind, category, texts) {
+    if (kind && Array.isArray(texts) && texts.length) T[kind] = [CATEGORY[category] ? category : 'general', texts.slice()];
+  },
+
+  /** hasKind(kind) → bool */
+  hasKind(kind) {
+    return !!T[kind];
+  },
+
   /** headline(kind, data) → a filled template text (not posted) | null */
   headline(kind, data) {
     const t = T[kind];
