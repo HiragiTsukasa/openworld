@@ -9,7 +9,7 @@
 
 import * as THREE from 'three';
 import { G } from '../core/game.js';
-import { safe, yen, sfx, toast, pay, spend, GOLD, CORAL, makeGlow, colored, merge, mat, particles } from './act_util.js';
+import { safe, yen, sfx, toast, pay, spend, GOLD, CORAL, makeGlow, colored, merge, mat, particles, actRoot } from './act_util.js';
 import { splash } from './act_hud.js';
 import { botMove } from './mis_util.js';
 
@@ -124,7 +124,7 @@ function showCat(c) {
   const e = pool.pop() || makeCat();
   e.cat = c;
   e.group.position.set(c.x, c.y + 0.02, c.z);
-  if (G.scene) G.scene.add(e.group);
+  actRoot().add(e.group);
   shownCats.set(c.i, e);
 }
 

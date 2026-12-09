@@ -21,6 +21,7 @@ const _w = new THREE.Vector3();
 const _up = new THREE.Vector3();
 
 let jump = null; // active stunt jump tracking
+let botJ = null; // jump armed by botJump() (slow motion in tests)
 let nearJ = null;
 let scanT = 0;
 
@@ -221,18 +222,21 @@ function loadJumps() {
 function launch(J, v) {
   const sys = G.activities;
   jump = { J, v, t: 0, camInit: false, air: false, maxH: 0, rot: 0, rotP: 0, rotR: 0, rotY: 0, release: null, cam: false, landT: 0, endT: 0, prevMode: null, sx: v.pos.x, sz: v.pos.z, landX: 0, landZ: 0, done: false };
-  // slow motion + side camera
-  if (G.time && G.time.pushScale) {
+  // slow motion + side camera (in test mode only for debug botJump() runs, so other modules'
+  // scripted drives over a ramp keep real time)
+  const slow = !(G.flags && G.flags.test) || botJ === J;
+  botJ = null;
+  if (slow && G.time && G.time.pushScale) {
     const rel = safe(() => G.time.pushScale(0.32), 'slowmo');
     jump.release = typeof rel === 'function' ? rel : null;
   }
-  letterbox(true);
-  if (G.ui && G.ui.hud && G.ui.hud.setVisible) {
+  if (slow) letterbox(true);
+  if (slow && G.ui && G.ui.hud && G.ui.hud.setVisible) {
     safe(() => G.ui.hud.setVisible(false), 'hud');
     jump.hud = true;
   }
   const R = G.cameraRig;
-  if (R && R.setMode && R.free) {
+  if (slow && R && R.setMode && R.free) {
     jump.prevMode = R.mode;
     safe(() => R.setMode('free', { blend: 0 }), 'cam');
     jump.cam = true;
@@ -519,6 +523,7 @@ export const stunts = {
     if (v.body && v.body.setLinvel) v.body.setLinvel({ x: J.fx * sp, y: 2.5, z: J.fz * sp }, true);
     nearJ = J;
     scanT = 0.4;
+    botJ = J;
     return J;
   },
 

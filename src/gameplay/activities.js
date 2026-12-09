@@ -105,7 +105,7 @@ function hideSpot(id) {
 function scanSpots(sys) {
   const P = G.player;
   if (!P || !P.pos) return;
-  const hideAllSpots = !!sys.active || busy();
+  const hideAllSpots = !!sys.active || busy() || !sys.spots;
   for (const def of list) {
     if (!def.spot || def.hidden) continue;
     const near = !hideAllSpots && d2(P.pos, def.spot) < (def.spot.show || 150);
@@ -219,6 +219,8 @@ export const activities = registerSystem({
   parts: { race, stunts, collect, minis, fish, club },
   /** results screens (tests may switch them off) */
   results: true,
+  /** world start points (glowing markers + interaction); off in test mode until a test sets it */
+  spots: true,
 
   register(def) {
     if (!def || !def.id) return;
@@ -415,6 +417,7 @@ export const activities = registerSystem({
   },
 
   init() {
+    if (G.flags && G.flags.test) this.spots = false;
     for (const p of PARTS) if (p.init) safe(() => p.init(this), 'init:' + p.name);
     G.events.on('player:died', () => this.stop({ failed: true, reason: 'ダウンした' }));
     G.events.on('player:busted', () => this.stop({ failed: true, reason: '逮捕された' }));

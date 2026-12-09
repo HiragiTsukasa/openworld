@@ -28,7 +28,10 @@ export default async (page, h) => {
     G.events.on('activity:race', (e) => (ev.race = e));
     G.events.on('activity:jump', (e) => ev.jump.push(e.phase + (e.phase === 'land' ? ':' + Math.round(e.score) : '')));
     G.events.on('activity:collect', () => ev.collect++);
-    G.events.on('activity:fish', (e) => ev.fish.push(e.species + ':' + e.weight));
+    G.events.on('activity:fish', (e) => {
+      ev.fish.push(e.species + ':' + e.weight);
+      if (e.value > 0) ev.fishKept = (ev.fishKept || 0) + 1;
+    });
     G.events.on('activity:record', () => ev.record++);
     G.events.on('worldevent:start', () => ev.weStart++);
     G.events.on('worldevent:stop', () => ev.weEnd++);
@@ -48,14 +51,20 @@ export default async (page, h) => {
     const A = G.activities;
     const id = G.debug.actList('race').find((i) => /sprint|circuit/.test(A.get(i).rtype));
     const d = A.get(id);
+    // world start points are off in test mode; switched on they show near the start
+    const off = A.state().shown === 0;
+    A.spots = true;
     G.debug.teleport(d.spot.x, d.spot.z);
-    G.debug.advance(0.5);
+    G.debug.advance(1.5);
+    const shown = A.state().shown;
+    A.spots = false;
     const ok = G.debug.actStart(id, { mode: 'race', tier: 0, bet: 0 });
     const st = A.state();
     const riv = A.session.data.rivals;
     window.__rivStart = riv.map((r) => (r.vehicle ? { x: r.vehicle.pos.x, z: r.vehicle.pos.z } : { x: r.vx, z: r.vz }));
-    return { id, ok, phase: st.data && st.data.phase, rivals: riv.length, inVeh: !!G.player.vehicle };
+    return { id, ok, off, shown, phase: st.data && st.data.phase, rivals: riv.length, inVeh: !!G.player.vehicle };
   });
+  h.assert(r0.off && r0.shown >= 1, 'activity start points appear near the player when enabled ' + JSON.stringify(r0));
   h.assert(r0.ok && r0.phase === 'count' && r0.rivals === 3 && r0.inVeh, 'race starts with a countdown, the player in a car and 3 AI racers ' + JSON.stringify(r0));
   await h.advance(4);
   const r1 = await h.evalG(async (G) => {
@@ -166,7 +175,7 @@ export default async (page, h) => {
     for (let i = 0; i < 80 && A.active; i++) {
       const st = A.state().data;
       phases.add(st.phase);
-      if (st.catches >= 1) break;
+      if (window.__actEv.fishKept >= 1 || st.catches >= 4) break; // junk (a boot …) does not count
       G.debug.actBot();
       G.debug.advance(0.4);
     }
@@ -184,10 +193,11 @@ export default async (page, h) => {
   const WHERE = { whale: 'pier', beach_fireworks: 'pier', treasure_rumour: 'pier', festival: 'shrine', forest_fire: 'viewpoint', ufo_sighting: 'farm' };
   const NIGHT = { festival: 20.5, beach_fireworks: 20.5, meteor_shower: 22, ufo_sighting: 23, meteor_strike: 21.5, power_cut: 21, drunk_driver: 22, street_race: 21 };
   const bad = [];
-  for (const id of base.we) {
+  for (const id of base.we.filter((i) => !i.startsWith('smoke'))) {
     const r = await h.evalG((G, a) => {
       const [id, where, hr] = a;
       G.debug.resetState();
+      G.debug.noSecrets = true; // the secret UFO (vspecial) streams in at night near farms
       G.debug.seedRandom(31);
       G.debug.setTime(hr || 13);
       const p = G.world.pois.find((q) => q.type === (where || 'bus_stop')) || G.world.pois[0];
@@ -200,6 +210,7 @@ export default async (page, h) => {
       }
       const persist = () => ({ npc: G.npcs.list.filter((n) => n.persistent).length, veh: G.vehicles.list.filter((v) => v.persistent && v !== G.player.vehicle).length, sc: G.scene ? G.scene.children.filter((o) => o.userData && o.userData.actSession).length : 0 });
       const b = persist();
+      const vb = new Set(G.vehicles.list);
       const e0 = G.debug.errors.length;
       const ev = G.debug.weTrigger(id);
       G.debug.advance(1.5);
@@ -213,10 +224,14 @@ export default async (page, h) => {
       if (G.police.reset) G.police.reset();
       G.debug.advance(0.3);
       const a2 = persist();
-      return { id, ok: !!ev, active, left: G.worldEvents.active.length, npc: a2.npc - b.npc, veh: a2.veh - b.veh, sc: a2.sc - b.sc, errs: G.debug.errors.slice(e0).map((e) => String(e.message || e).slice(0, 80)) };
+      const vnew = G.vehicles.list.filter((v) => !vb.has(v) && v.persistent && v !== G.player.vehicle).map((v) => (v.def && v.def.id) + ':' + Object.keys(v).filter((k) => /^_|owner|special|site|park/.test(k) && v[k]).join('/'));
+      return { id, vnew, ok: !!ev, active, left: G.worldEvents.active.length, npc: a2.npc - b.npc, veh: a2.veh - b.veh, sc: a2.sc - b.sc, errs: G.debug.errors.slice(e0).map((e) => String(e.message || e).slice(0, 80)) };
     }, [id, WHERE[id], NIGHT[id]]);
     if (!r.ok || !r.active || r.left || r.npc > 0 || r.veh > 0 || r.sc > 0 || r.errs.length) bad.push(r);
   }
+  await h.evalG((G) => {
+    G.debug.noSecrets = false;
+  });
   h.log('world events checked: ' + base.we.length + (bad.length ? ' bad: ' + JSON.stringify(bad).slice(0, 600) : ''));
   h.assert(bad.length === 0, 'every world event starts, runs its bot and despawns cleanly ' + JSON.stringify(bad).slice(0, 400));
 
@@ -250,6 +265,8 @@ export default async (page, h) => {
     D.enabled = false;
     // district memory: rampage heat → boarded windows / police post; heroics → discount
     const M = W.memory;
+    out.memOff = M.enabled === false;
+    M.enabled = true;
     const pos = G.player.pos;
     const h0 = M.heat(pos);
     G.events.emit('activity:rampage', { district: null, pos: { x: pos.x, y: pos.y, z: pos.z }, kills: 20, ok: true });
@@ -260,11 +277,13 @@ export default async (page, h) => {
     out.disc = M.discountAt(pos);
     out.errs = G.debug.errors.slice(-2);
     G.debug.resetState();
+    G.debug.advance(2.2);
     out.reset = M.stats();
+    M.enabled = false;
     return out;
   });
   h.log('director: ' + JSON.stringify(dr));
-  h.assert(dr.testOff && dr.gapBlocked && dr.rateBlocked, 'director is off in test mode and honours its gap / per-10-minute limits');
+  h.assert(dr.testOff && dr.memOff && dr.gapBlocked && dr.rateBlocked, 'director / district memory are off in test mode and honours its gap / per-10-minute limits');
   h.assert(dr.cands > 0 && dr.started && dr.second === null && dr.hist >= 1, 'director picks a context-fitting event, then waits ' + JSON.stringify([dr.cands, dr.started, dr.second]));
   h.assert(dr.heat[1] > dr.heat[0] && (dr.mem.boarded > 0 || dr.mem.posts > 0) && dr.disc > 0, 'district memory: rampage heat boards windows / posts police, heroics give a discount ' + JSON.stringify([dr.heat, dr.mem, dr.disc]));
   h.assert(dr.reset.posts === 0 && dr.reset.boarded === 0 && dr.reset.hot === 0, 'reset clears district memory ' + JSON.stringify(dr.reset));

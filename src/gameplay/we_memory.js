@@ -11,7 +11,7 @@
 
 import * as THREE from 'three';
 import { G } from '../core/game.js';
-import { safe, districtAt, groundY, colored, merge, mat, pick, news } from './act_util.js';
+import { safe, districtAt, groundY, colored, merge, mat, pick, news, actRoot } from './act_util.js';
 
 const SHOPS = { convenience_store: 1, restaurant: 1, clothing_shop: 1, bar: 1, pawn_shop: 1, barber: 1, gun_shop: 1, bank: 1, arcade: 1, gym: 1, paint_shop: 1 };
 const mem = {}; // id → {heat, hero}
@@ -45,7 +45,7 @@ function planks() {
   im.count = 0;
   im.frustumCulled = false;
   im.castShadow = false;
-  if (G.scene) G.scene.add(im);
+  actRoot().add(im);
   R.planks = im;
   return im;
 }
@@ -171,7 +171,7 @@ function shells(px, pz) {
     const mesh = shellMesh();
     mesh.position.set(w.x, groundY(w.x, w.z), w.z);
     mesh.rotation.y = w.yaw;
-    if (G.scene) G.scene.add(mesh);
+    actRoot().add(mesh);
     if (G.decals && G.decals.add) safe(() => G.decals.add('scorch', { x: w.x, y: mesh.position.y, z: w.z }, { x: 0, y: 1, z: 0 }, 5.5, { life: 600 }), 'scorch');
     R.shells.push({ w, mesh });
   }
@@ -179,6 +179,8 @@ function shells(px, pz) {
 
 // ---- public -------------------------------------------------------------------------------------------------------
 export const memory = {
+  /** reactions on (off in test mode until a test sets it) */
+  enabled: true,
   get(id) {
     return id ? mem[id] || { heat: 0, hero: 0 } : { heat: 0, hero: 0 };
   },
@@ -249,21 +251,24 @@ export const memory = {
       G.news.addKind('district_fear', 'crime', ['暴力事件が続く地区で警察が警戒強化']);
       G.news.addKind('district_hero', 'general', ['街のヒーローに感謝の声']);
     }
+    // test mode: off unless a test switches it on (other modules' scripted crimes / wrecks must not
+    // spawn police posts, boards or burnt shells into their scene counts)
+    if (G.flags && G.flags.test) this.enabled = false;
     G.events.on('activity:rampage', (e) => {
-      if (!e) return;
+      if (!e || !this.enabled) return;
       this.addHeat(e.pos || e.district, 0.42 + Math.min(0.2, (e.kills || 0) * 0.01), 'rampage');
     });
     G.events.on('crime', (e) => {
-      if (!e || !e.pos || !G.player || e.instigator !== G.player) return;
+      if (!this.enabled || !e || !e.pos || !G.player || e.instigator !== G.player) return;
       this.addHeat(e.pos, Math.min(0.08, 0.012 * (e.severity || 1)), e.type || 'crime');
     });
     G.events.on('npc:heroic', (e) => {
-      if (e && e.pos) this.addHero(e.pos, 0.12, e.kind || 'heroic');
+      if (this.enabled && e && e.pos) this.addHero(e.pos, 0.12, e.kind || 'heroic');
     });
     G.events.on('vehicle:destroyed', (e) => {
       const v = e && e.vehicle;
       const P = G.player;
-      if (!v || !v.pos || !P || !P.pos || Math.hypot(v.pos.x - P.pos.x, v.pos.z - P.pos.z) > 220) return;
+      if (!this.enabled || !v || !v.pos || !P || !P.pos || Math.hypot(v.pos.x - P.pos.x, v.pos.z - P.pos.z) > 220) return;
       if (v.def && /boat|heli|plane|ufo/.test(v.def.class || '')) return;
       if (G.world && G.world.isWater && G.world.isWater(v.pos.x, v.pos.z)) return;
       this.addWreck(v.pos.x, v.pos.z, v.yaw);
@@ -271,6 +276,11 @@ export const memory = {
   },
 
   tick(dt) {
+    if (!this.enabled) {
+      if (R.boardsFor) unboard();
+      if (R.postFor) unpost();
+      return;
+    }
     // decay
     for (const id in mem) {
       const r = mem[id];

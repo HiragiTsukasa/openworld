@@ -258,8 +258,11 @@ export const SKY_EVENTS = [
       const u = ev.s.add(ufoMesh());
       u.position.set(p.x + Math.sin(a) * 260, groundY(p.x, p.z) + 110, p.z + Math.cos(a) * 260);
       const farms = G.world.pois.filter((f) => f.type === 'farm');
-      let farm = null;
-      for (const f of farms) if (!farm || dist2(f, p) < dist2(farm, p)) farm = f;
+      // the landed secret UFO (vspecial) waits in a field by the first farm (by id): lead the player
+      // there when it is within reach, else to the nearest farm
+      let farm = farms.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))[0] || null;
+      if (farm && dist2(farm, p) > 2600) farm = null;
+      if (!farm) for (const f of farms) if (!farm || dist2(f, p) < dist2(farm, p)) farm = f;
       ev.pos = { x: p.x, y: 0, z: p.z };
       ev.data = { u, farm, phase: 'hover', base: u.position.clone(), seen: false, sfxT: 0 };
       ev.s.marker({ id: 'we_ufo', follow: u, pos: u.position, icon: 'ufo', color: CYAN, label: '未確認飛行物体', beam: false, distance: true });
@@ -308,8 +311,10 @@ export const SKY_EVENTS = [
       return undefined;
     },
     bot(ev) {
-      const u = ev.data.u;
-      if (P().teleport) P().teleport(u.position.x + 20, NaN, u.position.z, 0);
+      // skip ahead: the UFO is spotted and arrives over its landing field
+      const d = ev.data;
+      if (d.phase === 'hover') ev.t = Math.max(ev.t, 90.5);
+      else if (d.farm) d.u.position.set(d.farm.x + 3, d.u.position.y, d.farm.z);
     },
   },
   // ---------------------------------------------------------------------------------------------------------

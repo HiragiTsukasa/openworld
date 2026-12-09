@@ -280,7 +280,7 @@ export const worldEvents = registerSystem({
         res = 'error';
       }
       const far = P && P.pos && ev.pos && Math.hypot(P.pos.x - ev.pos.x, P.pos.z - ev.pos.z) > (ev.def.radius || 420);
-      if (res || ev.ended || ev.t > (ev.def.life || 180) || (far && ev.t > 5)) this.stop(ev, ev.ended || (res && typeof res === 'string' ? res : far ? 'left' : res ? 'done' : 'timeout'));
+      if (res || ev.ended || ev.t > (ev.def.life || ev.def.duration || 180) || (far && ev.t > 5)) this.stop(ev, ev.ended || (res && typeof res === 'string' ? res : far ? 'left' : res ? 'done' : 'timeout'));
     }
     // rumours
     if (pending) {

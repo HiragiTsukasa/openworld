@@ -348,6 +348,18 @@ export class Session {
   }
 }
 
+// ---- streamed world objects (collectibles, district memory props) live under one persistent group,
+// so streaming them in and out never changes the scene's direct children
+let root = null;
+export function actRoot() {
+  if (!root) {
+    root = new THREE.Group();
+    root.name = 'activities';
+  }
+  if (G.scene && root.parent !== G.scene) G.scene.add(root);
+  return root;
+}
+
 // ---- small shared meshes ----------------------------------------------------------------------------
 let glowTex = null;
 /** soft radial glow texture (additive sprites) */
