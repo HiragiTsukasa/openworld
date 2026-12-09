@@ -29,6 +29,7 @@ const warned = new Set();
 let night = 0;
 let nightManual = false;
 let snowCover = 0;
+let instantSeen = 0;
 const override = { wetness: null, rain: null, snow: null, night: null, windowLit: null, windSpeed: null };
 
 /** shared uniforms (one object each, referenced by every patched program) */
@@ -901,7 +902,13 @@ export const materials = registerSystem({
     }
     const target = Math.min(1, num(w.snowIntensity, 0) * 1.25);
     const rdt = Math.min(0.25, Math.max(0, num(t.realDt, dt || 0)));
-    snowCover += (target - snowCover) * Math.min(1, rdt / (target > snowCover ? 30 : 90));
+    // an instant weather change (load / tests / debug / photo mode) snaps the cover instead of
+    // easing over minutes
+    const ic = num(w.instantCount, 0);
+    if (ic !== instantSeen) {
+      instantSeen = ic;
+      snowCover = target;
+    } else snowCover += (target - snowCover) * Math.min(1, rdt / (target > snowCover ? 30 : 90));
     U.uSnow.value = override.snow !== null ? override.snow : snowCover;
   },
 });

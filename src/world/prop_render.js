@@ -71,6 +71,7 @@ export class PropRender {
     this.atlas = atlas;
     this.templates = new Map();
     this.uNight = { value: 0 };
+    this.uNightOff = { value: 0 }; // power cut: lamp heads / screens of dark chunks
     this.uGlowK = { value: 3.4 };
     this.uTime = { value: 0 };
     this.uWind = { value: 0.5 };
@@ -84,7 +85,8 @@ export class PropRender {
 
   // ---- materials -----------------------------------------------------------------------------------
 
-  _paintMaterial() {
+  _paintMaterial(nightU) {
+    const nightUniform = nightU || this.uNight;
     let normalMap = null;
     try {
       normalMap = G.textures ? G.textures.get('metal_painted', { type: 'normal' }) : null;
@@ -103,7 +105,7 @@ export class PropRender {
     const self = this;
     mat.onBeforeCompile = (shader, renderer) => {
       if (typeof inner === 'function' && inner !== THREE.Material.prototype.onBeforeCompile) inner.call(mat, shader, renderer);
-      shader.uniforms.uPropNight = self.uNight;
+      shader.uniforms.uPropNight = nightUniform;
       shader.uniforms.uPropGlowK = self.uGlowK;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nattribute vec3 aMat;\nvarying vec3 vPropMat;')
@@ -126,6 +128,9 @@ export class PropRender {
     const A = this.atlas;
     const paint = this._paintMaterial();
     const paintB = this._paintMaterial();
+    // power cut variants (same programs, lamps / screens off)
+    const paintDark = this._paintMaterial(this.uNightOff);
+    paintDark.name = 'props_paint_dark';
     const sign = new THREE.MeshStandardMaterial({ map: A.map, emissiveMap: A.emissive, emissive: 0xffffff, emissiveIntensity: 0.3, roughness: 0.55, metalness: 0.05 });
     sign.name = 'props_sign';
     const signB = sign.clone();
@@ -165,7 +170,10 @@ export class PropRender {
         .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\nif (vMapUv.x > 0.5) diffuseColor.a *= vGlowF * vGlowF * smoothstep(1.5, 7.0, vGlowD);\nelse diffuseColor.a *= smoothstep(0.3, 2.0, vGlowD);\n#endif');
     };
     glow.customProgramCacheKey = () => 'props-glow';
-    return { paint, paintB, sign, signB, glass, glassB, cloth, glow };
+    const signDark = sign.clone();
+    signDark.name = 'props_sign_dark';
+    signDark.emissiveIntensity = 0.06;
+    return { paint, paintB, paintDark, sign, signB, signDark, glass, glassB, cloth, glow };
   }
 
   // ---- templates -------------------------------------------------------------------------------------
@@ -700,7 +708,22 @@ export class PropRender {
       if (ms[B_SIGN]) ms[B_SIGN].visible = d < this.detailDist;
       if (ms[B_GLASS]) ms[B_GLASS].visible = d < this.detailDist;
       if (ms[B_CLOTH]) ms[B_CLOTH].visible = d < this.smallDist;
-      if (ms[B_GLOW]) ms[B_GLOW].visible = glowOn && d < this.detailDist + 60;
+      if (ms[B_GLOW]) ms[B_GLOW].visible = glowOn && !cd.lightsOff && d < this.detailDist + 60;
+    }
+  }
+
+  /**
+   * setChunkDark(meshes, dark) — power cut: lamp heads, sign / vending panels of a chunk go out
+   * (material swap; the glow bucket is hidden by update() through `cd.lightsOff`).
+   */
+  setChunkDark(meshes, dark) {
+    if (!meshes) return;
+    const M = this.mats;
+    for (let b = 0; b < meshes.length; b++) {
+      const m = meshes[b];
+      if (!m) continue;
+      if (b === B_BIG || b === B_SMALL) m.material = dark ? M.paintDark : M.paint;
+      else if (b === B_SIGN) m.material = dark ? M.signDark : M.sign;
     }
   }
 

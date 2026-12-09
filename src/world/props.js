@@ -22,7 +22,7 @@ import { G, registerSystem } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
 import { DEFS, KIND_LIST, KIND_ID } from './prop_defs.js';
 import { PropAtlas } from './prop_atlas.js';
-import { PropRender, B_GLOW, BUCKETS } from './prop_render.js';
+import { PropRender, B_GLOW, B_GLASS, BUCKETS } from './prop_render.js';
 import { templateGeometry } from './prop_kit.js';
 import { placeChunk, buildRoadIndex } from './prop_place.js';
 
@@ -211,6 +211,10 @@ export const props = registerSystem({
   jets: [],
   booms: [],
   farDirty: true,
+  /** district ids whose lights are off (power cut) */
+  darkDistricts: new Set(),
+  /** prop keys whose glass (shelter / booth panes) is broken this session */
+  brokenGlass: new Set(),
   _farT: 0,
   _nearT: 0,
   _sigT: 0,
@@ -245,6 +249,10 @@ export const props = registerSystem({
     }
     const E = G.events;
     if (E && E.on) {
+      // tests: no power cut survives a state reset
+      this._offs.push(E.on('debug:resetState', () => {
+        for (const id of Array.from(this.darkDistricts)) this.setDistrictLights(id, true);
+      }));
       this._offs.push(E.on('explosion', (e) => this._onExplosion(e)));
       this._offs.push(E.on('vehicle:collision', (e) => this._onVehicleHit(e)));
     }
@@ -475,6 +483,8 @@ export const props = registerSystem({
       this._dropMeshes(cd);
       if (!cd.items) yield* this._place(cd, true);
       if (!cd.lamps) this._lampsFromItems(cd);
+      cd.lightsOff = undefined;
+      this._applyDistrictLight(cd);
     }
     this.farDirty = true;
   },
@@ -602,8 +612,58 @@ export const props = registerSystem({
     // dark (moved) lamps: hide their glow ranges; signals re-evaluated
     for (const rec of cd.list) {
       if (rec.state === 0 && rec.dark) this._collapseBucket(rec, B_GLOW);
+      if (rec.state === 0 && rec.def.glass && this.brokenGlass.has(rec.key)) this._collapseBucket(rec, B_GLASS);
       rec.sig = -1;
     }
+    // fresh meshes carry the lit materials: re-apply a running power cut
+    cd.lightsOff = undefined;
+    this._applyDistrictLight(cd);
+  },
+
+  // ---- power cut ------------------------------------------------------------------------------------
+
+  /** district id of a chunk (its centre), cached */
+  _chunkDistrict(cd) {
+    if (cd.dist === undefined) {
+      let d = null;
+      try {
+        d = G.world && G.world.districtAt ? G.world.districtAt((cd.x0 + cd.x1) / 2, (cd.z0 + cd.z1) / 2) : null;
+      } catch (_) {
+        d = null;
+      }
+      cd.dist = d && d.id !== undefined ? String(d.id) : null;
+    }
+    return cd.dist;
+  },
+
+  _applyDistrictLight(cd) {
+    const dark = this.darkDistricts.size > 0 && this.darkDistricts.has(this._chunkDistrict(cd));
+    if (cd.lightsOff === dark) return;
+    cd.lightsOff = dark;
+    if (cd.meshes) this.render.setChunkDark(cd.meshes, dark);
+    this.farDirty = true;
+  },
+
+  /**
+   * setDistrictLights(id, on) — power cut: street lights (heads, cones, pools, far points), sign /
+   * vending panels of the district's chunks go out (`on === false`) or come back. → boolean.
+   */
+  setDistrictLights(id, on) {
+    if (id === null || id === undefined) return false;
+    const k = String(id);
+    const was = this.darkDistricts.has(k);
+    if (on === false) this.darkDistricts.add(k);
+    else this.darkDistricts.delete(k);
+    if (was !== this.darkDistricts.has(k)) {
+      for (const cd of this.chunks.values()) this._applyDistrictLight(cd);
+      this._farT = 0;
+    }
+    return true;
+  },
+
+  /** districtLightsOn(id) → false while the district's lights are cut */
+  districtLightsOn(id) {
+    return !this.darkDistricts.has(String(id));
   },
 
   _collapseBucket(rec, bucket) {
@@ -834,8 +894,63 @@ export const props = registerSystem({
   // ---- entities ---------------------------------------------------------------------------------------
 
   _ent(rec) {
-    if (!rec.ent) rec.ent = new PropEntity(rec);
+    if (!rec.ent) {
+      rec.ent = new PropEntity(rec);
+      // street furniture that never moves still breaks: give it to the destruction registry
+      // (material scaling, G.destruction.damage / break) — our own takeDamage stays in charge
+      const def = rec.def;
+      if ((def.breakAs || def.glass) && G.destruction && typeof G.destruction.registerBreakable === 'function') {
+        try {
+          G.destruction.registerBreakable(rec.ent, { material: def.mat, hp: Math.max(1, rec.hp) });
+        } catch (err) {
+          warn('breakable', err);
+        }
+      }
+    }
     return rec.ent;
+  },
+
+  /** glass panes of a shelter / booth → G.destruction.registerGlass while the entity is near */
+  _registerGlass(rec) {
+    const def = rec.def;
+    if (!def.glass || rec.panes || rec.state === 2 || rec.moved || this.brokenGlass.has(rec.key)) return;
+    const D = G.destruction;
+    if (!D || typeof D.registerGlass !== 'function') return;
+    const c = Math.cos(rec.yaw), s = Math.sin(rec.yaw);
+    const list = [];
+    for (let i = 0; i < def.glass.length; i++) {
+      const g = def.glass[i];
+      const pane = {
+        x: rec.pos.x + g[0] * c + g[2] * s, y: rec.pos.y + g[1], z: rec.pos.z - g[0] * s + g[2] * c,
+        w: g[3], h: g[4], nx: g[5] * c + g[6] * s, nz: -g[5] * s + g[6] * c,
+        entity: rec.ent, onBreak: () => this._glassBroken(rec),
+      };
+      try {
+        const h = D.registerGlass(pane);
+        if (h) list.push(h);
+      } catch (err) {
+        warn('glass', err);
+      }
+    }
+    rec.panes = list;
+  },
+
+  _unregisterGlass(rec) {
+    if (!rec.panes) return;
+    for (const h of rec.panes) if (h && h.remove) h.remove();
+    rec.panes = null;
+  },
+
+  /** one pane broke: the prop's glass bucket goes (tempered glass crumbles as a whole) */
+  _glassBroken(rec) {
+    if (this.brokenGlass.has(rec.key)) return;
+    this.brokenGlass.add(rec.key);
+    this._collapseBucket(rec, B_GLASS);
+    // the other panes are gone with it
+    const list = rec.panes;
+    rec.panes = null;
+    if (list) for (const h of list) if (h && h.remove) h.remove();
+    if (rec.ent) rec.ent.glassBroken = true;
   },
 
   _register(rec) {
@@ -848,6 +963,7 @@ export const props = registerSystem({
     G.entities.add(e);
     e.registered = true;
     this.ents.add(rec);
+    if (rec.def.glass) this._registerGlass(rec);
   },
 
   _unregister(rec) {
@@ -856,6 +972,7 @@ export const props = registerSystem({
     G.entities.remove(e);
     e.registered = false;
     this.ents.delete(rec);
+    if (rec.panes) this._unregisterGlass(rec);
   },
 
   /** iterate records of LOD0 chunks + free records near a point */
@@ -1085,7 +1202,7 @@ export const props = registerSystem({
       const k = Math.min(def.mass * 3, (info.impulse || (type === 'melee' ? 120 : 40)) * 0.5);
       rec.body.applyImpulseAtPoint({ x: info.dir.x * k, y: info.dir.y * k + k * 0.2, z: info.dir.z * k }, pt, true);
     }
-    if (def.mode === 'static' && def.brk === 'none') return 0;
+    if (def.mode === 'static' && def.brk === 'none' && !def.breakAs) return 0;
     const mul = type === 'collision' ? 0.6 : type === 'explosion' ? 1.2 : 1;
     rec.hp -= amount * mul;
     if (rec.ent) rec.ent.health = Math.max(0, rec.hp);
@@ -1103,10 +1220,12 @@ export const props = registerSystem({
   _break(rec, info) {
     const def = rec.def;
     if (rec.state === 2) return false;
-    if (def.brk === 'none' && !info.final) return false;
+    const brk = def.brk === 'none' && def.breakAs ? def.breakAs : def.brk;
+    if (brk === 'none' && !info.final) return false;
     const pos = rec.body ? rec.ent.pos : _v2.set(rec.pos.x, rec.pos.y, rec.pos.z);
     const at = new THREE.Vector3(pos.x, pos.y + 0.4, pos.z);
-    const mode = info.final ? (def.brk === 'explode' ? 'explode' : 'shatter') : def.brk;
+    const mode = info.final ? (brk === 'explode' ? 'explode' : 'shatter') : brk;
+    if (rec.panes) this._unregisterGlass(rec);
     if (mode === 'explode') {
       this._gone(rec);
       this._boom(at, def.explode || {}, info, info.type === 'explosion' ? 0.15 + Math.random() * 0.25 : 0.02);
@@ -1728,7 +1847,7 @@ export const props = registerSystem({
       this._farT = 0.5;
       this.farDirty = false;
       const cds = [];
-      for (const cd of this.chunks.values()) if (cd.lamps && cd.lamps.length) cds.push(cd);
+      for (const cd of this.chunks.values()) if (cd.lamps && cd.lamps.length && !cd.lightsOff) cds.push(cd);
       this.render.setFarLamps(cds);
     }
     // repairs
@@ -1850,28 +1969,141 @@ export const props = registerSystem({
       if (!cd || !cd.list) continue;
       for (const rec of cd.list) {
         if (rec.key !== key || rec.body || rec.carried) continue;
-        if (rec.dyn) {
-          this.render.removeDyn(rec.dyn);
-          rec.dyn = null;
-        }
-        if (rec.coll) this._removeColliders(rec);
-        this._unregister(rec);
-        if (rec.ent) rec.ent.alive = false;
-        rec.ent = null;
-        rec.pos = { x: rec.orig.x, y: rec.orig.y, z: rec.orig.z };
-        rec.quat = null;
-        rec.moved = false;
-        rec.dark = false;
-        rec.hp = rec.def.hp;
-        rec.looted = false;
-        rec.chain = false;
-        rec.state = 1; // rebake picks it up (state 1 without body → baked)
-        rec.repairing = true;
-        cd.needLamps = true;
-        if (rec.ex && rec.ex.sig) this.signals.add(rec);
-        this._queueRebake(cd);
+        this._restoreRec(rec, cd);
       }
     }
+  },
+
+  /** puts a placed record back on its spot, intact (baked by the queued rebake) */
+  _restoreRec(rec, cd) {
+    if (rec.body) this._removeBody(rec);
+    if (rec.dyn) {
+      this.render.removeDyn(rec.dyn);
+      rec.dyn = null;
+    }
+    if (rec.coll) this._removeColliders(rec);
+    this._unregister(rec);
+    if (rec.panes) this._unregisterGlass(rec);
+    if (rec.ent) rec.ent.alive = false;
+    rec.ent = null;
+    rec.pos = { x: rec.orig.x, y: rec.orig.y, z: rec.orig.z };
+    rec.quat = null;
+    rec.moved = false;
+    rec.dark = false;
+    rec.hp = rec.def.hp;
+    rec.looted = false;
+    rec.chain = false;
+    rec.state = 1; // rebake picks it up (state 1 without body → baked)
+    rec.repairing = true;
+    cd.needLamps = true;
+    if (rec.ex && rec.ex.sig) this.signals.add(rec);
+    this._queueRebake(cd);
+  },
+
+  /**
+   * remove(entity | id) → boolean. Takes a prop away quietly (no debris / events): a spawned
+   * (free) prop is released, a placed one is gone for the session (repaired like broken ones).
+   * Accepts a prop entity, its `G.entities` id or its placement key.
+   */
+  remove(target) {
+    let rec = null;
+    if (target && typeof target === 'object') rec = target.rec || (target.def && target.key ? target : null);
+    else if (target !== undefined && target !== null) {
+      for (const r of this.free) if (r.key === target || (r.ent && r.ent.id === target)) rec = r;
+      if (!rec) {
+        for (const cd of this.chunks.values()) {
+          if (!cd.list) continue;
+          for (const r of cd.list) if (r.key === target || (r.ent && r.ent.id === target)) rec = r;
+          if (rec) break;
+        }
+      }
+    }
+    if (!rec || rec.state === 2) return false;
+    if (rec.carried) return false;
+    if (rec.free) {
+      this._removeFree(rec);
+      return true;
+    }
+    const jet = this.jets.findIndex((j) => j.rec === rec);
+    if (jet >= 0) this._endJet(jet);
+    if (rec.panes) this._unregisterGlass(rec);
+    this._unregister(rec);
+    if (rec.ent) rec.ent.alive = false;
+    this._gone(rec);
+    this._markGone(rec);
+    return true;
+  },
+
+  /**
+   * clearArea(pos, r) → count. Test isolation / clean-up: spawned props within `r` are removed,
+   * moved / broken / removed placed props within `r` go back on their spots intact (glass too).
+   */
+  clearArea(pos, r) {
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return 0;
+    const R = r > 0 ? r : 30;
+    const R2 = R * R;
+    let n = 0;
+    for (let i = this.free.length - 1; i >= 0; i--) {
+      const rec = this.free[i];
+      if (rec.carried) continue;
+      const p = rec.ent ? rec.ent.pos : rec.pos;
+      if ((p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 > R2) continue;
+      this._removeFree(rec);
+      n++;
+    }
+    for (let i = this.jets.length - 1; i >= 0; i--) {
+      const j = this.jets[i];
+      const p = j.rec ? j.rec.orig || j.rec.pos : null;
+      if (p && (p.x - pos.x) ** 2 + (p.z - pos.z) ** 2 <= R2) this._endJet(i);
+    }
+    for (const cd of this.chunks.values()) {
+      if (!cd.list || cd.x1 < pos.x - R || cd.x0 > pos.x + R || cd.z1 < pos.z - R || cd.z0 > pos.z + R) continue;
+      for (const rec of cd.list) {
+        const o = rec.orig || rec.pos;
+        if ((o.x - pos.x) ** 2 + (o.z - pos.z) ** 2 > R2 || rec.carried) continue;
+        const glass = rec.def.glass && this.brokenGlass.delete(rec.key);
+        const touched = rec.state !== 0 || rec.moved || rec.body || rec.dark || this.saved.has(rec.key) || rec.hp < rec.def.hp;
+        if (!touched && !glass) continue;
+        this.saved.delete(rec.key);
+        this._restoreRec(rec, cd);
+        n++;
+      }
+    }
+    // saved entries of chunks that are not loaded
+    for (const key of Array.from(this.saved.keys())) {
+      const parts = String(key).split(':');
+      const x = Number(parts[1]) / 10, z = Number(parts[2]) / 10;
+      if (Number.isFinite(x) && (x - pos.x) ** 2 + (z - pos.z) ** 2 <= R2) this.saved.delete(key);
+    }
+    return n;
+  },
+
+  /**
+   * reset() — everything back to a fresh session: spawned props removed, every placed prop
+   * repaired, broken glass restored, district lights on. → count of props touched.
+   */
+  reset() {
+    let n = 0;
+    for (let i = this.free.length - 1; i >= 0; i--) {
+      if (this.free[i].carried) continue;
+      this._removeFree(this.free[i]);
+      n++;
+    }
+    for (let i = this.jets.length - 1; i >= 0; i--) this._endJet(i);
+    for (const cd of this.chunks.values()) {
+      if (!cd.list) continue;
+      for (const rec of cd.list) {
+        if (rec.carried) continue;
+        const touched = rec.state !== 0 || rec.moved || rec.body || rec.dark || this.saved.has(rec.key) || this.brokenGlass.has(rec.key) || rec.hp < rec.def.hp;
+        if (!touched) continue;
+        this._restoreRec(rec, cd);
+        n++;
+      }
+    }
+    this.saved.clear();
+    this.brokenGlass.clear();
+    for (const id of Array.from(this.darkDistricts)) this.setDistrictLights(id, true);
+    return n;
   },
 
   dispose() {

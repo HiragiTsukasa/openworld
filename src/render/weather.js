@@ -53,7 +53,8 @@ const SCHEDULE = [
 const BOX = 44;
 const BOX_H = 30;
 const RAIN_MAX = [3600, 6400, 10000, 13000];
-const SNOW_MAX = [2200, 3600, 5600, 7200];
+// snow flakes are tiny and slow: low / medium tiers need more of them to read as snowfall
+const SNOW_MAX = [3600, 5000, 6400, 7600];
 // the volume is centred this far above the camera (most of the space below a walker is ground)
 const BOX_LIFT = 4;
 const SPLASH_N = 96;
@@ -217,6 +218,8 @@ export const weather = registerSystem({
   snowIntensity: 0,
   precipRain: 0,
   precipSnow: 0,
+  /** the player is inside an interior (G.interiors): precipitation visuals off, rain muffled */
+  indoors: false,
   wetness: 0,
   windDir: new WindDir(1, 0),
   windBase: 3,
@@ -275,6 +278,13 @@ export const weather = registerSystem({
       if (e.reason === 'level' || e.reason === 'detect') this._applyQualityCounts();
     });
     G.events.on('app:visible', () => this._resetLoops());
+    // indoors: no rain / snow particles or splashes, muffled rain (interiors module events)
+    G.events.on('interior:enter', () => {
+      this.indoors = true;
+    });
+    G.events.on('interior:exit', () => {
+      this.indoors = false;
+    });
     G.renderer.addPassHook((ctx) => {
       if (ctx.scene === G.scene) this._beforeRender(ctx);
     }, 'beforeScene');
@@ -716,8 +726,9 @@ export const weather = registerSystem({
     _col.b += 0.026 + flash * 0.7;
     const pxScale = (2 * Math.tan(((cam.fov || 70) * Math.PI) / 360)) / Math.max(1, ctx.height || 844);
     const t = G.time.now % 628.3;
-    const pr = under ? 0 : this.precipRain;
-    const ps = under ? 0 : this.precipSnow;
+    const inside = this._isIndoors();
+    const pr = under || inside ? 0 : this.precipRain;
+    const ps = under || inside ? 0 : this.precipSnow;
     rain.visible = pr > 0.01;
     snow.visible = ps > 0.01;
     if (rain.visible) {
@@ -797,12 +808,36 @@ export const weather = registerSystem({
     }
   },
 
+  /** rain streak instances drawn this frame (0 when hidden: indoors, underwater, dry) */
+  get visibleRain() {
+    return this._rain && this._rain.visible ? this._rain.geometry.instanceCount : 0;
+  },
+
+  /** snow flake instances drawn this frame */
+  get visibleSnow() {
+    return this._snow && this._snow.visible ? this._snow.geometry.instanceCount : 0;
+  },
+
+  /** event flag, with the interiors module's own state as the source of truth when present */
+  _isIndoors() {
+    const I = G.interiors;
+    if (I) {
+      try {
+        const v = I.isIndoors;
+        if (typeof v === 'boolean') return v;
+      } catch (_) {
+        /* fall back to the event flag */
+      }
+    }
+    return this.indoors;
+  },
+
   _updateAudio(dt) {
     const audio = G.audio;
     if (!audio || !audio.play) return;
     const camY = G.camera ? G.camera.position.y : 0;
     const under = G.water && G.water.cameraUnderwater ? 1 : 0;
-    const rainVol = clamp01(this.precipRain * 1.1) * (1 - under) * 0.9;
+    const rainVol = clamp01(this.precipRain * 1.1) * (1 - under) * (this._isIndoors() ? 0.35 : 1) * 0.9;
     const windVol = clamp01((this.windSpeed - 2) / 16 + this.gust * 0.25 + Math.max(0, camY - 80) / 600) * (1 - under) * 0.7;
     this._loopCheck -= dt > 0 ? dt : 0.016;
     if (this._loopCheck <= 0) {

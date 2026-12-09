@@ -60,6 +60,11 @@ let nightCur = -1;
 let normTimer = 0;
 let normDone = false;
 let lightTime = 0;
+const darkDistricts = new Set(); // power cut: district ids whose buildings are dark
+let spill = null; // {mesh, geo, cap} global street light-spill mesh (night)
+let spillDirty = true;
+let spillT = 0;
+let spillLUT = null; // atlas colour lookup (SPILL_LUT² RGBA)
 
 function chunkKeyOf(x, z) {
   const cx = Math.floor((x + HALF) / CHUNK);
@@ -247,13 +252,31 @@ function makeMaterials() {
   const tex = atlas.texture;
   // shop glass, signs and neon share one atlas material / draw call. aGlow per vertex:
   // 0 sign (dim emissive), 1 neon (HDR emissive), 2 glass (tinted, glossy, lit interior)
-  m.sign = new THREE.MeshStandardMaterial({
+  m.signU = { uSignK: { value: 0.12 }, uNeonK: { value: 0.55 }, uGlassK: { value: 0.3 }, uGlassTint: { value: new THREE.Color(0x6a7076) } };
+  m.sign = signMaterial(tex, m.signU);
+  m.sign.name = 'buildings:sign';
+  // power cut: same program, everything unlit (dark glass, dead neon)
+  m.signDark = signMaterial(tex, { uSignK: { value: 0 }, uNeonK: { value: 0.03 }, uGlassK: { value: 0 }, uGlassTint: { value: new THREE.Color(0x4a5056) } });
+  m.signDark.name = 'buildings:sign-dark';
+  m.glass = m.sign;
+  shellU = createShellUniforms();
+  // shells / skyline: lit windows below the night clip point (LOD0 facades divide by WIN_TINT)
+  shellU.uWinWarm.value.multiplyScalar(WIN_SHELL_K);
+  shellU.uWinCool.value.multiplyScalar(WIN_SHELL_K);
+  m.shell = createShellMaterial(shellU);
+  // power cut shells: shared mask / colours, no lit windows or shop bands
+  m.shellDark = createShellMaterial(Object.assign({}, shellU, { uNight: { value: 0 }, uWinWarm: { value: new THREE.Color(0, 0, 0) }, uWinCool: { value: new THREE.Color(0, 0, 0) } }));
+  m.shellDark.name = 'buildings:shell-dark';
+  return m;
+}
+
+/** atlas material for shop glass / signs / neon with its own uniform set */
+function signMaterial(tex, U) {
+  const mat = new THREE.MeshStandardMaterial({
     vertexColors: true, map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 1, roughness: 0.48, metalness: 0, envMapIntensity: 1.3,
   });
-  m.sign.name = 'buildings:sign';
-  m.signU = { uSignK: { value: 0.12 }, uNeonK: { value: 0.55 }, uGlassK: { value: 0.3 }, uGlassTint: { value: new THREE.Color(0x6a7076) } };
-  m.sign.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, m.signU);
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
@@ -264,14 +287,8 @@ function makeMaterials() {
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.15, bGlass);')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(mix(uSignK, uNeonK, clamp(vGlow, 0.0, 1.0)), uGlassK, bGlass);');
   };
-  m.sign.customProgramCacheKey = () => 'buildings-sign-v2';
-  m.glass = m.sign;
-  shellU = createShellUniforms();
-  // shells / skyline: lit windows below the night clip point (LOD0 facades divide by WIN_TINT)
-  shellU.uWinWarm.value.multiplyScalar(WIN_SHELL_K);
-  shellU.uWinCool.value.multiplyScalar(WIN_SHELL_K);
-  m.shell = createShellMaterial(shellU);
-  return m;
+  mat.customProgramCacheKey = () => 'buildings-sign-v2';
+  return mat;
 }
 
 function safeMeta(key) {
@@ -646,6 +663,12 @@ function* buildLOD0(chunk, d) {
     // glass first: pane vertex indices (v0) stay valid inside the merged geometry
     out.glassMesh = addMesh(chunk, out.meshes, glowGeometry([set.glass, set.sign, set.neon], [2, 0, 1]), mats.sign, false);
     for (const p of out.panes) p.mesh = out.glassMesh;
+    try {
+      out.spill = collectSpill(set, chunk);
+    } catch (err) {
+      out.spill = null;
+      reportError(err, 'buildings', 'spill');
+    }
   } finally {
     releaseSet(set);
   }
@@ -700,6 +723,11 @@ function swapIn(chunk, d, out, lod) {
   d.glassMesh = out.glassMesh || null;
   d.count = out.count || 0;
   d.lod = lod;
+  d.spill = out.spill || null;
+  if (d.dist === undefined) d.dist = chunkDistrict(chunk);
+  d.dark = false; // fresh meshes carry the lit materials
+  applyDark(d);
+  spillDirty = true;
   setMask(d.key, true);
 }
 
@@ -711,8 +739,302 @@ function clearChunk(chunk, d) {
   d.spots = [];
   d.glassMesh = null;
   d.count = 0;
+  d.spill = null;
+  d.dark = false;
+  spillDirty = true;
   setMask(d.key, false);
 }
+
+// ------------------------------------------------------------------------------------------------
+// power cut (per-district lights) — material swap per chunk
+// ------------------------------------------------------------------------------------------------
+
+/** district id at the chunk centre (string) or null */
+function chunkDistrict(chunk) {
+  try {
+    const x = chunk.x0 !== undefined ? chunk.x0 + CHUNK / 2 : chunk.cx * CHUNK - HALF + CHUNK / 2;
+    const z = chunk.z0 !== undefined ? chunk.z0 + CHUNK / 2 : chunk.cz * CHUNK - HALF + CHUNK / 2;
+    const d = G.world && G.world.districtAt ? G.world.districtAt(x, z) : null;
+    return d && d.id !== undefined ? String(d.id) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** unlit twin of a chunk material (facade clones, atlas, shell) or null */
+function darkOf(mat) {
+  if (!mats) return null;
+  if (mat === mats.sign) return mats.signDark;
+  if (mat === mats.shell) return mats.shellDark;
+  for (const e of facMats.values()) {
+    if (e.mat !== mat) continue;
+    if (!e.dark) {
+      e.dark = e.src.clone();
+      e.dark.name = e.mat.name + '-dark';
+      if (e.dark.emissive) e.dark.emissive.setRGB(0, 0, 0);
+      e.dark.emissiveIntensity = 0;
+    }
+    return e.dark;
+  }
+  return null;
+}
+
+function applyDark(d) {
+  const dark = darkDistricts.size > 0 && d.dist !== null && d.dist !== undefined && darkDistricts.has(d.dist);
+  if (d.dark === dark) return;
+  d.dark = dark;
+  for (const m of d.meshes) {
+    if (dark) {
+      const dm = darkOf(m.material);
+      if (!dm) continue;
+      m.userData.litMat = m.material;
+      m.material = dm;
+    } else if (m.userData.litMat) {
+      m.material = m.userData.litMat;
+      m.userData.litMat = null;
+    }
+  }
+  spillDirty = true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// street light spill (night): lit shop glass / neon / signs throw coloured light on the pavement
+// ------------------------------------------------------------------------------------------------
+
+const SPILL_MAX = 1400; // quads in the global spill mesh
+const SPILL_CHUNK = 110; // sources per chunk
+const SPILL_LUT = 128;
+const SPILL_STRIDE = 9; // x, z, y, nx, nz, w, r, g, b
+
+function spillTexture() {
+  if (typeof document === 'undefined') return null;
+  const n = 64;
+  const cv = document.createElement('canvas');
+  cv.width = n;
+  cv.height = n;
+  const g = cv.getContext('2d');
+  const img = g.createImageData(n, n);
+  for (let y = 0; y < n; y++) {
+    // v: 0 at the facade → 1 out on the street
+    const v = (y + 0.5) / n;
+    const fv = Math.pow(1 - v, 1.6) * (0.35 + 0.65 * Math.min(1, v * 6));
+    for (let x = 0; x < n; x++) {
+      const u = ((x + 0.5) / n) * 2 - 1;
+      const fu = Math.max(0, 1 - u * u);
+      const a = fu * fu * fv;
+      const i = (y * n + x) * 4;
+      img.data[i] = 255;
+      img.data[i + 1] = 255;
+      img.data[i + 2] = 255;
+      img.data[i + 3] = Math.round(Math.min(1, a) * 255);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+
+/** downsampled atlas colours (lazily, once the atlas is drawn) */
+function spillColour(u, v, out) {
+  if (!spillLUT && atlas && atlas.ready && atlas.canvas && typeof document !== 'undefined') {
+    try {
+      const cv = document.createElement('canvas');
+      cv.width = SPILL_LUT;
+      cv.height = SPILL_LUT;
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      g.drawImage(atlas.canvas, 0, 0, SPILL_LUT, SPILL_LUT);
+      spillLUT = g.getImageData(0, 0, SPILL_LUT, SPILL_LUT).data;
+    } catch (_) {
+      spillLUT = new Uint8ClampedArray(0);
+    }
+  }
+  if (!spillLUT || !spillLUT.length) return false;
+  const x = Math.max(0, Math.min(SPILL_LUT - 1, Math.floor(u * SPILL_LUT)));
+  const y = Math.max(0, Math.min(SPILL_LUT - 1, Math.floor((1 - v) * SPILL_LUT)));
+  const i = (y * SPILL_LUT + x) * 4;
+  out[0] = spillLUT[i] / 255;
+  out[1] = spillLUT[i + 1] / 255;
+  out[2] = spillLUT[i + 2] / 255;
+  return true;
+}
+
+const _sc = [0, 0, 0];
+const NEON_FALLBACK = [[1, 0.24, 0.44], [0.18, 0.89, 0.9], [0.7, 0.35, 1], [1, 0.62, 0.2]];
+
+/**
+ * collectSpill(set, chunk) → Float32Array of light sources (SPILL_STRIDE floats each) in world
+ * space: low (≤ 9 m above the street), street-facing quads of the glass / neon / sign buckets,
+ * merged along the facade.
+ */
+function collectSpill(set, chunk) {
+  const W = G.world;
+  if (!W) return null;
+  const gAt = W.groundAt ? (x, z) => W.groundAt(x, z) : W.heightAt ? (x, z) => W.heightAt(x, z) : null;
+  if (!gAt) return null;
+  const out = [];
+  let n = 0;
+  const lists = [[set.glass, 0], [set.neon, 1], [set.sign, 2]];
+  for (const [b, kind] of lists) {
+    if (!b || !b.vn) continue;
+    const P = b.pos, N = b.nrm, UV = b.uv;
+    let last = -1;
+    for (let v = 0; v + 3 < b.vn && n < SPILL_CHUNK; v += 4) {
+      const ny = N[v * 3 + 1];
+      if (ny > 0.35 || ny < -0.35) continue;
+      let nx = N[v * 3], nz = N[v * 3 + 2];
+      const nl = Math.hypot(nx, nz);
+      if (nl < 0.5) continue;
+      nx /= nl;
+      nz /= nl;
+      let cx = 0, cy = 0, cz = 0, x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, y0 = 1e9, y1 = -1e9;
+      for (let k = 0; k < 4; k++) {
+        const o = (v + k) * 3;
+        const px = P[o], py = P[o + 1], pz = P[o + 2];
+        cx += px;
+        cy += py;
+        cz += pz;
+        if (px < x0) x0 = px;
+        if (px > x1) x1 = px;
+        if (pz < z0) z0 = pz;
+        if (pz > z1) z1 = pz;
+        if (py < y0) y0 = py;
+        if (py > y1) y1 = py;
+      }
+      cx = cx / 4 + chunk.x0;
+      cy /= 4;
+      cz = cz / 4 + chunk.z0;
+      const w = Math.hypot(x1 - x0, z1 - z0);
+      const h = y1 - y0;
+      if (w < 0.6 || h < 0.25) continue;
+      const gx = cx + nx * 1.5, gz = cz + nz * 1.5;
+      const gy = gAt(gx, gz);
+      if (!Number.isFinite(gy) || cy - gy > 9 || cy - gy < 0.2) continue;
+      // colour: lit shop interiors are warm, neon / signs take the atlas colour
+      let r, g, bl, k;
+      if (kind === 0) {
+        r = 1;
+        g = 0.74;
+        bl = 0.46;
+        k = 0.62;
+      } else {
+        const uu = (UV[v * 2] + UV[v * 2 + 2] + UV[v * 2 + 4] + UV[v * 2 + 6]) / 4;
+        const vv = (UV[v * 2 + 1] + UV[v * 2 + 3] + UV[v * 2 + 5] + UV[v * 2 + 7]) / 4;
+        if (spillColour(uu, vv, _sc)) {
+          const m = Math.max(_sc[0], _sc[1], _sc[2], 0.05);
+          r = _sc[0] / m;
+          g = _sc[1] / m;
+          bl = _sc[2] / m;
+        } else {
+          const f = NEON_FALLBACK[(v >> 2) % NEON_FALLBACK.length];
+          r = f[0];
+          g = f[1];
+          bl = f[2];
+        }
+        k = kind === 1 ? 1.15 : 0.4;
+        // high signs light less of the street
+        k *= 1 - Math.min(0.6, Math.max(0, cy - gy - 3) / 10);
+      }
+      // merge with the previous source when it continues the same facade
+      if (last >= 0) {
+        const o = last * SPILL_STRIDE;
+        const dx = cx - out[o], dz = cz - out[o + 1];
+        if (out[o + 3] * nx + out[o + 4] * nz > 0.95 && Math.hypot(dx, dz) < out[o + 5] * 0.5 + w * 0.5 + 1.2) {
+          const tw = out[o + 5] + w;
+          const a = out[o + 5] / tw;
+          out[o] = out[o] * a + cx * (1 - a);
+          out[o + 1] = out[o + 1] * a + cz * (1 - a);
+          out[o + 5] = Math.min(16, Math.hypot(dx, dz) + (out[o + 5] + w) * 0.5);
+          out[o + 6] = out[o + 6] * a + r * k * (1 - a);
+          out[o + 7] = out[o + 7] * a + g * k * (1 - a);
+          out[o + 8] = out[o + 8] * a + bl * k * (1 - a);
+          continue;
+        }
+      }
+      out.push(cx, cz, gy, nx, nz, w, r * k, g * k, bl * k);
+      last = n;
+      n++;
+    }
+  }
+  return n ? new Float32Array(out) : null;
+}
+
+function ensureSpill() {
+  if (spill || !G.scene) return spill;
+  const cap = SPILL_MAX;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * 12), 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cap * 8), 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cap * 12), 3).setUsage(THREE.DynamicDrawUsage));
+  const idx = new Uint16Array(cap * 6);
+  const uv = geo.attributes.uv.array;
+  for (let q = 0; q < cap; q++) {
+    const v = q * 4;
+    idx.set([v, v + 1, v + 2, v, v + 2, v + 3], q * 6);
+    uv.set([0, 0, 1, 0, 1, 1, 0, 1], q * 8);
+  }
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.setDrawRange(0, 0);
+  const mat = new THREE.MeshBasicMaterial({ map: spillTexture(), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  mat.name = 'buildings:spill';
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'buildings:spill';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 11;
+  mesh.visible = false;
+  mesh.matrixAutoUpdate = false;
+  G.scene.add(mesh);
+  spill = { mesh, geo, cap, count: 0 };
+  return spill;
+}
+
+/** rebuilds the spill mesh from the LOD0 chunks (lit, not in a power cut) */
+function rebuildSpill() {
+  const S = ensureSpill();
+  if (!S || !G.chunks || !G.chunks.forEachLoaded) return;
+  const P = S.geo.attributes.position.array;
+  const C = S.geo.attributes.color.array;
+  let q = 0;
+  G.chunks.forEachLoaded((ch) => {
+    const d = ch.data && ch.data.buildings;
+    if (!d || d.lod !== 0 || d.dark || !d.spill) return;
+    const a = d.spill;
+    for (let o = 0; o + SPILL_STRIDE <= a.length && q < S.cap; o += SPILL_STRIDE) {
+      const x = a[o], z = a[o + 1], y = a[o + 2] + 0.07, nx = a[o + 3], nz = a[o + 4];
+      const w = Math.min(18, a[o + 5] + 2.2);
+      const dep = Math.min(7.5, 3.6 + a[o + 5] * 0.3);
+      // along the facade (tx, tz), out from it (nx, nz); near edge just in front of the wall
+      const tx = -nz * w * 0.5, tz = nx * w * 0.5;
+      const ax = x - nx * 0.2, az = z - nz * 0.2;
+      const bx = ax + nx * dep, bz = az + nz * dep;
+      const p = q * 12;
+      P[p] = ax - tx;
+      P[p + 1] = y;
+      P[p + 2] = az - tz;
+      P[p + 3] = ax + tx;
+      P[p + 4] = y;
+      P[p + 5] = az + tz;
+      P[p + 6] = bx + tx;
+      P[p + 7] = y;
+      P[p + 8] = bz + tz;
+      P[p + 9] = bx - tx;
+      P[p + 10] = y;
+      P[p + 11] = bz - tz;
+      for (let k = 0; k < 4; k++) {
+        C[p + k * 3] = a[o + 6];
+        C[p + k * 3 + 1] = a[o + 7];
+        C[p + k * 3 + 2] = a[o + 8];
+      }
+      q++;
+    }
+  });
+  S.count = q;
+  S.geo.attributes.position.needsUpdate = true;
+  S.geo.attributes.color.needsUpdate = true;
+  S.geo.setDrawRange(0, q * 6);
+  S.geo.boundingSphere = null;
+}
+
 
 // ------------------------------------------------------------------------------------------------
 // physics
@@ -1188,6 +1510,32 @@ export const buildings = registerSystem({
     return breakNear(target, null, 1.5, info);
   },
 
+  /**
+   * setDistrictLights(id, on) — power cut: windows, shop glass, signs, neon and street spill of
+   * the district's loaded chunks go dark (`on === false`, per-chunk material swap to unlit
+   * twins; chunk district = district at the chunk centre) or come back. → boolean.
+   */
+  setDistrictLights(id, on) {
+    if (id === null || id === undefined) return false;
+    const k = String(id);
+    if (on === false) darkDistricts.add(k);
+    else darkDistricts.delete(k);
+    if (G.chunks && G.chunks.forEachLoaded) {
+      G.chunks.forEachLoaded((ch) => {
+        const d = ch.data && ch.data.buildings;
+        if (d && d.meshes) applyDark(d);
+      });
+    }
+    spillDirty = true;
+    spillT = 0;
+    return true;
+  },
+
+  /** districtLightsOn(id) → false while the district is in a power cut */
+  districtLightsOn(id) {
+    return !darkDistricts.has(String(id));
+  },
+
   /** stats() → numbers for debugging / tests */
   stats() {
     let meshes = 0, colliders = 0, chunks0 = 0, chunks1 = 0;
@@ -1201,7 +1549,14 @@ export const buildings = registerSystem({
         else if (d.lod === 1) chunks1++;
       });
     }
-    return { plans: plans.size, built: this.count, chunks0, chunks1, meshes, colliders, farMeshes: farMeshes.length, farReady, lights: lights ? lights.geometry.getAttribute('position').count : 0, atlasReady: !!(atlas && atlas.ready), broken: this.brokenCount };
+    let dark = 0;
+    if (G.chunks && G.chunks.forEachLoaded) {
+      G.chunks.forEachLoaded((ch) => {
+        const d = ch.data && ch.data.buildings;
+        if (d && d.dark) dark++;
+      });
+    }
+    return { plans: plans.size, built: this.count, chunks0, chunks1, meshes, colliders, farMeshes: farMeshes.length, farReady, lights: lights ? lights.geometry.getAttribute('position').count : 0, atlasReady: !!(atlas && atlas.ready), broken: this.brokenCount, spill: spill ? spill.count : 0, darkChunks: dark, darkDistricts: darkDistricts.size };
   },
 
   init() {
@@ -1218,6 +1573,10 @@ export const buildings = registerSystem({
     G.jobs.add(atlas.draw(), { priority: 90, key: 'buildings:atlas' });
     G.events.on('explosion', onExplosion);
     G.events.on('vehicle:collision', onCollision);
+    // tests: no power cut survives a state reset
+    G.events.on('debug:resetState', () => {
+      for (const id of Array.from(darkDistricts)) buildings.setDistrictLights(id, true);
+    });
     if (G.chunks && typeof G.chunks.registerProvider === 'function') G.chunks.registerProvider(this.provider);
     if (G.debug && G.debug.register) G.debug.register('buildings', () => this.stats());
   },
@@ -1242,6 +1601,22 @@ export const buildings = registerSystem({
     }
     // facade clones follow the shared originals' night emissive (driven by G.materials)
     for (const e of facMats.values()) e.mat.emissiveIntensity = e.src.emissiveIntensity;
+    // street light spill from shop fronts / neon (night only; rebuilt when LOD0 chunks change)
+    const nk = nightCur > 0 ? nightCur : 0;
+    spillT -= dt > 0 ? dt : 0.016;
+    if (nk > 0.05 && spillDirty && spillT <= 0) {
+      spillDirty = false;
+      spillT = 0.4;
+      try {
+        rebuildSpill();
+      } catch (err) {
+        reportError(err, 'buildings', 'spill');
+      }
+    }
+    if (spill) {
+      spill.mesh.visible = nk > 0.05 && spill.count > 0;
+      spill.mesh.material.opacity = Math.min(1, (nk - 0.05) * 1.3);
+    }
     if (lights) {
       lightTime += dt > 0 ? dt : 0.016;
       lights.material.uniforms.uTime.value = lightTime;

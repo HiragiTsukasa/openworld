@@ -2,7 +2,10 @@
 // G.debug.advance, checks that every shared shader uniform stays finite, the day / night factor,
 // water heights (finite, bounded by the wave amplitude, CPU = documented API), the environment
 // refresh rate limit, weather blending / wetness / lightning, underwater post and the post API.
-// Takes two screenshots (shots/render-storm-night, render-underwater).
+// Night-render checks: the night street crop luma at 22:00 (readable band), the night lightning
+// cap, instant snow cover, the shadows switch across quality changes, the neutral grade under
+// renderer.setOverride / debug.showcase, no rain particles indoors.
+// Screenshots: shots/render-storm-night, render-underwater, render-night-street.
 
 export const timeout = 420;
 
@@ -87,7 +90,8 @@ export default async (page, h) => {
   }
   h.assert(byHour[12].night < 0.05 && !byHour[12].isNight && byHour[12].sunY > 0.5, 'noon must be day: ' + JSON.stringify(byHour[12]));
   h.assert(byHour[2].night > 0.95 && byHour[2].isNight && byHour[2].sunY < 0, '02:00 must be night: ' + JSON.stringify(byHour[2]));
-  h.assert(byHour[12].sunI > byHour[2].sunI * 4, 'sun light at noon must dominate the night light');
+  // (the night key includes the city sky glow: readable streets without a moon)
+  h.assert(byHour[12].sunI > byHour[2].sunI * 3, 'sun light at noon must dominate the night light');
   h.assert(byHour[19].night > byHour[17.5].night && byHour[20].night >= byHour[19].night, 'dusk must darken monotonically');
 
   // ---- environment refresh rate limit (constant hour / weather) -----------------------------------
@@ -261,6 +265,162 @@ export default async (page, h) => {
   `);
   h.assert(!q.err, 'quality.set failed: ' + q.err);
   h.assert(q.low === 0 && q.medium === 0 && q.high === 0 && q.ultra === 0, 'non-finite uniforms across quality tiers: ' + JSON.stringify(q));
+
+  // ---- night readability (QA: streets were black) --------------------------------------------------
+  // canvas luma: whole frame + the lower-left street crop (x 2-32 %, y 62-84 %), 0..255
+  const MEASURE = `
+    const measure = () => {
+      G.debug.render();
+      const cv = G.renderer.canvas;
+      const w = 96, hh = Math.round((w * cv.height) / cv.width);
+      const c = document.createElement('canvas');
+      c.width = w; c.height = hh;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(cv, 0, 0, w, hh);
+      const d = ctx.getImageData(0, 0, w, hh).data;
+      let all = 0, crop = 0, nc = 0;
+      for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+        all += l;
+        if (x >= w * 0.02 && x < w * 0.32 && y >= hh * 0.62 && y < hh * 0.84) { crop += l; nc++; }
+      }
+      return { mean: all / (w * hh), crop: crop / Math.max(1, nc) };
+    };`;
+  await h.evalG((G) => {
+    G.debug.camRelease();
+    G.weather.set('clear', { instant: true });
+    G.debug.setTime(22);
+    const s = G.debug.findDriveSpot(-20, 120, { length: 50 }) || { x: -20, z: 120, yaw: 0 };
+    G.debug.teleport(s.x, s.z);
+    G.player.yaw = s.yaw || 0;
+    if (G.cameraRig) {
+      G.cameraRig.yaw = s.yaw || 0;
+      if (G.cameraRig.snap) G.cameraRig.snap();
+    }
+    G.debug.advance(1, { render: false });
+  });
+  await h.settle(20000);
+  const nightSt = await h.evalG(`${MEASURE}
+    G.debug.advance(0.5);
+    const m = measure();
+    const sky = G.debug.skyInfo();
+    return { m, exposure: sky.exposure, toe: G.renderer.grade.toe };
+  `);
+  h.log('night street 22:00 q=low: crop ' + nightSt.m.crop.toFixed(1) + ' / frame ' + nightSt.m.mean.toFixed(1) + ' (exposure ' + nightSt.exposure.toFixed(2) + ', toe ' + nightSt.toe.toFixed(2) + ')');
+  h.assert(nightSt.m.crop >= 30 && nightSt.m.crop <= 62, 'night street crop out of the readable band (35-55 target): ' + nightSt.m.crop.toFixed(1));
+  await h.shot('render-night-street');
+
+  // ---- night lightning cap / day lightning visible -------------------------------------------------
+  const flashK = await h.evalG(`${MEASURE}
+    const out = {};
+    for (const hour of [22, 13]) {
+      G.debug.setTime(hour);
+      G.weather.set('storm', { instant: true });
+      G.debug.advance(0.4);
+      for (let i = 0; i < 20 && G.weather.lightning > 0.002; i++) G.debug.advance(0.25);
+      const base = measure().mean;
+      G.weather.strike({ distance: 900, dir: { x: 0.3, y: 0.3, z: 0.9 } });
+      G.debug.advance(0.03);
+      const lit = measure().mean;
+      out[hour] = { base, lit, k: lit / Math.max(1, base), flash: G.weather.lightning };
+    }
+    G.weather.set('clear', { instant: true });
+    G.debug.setTime(22);
+    G.debug.advance(2);
+    return out;
+  `);
+  h.log('lightning frame mean ×: night ' + flashK[22].k.toFixed(2) + ' (' + flashK[22].base.toFixed(0) + '→' + flashK[22].lit.toFixed(0) + '), day ' + flashK[13].k.toFixed(2));
+  h.assert(flashK[22].flash > 0.2 && flashK[22].k <= 2.2, 'night lightning flash must be capped (≤ ~2× frame mean): ' + JSON.stringify(flashK[22]));
+  h.assert(flashK[13].flash > 0.2 && flashK[13].k > 1.02, 'day lightning must stay visible: ' + JSON.stringify(flashK[13]));
+
+  // ---- instant snow cover / denser snow ------------------------------------------------------------
+  const snowT = await h.evalG(`
+    G.weather.set('snow', { instant: true });
+    G.debug.advance(0.1);
+    const on = G.materials.uniforms.uSnow.value;
+    const flakes = G.weather.visibleSnow;
+    G.weather.set('clear', { instant: true });
+    G.debug.advance(0.1);
+    return { on, off: G.materials.uniforms.uSnow.value, flakes };
+  `);
+  h.assert(snowT.on > 0.85 && snowT.off < 0.05, 'snow cover must jump on an instant weather change: ' + JSON.stringify(snowT));
+  h.assert(snowT.flakes >= 3000, 'snow at low quality must be dense: ' + snowT.flakes);
+
+  // ---- shadows switch survives quality changes ------------------------------------------------------
+  const shT = await h.evalG(`
+    const prev = G.quality.level;
+    G.sky.setShadowsEnabled(false);
+    G.debug.setQuality('high');
+    G.debug.advance(0.1);
+    const offHigh = G.sky.sunLight.castShadow;
+    G.sky.setShadowsEnabled(true);
+    G.debug.advance(0.05);
+    const onHigh = G.sky.sunLight.castShadow;
+    G.debug.setQuality(prev);
+    G.debug.advance(0.1);
+    return { offHigh, onHigh, size: G.quality.get('shadowMapSize') };
+  `);
+  h.assert(shT.offHigh === false && shT.onHigh === true, 'G.sky.setShadowsEnabled must survive quality:change: ' + JSON.stringify(shT));
+
+  // ---- neutral grade while an override scene renders (preview3d / showcase) ------------------------
+  const gr = await h.evalG(`
+    G.debug.setTime(22);
+    G.debug.advance(0.1);
+    const g = G.renderer.grade;
+    const world = { exposure: g.exposure, toe: g.toe };
+    const THREE = G.renderer.THREE;
+    const sc = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera(40, 0.5, 0.1, 50);
+    G.renderer.setOverride(sc, cam);
+    G.debug.advance(0.1);
+    const ov = { exposure: g.exposure, toe: g.toe, lift: g.lift.r + g.lift.g + g.lift.b, gain: [g.gain.r, g.gain.g, g.gain.b], sat: g.saturation, active: G.renderer.overrideActive };
+    G.renderer.setOverride(null, null);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    G.debug.showcase(box);
+    G.debug.advance(0.1);
+    const sh = { exposure: g.exposure, toe: g.toe, gainB: g.gain.b };
+    G.debug.showcase(null);
+    box.geometry.dispose();
+    box.material.dispose();
+    G.debug.advance(0.1);
+    return { world, ov, sh, back: g.exposure };
+  `);
+  h.assert(gr.world.exposure > 1.4 && gr.world.toe > 0.5, 'night grade missing: ' + JSON.stringify(gr.world));
+  h.assert(gr.ov.active && gr.ov.exposure === 1 && gr.ov.toe === 0 && gr.ov.lift === 0 && gr.ov.gain.every((v) => v === 1) && gr.ov.sat === 1, 'override grade must be neutral: ' + JSON.stringify(gr.ov));
+  h.assert(gr.sh.exposure === 1 && gr.sh.toe === 0 && gr.sh.gainB === 1, 'showcase grade must be neutral: ' + JSON.stringify(gr.sh));
+  h.assert(gr.back > 1.4, 'world grade must come back after the override: ' + gr.back);
+
+  // ---- no rain indoors ---------------------------------------------------------------------------------
+  const ind = await h.evalG(`
+    const I = G.interiors;
+    if (!I || !G.world.pois) return { skipped: 'no interiors' };
+    G.weather.set('rain', { instant: true });
+    G.debug.advance(0.2);
+    const out = { outside: G.weather.visibleRain };
+    const poi = G.world.pois.filter((p) => p.type === 'convenience_store').sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z))[0];
+    if (!poi) return { skipped: 'no store' };
+    G.debug.teleport(poi.x, poi.z);
+    G.debug.settle(15000);
+    const spot = I.counterSpot && I.counterSpot(poi);
+    if (!spot) return Object.assign(out, { skipped: 'no counter spot' });
+    G.debug.teleport(spot.x, spot.z, spot.y + 0.1);
+    G.debug.advance(0.5);
+    out.indoors = !!I.isIndoors;
+    out.inside = G.weather.visibleRain;
+    G.debug.teleport(G.world.spawnPoint.x, G.world.spawnPoint.z);
+    G.debug.advance(0.5);
+    out.back = !!I.isIndoors;
+    out.after = G.weather.visibleRain;
+    G.weather.set('clear', { instant: true });
+    G.debug.advance(0.1);
+    return out;
+  `);
+  h.log('indoors rain: ' + JSON.stringify(ind));
+  if (!ind.skipped && ind.indoors) {
+    h.assert(ind.outside > 0 && ind.inside === 0, 'rain particles must stop indoors: ' + JSON.stringify(ind));
+    h.assert(!ind.back && ind.after > 0, 'rain must come back outdoors: ' + JSON.stringify(ind));
+  }
 
   // leave a sane state for the next scenario
   await h.evalG((G) => {

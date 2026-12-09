@@ -29,10 +29,11 @@ const DOME_RADIUS = 7600;
  * Night lighting levels (streets must stay readable: asphalt ≈ 35-55 / 255 at 22:00 between the
  * lamp pools). key: moon / sky-glow directional intensity (keyBase share without a moon), amb:
  * hemisphere sky ambient, bounce: warm city bounce (hemisphere ground), env: extra environment
- * intensity, exposure: extra exposure at full night, toe: pre-tone-map shadow gain (renderer
+ * intensity, shadowFill: share of the key that still reaches shadowed ground at night, exposure:
+ * extra exposure at full night, toe: pre-tone-map shadow gain (renderer
  * grade.toe), flash: lightning hemisphere boost at night.
  */
-const NIGHT = { key: 1.5, keyBase: 0.55, keyOvercast: 0.45, amb: 0.3, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
+const NIGHT = { key: 1.05, keyBase: 0.55, keyOvercast: 0.45, shadowFill: 0.55, amb: 0.36, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
 
 /** the sun direction moves in steps of this many game hours (keeps shadow texels stable) */
 const HOUR_STEP = 1 / 90;
@@ -568,10 +569,13 @@ export const sky = registerSystem({
         this.lightDir.y = 0.55;
         this.lightDir.normalize();
       }
-      this.sunColor.setRGB(0.66, 0.76, 1.0);
+      this.sunColor.setRGB(0.58, 0.7, 1.0);
       sun.intensity = moonI;
     }
     sun.color.copy(this.sunColor);
+    // moon / sky-glow shadows are soft and filled by the city's light: streets in the shade of a
+    // tower stay readable at night
+    sun.shadow.intensity = 1 - NIGHT.shadowFill * this.night;
 
     // ---- ambient ---------------------------------------------------------------------------------
     const hemi = this.hemiLight;
