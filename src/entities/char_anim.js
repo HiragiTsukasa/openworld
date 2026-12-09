@@ -372,11 +372,100 @@ export const SEATS = {
   bicycle: { hip: 0.45, lean: 0.32, ride: 1, pedal: 1, bars: [0.22, 0.62, 0.45], crank: [0.0, -0.02, 0.27], crankR: 0.17 },
   jetski: { hip: 0.5, lean: 0.3, ride: 1, bars: [0.26, 0.8, 0.45], pegs: [0.2, 0.12, -0.05], kneel: 1 },
   horse: { hip: 0.62, lean: 0.12, ride: 1, bars: [0.12, 0.85, 0.35], pegs: [0.22, 0.1, 0.02] },
+  // gadget rides (state 'ride' + setParams({seat})): the origin stays on the ground / deck under the
+  // feet; `pose` picks a standing animation, `lean` = tuck amount 0..1 (boost / air), `turn` = carve
+  skate: { hip: 0.86, pose: 'skate' },
+  hoverboard: { hip: 0.84, pose: 'board' },
+  dronePilot: { hip: 0.94, pose: 'pilot' },
 };
+
+/** integrate a cycle phase from the pose clock (poses are stateless; dt is recovered from t) */
+function gadgetPhase(a, t, hz) {
+  const dt = t - (a.gpT || 0);
+  a.gpT = t;
+  a.gpPh = ((a.gpPh || 0) + (dt > 0 ? Math.min(dt, 0.25) : 0) * hz * TAU) % (TAU * 64);
+  return a.gpPh;
+}
+
+/**
+ * rocket roller skates: speed-skater stroke (each foot pushes out to the side and back, then lifts
+ * and returns under the hips), crouched torso, alternating arm swing; `lean` 1 = boost tuck (arms
+ * behind the back, lower), long glides at top speed
+ */
+function skatePose(p, t, a) {
+  const P = a.P;
+  const v = a.speed;
+  const spd = smoothstep(0.6, 7, v) * (1 - 0.4 * smoothstep(16, 28, v));
+  const tuck = Math.max(0, Math.min(1, a.lean || 0));
+  const st = a.turn || 0;
+  const ph = gadgetPhase(a, t, 0.55 + Math.min(1.0, v * 0.05));
+  const sway = sin(ph) * spd * (1 - 0.6 * tuck);
+  const d = 0.08 + 0.09 * spd + 0.14 * tuck;
+  // weight over the gliding foot: the hips shift away from the pushing side
+  hipPos(p, -0.06 * sway, -d, -0.04 - 0.05 * tuck);
+  hips(p, 0.22 + 0.12 * spd + 0.18 * tuck, -0.1 * sway + 0.12 * st, 0.06 * sway);
+  spine(p, 0.26 + 0.14 * spd + 0.28 * tuck, 0.12 * sway + 0.1 * st, -0.05 * sway);
+  head(p, -0.36 - 0.12 * spd - 0.3 * tuck, 0.25 * st - 0.08 * sway, 0);
+  for (const s of SIDES) {
+    const ps = ph + (s > 0 ? 0 : PI);
+    const push = Math.max(0, sin(ps)) * spd * (1 - 0.5 * tuck);
+    const rec = Math.max(0, -sin(ps)) * spd * (1 - 0.5 * tuck);
+    foot(p, s, s * (P.hipX + 0.035 + 0.24 * push + 0.03 * tuck), P.ankleY + 0.13 * rec * rec, 0.05 - 0.16 * push + 0.03 * rec - 0.04 * tuck, -0.15 * rec);
+    // the same-side arm swings back while that leg strokes, the other one forward across the chest
+    const sw = sin(ps) * spd * (1 - tuck);
+    arm(p, s, 0.1 + 0.7 * sw + 0.85 * tuck, 0.16 + 0.22 * Math.max(0, -sw) + 0.08 * tuck, 0.05 + 0.4 * tuck, 0.3 + 0.35 * Math.max(0, -sw) + 1.0 * tuck, 0.5, 0, 0, 0.1);
+    clav(p, s, 0.02, 0.03 * sw);
+  }
+  p[C_LIK] = 1;
+}
+
+/**
+ * hoverboard: sideways surf stance (left foot forward along the deck, knees soft), upper body
+ * turned back toward the direction of travel, arms out for balance; `lean` 1 = air tuck
+ */
+function boardPose(p, t, a) {
+  const P = a.P;
+  const tuck = Math.max(0, Math.min(1, a.lean || 0));
+  const st = a.turn || 0;
+  const n = noise1(t * 0.9 + a.var * 7);
+  const d = 0.15 + 0.015 * sin(t * 2.6) + 0.18 * tuck;
+  hipPos(p, 0, -d, 0);
+  // hips face the right side of travel (regular stance), knees soft over the toe edge
+  hips(p, 0.14 + 0.14 * tuck + 0.1 * st, -1.4, 0.04 * n);
+  spine(p, 0.2 + 0.22 * tuck, 0.4, -0.04 * st);
+  head(p, -0.12 - 0.15 * tuck, 0.85 + 0.08 * n, 0.06);
+  foot(p, 1, 0.02, P.ankleY, 0.27, 0);
+  foot(p, -1, -0.02, P.ankleY, -0.25, 0);
+  p[C_LIK] = 1;
+  // balance: the front (left) arm reaches ahead over the nose, the back arm hangs out behind,
+  // both elbows bent; carving swings them with the turn
+  arm(p, 1, -0.55 - 0.2 * tuck, 0.7 + 0.15 * st + 0.08 * n, 0.2, 0.55 + 0.3 * tuck, 0.35, 0, 0.1, 0.2);
+  arm(p, -1, 0.15, 0.55 - 0.15 * st - 0.08 * n, 0.1, 0.45 + 0.3 * tuck, 0.35, 0, 0.1, 0.1);
+  for (const s of SIDES) clav(p, s, 0.03, 0);
+}
+
+/** drone pilot: standing, both thumbs on a controller held at the belly, eyes down on its screen */
+function pilotPose(p, t, a) {
+  idleBody(p, t, a, 0);
+  const j = 0.012 * noise1(t * 3.1);
+  spine(p, 0.07, 0, 0);
+  head(p, 0.34, 0.06 * noise1(t * 0.4), 0);
+  for (const s of SIDES) {
+    arm(p, s, -0.5, 0.14, 0.25, 1.5, 0.7, -0.25, 0.15, 0.5);
+    clav(p, s, 0, 0.04);
+    handTarget(a, s, s * 0.095, 1.06 + s * j, 0.28);
+  }
+}
+
+const GADGET_POSE = { skate: skatePose, board: boardPose, pilot: pilotPose };
 
 /** writes a seated / riding pose; arm targets (character space) are put in a.handTarget for IK */
 function seatPose(p, t, a, seatName) {
   const S = SEATS[seatName] || SEATS.car;
+  if (S.pose) {
+    GADGET_POSE[S.pose](p, t, a);
+    return;
+  }
   const P = a.P;
   const st = a.turn || 0;
   const hipBase = P.hipY + 0.045;

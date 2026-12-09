@@ -173,4 +173,60 @@ export default async (page, h) => {
       await clean();
     }
   }
+  if (WANT.has('anim')) {
+    // [gadget, move input, sprint, seconds, camera yaw offset (side view), label]
+    const list = [
+      ['skates', 1, false, 3.2, 1.3, 'skate'],
+      ['skates', 1, true, 2.4, 1.0, 'skate_boost'],
+      ['hoverboard', 1, false, 3.0, 1.4, 'hoverboard'],
+      ['drone', 0, false, 2.0, 0, 'drone'],
+    ];
+    for (const [id, mv, sprint, sec, yawOff, label] of list) {
+      const st = await h.evalG(
+        (G, a) => {
+          const [id, mv, sprint, sec, yawOff] = a;
+          G.debug.setTime(13);
+          G.debug.teleport(3500, 1450);
+          G.debug.settle(6000);
+          G.player.teleport(3500, NaN, 1450, Math.PI / 2);
+          G.gadgets.equip(id, { grant: true });
+          G.gadgets.use();
+          G.input.simulate({ move: { x: 0, y: mv }, buttons: { sprint } });
+          G.debug.advance(sec, { render: false });
+          const ch = G.player.character;
+          if (id === 'drone') {
+            // look at the pilot from the drone's side: release the drone camera to a close orbit
+            G.debug.camRelease();
+            G.cameraRig.setMode('follow', { blend: 0 });
+            G.cameraRig.yaw = G.player.yaw + Math.PI * 0.85;
+            G.cameraRig.snap();
+          } else {
+            G.cameraRig.yaw = G.player.yaw + yawOff;
+            G.cameraRig.snap();
+          }
+          G.debug.advance(0.1);
+          const m = G.player.motion;
+          return { id, state: G.player.state, ch: ch.state, speed: +Math.hypot(m.vx || 0, m.vz || 0).toFixed(1) };
+        },
+        [id, mv, sprint, sec, yawOff]
+      );
+      log('anim', JSON.stringify(st));
+      await h.shot(OUT + 'cam_anim_' + label + '.png');
+      // side close-up (the chase view shows the back)
+      await h.evalG((G) => {
+        const m = G.player.motion;
+        const dt = 0.034;
+        const px = G.player.pos.x + (m.vx || 0) * dt;
+        const pz = G.player.pos.z + (m.vz || 0) * dt;
+        const py = G.player.pos.y;
+        const y = G.player.yaw;
+        const rx = Math.cos(y);
+        const rz = -Math.sin(y);
+        G.debug.cam(px + rx * 3.2 + Math.sin(y) * 1.2, py + 1.3, pz + rz * 3.2 + Math.cos(y) * 1.2, px, py + 0.8, pz);
+        G.debug.advance(dt);
+      });
+      await h.shot(OUT + 'cam_anim_' + label + '_side.png');
+      await clean();
+    }
+  }
 };

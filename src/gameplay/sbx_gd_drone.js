@@ -19,6 +19,7 @@ const castOpts = { groups: 0, excludeBody: null };
 
 const D = {
   model: null,
+  pad: null,
   pos: new THREE.Vector3(),
   vel: new THREE.Vector3(),
   camPos: new THREE.Vector3(),
@@ -149,6 +150,48 @@ function grab() {
   return true;
 }
 
+/** hand-held controller (sticks + a little screen), built once */
+function padModel() {
+  const g = new THREE.Group();
+  g.name = 'gd_drone_pad';
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.03, 0.09), new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.55 }));
+  g.add(body);
+  const scr = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.004, 0.06), new THREE.MeshBasicMaterial({ color: 0x5fd6ff }));
+  scr.position.set(0, 0.017, 0.004);
+  g.add(scr);
+  const stick = new THREE.CylinderGeometry(0.008, 0.008, 0.02, 6);
+  const sm = new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.4 });
+  for (const x of [-0.072, 0.072]) {
+    const s = new THREE.Mesh(stick, sm);
+    s.position.set(x, 0.022, 0.012);
+    g.add(s);
+  }
+  const ant = new THREE.CylinderGeometry(0.004, 0.004, 0.09, 5);
+  for (const x of [-0.085, 0.085]) {
+    const a = new THREE.Mesh(ant, sm);
+    a.position.set(x, 0.035, 0.05);
+    a.rotation.x = -0.6;
+    g.add(a);
+  }
+  // tilted so the screen faces the pilot's eyes
+  g.rotation.x = -0.55;
+  return g;
+}
+
+/** the pilot stands with both thumbs on a controller (char_anim SEATS.dronePilot via 'ride') */
+function pilotAnim(p) {
+  const ch = p.character;
+  if (!ch) return;
+  p._gdAnim = 'dronePilot';
+  ch.setState('ride', { seat: 'dronePilot' });
+  if (!D.pad) D.pad = padModel();
+  if (D.pad.parent !== ch.group) {
+    // character (root) space, where the pose's hand targets are: hands at ±0.095, 1.06 m, 0.28 m ahead
+    ch.group.add(D.pad);
+    D.pad.position.set(0, 1.05, 0.3);
+  }
+}
+
 export const droneState = {
   canInterrupt: true,
   enter(params, prev, p) {
@@ -186,13 +229,16 @@ export const droneState = {
       G.input.setActionLabel('gadget', { label: '戻る', icon: 'back' });
     }
     p._gdAnim = '';
-    if (p.character) p.character.setState('phone');
+    pilotAnim(p);
     if (G.audio) G.audio.play('ui_open', { volume: 0.5 });
     G.events.emit('gadget:state', { id: 'drone', active: true });
   },
   exit(next, p) {
     release();
     D.active = false;
+    // drop the controller pose (the seat override must not leak into the next vehicle)
+    if (p._gdAnim === 'dronePilot' && p.character) p.character.setParams({ seat: null });
+    if (D.pad && D.pad.parent) D.pad.parent.remove(D.pad);
     if (D.model && D.model.parent) D.model.parent.remove(D.model);
     if (D.sound && D.sound.stop) D.sound.stop(0.2);
     D.sound = null;
@@ -310,10 +356,7 @@ export const droneState = {
       if (D.sound.setPos) D.sound.setPos(mdl.position);
       if (D.sound.setPitch) D.sound.setPitch(2.2 + Math.min(1, D.vel.length() / 20) * 0.8);
     }
-    if (p.character && p._gdAnim !== 'phone') {
-      p._gdAnim = 'phone';
-      p.character.setState('phone');
-    }
+    if (p._gdAnim !== 'dronePilot') pilotAnim(p);
     const h = D.hud;
     if (h) {
       const dist = Math.round(D.pos.distanceTo(p.pos));
