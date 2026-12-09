@@ -269,7 +269,8 @@ function aggressionFor(level) {
 function rollStart(u) {
   const v = u.v;
   const b = v && v.body;
-  if (!b || typeof b.setLinvel !== 'function' || v.mode !== 'physics' || !Number.isFinite(v.yaw)) return;
+  if (G.time.game - u.born > 1.5) u.rollV = 0; // only right at the spawn (never a push later on)
+  if (!u.rollV || !b || typeof b.setLinvel !== 'function' || v.mode !== 'physics' || !Number.isFinite(v.yaw)) return;
   try {
     if (Math.abs(v.speed || 0) < u.rollV * 0.5) {
       _roll.x = Math.sin(v.yaw) * u.rollV;
