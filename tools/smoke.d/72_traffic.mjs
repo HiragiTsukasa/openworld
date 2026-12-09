@@ -50,7 +50,7 @@ export default async (page, h) => {
 
   // ---- 3 minutes of ambient traffic at the junction --------------------------------------------
   const run = await h.evalG((G) => {
-    const out = { maxList: 0, maxPhys: 0, cap: 0, keepLeft: 0, keepRight: 0, latSum: 0, latN: 0, redStops: 0, deadlocked: [], parkedSeen: 0 };
+    const out = { maxList: 0, maxPhys: 0, physOver: 0, physAt: null, cap: 0, keepLeft: 0, keepRight: 0, latSum: 0, latN: 0, redStops: 0, deadlocked: [], parkedSeen: 0 };
     const n = window.__trfNode;
     const R = G.roads;
     const still = new Map();
@@ -93,6 +93,28 @@ export default async (page, h) => {
       out.cap = Math.max(out.cap, s.cap || 0);
       if (G.traffic.list.length > out.maxList) out.maxList = G.traffic.list.length;
       if (s.physics > out.maxPhys) out.maxPhys = s.physics;
+      // the physics budget exactly as aiDrivers hands it out: vehicles that must be dynamic (no driver,
+      // gave up but not at rest yet, forced physics, off the lane graph / off the path / recovering) take
+      // their slots first, the nearest drivers share what is left (2 at least), and a driver within 32 m of
+      // the player is on physics whatever the budget (a kinematic rail car beside the player would shove
+      // physics bodies around; 36 m here: the sample is taken a step after the hand-out)
+      {
+        let must = 0;
+        let near = 0;
+        let disc = 0;
+        for (const v of G.traffic.list) {
+          if (v.mode !== 'physics') continue;
+          const d = v.ai && v.ai.active ? v.ai : null;
+          if (!d || d.hopeless || !d.railAllowed || !d.laneMode || !d.cur.valid || Math.abs(d.latErr) > 1.5 || v.upsideDown || d.kturn || d.recT > 0) must++;
+          else if (d.distP < 36) near++;
+          else disc++;
+        }
+        const free = Math.max(0, Math.max(2, G.aiDrivers.maxPhysics - must) - near);
+        if (disc - free > out.physOver) {
+          out.physOver = disc - free;
+          out.physAt = { phys: s.physics, must, near, disc, free };
+        }
+      }
       out.parkedSeen = Math.max(out.parkedSeen, G.traffic.parked.length);
       const t = G.time.game;
       for (const d of G.aiDrivers.list) {
@@ -135,7 +157,10 @@ export default async (page, h) => {
   h.log('traffic run: ' + JSON.stringify(run));
   const cap = Math.max(run.capNow || 0, run.cap || 0, 10);
   h.assert(run.maxList > 4 && run.maxList <= cap && run.maxList <= 40, 'ambient traffic is populated and bounded (max ' + run.maxList + ' / cap ' + cap + ')');
-  h.assert(run.maxPhys <= (start.maxPhys || 14), 'physics vehicles within budget (max ' + run.maxPhys + ')');
+  // (was `maxPhys <= budget` on the raw count: that also fails on what the hand-out allows by design — a queue
+  // of more than the budget inside the 32 m ring round the player, a car that gave up and is still rolling.
+  // One vehicle of slack: a driver whose state changed between the hand-out and the sample.)
+  h.assert(run.physOver <= 1, 'physics vehicles within budget (max ' + run.maxPhys + ' / ' + (start.maxPhys || 0) + ', beyond the hand-out by ' + run.physOver + ' ' + JSON.stringify(run.physAt) + ')');
   const kl = run.keepLeft / Math.max(1, run.keepLeft + run.keepRight);
   h.assert(run.keepLeft + run.keepRight > 30 && kl > 0.95, 'vehicles keep left (' + (kl * 100).toFixed(1) + ' % of ' + (run.keepLeft + run.keepRight) + ' samples)');
   const lat = run.latSum / Math.max(1, run.latN);

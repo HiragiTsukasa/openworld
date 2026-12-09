@@ -120,10 +120,10 @@ export default async (page, h) => {
   });
   h.log('population: ' + JSON.stringify(pop));
   h.assert(pop.counts[pop.counts.length - 1] >= 4, 'ambient pedestrians appear (' + pop.counts + ')');
-  // The bound is per group: npcCap caps the ambient population, and one staged scene (wedding / protest: 8,
-  // tai chi: 7 …) is documented to come on top of it. The old single bound `total <= npcCap + 6` failed
-  // whenever the scene director picked a cast above 6 (the wedding needs `day % 3 === 0`, so that depended on
-  // how many game days the earlier scenarios had used up) although nothing leaked.
+  // The bound is per group: npcCap caps the ambient population, and one staged scene (casts of up to 8) is
+  // documented to come on top of it. The old single bound `total <= npcCap + 6` failed whenever the scene
+  // director happened to stage one of the big casts this spot allows at noon — the protest (6–8) or the
+  // celebrity crowd (6–7) on the plaza — instead of the usual 3 road workers: 12 + 8 = 20, nothing leaked.
   h.assert(pop.maxRest <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxRest + ' / ' + setup.cap + ', total ' + pop.maxTotal + ') ' + JSON.stringify(pop.mix));
   h.assert(pop.maxScene <= pop.sceneCap, 'staged scene casts stay within the scene limit (' + pop.maxScene + ' / ' + pop.sceneCap + ') ' + JSON.stringify(pop.mix));
   h.assert(pop.minSpawn >= 12, 'ambient NPCs spawn away from the player (min ' + pop.minSpawn + ' m)');

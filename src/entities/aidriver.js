@@ -3035,9 +3035,19 @@ export const aiDrivers = registerSystem({
     let forced = 0;
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
-      if (d.hopeless) d.lod = 'physics'; // parked as a frozen body (see _hopelessTick), no cost
-      else if (d.wantPhys && d.railAllowed && d.laneMode) _byDist.push(d);
-      else if (!d.wantPhys) d.lod = 'rail';
+      if (d.hopeless) {
+        // parked as a frozen body (see _hopelessTick): no cost — but until it has come to rest it is a
+        // dynamic body like any other and takes a slot
+        d.lod = 'physics';
+        if (d.vehicle && d.vehicle.mode === 'physics') forced++;
+      } else if (d.wantPhys && d.railAllowed && d.laneMode) {
+        // (off the path / recovering: it cannot go on the rail now — see cannotRail — so it takes its slot
+        // first instead of coming on top of the budget)
+        if (cannotRail(d)) {
+          d.lod = 'physics';
+          forced++;
+        } else _byDist.push(d);
+      } else if (!d.wantPhys) d.lod = 'rail';
       else {
         d.lod = 'physics';
         forced++;
@@ -3052,8 +3062,7 @@ export const aiDrivers = registerSystem({
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
       // switch to rail only when on the path and upright
-      // (a held body — see _lodWanted — may always go: only a missing lane cursor keeps it off the rail)
-      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode === 'physics' && (!d.cur.valid || (d.vehicle.suspended !== true && (Math.abs(d.latErr) > 1.5 || d.vehicle.upsideDown || d.kturn || d.recT > 0)))) d.lod = 'physics';
+      if (d.lod === 'rail' && cannotRail(d)) d.lod = 'physics';
       if (d.lod === 'rail' && d.vehicle && d.vehicle.mode !== 'rail') d.railSpeed = Math.max(0, d.vehicle.speed);
     }
     for (let i = drivers.length - 1; i >= 0; i--) {
@@ -3084,6 +3093,15 @@ export const aiDrivers = registerSystem({
     }
   },
 });
+
+/**
+ * a physics car that cannot be put on the rail right now: no lane cursor, or off the path / upside down /
+ * mid-manoeuvre (a body held by the vehicle system — see _lodWanted — may always go)
+ */
+function cannotRail(d) {
+  const v = d.vehicle;
+  return !!v && v.mode === 'physics' && (!d.cur.valid || (v.suspended !== true && (Math.abs(d.latErr) > 1.5 || v.upsideDown || !!d.kturn || d.recT > 0)));
+}
 
 function byDistP(a, b) {
   return a.distP - b.distP;
