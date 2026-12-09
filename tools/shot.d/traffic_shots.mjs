@@ -54,16 +54,28 @@ try {
     // cars on screen (in the view frustum, within 200 m), sampled over 20 s at each view
     for (const view of ['street', 'aerial']) {
       const st = await h.evalG((G, view) => {
+        // [in the view frustum, of those not hidden behind a building / terrain]
         const f = (G) => {
           const cam = G.camera;
           cam.updateMatrixWorld();
           let n = 0;
+          let seen = 0;
+          const P = G.physics;
+          const opts = { groups: P.GROUPS.STATIC | P.GROUPS.TERRAIN };
           for (const v of G.traffic.list) {
-            if (cam.position.distanceTo(v.pos) > 200) continue;
+            const d = cam.position.distanceTo(v.pos);
+            if (d > 200) continue;
             const pv = v.pos.clone().project(cam);
-            if (pv.z < 1 && Math.abs(pv.x) < 1 && Math.abs(pv.y) < 1) n++;
+            if (!(pv.z < 1 && Math.abs(pv.x) < 1 && Math.abs(pv.y) < 1)) continue;
+            n++;
+            const t = v.pos.clone();
+            t.y += 1.2;
+            const dir = t.sub(cam.position);
+            const len = dir.length();
+            dir.multiplyScalar(1 / len);
+            if (!P.raycast(cam.position, dir, len - 3, opts)) seen++;
           }
-          return n;
+          return [n, seen];
         };
         G.hud.setVisible(false);
         G.touch.setVisible(false);
@@ -72,14 +84,17 @@ try {
         const place = () => (view === 'street' && e ? G.debug.cam(e.x, e.y, e.z, e.tx, e.ty, e.tz) : G.debug.cam(p.x + 70, p.y + 75, p.z + 90, p.x - 10, p.y, p.z - 10));
         place();
         let sum = 0;
+        let sumSeen = 0;
         for (let i = 0; i < 10; i++) {
           G.debug.advance(2, { render: false });
           place();
           G.debug.advance(0.05);
-          sum += f(G);
+          const [n, s] = f(G);
+          sum += n;
+          sumSeen += s;
         }
         G.debug.advance(0.3);
-        return { view, meanOnScreen: sum / 10, now: f(G) };
+        return { view, meanInFrustum: sum / 10, meanSeen: sumSeen / 10, now: f(G) };
       }, view);
       log('downtown ' + view, JSON.stringify(st));
       await h.shot(out('downtown_' + view));

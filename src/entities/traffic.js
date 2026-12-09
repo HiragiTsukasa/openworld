@@ -64,6 +64,29 @@ function visible(pos, r) {
   return G.aiDrivers ? G.aiDrivers._visible(pos, r || 4) : false;
 }
 
+const _losDir = { x: 0, y: 0, z: 0 };
+const _vl = {};
+const _vp = { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
+const _vc = { lane: null, s: 0, x: 0, y: 0, z: 0 };
+let _losOpts = null;
+/** a clear line from the camera to ~1.2 m above a ground point (buildings and terrain block it) */
+function seenFromCam(p) {
+  const cam = G.camera;
+  const P = G.physics;
+  if (!cam || !P || !P.raycast || !P.GROUPS) return true;
+  const o = cam.position;
+  const dx = p.x - o.x;
+  const dy = (p.y || 0) + 1.2 - o.y;
+  const dz = p.z - o.z;
+  const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (!(d > 4)) return true;
+  if (!_losOpts) _losOpts = { groups: P.GROUPS.STATIC | P.GROUPS.TERRAIN };
+  _losDir.x = dx / d;
+  _losDir.y = dy / d;
+  _losDir.z = dz / d;
+  return !P.raycast(o, _losDir, d - 3, _losOpts);
+}
+
 function playerPos() {
   return G.player && G.player.pos ? G.player.pos : null;
 }
@@ -635,8 +658,10 @@ export const traffic = registerSystem({
       const free = !v._trfRide && !(v.ai && v.ai.distP < 60);
       if (d2 < nr2) {
         near++;
-        if (visible(v.pos, 3)) inView++;
-        else if (free && d2 > 70 * 70 && dx * kx + dz * kz < 0 && d2 > backD) {
+        // on screen = in the view and not behind a building
+        const inFr = visible(v.pos, 3);
+        if (inFr && seenFromCam(v.pos)) inView++;
+        else if (!inFr && free && d2 > 70 * 70 && dx * kx + dz * kz < 0 && d2 > backD) {
           backD = d2;
           backV = v;
         }
@@ -668,6 +693,39 @@ export const traffic = registerSystem({
     }
   },
 
+  /**
+   * A lane the camera looks at (a point sampled in the view, not behind a building), backed up
+   * along the lane to where it is out of the view: a car spawned there drives into the picture.
+   */
+  _viewLane(pp) {
+    const cam = G.camera;
+    if (!cam || !cam.matrixWorld || !G.roads.nearestLane) return null;
+    const e = cam.matrixWorld.elements;
+    let fx = -e[8];
+    let fz = -e[10];
+    const fl = Math.hypot(fx, fz);
+    if (fl < 0.25) return null;
+    fx /= fl;
+    fz /= fl;
+    const r = 25 + Math.random() * 110;
+    const off = (Math.random() - 0.5) * r * 0.5;
+    const c = G.roads.nearestLane(cam.position.x + fx * r - fz * off, cam.position.z + fz * r + fx * off, 20, _vl);
+    if (!c || !c.lane || !visible(c, 3) || !seenFromCam(c)) return null;
+    for (let back = 30; back <= 150; back += 15) {
+      const s = c.s - back;
+      if (s < 6) break;
+      const p = polyPoint(c.lane, s, _vp);
+      if (visible(p, 5) || Math.hypot(p.x - pp.x, p.z - pp.z) < 30) continue;
+      _vc.lane = c.lane;
+      _vc.s = s;
+      _vc.x = p.x;
+      _vc.y = p.y;
+      _vc.z = p.z;
+      return _vc;
+    }
+    return null;
+  },
+
   _spawnAmbient(pp, nearFirst, viewFirst) {
     const roads = G.roads;
     const W = G.world;
@@ -675,9 +733,11 @@ export const traffic = registerSystem({
     for (let tries = 0; tries < 6; tries++) {
       // near the camera first (just out of view), the outer ring otherwise
       const rMax = nearFirst && tries < 4 ? Math.min(this.spawnMax, this.nearR) : this.spawnMax;
-      // (for the view: closer in, out of sight behind / beside the camera, driving into it)
+      // (for the view: a street in the picture, entered from out of sight; else closer in,
+      // out of sight behind / beside the camera, on a lane driving into the view)
       const vf = viewFirst && tries < 3;
-      const c = roads.randomLaneNear(pp.x, pp.z, vf ? 35 : this.spawnMin, rMax);
+      const vl = vf && tries < 2 ? this._viewLane(pp) : null;
+      const c = vl || roads.randomLaneNear(pp.x, pp.z, vf ? 35 : this.spawnMin, rMax);
       if (!c || !c.lane || c.lane.traffic === false) continue;
       const lane = c.lane;
       if (lane.type === 'runway' || lane.type === 'taxiway') continue;
@@ -689,7 +749,10 @@ export const traffic = registerSystem({
       c.y = c.y || 0;
       if (visible(c, 5) && Math.hypot(c.x - pp.x, c.z - pp.z) < 190) continue;
       // too few cars on screen: a lane that drives into the view within ~30 m (never popping in)
-      if (vf && !visible(polyPoint(lane, Math.min(lane.length, c.s + 45), _ahead), 3)) continue;
+      if (vf && !vl) {
+        const a = polyPoint(lane, Math.min(lane.length, c.s + 45), _ahead);
+        if (!visible(a, 3) || !seenFromCam(a)) continue;
+      }
       if (nearVehicle(c.x, c.z, 16)) continue;
       const dist = W && W.districtAt ? W.districtAt(c.x, c.z) : null;
       // quiet side districts take fewer of the cars than the busy centre (a soft weight)
