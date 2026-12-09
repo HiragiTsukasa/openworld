@@ -229,4 +229,54 @@ export default async (page, h) => {
       await clean();
     }
   }
+  if (WANT.has('lm')) {
+    // runway by day from the threshold (edge + approach lights), then the ferris wheel and a temple
+    // at night (run with --q low for the low-quality night check)
+    const shots = (process.env.CAM_LM || 'runway,ferris_wheel,temple').split(',');
+    for (const what of shots) {
+      const st = await h.evalG((G, what) => {
+        const W = G.world;
+        let px, pz, tx, ty, tz, py;
+        if (what === 'runway') {
+          G.debug.setTime(11);
+          const term = W.pois.find((p) => p.type === 'airport_terminal');
+          const rw = term && term.data && term.data.runway;
+          if (!rw) return { what, err: 'no runway' };
+          const dx = Math.sin(rw.yaw);
+          const dz = Math.cos(rw.yaw);
+          const half = (rw.length || 1800) / 2;
+          const side = (rw.width || 45) * 0.5 - 6;
+          // on the runway near the threshold, inside one edge-light row, looking down the runway
+          px = rw.x - dx * (half - 40) - dz * side;
+          pz = rw.z - dz * (half - 40) + dx * side;
+          tx = rw.x - dx * (half - 340);
+          tz = rw.z - dz * (half - 340);
+          G.debug.teleport(px, pz);
+          G.debug.settle(8000);
+          py = W.heightAt(px, pz) + 3;
+          ty = W.heightAt(tx, tz) - 10;
+        } else {
+          G.debug.setTime(21.5);
+          const poi = W.pois.find((p) => p.type === what);
+          if (!poi) return { what, err: 'no poi' };
+          const a = what === 'temple' ? 0.6 : 2.2;
+          const r = what === 'temple' ? 55 : 120;
+          px = poi.x + Math.sin(a) * r;
+          pz = poi.z + Math.cos(a) * r;
+          G.debug.teleport(px, pz);
+          G.debug.settle(8000);
+          py = W.heightAt(px, pz) + (what === 'temple' ? 6 : 12);
+          tx = poi.x;
+          tz = poi.z;
+          ty = W.heightAt(tx, tz) + (what === 'temple' ? 6 : 28);
+        }
+        G.debug.cam(px, py, pz, tx, ty, tz);
+        G.debug.advance(1.0);
+        return { what, q: G.quality && G.quality.level, hour: +G.time.hour.toFixed(1) };
+      }, what);
+      log('lm', JSON.stringify(st));
+      await h.shot(OUT + 'cam_lm_' + what + (process.env.CAM_TAG ? '_' + process.env.CAM_TAG : '') + '.png');
+      await clean();
+    }
+  }
 };

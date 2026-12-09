@@ -124,10 +124,11 @@ function* airport_terminal(ctx) {
   const hw = rec.w * 0.5;
   const hd = rec.d * 0.5;
   const tx = Math.min(150, hw - 40);
-  // airside façade 1 m behind the airliner noses: transit parks its liners at stands 254 m off
-  // the runway centreline (nose 19 m ahead of the stand) at the terminal POI x and x ± 84
-  // (trf_air.js: stand offset = clamp(|terminal POI − runway| − 58, taxiway 170 + 62, 170 + 84),
-  // liner nose 19 m ahead of the stand; east-west runway)
+  // airside façade 1 m behind the airliner noses. The stand geometry is owned by transit: see
+  // airportStandOffsets in src/entities/trf_air.js (stands at the terminal POI x and x ± 84, offset
+  // clamp(|terminal POI − runway| − 58, taxiway + 62, taxiway + 84) from the runway centreline with
+  // the taxiway 170 m out, liner nose 19 m ahead of the stand, east-west runway). The numbers
+  // below mirror it; change both together.
   let za = -hd + 2;
   const rw = rec.poi.data && rec.poi.data.runway;
   if (rw && Number.isFinite(rw.z)) {
