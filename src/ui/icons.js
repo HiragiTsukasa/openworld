@@ -287,6 +287,34 @@ export const ICON_GROUPS = {
   ui: ['arrow_up', 'arrow_down', 'arrow_left', 'arrow_right', 'chevron_up', 'chevron_down', 'chevron_left', 'chevron_right', 'back', 'close', 'check', 'plus', 'minus', 'menu', 'more', 'list', 'grid', 'search', 'filter', 'layers', 'compass', 'nav', 'locate', 'route', 'expand', 'trash', 'edit', 'share', 'save', 'gear', 'sliders', 'speaker', 'volume', 'mute', 'vibrate', 'joystick', 'swap', 'eye', 'eye_off', 'lock', 'unlock', 'warning', 'info', 'help', 'battery', 'signal', 'wifi', 'pause', 'play', 'stop', 'skip_next', 'skip_prev', 'zoom_in', 'zoom_out', 'rotate_left', 'rotate_right', 'dot'],
 };
 
+/**
+ * registerIcon(name, svg, {override}) → bool. Adds an icon to the shared table (DOM markup and the
+ * canvas Path2D cache). `svg` is the inner markup of a 24×24 stroke icon (`<path d="…"/>` …) or a
+ * whole `<svg …>…</svg>` string (its children are used). Existing names are kept unless
+ * `override` is true. Listeners (theme.js) keep `G.ui.iconNames` in sync.
+ * @param {string} name
+ * @param {string} svg
+ * @param {{override?: boolean}} [opts]
+ * @returns {boolean} true when the table changed
+ */
+export function registerIcon(name, svg, opts) {
+  if (!name || typeof name !== 'string' || typeof svg !== 'string' || !svg) return false;
+  if (ICONS[name] && !(opts && opts.override)) return false;
+  let inner = svg.trim();
+  const m = /^<svg[^>]*>([\s\S]*)<\/svg>$/i.exec(inner);
+  if (m) inner = m[1];
+  const isNew = !ICONS[name];
+  ICONS[name] = inner;
+  pathCache.delete(name);
+  for (let i = 0; i < iconListeners.length; i++) iconListeners[i](name, isNew);
+  return true;
+}
+const iconListeners = [];
+/** onIconRegistered(fn(name, isNew)) — internal hook (theme.js keeps the name list in sync) */
+export function onIconRegistered(fn) {
+  if (typeof fn === 'function') iconListeners.push(fn);
+}
+
 /** Weapon id → icon name (`w_<id>` when it exists). */
 export function weaponIcon(id, fallback) {
   const k = 'w_' + id;

@@ -29,7 +29,7 @@
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { Session, safe, d2, sfx, toast, MEDAL, MEDAL_COL, fmtMs, yen, spend } from './act_util.js';
-import { hideAll, tickHud } from './act_hud.js';
+import { hideAll, tickHud, raceHud, comboHud, panel as actPanel, countdown as actCountdown, splash as actSplash, resultCard as actCard } from './act_hud.js';
 import { race } from './act_race.js';
 import { stunts } from './act_stunt.js';
 import { collect } from './act_collect.js';
@@ -217,6 +217,8 @@ export const activities = registerSystem({
   /** seconds since the active activity started */
   elapsed: 0,
   parts: { race, stunts, collect, minis, fish, club },
+  /** activity HUD widgets (act_hud.js), docked in the HUD layout model: {race, combo, panel, countdown, splash, card} */
+  widgets: { race: raceHud, combo: comboHud, panel: actPanel, countdown: actCountdown, splash: actSplash, card: actCard },
   /** results screens (tests may switch them off) */
   results: true,
   /** world start points (glowing markers + interaction); off in test mode until a test sets it */
@@ -312,7 +314,7 @@ export const activities = registerSystem({
         return false;
       }
     } else {
-      if (G.ui && a.name) G.ui.banner(a.name, a.description || a.desc || '', { style: 'mission', duration: 3 });
+      if (G.ui && a.name) G.ui.banner(a.name, a.description || a.desc || '', { style: 'activity', kicker: a.typeLabel || 'アクティビティ', duration: 3 });
       call(a, 'onStart', a);
     }
     const r = records[id] || (records[id] = { best: null, medal: 0, count: 0, wins: 0 });

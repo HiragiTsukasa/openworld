@@ -779,7 +779,10 @@ export const Taxi = {
   _meter(on) {
     const ui = G.ui;
     if (!on) {
-      if (meterEl.root) meterEl.root.style.display = 'none';
+      if (meterEl.root && meterEl.root.style.display !== 'none') {
+        meterEl.root.style.display = 'none';
+        if (G.hud && G.hud.relayout) G.hud.relayout();
+      }
       return;
     }
     if (!ui || !ui.layer || typeof document === 'undefined') return;
@@ -787,7 +790,7 @@ export const Taxi = {
       const root = document.createElement('div');
       root.className = 'trf-meter';
       root.style.cssText =
-        'position:absolute;right:calc(var(--sar,0px) + 10px);top:calc(var(--sat,0px) + 104px);min-width:200px;max-width:64%;padding:10px 12px 10px 14px;' +
+        'position:absolute;right:calc(var(--sar,0px) + 12px);top:var(--mg-tr-b,calc(var(--sat,0px) + 104px));min-width:224px;max-width:min(72%,320px);box-sizing:border-box;padding:10px 12px 10px 14px;' +
         'border-radius:16px;background:var(--mg-glass,rgba(14,16,24,.72));backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);' +
         'border:1px solid var(--mg-line,rgba(255,255,255,.12));box-shadow:0 10px 30px rgba(0,0,0,.35);color:var(--mg-text,#fff);' +
         'font-family:var(--mg-font,system-ui,sans-serif);display:flex;align-items:center;gap:10px;pointer-events:auto;';
@@ -799,7 +802,7 @@ export const Taxi = {
       const dest = document.createElement('div');
       dest.style.cssText = 'font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;gap:10px;align-items:baseline;font-size:12px;color:var(--mg-dim,#aab);';
+      row.style.cssText = 'display:flex;flex-wrap:wrap;column-gap:8px;row-gap:0;align-items:baseline;font-size:12px;color:var(--mg-dim,#aab);white-space:nowrap;';
       const dist = document.createElement('span');
       const fare = document.createElement('span');
       fare.style.cssText = 'color:var(--mg-yellow,#FFD23F);font-weight:800;font-size:16px;font-family:var(--mg-num,inherit);letter-spacing:.02em;';
@@ -813,7 +816,7 @@ export const Taxi = {
         b.style.cssText =
           'min-width:52px;min-height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:' +
           (color || '#fff') +
-          ';font:700 11px var(--mg-font,system-ui);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 6px;cursor:pointer;';
+          ';font:700 11px var(--mg-font,system-ui);white-space:nowrap;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 6px;cursor:pointer;';
         b.innerHTML = (ui.icon ? ui.icon(icon, 18) : '') + '<span>' + label + '</span>';
         b.addEventListener('pointerdown', (ev) => ev.stopPropagation());
         b.addEventListener('click', (ev) => {
@@ -831,8 +834,12 @@ export const Taxi = {
       root.appendChild(skip);
       ui.layer('hud').appendChild(root);
       Object.assign(meterEl, { root, dest, dist, fare, hurry, skip });
+      // HUD layout model: stacked under the top-right cluster (money / wanted stars), above the
+      // activity panels, and the objective flow moves below it
+      if (G.hud && typeof G.hud.dock === 'function') G.hud.dock(root, { slot: 'right', order: 10 });
     }
     meterEl.root.style.display = 'flex';
+    if (G.hud && G.hud.relayout) G.hud.relayout();
     this._meterRefresh();
   },
 

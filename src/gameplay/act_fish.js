@@ -50,15 +50,20 @@ let total = 0;
 let earnedFirst = 0;
 
 const CSS = `
-.fsh{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 250px);width:280px;margin-left:-140px;padding:10px 14px 12px;opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none}
-.fsh.on{opacity:1;transform:none}
-.fsh .st{display:flex;align-items:center;gap:8px;font:800 13px/1.2 var(--mg-font);letter-spacing:.08em}
+.fsh{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 14px);width:min(232px,calc(100% - 190px));min-width:180px;transform:translate(-50%,8px);padding:7px 12px 8px;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;border-radius:14px}
+.fsh.on{opacity:1;transform:translate(-50%,0)}
+#ui:not(.mg-touch) .fsh{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 10px)}
+.fsh-bang{position:absolute;left:0;top:0;display:none;font:900 italic 46px/1 var(--mg-font);color:#FF3D71;will-change:transform;pointer-events:none;
+  text-shadow:0 0 18px rgba(255,61,113,.85),0 3px 0 rgba(0,0,0,.45);-webkit-text-stroke:1.5px #fff;animation:fshBlink .35s steps(2) infinite}
+.fsh-bang.on{display:block}
+.fsh .st{display:flex;align-items:center;gap:8px;font:800 12.5px/1.2 var(--mg-font);letter-spacing:.06em;white-space:nowrap}
+.fsh .st em{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:normal;color:rgba(255,255,255,.75)}
 .fsh .st b{color:#2DE2E6}.fsh .st span{margin-left:auto;font:700 12px/1 var(--mg-num,monospace);color:rgba(255,255,255,.7)}
-.fsh .meter{position:relative;height:14px;border-radius:7px;background:rgba(255,255,255,.1);margin-top:9px;overflow:hidden}
+.fsh .meter{position:relative;height:10px;border-radius:5px;background:rgba(255,255,255,.1);margin-top:6px;overflow:hidden}
 .fsh .meter i{position:absolute;left:0;top:0;bottom:0;width:100%;transform-origin:0 50%;transform:scaleX(0);border-radius:7px;background:linear-gradient(90deg,#2DE2E6,#FFD23F 70%,#FF3D71)}
 .fsh .meter .red{position:absolute;right:0;top:0;bottom:0;width:16%;background:repeating-linear-gradient(135deg,rgba(255,61,113,.35) 0 6px,rgba(255,61,113,.15) 6px 12px)}
 .fsh .meter .zone{position:absolute;top:0;bottom:0;border:2px solid #fff;border-radius:6px;box-shadow:0 0 10px rgba(255,255,255,.6)}
-.fsh .lbl{display:flex;justify-content:space-between;margin-top:5px;font:700 10px/1.2 var(--mg-font);color:rgba(255,255,255,.55)}
+.fsh .lbl{display:flex;justify-content:space-between;gap:8px;margin-top:4px;font:700 10px/1.2 var(--mg-font);color:rgba(255,255,255,.6);white-space:nowrap}
 .fsh .big{text-align:center;font:900 italic 30px/1.1 var(--mg-font);margin-top:4px;color:#FF3D71;text-shadow:0 0 16px rgba(255,61,113,.7);animation:fshBlink .35s steps(2) infinite}
 @keyframes fshBlink{50%{opacity:.4}}
 .fsh.snap{animation:actFail .5s}
@@ -71,8 +76,12 @@ function panel() {
   if (!ui) {
     injectCSS('act-fish', CSS);
     const n = el('div', { class: 'fsh act-glass', parent: r });
-    n.innerHTML = '<div class="st"><b>釣り</b><em></em><span></span></div><div class="big" style="display:none">!</div><div class="meter"><i></i><div class="red"></div></div><div class="lbl"><span class="l"></span><span class="r"></span></div>';
-    ui = { n, title: n.querySelector('.st b'), sub: n.querySelector('.st em'), right: n.querySelector('.st span'), big: n.querySelector('.big'), bar: n.querySelector('.meter i'), red: n.querySelector('.red'), l: n.querySelector('.lbl .l'), r: n.querySelector('.lbl .r'), _: {} };
+    n.innerHTML = '<div class="st"><b>釣り</b><em></em><span></span></div><div class="meter"><i></i><div class="red"></div></div><div class="lbl"><span class="l"></span><span class="r"></span></div>';
+    // the bite '!' floats above the bobber (screen-projected, kept above the panel)
+    const big = el('div', { class: 'fsh-bang', parent: r, text: '!' });
+    ui = { n, title: n.querySelector('.st b'), sub: n.querySelector('.st em'), right: n.querySelector('.st span'), big, bar: n.querySelector('.meter i'), red: n.querySelector('.red'), l: n.querySelector('.lbl .l'), r: n.querySelector('.lbl .r'), _: {}, bx: -1e4, by: -1e4, panelTop: 0, px: 0, pw: 0, pk: 0, pph: '' };
+    // compact, at the very bottom between the thumbs (joystick left, cast button right), so the
+    // character and the water stay visible; its hint card goes to the top stage
   }
   return ui;
 }
@@ -267,11 +276,24 @@ const fishing = {
     d.ctl = mgControls({ primary: 'キャスト', primaryIcon: 'fish', quit: 'やめる' });
     s.defer(() => d.ctl.release());
     const p = panel();
-    if (p) p.n.classList.add('on');
-    s.defer(() => ui && ui.n.classList.remove('on'));
+    if (p) {
+      p.n.classList.add('on');
+      if (G.hud && G.hud.relayout) G.hud.relayout();
+    }
+    s.defer(() => {
+      if (G.ui && G.ui.holdFeed) G.ui.holdFeed('act_fish', false);
+      if (!ui) return;
+      ui.n.classList.remove('on');
+      ui.big.classList.remove('on');
+      ui._.ph = '';
+      if (G.hud && G.hud.relayout) G.hud.relayout();
+    });
+    // tutorial hint tied to this session: dropped (queued or visible) when fishing ends
+    s.defer(() => G.ui && G.ui.clearHints && safe(() => G.ui.clearHints('act_fish'), 'clearHints'));
     const ch = P.character;
     if (ch && ch.setState) safe(() => ch.setState('idle'), 'idle');
-    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_fish', '長押しでパワーをためて離すとキャスト。ウキが沈んだらすぐアワセ、巻くときは糸の張りに注意!'), 'hint');
+    const sess = s;
+    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_fish', '長押しでパワーをためて離すとキャスト。ウキが沈んだらすぐアワセ。巻くときは糸の張りに注意!', { context: 'act_fish', place: 'top', while: () => !!(G.activities && G.activities.session === sess) }), 'hint');
     return true;
   },
 
@@ -584,16 +606,71 @@ function landFish(s, d) {
   G.events.emit('activity:fish', { species: f.id, name: f.name, weight: w, value, first, record: isRecord });
 }
 
+/**
+ * touch: fits the panel between the thumb controls at the bottom (joystick left, buttons right):
+ * centred when it fits, else shifted / narrowed into the widest free gap. Re-checked twice a second
+ * (the buttons animate in and relabel per phase).
+ */
+function placePanel(p) {
+  const host = p.n.parentNode;
+  const root = typeof document !== 'undefined' ? document.getElementById('ui') : null;
+  if (!host || !root || !root.classList.contains('mg-touch')) {
+    if (p.px !== -1) {
+      p.px = -1;
+      p.n.style.left = '';
+      p.n.style.width = '';
+    }
+    return;
+  }
+  const hr = host.getBoundingClientRect();
+  const r = p.n.getBoundingClientRect();
+  const W = hr.width || 390;
+  const cx = W / 2;
+  let lo = 10;
+  let hi = W - 10;
+  const layer = G.ui && G.ui.layer ? G.ui.layer('controls') : null;
+  const nodes = layer ? layer.querySelectorAll('.mg-tb, .mg-sld, .mg-joy') : [];
+  for (let i = 0; i < nodes.length; i++) {
+    const b = nodes[i].getBoundingClientRect();
+    if (b.width < 2 || b.bottom < r.top - 6 || b.top > r.bottom + 6) continue;
+    const l = b.left - hr.left;
+    const rr = b.right - hr.left;
+    if ((l + rr) / 2 < cx) lo = Math.max(lo, rr + 8);
+    else hi = Math.min(hi, l - 8);
+  }
+  const width = Math.round(Math.max(168, Math.min(232, W - 158, hi - lo)));
+  const left = Math.max(8, Math.min(Math.max(lo, hi - width), cx - width / 2));
+  const x = Math.round(left + width / 2);
+  if (x === p.px && width === p.pw) return;
+  p.px = x;
+  p.pw = width;
+  p.n.style.left = x + 'px';
+  p.n.style.width = width + 'px';
+}
+
 function drawUi(d) {
   const p = panel();
   if (!p) return;
   const ph = d.phase;
+  if ((p.pk = (p.pk || 0) + 1) % 30 === 1 || p.pph !== ph) {
+    p.pph = ph;
+    placePanel(p);
+  }
   const labels = { ready: 'キャスト', fly: '…', wait: 'まつ', bite: 'アワセ!', reel: '巻く', caught: 'OK' };
   setUi('ph', ph, () => {
     d.ctl.label('attack', labels[ph] || '決定', ph === 'reel' ? 'reload' : 'fish');
-    p.big.style.display = ph === 'bite' ? '' : 'none';
+    p.big.classList.toggle('on', ph === 'bite');
+    // the bite is short: the toast feed steps aside so nothing covers the '!'
+    if (G.ui && G.ui.holdFeed) G.ui.holdFeed('act_fish', ph === 'bite');
     p.red.style.display = ph === 'reel' ? '' : 'none';
+    if (ph === 'bite') {
+      // one layout read per bite: the '!' must stay above the panel
+      const r = p.n.getBoundingClientRect();
+      const host = p.n.parentNode ? p.n.parentNode.getBoundingClientRect() : null;
+      p.panelTop = host && r.height > 0 ? r.top - host.top : 0;
+    }
   });
+  if (ph === 'bite') bang(d, p);
   const hab = { sea: '海', boat: '沖', river: '川', lake: '湖' }[d.hab] || '';
   if (ph === 'ready' || ph === 'fly') {
     setUi('t', 'cast', () => (p.title.textContent = 'キャスト'));
@@ -623,6 +700,33 @@ function drawUi(d) {
     setUi('l', d.last.record ? '自己記録!' : '', (v) => (p.l.textContent = v));
     setUi('r', '', (v) => (p.r.textContent = v));
   }
+}
+
+const _bv = new THREE.Vector3();
+/** places the bite '!' above the bobber on screen, clamped above the panel and inside the frame */
+function bang(d, p) {
+  const cam = G.camera;
+  const R = G.renderer;
+  const bob = d.rig && d.rig.bob;
+  if (!cam || !bob) return;
+  const w = (R && R.width) || 390;
+  const h = (R && R.height) || 844;
+  bob.getWorldPosition(_bv);
+  _bv.y += 0.5;
+  _bv.project(cam);
+  let x = (_bv.x * 0.5 + 0.5) * w;
+  let y = (-_bv.y * 0.5 + 0.5) * h;
+  if (!(_bv.z < 1) || !Number.isFinite(x) || !Number.isFinite(y)) {
+    x = w / 2;
+    y = h * 0.42;
+  }
+  const top = p.panelTop > 60 ? p.panelTop - 56 : h * 0.6;
+  x = Math.max(24, Math.min(w - 24, x));
+  y = Math.max(h * 0.22, Math.min(top, y - 46));
+  if (Math.abs(x - p.bx) < 0.5 && Math.abs(y - p.by) < 0.5) return;
+  p.bx = x;
+  p.by = y;
+  p.big.style.transform = 'translate3d(' + (x - 10).toFixed(1) + 'px,' + y.toFixed(1) + 'px,0)';
 }
 
 // ---- part API ---------------------------------------------------------------------------------------------------------

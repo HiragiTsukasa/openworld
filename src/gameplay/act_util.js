@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 import { G } from '../core/game.js';
-import { ICONS } from '../ui/icons.js';
+import { registerIcon } from '../ui/icons.js';
 import { safe, d2, groundY, yen, round100, fmtTime } from './mis_util.js';
 
 export { safe, d2, groundY, yen, round100, fmtTime };
@@ -31,7 +31,7 @@ const EXTRA_ICONS = {
   lantern: '<path d="M9 3h6M12 3v2"/><ellipse cx="12" cy="12" rx="6" ry="7"/><path d="M6 12h12M9 19.5V21h6v-1.5"/>',
   whale: '<path d="M2 13c2-4 7-6 12-5 4 .8 6 3 6 5 0 3-4 5-9 5-4 0-7-1.5-9-5z"/><path d="M20 13l2-4M20 13l2 3"/><path d="M8 7c0-2 1-3 2-3M10 7c.5-1.5 1.6-2.2 2.6-2.2"/>',
 };
-for (const k in EXTRA_ICONS) if (ICONS && !ICONS[k]) ICONS[k] = EXTRA_ICONS[k];
+for (const k in EXTRA_ICONS) registerIcon(k, EXTRA_ICONS[k]); // = G.ui.registerIcon (never overrides)
 
 // ---- sound / feedback -----------------------------------------------------------------------------
 export function sfx(name, opts) {

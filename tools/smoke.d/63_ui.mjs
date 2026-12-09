@@ -3,8 +3,13 @@
 // map (tap = waypoint, pinch zoom, POI card), 3D markers, and real multi-touch through CDP touch
 // events: joystick + look drag + button at the same time, hold-to-open weapon wheel with
 // drag-select, vehicle pedals, steering buttons, left-handed mirror, heli collective slider.
+// HUD layout model: banner(null), activity kicker, registerIcon, hint contexts / clearHints, toast
+// cap + stagger + merge, and pairwise rect checks of the visible HUD blocks during a race intro
+// (held area banner, radio, subtitle, objective, taxi meter, activity panel, wanted stars) and in
+// a helicopter with the job chip on touch.
+import { collectLayout } from '../shot.d/hud_layout.mjs';
 
-export const timeout = 300;
+export const timeout = 360;
 
 export default async (page, h) => {
   const cdp = await page.context().newCDPSession(page);
@@ -317,5 +322,206 @@ export default async (page, h) => {
     return out.every(Boolean);
   });
   h.assert(modes, 'setHudMode switches every HUD mode');
+
+  // ---- HUD layout model: API ------------------------------------------------------------------------
+  const lm = await h.evalG((G) => {
+    const U = G.ui;
+    const out = {};
+    if (U.panelOpen) U.closePanel();
+    G.debug.advance(4, { render: false });
+    // banner(null) ends the current banner early
+    U.banner('テスト', 'サブ', { style: 'mission', duration: 6 });
+    G.debug.advance(0.1, { render: false });
+    const was = U.bannerShown;
+    U.banner(null);
+    G.debug.advance(0.6, { render: false });
+    out.bannerNull = was === true && !U.bannerShown && document.querySelector('.mg-banner').style.display === 'none';
+    // activity style: cyan kicker, 'アクティビティ' unless given
+    U.banner('ドリフト', 'スコアを稼げ', { style: 'activity', duration: 2 });
+    G.debug.advance(0.05, { render: false });
+    const bk = document.querySelector('.mg-banner.activity .bk');
+    out.kicker = !!bk && bk.textContent === 'アクティビティ' && U.bannerStyle === 'activity';
+    U.banner('中央道 高速バトル', '4.08 km', { style: 'activity', kicker: 'レース ・ ルーキー' });
+    G.debug.advance(0.05, { render: false });
+    const bk2 = document.querySelector('.mg-banner.activity .bk');
+    out.kicker2 = !!bk2 && bk2.textContent === 'レース ・ ルーキー';
+    U.banner(null);
+    G.debug.advance(0.6, { render: false });
+    // registerIcon: a new name joins the set, an existing one is kept unless {override}
+    const n0 = U.iconNames.length;
+    out.regNew = U.registerIcon('smoke_box', '<svg viewBox="0 0 24 24"><path d="M3 3h18v18H3z"/></svg>') === true && U.iconNames.length === n0 + 1 && U.icon('smoke_box', 16).includes('M3 3h18v18H3z');
+    out.regKeep = U.registerIcon('star', '<path d="M0 0h1"/>') === false && !U.icon('star', 16).includes('M0 0h1');
+    // hints: clearHints(context) drops queued + visible ones; a context's while() ending drops it
+    U.clearHints();
+    U.hint('smoke_ctx_a', 'コンテキスト付きのヒント', { context: 'smoke_ctx' });
+    U.hint('smoke_ctx_b', '二つ目のヒント', { context: 'smoke_ctx' });
+    G.debug.advance(0.1, { render: false });
+    const c1 = U.currentHint();
+    out.hintCtx = !!c1 && c1.context === 'smoke_ctx' && U.queuedHints().length === 1;
+    out.cleared = U.clearHints('smoke_ctx') === 2 && !U.currentHint() && U.queuedHints().length === 0;
+    // dropped before it was shown → not remembered as seen
+    out.reHint = U.hint('smoke_ctx_b', '二つ目のヒント', { context: 'smoke_ctx' }) === true;
+    U.clearHints();
+    let alive = true;
+    U.hint('smoke_ctx_c', '条件付きのヒント', { context: { id: 'smoke_while', while: () => alive } });
+    U.hint('smoke_ctx_d', '条件付きの二つ目', { context: { id: 'smoke_while', while: () => alive } });
+    G.debug.advance(0.1, { render: false });
+    const c2 = U.currentHint();
+    alive = false;
+    G.debug.advance(0.3, { render: false });
+    out.hintWhile = !!c2 && c2.context === 'smoke_while' && !U.currentHint() && U.queuedHints().length === 0;
+    // toasts: at most 2 at once, one new toast per ~0.6 s, duplicates merged (×n)
+    G.debug.advance(5, { render: false });
+    for (let i = 0; i < 5; i++) U.notify('トースト ' + i, { type: 'info', duration: 2 });
+    for (let i = 0; i < 3; i++) U.notify('同じ通知', { type: 'good', duration: 2 });
+    const seen = new Set();
+    const at = [];
+    let maxLive = 0;
+    let merged = false;
+    for (let i = 0; i < 240; i++) {
+      G.debug.advance(0.05, { render: false });
+      const live = document.querySelectorAll('.mg-toast:not(.out)');
+      maxLive = Math.max(maxLive, live.length);
+      live.forEach((n) => {
+        if (seen.has(n)) return;
+        seen.add(n);
+        at.push(G.time.now);
+        if (n.textContent.includes('同じ通知') && n.textContent.includes('×3')) merged = true;
+      });
+    }
+    let gap = 99;
+    for (let i = 1; i < at.length; i++) gap = Math.min(gap, at[i] - at[i - 1]);
+    out.toast = { maxLive, shown: seen.size, gap: Math.round(gap * 100) / 100, merged };
+    return out;
+  });
+  for (const k of ['bannerNull', 'kicker', 'kicker2', 'regNew', 'regKeep', 'hintCtx', 'cleared', 'reHint', 'hintWhile']) h.assert(lm[k] === true, 'hud layout API: ' + k);
+  h.assert(lm.toast.maxLive >= 1 && lm.toast.maxLive <= 2, 'at most 2 toasts at once ' + JSON.stringify(lm.toast));
+  h.assert(lm.toast.shown === 6 && lm.toast.merged, 'duplicate toasts merge into one (×3) ' + JSON.stringify(lm.toast));
+  h.assert(lm.toast.gap >= 0.55, 'toasts appear staggered (≥ 0.6 s apart) ' + JSON.stringify(lm.toast));
+
+  // ---- HUD layout model: no two visible blocks intersect ------------------------------------------
+  // test mode zeroes CSS animations, which leaves the countdown digit at its last keyframe (opacity
+  // 0): pin it visible so it takes part in the check
+  const pin = await page.addStyleTag({ content: '#ui.mg-test .act-count b{animation:none!important;opacity:1!important}' });
+  const layout = (tag) =>
+    page.evaluate(collectLayout).then((r) => {
+      r.tag = tag;
+      return r;
+    });
+  /** advances through `steps` (s), collecting the layout + banner style after each */
+  const sample = async (name, steps) => {
+    const out = { shots: [], styles: [] };
+    for (const dt of steps) {
+      const st = await h.evalG((G, t) => {
+        if (t) G.debug.advance(t, { render: false });
+        G.debug.advance(0.05);
+        return G.ui.bannerStyle || '-';
+      }, dt);
+      out.styles.push(st);
+      out.shots.push(await layout(name + '@' + out.shots.length));
+    }
+    out.hits = out.shots.filter((r) => r.hits.length).map((r) => r.tag + ': ' + r.hits.join(' ') + ' | ' + r.items.join(' '));
+    out.blocks = new Set(out.shots.flatMap((r) => r.items.map((x) => x.split(':')[0].replace(/[0-9]+$/, ''))));
+    return out;
+  };
+  const has = (set, keys) => keys.every((k) => set.has(k));
+
+  // 1) activity race intro in a car: activity banner + countdown, area banner on hold, radio, an
+  // objective, wanted 2, the race panel docked under the money / stars
+  const raceOk = await h.evalG((G) => {
+    G.ui.clearHints();
+    G.debug.setTime(16);
+    const ok = G.debug.actStart('race_race_start_2', { teleport: true, mode: 'race', tier: 0, bet: 0 });
+    G.debug.advance(0.3, { render: false });
+    G.ui.banner('東の平野', null, { style: 'area' }); // waits for the race intro
+    G.ui.notify('ムゲンFM', { icon: 'radio', sub: 'シティポップ' });
+    G.ui.objective('レースに勝て', { sub: 'CP 1/6' });
+    G.police.setLevel(2);
+    G.debug.advance(0.1, { render: false });
+    return !!ok && !!G.activities.active;
+  });
+  h.assert(raceOk, 'race activity starts for the layout check');
+  const race = await sample('race', [0, 1, 1, 1]);
+  // the radio popup hides during big banners: tune in again once the intro banner is gone
+  await h.evalG((G) => G.ui.notify('ラジオ: ムゲンFM', { icon: 'radio', sub: 'シティポップ' }));
+  const race2 = await sample('race', [0.2, 1, 1, 1.5, 1.5]);
+  race.shots.push(...race2.shots);
+  race.styles.push(...race2.styles);
+  race.hits.push(...race2.hits);
+  for (const k of race2.blocks) race.blocks.add(k);
+  h.assert(race.hits.length === 0, 'race intro + banners + countdown + radio + objective + race panel + wanted 2 never overlap ' + race.hits.join(' || '));
+  const firstArea = race.styles.indexOf('area');
+  h.assert(race.styles[0] === 'activity' && firstArea > 2, 'the area banner waits for the race intro, then shows (' + race.styles.join(',') + ')');
+  h.assert(has(race.blocks, ['banner', 'radio', 'objective', 'wanted', 'actpanel', 'count', 'ctl']), 'race layout check saw every block (' + [...race.blocks].join(',') + ')');
+
+  // 2) story mission in a car: mission banner, area banner after it, objective, radio, subtitle,
+  // taxi meter + activity score panel in the right column, wanted 2
+  const misOk = await h.evalG((G) => {
+    G.activities.stop({ failed: true, quiet: true });
+    G.ui.banner(null);
+    G.debug.advance(1, { render: false });
+    if (!G.player.vehicle) {
+      const P = G.player;
+      const v = G.debug.spawnVehicle('sports', { pos: { x: P.pos.x + 3, y: P.pos.y + 0.5, z: P.pos.z } });
+      if (v) G.debug.enterVehicle(v);
+      G.debug.advance(0.5, { render: false });
+    }
+    G.ui.banner('ストリートデビュー', '赤とんぼのテスト走行', { style: 'mission', kicker: '第 2 話', duration: 3 });
+    G.ui.banner('工業地帯', '港湾エリア', { style: 'area' }); // waits for the mission banner
+    G.ui.objective('テスト車に乗れ', { sub: '残り 02:45' });
+    G.ui.notify('テッコツロック', { icon: 'radio', sub: 'ロック' });
+    G.ui.subtitle('相手は黒鉄レーシングの見習い二人。2位以内でゴールしなさい。', { speaker: 'ミサキ', duration: 6 });
+    G.police.setLevel(2);
+    const T = G.transit && G.transit.taxi;
+    if (T && T._meter) T._meter(true);
+    G.activities.widgets.panel.set({ title: 'ドリフト', icon: 'speed', rows: [['スコア', '12,400'], ['残り', '0:42', 'warn']], bar: 0.6 });
+    G.debug.advance(0.1, { render: false });
+    return G.input.context === 'car' && !!document.querySelector('.trf-meter');
+  });
+  h.assert(misOk, 'mission layout check runs in a car with the taxi meter');
+  const mis = await sample('mission', [0, 1, 1.2, 1.2]);
+  await h.evalG((G) => G.ui.notify('ラジオ: テッコツロック', { icon: 'radio', sub: 'ロック' }));
+  // the district name waits for room (radio popup + subtitle in a car), then shows
+  const mis2 = await sample('mission', [0.2, 1, 1.5, 1.5, 1.5]);
+  mis.styles.push(...mis2.styles);
+  mis.hits.push(...mis2.hits);
+  for (const k of mis2.blocks) mis.blocks.add(k);
+  h.assert(mis.hits.length === 0, 'mission + area banner + objective + radio + subtitle + taxi meter + activity panel + wanted 2 never overlap ' + mis.hits.join(' || '));
+  h.assert(mis.styles[0] === 'mission' && mis.styles.includes('area'), 'the area banner follows the mission banner once there is room (' + mis.styles.join(',') + ')');
+  h.assert(has(mis.blocks, ['banner', 'radio', 'subtitle', 'objective', 'wanted', 'taxi', 'actpanel']), 'mission layout check saw every block (' + [...mis.blocks].join(',') + ')');
+
+  h.log('layout banners: race ' + race.styles.join(',') + ' | mission ' + mis.styles.join(','));
+
+  // 3) helicopter on touch: the job chip finds a slot clear of the touch buttons (and has no [J])
+  const heli = await h.evalG((G) => {
+    const T = G.transit && G.transit.taxi;
+    if (T && T._meter) T._meter(false);
+    G.ui.objective(null);
+    G.ui.subtitle(null);
+    if (G.player.vehicle) G.player.exitVehicle({ instant: true });
+    G.debug.advance(1, { render: false });
+    const P = G.player;
+    const v = G.debug.spawnVehicle('helicopter', { pos: { x: P.pos.x + 6, y: G.world.heightAt(P.pos.x + 6, P.pos.z) + 1, z: P.pos.z } });
+    if (v) G.debug.enterVehicle(v);
+    G.debug.advance(0.6, { render: false });
+    G.ui.notify('ムゲンFM', { icon: 'radio', sub: 'シティポップ' });
+    G.ui.banner('セントラル', null, { style: 'area' });
+    G.debug.advance(0.5);
+    const chip = document.querySelector('.mis-jobchip.on');
+    const lift = G.touch.button('lift');
+    return { ctx: G.input.context, chip: !!chip, kbd: !!(chip && chip.querySelector('kbd')), lift: !!(lift && !lift.classList.contains('mg-hidden')) };
+  });
+  h.assert(heli.chip && !heli.kbd && heli.lift, 'heli on touch: job chip without [J], collective slider shown ' + JSON.stringify(heli));
+  const hs = await sample('heli', [0, 1, 1.5]);
+  h.assert(hs.hits.length === 0, 'heli: job chip, radio, banner, wanted 2, activity panel clear of each other and the touch buttons ' + hs.hits.join(' || '));
+  h.assert(has(hs.blocks, ['jobchip', 'radio', 'banner', 'wanted', 'actpanel', 'ctl']), 'heli layout check saw every block (' + [...hs.blocks].join(',') + ')');
+  await pin.evaluate((n) => n.remove());
+  await h.evalG((G) => {
+    G.activities.widgets.panel.hide();
+    if (G.player.vehicle) G.player.exitVehicle({ instant: true });
+    G.police.setLevel(0);
+    G.ui.banner(null);
+    G.debug.advance(1, { render: false });
+  });
   await h.shot('smoke-ui-hud');
 };

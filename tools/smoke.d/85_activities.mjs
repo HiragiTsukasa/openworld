@@ -160,6 +160,53 @@ export default async (page, h) => {
   h.assert(col.total === 100 && col.after === col.before + 1 && col.ev >= 1, 'collectible pickup counts up ' + JSON.stringify(col));
   h.assert(col.cleared === 0 && col.restored === col.after && col.has && col.app > 0, 'collectibles survive a save / load round-trip and show in the app ' + JSON.stringify(col));
 
+  // ---- fishing hint lifetime: tied to the session ({context: 'act_fish', while}) ----------------------
+  const fh = await h.evalG((G) => {
+    G.debug.resetState();
+    G.debug.setTime(7);
+    const A = G.activities;
+    const U = G.ui;
+    const id = G.debug.actList('mini').find((i) => i.startsWith('fish_'));
+    const d = A.get(id);
+    G.debug.teleport(d.spot.x, d.spot.z);
+    G.debug.advance(0.5);
+    const fishHint = () => {
+      const c = U.currentHint();
+      return { shown: !!c && c.context === 'act_fish', queued: U.queuedHints().some((q) => q.context === 'act_fish') };
+    };
+    // A) another card is up: the fishing hint queues, and is dropped (not remembered) when fishing ends
+    U.clearHints();
+    U.hintCard('ほかのヒント (テスト)', { duration: 30 });
+    G.debug.actStart(id);
+    G.debug.advance(0.2);
+    const a1 = fishHint();
+    G.debug.actStop({});
+    G.debug.advance(0.3);
+    const a2 = fishHint();
+    U.clearHints();
+    G.debug.advance(0.3);
+    // B) shown at once this time (it was never seen), clear of the fishing panel, removed on stop
+    G.debug.actStart(id);
+    G.debug.advance(0.2);
+    const b1 = fishHint();
+    const hc = document.querySelector('.mg-hintcard');
+    const fp = document.querySelector('.fsh.on');
+    let overlap = null;
+    if (hc && fp) {
+      const x = hc.getBoundingClientRect();
+      const y = fp.getBoundingClientRect();
+      overlap = x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom;
+    }
+    G.debug.actStop({});
+    G.debug.advance(0.3);
+    const b2 = fishHint();
+    return { a1, a2, b1, b2, overlap, card: !!document.querySelector('.mg-hintcard') };
+  });
+  h.log('fishing hint: ' + JSON.stringify(fh));
+  h.assert(fh.a1.queued && !fh.a2.queued && !fh.a2.shown, 'a queued fishing hint is dropped when fishing ends ' + JSON.stringify(fh));
+  h.assert(fh.b1.shown && fh.overlap === false, 'the fishing hint shows next time (not marked seen when dropped) and clear of the fishing panel ' + JSON.stringify(fh));
+  h.assert(!fh.b2.shown && !fh.b2.queued, 'a visible fishing hint is removed when fishing ends ' + JSON.stringify(fh));
+
   // ---- fishing loop ---------------------------------------------------------------------------------
   const fi = await h.evalG((G) => {
     G.debug.resetState();

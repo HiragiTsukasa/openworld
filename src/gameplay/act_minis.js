@@ -245,7 +245,9 @@ const basejump = {
       state: () => ({ phase: s.data.phase, air: s.data.air, dist: s.data.dist, chute: s.data.chute }),
     };
     countdown('3', s.def.name);
-    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_bj', '飛び出したら「パラシュート」(ジャンプ)で開傘。スティックで方向を合わせて、的の中心に着地しよう!'), 'hint');
+    // tutorial hint tied to this jump: dropped (queued or visible) when it ends
+    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_bj', '飛び出したら「パラシュート」(ジャンプ)で開傘。スティックで方向を合わせて、的の中心に着地しよう!', { context: 'act_bj', while: () => !!(G.activities && G.activities.session === s) }), 'hint');
+    s.defer(() => G.ui && G.ui.clearHints && safe(() => G.ui.clearHints('act_bj'), 'clearHints'));
     return true;
   },
   update(s, dt) {
@@ -828,7 +830,7 @@ function onPhoto(e) {
     toast('フォトサファリ: ' + row[1] + ' を撮影 (' + n + '/' + SAFARI.length + ')', 'good', 'camera', '+' + yen(money));
     if (n === SAFARI.length) {
       const big = pay(reward(8, 0.2), 'safari_complete');
-      if (G.ui && G.ui.banner) safe(() => G.ui.banner('フォトサファリ コンプリート!', '全ての動物を撮影した +' + yen(big), { style: 'mission', duration: 4 }), 'banner');
+      if (G.ui && G.ui.banner) safe(() => G.ui.banner('コンプリート!', '全ての動物を撮影した +' + yen(big), { style: 'pass', kicker: 'フォトサファリ', duration: 4 }), 'banner');
       news('safari', '無限の動物を撮り尽くした写真家が話題に。「次は空を撮りたい」', 'gossip');
     }
   }

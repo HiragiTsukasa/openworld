@@ -4,7 +4,10 @@ Source JSDoc is the ground truth for signatures. Smoke coverage: `tools/smoke.d/
 (API completeness, confirm / wheel / hint / loading, toast budget, banners, money count-up,
 wanted stars, real CDP multi-touch: joystick + look + jump at once, tap-to-interact, hold weapon
 button → wheel slide-select, action pill, car throttle / steering modes, left-handed mirror, heli
-lift slider, full map tap → waypoint + card, pinch zoom, GPS route, every HUD mode) and
+lift slider, full map tap → waypoint + card, pinch zoom, GPS route, every HUD mode; HUD layout
+model: `banner(null)`, activity kicker, `registerIcon`, hint contexts / `clearHints`, toast cap +
+stagger + merge, and pairwise rect checks of every visible HUD block during a race intro, a
+mission in a car with the taxi meter, and a helicopter with the job chip on touch) and
 `tools/smoke.d/64_menus.mjs` (title buttons, credits, new-game confirmation → loading → `game:new`,
 pause rows, settings live-apply through the real controls: quality, render scale, bloom, look
 sensitivity → `feedLook`, HUD scale, day length; phone home / registration / `createApp` page
@@ -15,7 +18,7 @@ callbacks; one-time hint cards; every panel opens and closes with the input cont
 | file | role |
 |---|---|
 | `src/ui/theme.js` | system `ui`: `#ui` root, layers, design tokens (CSS vars), components (`G.ui.c`), `icon()` |
-| `src/ui/icons.js` | 120+ inline SVG icons (24×24, stroke `currentColor`), `ICON_GROUPS`, `weaponIcon(id)`, `drawIcon(ctx, …)` |
+| `src/ui/icons.js` | 120+ inline SVG icons (24×24, stroke `currentColor`), `ICON_GROUPS`, `weaponIcon(id)`, `drawIcon(ctx, …)`, `registerIcon(name, svg)` |
 | `src/ui/panels.js` | panels (`registerPanel` / `openPanel` / `closePanel`), `listPanel`, `dialog`, `confirm`, `wheel`, phone app registry |
 | `src/ui/hud.js` | system `hud`: radar slot, vitals, money, wanted, clock, weapon, vehicle / aircraft gauges, objective, toasts, banners, prompt, subtitles, crosshair, hit / damage FX, fade, loading, key hints (desktop) |
 | `src/ui/touch.js` | system `touch`: per-context on-screen controls (portrait), floating joystick, wheels |
@@ -121,18 +124,33 @@ turns a node into a rotate handle with inertia.
 * `G.ui.result({kicker, title, sub, style ('pass' | 'fail'), rank ('S'…), stats:[{label, value}],
   rewards:[{money} | {label, icon}], buttons:[{label, icon, style}]})` → `Promise<index>`.
   Full-screen overlay with a stamp animation; money rewards count up; plays `mission_pass` /
-  `mission_fail`. `G.ui.activeDialog.choose(i)` in tests.
+  `mission_fail`. `sub` may be an array of segments (each kept on one line, e.g. race standings).
+  `G.ui.activeDialog.choose(i)` in tests.
 * `G.ui.openPanel('wardrobe', {title, sub, icon, categories:[{id, label, icon, items:[{id, label,
   icon, color, price, owned, locked, equipped}], colors:[hex]}], value, onChange(catId, sel,
   value), onConfirm(value, cost), onClose(value, confirmed), onPreview() → Object3D, previewOpts,
   confirmLabel, freeNote})`. `value` = `{[catId]: {item, color}}`; `onChange` fires on every item /
   colour tap (apply it to the preview model); `cost` = sum of prices of chosen unowned items (the
   caller charges it). `G.ui.activeWardrobe` = `{value, select(catId, itemId, color), confirm()}`.
-* `G.ui.hint(id, text, {title, icon, duration})` → true when shown (false when that id was already
-  seen: remembered in the save under the hud section). Shows a card above the
-  touch controls, one at a time, queued; held while a panel, the title, pause, loading or a
-  cinematic hides the HUD. `G.ui.hintCard(text, opts)` shows one unconditionally,
-  `G.ui.dismissHint()`, `G.ui.currentHint()` → `{text, title}` | null.
+* `G.ui.hint(id, text, {title, icon, duration, context, while, place})` → true when queued (false
+  when that id was already seen: remembered in the save under the hud section). Shows a card on
+  top of the bottom stack (`--mg-stack-b`: above the prompt / subtitle / radio popup), one at a
+  time, queued (max 6); held while a panel, the title, pause, loading or a cinematic hides the HUD.
+  `place: 'top'` docks the card at the top of the centre stage instead (activities whose panel
+  sits at the bottom, e.g. fishing). Text breaks at phrase boundaries (`line-break: strict`,
+  `word-break: auto-phrase`, spans after 。、!?).
+* Hint context: `context` is a string id or `{id, while}`; `while()` (or the top-level `while`) is
+  polled and a hint whose situation ended is dropped, queued or visible. `G.ui.clearHints(id?)` →
+  number dropped (no id: all). A hint dropped before it was ever shown is not marked as seen, so
+  it shows next time. Activities pass `{context: 'act_<id>', while: () => session alive}` and call
+  `clearHints('act_<id>')` on stop (act_fish does).
+* `G.ui.hintCard(text, opts)` shows one unconditionally (same options, `onDrop(shown)`),
+  `G.ui.dismissHint()`, `G.ui.currentHint()` → `{text, title, context}` | null,
+  `G.ui.queuedHints()` → `[{text, context}]`.
+* `G.ui.registerIcon(name, svg, {override})` → bool (also a named export of icons.js / theme.js):
+  adds an icon (`<svg>` wrapper optional; inner markup on a 24×24 stroke grid) to the set used by
+  `icon()`, `G.ui.iconNames`, the radar / map badges and `drawIcon`. An existing name is kept
+  unless `override`. Module icon packs (sbx_icons.js, act_util.js) register through it.
 
 ## Title, loading, pause (`G.menus`, menus.js)
 
@@ -209,23 +227,57 @@ context to `'menu'`; the `phone` button toggles it (not during title / loading /
 
 | call | notes |
 |---|---|
-| `notify(text, {icon, type, duration = 3.5, sub, sound})` | toast; type `info good bad money hint`. Shown 1–4 at a time (fits the space between objective and controls; returned to the queue if room shrinks), queue max 8, held while a banner or panel covers the HUD. `icon: 'radio'` → radio popup |
-| `banner(title, sub, {style, duration = 3, kicker})` | style `area mission pass fail down busted`; feed steps aside while shown |
+| `notify(text, {icon, type, duration = 3.5, sub, sound})` | toast; type `info good bad money hint`. At most 2 at once (`TOAST_MAX`; fewer when the room between the objective and the bottom stack / radio popup is short, extras go back to the queue), one new toast per 0.6 s (bursts read one by one), queue max 8, held while a banner or panel covers the HUD. Duplicates merge: the same text on screen refreshes it with a `×n` badge, a queued one is counted once. `icon: 'radio'` → radio popup |
+| `banner(title \| null, sub, {style, duration = 3, kicker})` | style `area mission activity pass fail down busted`. `null` ends the current banner early. `kicker` = small label above the title; defaults ミッション開始 (mission) / アクティビティ (activity) / 失敗 (fail), none for `area` and `pass` (completions name themselves: 物件購入, ストライク!, …; pass a kicker such as フォトサファリ for context); hidden when equal to the title. Every banner hides the toast feed; all but `area` hide the radio popup. While an intro holds the stage (a non-area banner, an activity countdown, an open panel, or `holdAreaBanners`) or there is no room under the objective (radio popup, subtitle, tall vehicle controls), `area` banners wait: the latest is shown once the stage is free if still fresh (< 12 s). District names never make the objective yield |
+| `holdAreaBanners(key, on)` | keeps area banners waiting while any key is held (activity countdowns use `'act-countdown'`) |
+| `holdFeed(key, on)` | the toast feed steps aside while any key is held, as during a banner (fishing bite `!`) |
+| `bannerShown` / `bannerStyle` | read-only: a banner is up / its style (`''` when none) |
 | `objective(text \| null, {sub})` | card under the radar; shows in full for 9 s, then folds to a one-line strip (sub as a yellow chip, tap to unfold). Changing only `sub` (countdowns) updates in place without the flash |
 | `prompt(text \| null, {icon, key = 'E'})` | interaction prompt above the controls (touch: hidden while the action pill shows) |
 | `subtitle(text \| null, {speaker, duration})` | dialogue line above the controls / prompt |
-| `hint(id, text, opts)` → bool | one-time tutorial toast |
+| `hint(id, text, opts)` → bool | one-time tutorial hint card (see screens.js above: `context`, `while`, `place`); `clearHints(id?)` |
 | `loading({title, text, progress} \| false)` → `{set(p, text), hide()}` | full-screen loader with rotating `G.ui.tips` |
 | `setHudMode(mode)` / `hudMode` | `foot vehicle aircraft boat cinematic photo hidden`; emits `ui:hudmode {mode}` (hud also switches automatically from the input context) |
 | `fade(toBlack, s = 0.5)` → Promise / `faded` | instant in test mode |
 | `fx.hitMarker(kill)`, `fx.damageArc(dir)` (direction the damage travelled), `fx.moneyDelta(n)` | normally event driven |
 
 `G.hud`: `root`, `radarSlot` (minimap mounts its canvas here), `minimapCanvas`, `visible`,
-`setVisible(b)`, `refresh()`, `relayout()`. Driven by events: `money:change wanted:change
+`setVisible(b)`, `refresh()`, `relayout()`, `dock(node, opts)` / `undock(node)`, `stage`. Driven by events: `money:change wanted:change
 weapon:change weapon:fire damage death player:hurt radio:change time:hour weather:change
 input:context game:pause game:new ui:controls renderer:resize`. Vitals / speed / altitude are read
 from `G.player` / vehicle at 8 Hz; only changed values touch the DOM (transforms, no layout reads
 per frame). Desktop shows a key-hint strip per context (dims after 14 s).
+
+### HUD layout model (hud.js `layoutFlow` / `layoutStage`)
+
+Measured, never per frame (resize, HUD mode / controls changes, show / hide of a block, observed
+size changes). Portrait slots, top to bottom:
+
+| slot | contents |
+|---|---|
+| top-left column | radar, vitals, vehicle / aircraft block |
+| top-right column | clock + buttons, money, wanted stars, weapon chip; then the `'right'` docks stacked under its measured bottom (`--mg-tr-b`): taxi meter (order 10), activity race panel (20), activity score panel (30) |
+| top-centre stage | starts under the taller column (`--mg-flow-top`): `'top'` docks (stunt combo, activity result card), then the flow = objective card + toasts |
+| middle | the banner under the objective, then the `'mid'` docks (activity countdown, splash) under the banner (`--mg-stage-top`) |
+| bottom stack | from the controls up: `'bottom'` docks (`--mg-bot-x`), prompt, subtitle, radio popup (`--mg-radio-b`), hint card (`--mg-stack-b`); `--mg-stack-top` = top of prompt / subtitle |
+
+When the middle cannot fit (non-area banner and / or mid docks): 1) the objective card yields (fades, `.mg-obj-yield`) for the
+banner's duration, 2) the right / top docks yield too (`.mg-dock-yield`) and the stage starts under
+the bare top clusters, 3) the mid docks are clamped above the bottom stack. The radio popup is
+outside the flow (bottom stack) and hidden while a non-area banner shows.
+
+* `G.hud.dock(node, {slot = 'right' | 'top' | 'mid' | 'bottom', order = 0, visible()})` → undock
+  function. The HUD writes `top` (`bottom` for the bottom slot) in px; the owner keeps its
+  horizontal placement and toggles visibility (`visible()` overrides the default `display` /
+  `mg-hidden` test; call `G.hud.relayout()` after show / hide when only a class changes).
+* `G.hud.stage` (read-only, px of the full-frame layers): `{w, h, top, baseTop, objTop, objBottom,
+  free, trBottom, stackTop, bannerTop, bannerBottom, sab}`. Markers keep distance pins between
+  `objBottom` and `stackTop`; the job chip and the activity widgets read `free`.
+* CSS vars on `#ui`: `--mg-tr-b`, `--mg-stage-top`, `--mg-stack-top`, `--mg-stack-b`,
+  `--mg-bot-x` (and `--mg-ctl-h` from touch.js); on the HUD root: `--mg-flow-top`, `--mg-radio-b`.
+* Vehicle block reads `v.hud` when a vehicle provides it: `{boost, altitude, vspeed, stall,
+  flaps}` (flaps → a `FLAP n%` chip next to the altitude).
+* No `Math.random` in the HUD: loading tips and marker float jitter use a seeded xorshift.
 
 ## Touch controls (`G.touch`)
 
@@ -297,8 +349,20 @@ G.ui.floatText(pos, text, { kind: 'damage' | 'money' | 'heal' | 'crit', color, d
 G.markers.setLock(entity | null); G.markers.lockTarget;   // lock-on brackets + health bar
 ```
 
-Off-screen pins clamp to the screen edge (above the controls) with a direction arrow. Screen
-positions are written as transforms once per frame; bubbles (8) and float texts (24) are pooled.
+Off-screen pins clamp to the screen edge with a direction arrow, inside the free middle of the
+HUD layout (below the objective card, above the bottom stack). Screen positions are written as
+transforms once per frame; bubbles (8) and float texts (24) are pooled.
+
+* Beams fade with the camera's horizontal distance to the marker (smoothstep over ~16 m past the
+  ring) and are never drawn with the camera inside them; `beam: false` draws only the ring
+  (default true).
+* Near a marker (player closer than its `minDist`) the pin dims and its 3D label / distance hide,
+  so only the context button (action pill / prompt) names the place.
+* Speech bubbles: only the nearest two on screen are shown; when they would overlap the farther
+  one stacks above the nearer. They stay inside the screen width and below the objective card,
+  and all fade while a banner shows.
+* Lock-on: a constant-size bracket (28–36 px, larger when close) with a dark outline and a centre
+  dot, plus the health bar; projected at chest height (vehicles: centre).
 
 ## Events emitted
 

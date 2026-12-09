@@ -2,7 +2,7 @@
 // style of src/ui/icons.js, added to the shared ICONS table at import time (never overwriting an
 // existing name) so G.ui.icon / rows / cards / wheels / toasts can use them by name.
 
-import { ICONS } from '../ui/icons.js';
+import { registerIcon } from '../ui/icons.js';
 
 export const SBX_ICONS = {
   ufo: '<ellipse cx="12" cy="12.5" rx="9.5" ry="3"/><path d="M7.5 11a4.5 4.5 0 0 1 9 0"/><path d="M8 15.5l-1.5 4M16 15.5l1.5 4M12 15.8v4.2"/>',
@@ -63,6 +63,7 @@ export const SBX_ICONS = {
   cinema: '<rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10l6-3.5v11l-6-3.5"/><path d="M6 10h5"/>',
 };
 
-for (const k in SBX_ICONS) if (!ICONS[k]) ICONS[k] = SBX_ICONS[k];
+// G.ui.registerIcon is the same function (theme.js); imported directly so the icons exist at import time
+for (const k in SBX_ICONS) registerIcon(k, SBX_ICONS[k]);
 
 export default SBX_ICONS;

@@ -145,7 +145,11 @@ to them. A new game (not in test mode) starts s01 after the title closes.
 Jobs: taxi (tips, VIP fares), delivery (kei truck), pizza (scooter, hot timer), ambulance,
 fire (fire truck), vigilante (police), garbage, bus route, trucking, tow, courier flights,
 fishing boat, farm tractor. Start by entering a job vehicle (chip 「仕事を始める」, key J), at a
-depot marker (job POIs) or from the phone (仕事 tab). Tasks scale with the shift (level 1..5) and
+depot marker (job POIs) or from the phone (仕事 tab). On touch the chip shows no key badge and
+takes the lowest free slot (centre, left or right) clear of the touch controls and the HUD's
+bottom stack (prompt, subtitle, radio popup), re-checked every 0.5 s; on desktop it sits on top of
+the bottom stack with a `J` badge. Hospital / police-station depots are offset 6 m sideways so the
+depot marker never sits on the respawn point. Tasks scale with the shift (level 1..5) and
 the career rank; pay = `rewardFor(minutes, {risk, rank})` × speed bonus × combo (×1.1 per task in
 a row, ≤ ×2) + tip. A failed task resets the combo; three fails, leaving the vehicle for 25 s or a
 wreck end the shift, followed by a results screen.
@@ -215,6 +219,7 @@ controls), `act_race.js`, `act_stunt.js`, `act_collect.js`, `act_fish.js`, `act_
 | `results` | result screens on / off (tests switch them off) |
 | `spots` | world start points (glowing markers + interaction near each start); **off in test mode** until a test sets it |
 | `parts` | `{race, stunts, collect, minis, fish, club}` (below) |
+| `widgets` | the shared activity HUD widgets (act_hud.js): `{race, combo, panel, countdown, splash, card}` |
 
 Definition: `{id, name, cat, type, icon, color, desc, area, spot: {x, y, z, yaw, radius, label,
 show, vehicleOk}, canStart(opts) → reason | null, start(session, opts) → false aborts,
@@ -225,6 +230,20 @@ listeners / disposers and the camera (`s.cam(blend)` → `{look(px,py,pz, tx,ty,
 release()}`) and removes all of it in `cleanup()`. `act_mg.js` `mgControls({primary, secondary,
 quit})` relabels the on-screen attack / jump / enter buttons and hides the rest while a minigame
 runs (player control off); `mgPressed('a'|'b'|'q')`.
+
+**Activity HUD and banners.** Intro / completion banners use `G.ui.banner(title, sub, {style:
+'activity', kicker})` (cyan kicker, default アクティビティ; races pass `レース ・ <tier>` or
+`タイムアタック`, generic starts pass the type label) and `style: 'pass'` with a kicker for
+completions (フォトサファリ …). Widgets dock into the HUD layout model (`G.hud.dock`): the race
+panel and the score panel stack under the money / wanted stars ('right', after the taxi meter), the
+combo meter and the result card take the top of the centre stage, the countdown and the splash are
+'mid' docks under the banner (the objective / right panels yield while they cannot fit). A
+countdown holds district banners (`G.ui.holdAreaBanners('act-countdown')`) until shortly after GO.
+Tutorial hints pass `{context: 'act_<id>', while: () => session alive}` (fishing:
+`place: 'top'`, so the card never covers its bottom panel) and `G.ui.clearHints('act_<id>')` runs
+on stop. Race standings are an array of lines (`'1. 名前 1:23.45'`, unfinished racers `走行中`)
+that the result screen shows as unbreakable segments (`sub` may be an array), so a line never
+wraps into a lone ー; hint text breaks at phrase boundaries.
 
 Content (ids derive from POIs):
 
@@ -247,7 +266,9 @@ Content (ids derive from POIs):
   `activity:safari {count, total}`.
 * `fish_*` fishing (cast power, bite timing, reel tension; species by region / hour / weather;
   records; fish sell at the pawn shop). Event `activity:fish {species, name, weight, value,
-  first, record}`.
+  first, record}`. Its panel is compact and sits at the very bottom between the thumbs (touch:
+  fitted into the widest gap between the joystick and the buttons), the bite `!` floats above the
+  bobber, clamped above the panel, so the character's upper body stays visible.
 * `dance_*` dance battles (rhythm lanes, PERFECT / GOOD timing vs a rival) and `arm_*` arm
   wrestling in bars at night.
 
