@@ -90,8 +90,7 @@ export default async (page, h) => {
   }
   h.assert(byHour[12].night < 0.05 && !byHour[12].isNight && byHour[12].sunY > 0.5, 'noon must be day: ' + JSON.stringify(byHour[12]));
   h.assert(byHour[2].night > 0.95 && byHour[2].isNight && byHour[2].sunY < 0, '02:00 must be night: ' + JSON.stringify(byHour[2]));
-  // (the night key includes the city sky glow: readable streets without a moon)
-  h.assert(byHour[12].sunI > byHour[2].sunI * 3, 'sun light at noon must dominate the night light');
+  h.assert(byHour[12].sunI > byHour[2].sunI * 4, 'sun light at noon must dominate the night light');
   h.assert(byHour[19].night > byHour[17.5].night && byHour[20].night >= byHour[19].night, 'dusk must darken monotonically');
 
   // ---- environment refresh rate limit (constant hour / weather) -----------------------------------

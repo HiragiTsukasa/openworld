@@ -56,7 +56,7 @@ previews) the sky writes the **neutral** grade instead, so previews look the sam
 midnight.
 
 **Night streets** (22:00 targets: asphalt / pavement around 35–55 / 255 on screen, windows not
-clipped): a moon + city-sky-glow key light (cool, softly shadowed: `shadowFill`), a blue sky /
+clipped): a soft cool moon / city-sky-glow key light (intensity < 0.6, soft shadows: `shadowFill`), a strong blue sky /
 warm city-bounce hemisphere, a pre-tonemap shadow lift (`grade.toe`, keeps the ACES toe from
 crushing dim lit ground to black), a moderate night exposure, and on the ground the props'
 wider warm lamp pools plus the buildings' window / neon / shop spill (see props.md,

@@ -27,13 +27,14 @@ import { SKY_UNIFORMS, SKY_GLSL, FOG_UNIFORMS, skyColorAt, noiseTexture } from '
 const DOME_RADIUS = 7600;
 /**
  * Night lighting levels (streets must stay readable: asphalt ≈ 35-55 / 255 at 22:00 between the
- * lamp pools). key: moon / sky-glow directional intensity (keyBase share without a moon), amb:
+ * lamp pools). key: moon / sky-glow directional intensity (keyBase share without a moon; kept
+ * below 0.6, the moon is a soft key, most of the night fill is the blue sky ambient), amb:
  * hemisphere sky ambient, bounce: warm city bounce (hemisphere ground), env: extra environment
  * intensity, shadowFill: share of the key that still reaches shadowed ground at night, exposure:
  * extra exposure at full night, toe: pre-tone-map shadow gain (renderer
  * grade.toe), flash: lightning hemisphere boost at night.
  */
-const NIGHT = { key: 1.05, keyBase: 0.55, keyOvercast: 0.45, shadowFill: 0.75, amb: 0.42, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
+const NIGHT = { key: 0.55, keyBase: 0.55, keyOvercast: 0.45, shadowFill: 0.75, amb: 1.05, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
 
 /** the sun direction moves in steps of this many game hours (keeps shadow texels stable) */
 const HOUR_STEP = 1 / 90;
