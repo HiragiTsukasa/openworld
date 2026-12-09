@@ -13,6 +13,8 @@ import { drawGoods } from './lm_goods.js';
 // sign atlas: one canvas for every landmark sign (cells drawn with G.textures.makeSign)
 // ------------------------------------------------------------------------------------------------
 
+/** atlas cells sub-uploaded per frame (more are queued for the following frames) */
+const CELL_BUDGET = 32;
 const CELL_W = 320;
 const CELL_H = 80;
 const VCELL_W = 80;
@@ -53,8 +55,15 @@ export class SignAtlas {
     this.dirty = false;
     // cells changed since the last flush: uploaded one by one (texSubImage2D) once the atlas
     // lives on the GPU, instead of re-sending the whole 2048² canvas for one new sign
+    // (queued: more than CELL_BUDGET new cells in a frame wait for the next frames instead of
+    // forcing a full re-upload; mipmaps are regenerated at most once per frame)
     this.dirtyRects = [];
-    this.uploads = { full: 0, cells: 0 };
+    this.uploads = { full: 0, cells: 0, mips: 0, mipsMaxFrame: 0, deferred: 0, queued: 0 };
+    this._frame = -1;
+    this._budget = CELL_BUDGET;
+    this._mipPending = false;
+    this._mipFrame = -1;
+    this._mipsFrame = 0;
     this._scratch = null;
     // a plain white cell (unlit prints use it with vertex colours)
     this.white = this.solid(0xffffff);
@@ -161,7 +170,9 @@ export class SignAtlas {
   }
   _mark(r) {
     this.dirty = true;
-    if (this.dirtyRects.length <= 32) this.dirtyRects.push(r);
+    if (r.queued) return;
+    r.queued = true;
+    this.dirtyRects.push(r);
   }
   /**
    * retain(cell) / release(cell) — reference counting for sign cells (the rects `sign()` returns).
@@ -192,32 +203,92 @@ export class SignAtlas {
     }
     return null;
   }
-  /** upload the canvas if it changed (call once per frame at most) */
+  /**
+   * flush() — upload what changed. Safe to call several times per frame (chunk builds flush as they
+   * go): new cells go up by texSubImage2D, at most CELL_BUDGET per frame (the rest stay queued for
+   * the next frames, `uploads.deferred`), and the mip chain is regenerated at most once per frame
+   * (`uploads.mips`, `uploads.mipsMaxFrame`; a later flush in the same frame leaves it pending). A
+   * full upload only happens while the texture is not on the GPU yet.
+   */
   flush() {
-    if (!this.dirty) return;
-    this.dirty = false;
-    const rects = this.dirtyRects;
-    const R = G.renderer && G.renderer.three;
-    let done = false;
-    if (R && rects.length <= 32) {
-      try {
-        done = this._subUpload(R, rects);
-      } catch (_e) {
-        done = false;
-      }
+    const frame = G.time ? G.time.frame : 0;
+    if (frame !== this._frame) {
+      this._frame = frame;
+      this._budget = CELL_BUDGET;
+      this._mipsFrame = 0;
     }
-    rects.length = 0;
-    if (!done) {
+    const R = G.renderer && G.renderer.three;
+    if (this._mipPending && this._mipFrame !== frame && R) this._mips(R, frame);
+    if (!this.dirty) return;
+    const rects = this.dirtyRects;
+    let live = false;
+    try {
+      live = !!R && this._live(R);
+    } catch (_e) {
+      live = false;
+    }
+    if (!live) {
+      // not on the GPU yet (or no renderer): one full upload carries every queued cell
+      for (let i = 0; i < rects.length; i++) rects[i].queued = false;
+      rects.length = 0;
+      this.dirty = false;
       this.texture.needsUpdate = true;
       this.uploads.full++;
+      this.uploads.queued = 0;
+      return;
     }
+    const n = Math.min(rects.length, this._budget);
+    if (n > 0) {
+      let ok = false;
+      try {
+        ok = this._subUpload(R, rects, n);
+      } catch (_e) {
+        ok = false;
+      }
+      if (!ok) {
+        for (let i = 0; i < rects.length; i++) rects[i].queued = false;
+        rects.length = 0;
+        this.dirty = false;
+        this.texture.needsUpdate = true;
+        this.uploads.full++;
+        this.uploads.queued = 0;
+        return;
+      }
+      for (let i = 0; i < n; i++) rects[i].queued = false;
+      rects.splice(0, n);
+      this._budget -= n;
+      this._mipPending = true;
+      if (this._mipFrame !== frame) this._mips(R, frame);
+    }
+    if (rects.length) this.uploads.deferred++;
+    this.uploads.queued = rects.length;
+    this.dirty = rects.length > 0;
   }
-  /** texSubImage2D of the dirty cells into the live GL texture (false → do a full upload) */
-  _subUpload(R, rects) {
+  /** the texture lives on the GPU at its current version (sub-uploads possible) */
+  _live(R) {
     const tex = this.texture;
     const props = R.properties.get(tex);
-    // only once three has uploaded the current version (else a full upload is pending anyway)
-    if (!props || !props.__webglTexture || props.__version !== tex.version || tex.version === 0) return false;
+    return !!(props && props.__webglTexture && props.__version === tex.version && tex.version !== 0);
+  }
+  _mips(R, frame) {
+    this._mipPending = false;
+    this._mipFrame = frame;
+    const tex = this.texture;
+    if (!tex.generateMipmaps) return;
+    const props = R.properties.get(tex);
+    if (!props || !props.__webglTexture) return;
+    const gl = R.getContext();
+    R.state.bindTexture(gl.TEXTURE_2D, props.__webglTexture);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this.uploads.mips++;
+    this._mipsFrame++;
+    if (this._mipsFrame > this.uploads.mipsMaxFrame) this.uploads.mipsMaxFrame = this._mipsFrame;
+  }
+  /** texSubImage2D of the first `n` dirty cells into the live GL texture (false → full upload) */
+  _subUpload(R, rects, n) {
+    const tex = this.texture;
+    const props = R.properties.get(tex);
+    if (!props || !props.__webglTexture) return false;
     const gl = R.getContext();
     if (!this._scratch) {
       this._scratch = document.createElement('canvas');
@@ -229,7 +300,8 @@ export class SignAtlas {
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
     const sc = this._scratch;
-    for (const r of rects) {
+    for (let i = 0; i < n; i++) {
+      const r = rects[i];
       if (sc.width !== r.pw || sc.height !== r.ph) {
         sc.width = r.pw;
         sc.height = r.ph;
@@ -240,7 +312,6 @@ export class SignAtlas {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, r.px, this.h - r.py - r.ph, gl.RGBA, gl.UNSIGNED_BYTE, sc);
       this.uploads.cells++;
     }
-    if (tex.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
     return true;
   }
   dispose() {

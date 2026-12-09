@@ -119,6 +119,7 @@ const R = {
   ceilT: 0,
   whiskT: 0,
   whiskOff: 0,
+  stillT: 0,
 };
 const WHISK = [0.6, -0.6, 1.2, -1.2, 1.8, -1.8];
 
@@ -1186,8 +1187,13 @@ export const cameraRig = registerSystem({
     // indoors the lens stays inside the room (windows / open doors are not walls to the sweep)
     if (indoorNow) allowed = Math.max(minDist, Math.min(allowed, roomExit(_shoulder, _back)));
     // indoors, boxed in (back to a wall / window): whisker probes swing the camera round to the
-    // side of the room with space, unless the player is steering the view
-    if (indoorNow && dt > 0 && mode === 'follow' && R.idleLook > 0.6 && allowed < dist * 0.7) {
+    // side of the room with space, only once the player has stood still for a while and is not
+    // steering the view (a turning camera would bend the walk: move input is camera-relative)
+    if (dt > 0) {
+      const pv = p && p.velocity;
+      R.stillT = pv && Math.hypot(pv.x, pv.z) < 0.3 ? R.stillT + dt : 0;
+    }
+    if (indoorNow && dt > 0 && mode === 'follow' && R.idleLook > 1.5 && R.stillT > 1.5 && allowed < dist * 0.7) {
       R.whiskT -= dt;
       if (R.whiskT <= 0) {
         R.whiskT = 0.2;

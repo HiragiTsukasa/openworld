@@ -1274,10 +1274,14 @@ function* garageShed(ctx, paint) {
   {
     const wallX = office ? officeX0 - 0.27 : f.x1 - 0.06;
     const gap = wallX - (bays[n - 1].x + 1.7);
-    const len = 2.4;
+    // full bench (2.4 m + roll cab) from a 1.2 m gap; a shorter, narrow wall bench (1.6 m, 0.42 m
+    // deep, no cab) still fits a 0.75–1.2 m gap and leaves ~0.3 m walking room to the lift
+    const wide = gap >= 1.2;
+    const len = wide ? 2.4 : 1.6;
     const zc = office ? f.z0 + 1.15 + len * 0.5 : f.z0 + 3.3 + len * 0.5;
-    const fits = gap >= 1.2 && zc + len * 0.5 + 0.9 < f.z1 - 1.0;
-    if (fits) D.workbench(ctx, wallX, zc, len, 'w', { chest: true, chestCol: paint ? C.purple : C.brightred });
+    const fits = gap >= 0.75 && zc + len * 0.5 + (wide ? 0.9 : 0) < f.z1 - 1.0;
+    if (fits && wide) D.workbench(ctx, wallX, zc, len, 'w', { chest: true, chestCol: paint ? C.purple : C.brightred });
+    else if (fits) D.workbench(ctx, wallX, zc, len, 'w', { depth: Math.min(0.45, gap - 0.33) });
     // side-wall dressing toward the front: safety banner + notice board
     if (gap >= 0.6) {
       const zb = fits ? Math.max(zc + len * 0.5 + 2.0, f.z1 - 2.6) : f.z1 - 2.6;
