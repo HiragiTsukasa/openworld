@@ -5,7 +5,7 @@
 
 import { G } from '../core/game.js';
 import { ui, el, icon, esc, injectCSS, onTap, iconButton } from './theme.js';
-import { POI_CATEGORIES, POI_TYPES, poiStyle } from './poi.js';
+import { POI_CATEGORIES, POI_TYPES, poiStyle, poiFound, blipCategory } from './poi.js';
 import { store, blipApi, blipPos, focusPos, mapExtent, drawRoads, drawLots, drawRoute, drawBadge, drawArrow } from './mapcore.js';
 
 const CSS = `
@@ -20,6 +20,9 @@ const CSS = `
 .mg-mv-title span{display:block;font-size:12px;color:var(--mg-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mg-mv-chips{display:flex;gap:7px;overflow-x:auto;margin:10px -12px 0;padding:2px 12px 4px;pointer-events:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .mg-mv-chips::-webkit-scrollbar{display:none}
+.mg-mv-chips.fr{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
+.mg-mv-chips.fl{-webkit-mask-image:linear-gradient(90deg,transparent,#000 36px);mask-image:linear-gradient(90deg,transparent,#000 36px)}
+.mg-mv-chips.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent,#000 36px,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,transparent,#000 36px,#000 calc(100% - 44px),transparent)}
 .mg-mv-chip{flex:none;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:17px;background:rgba(14,17,30,.72);
   border:1px solid var(--mg-line);font-weight:800;font-size:13px;color:var(--mg-text);white-space:nowrap;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
   transition:background .15s,border-color .15s,transform .1s}
@@ -89,6 +92,8 @@ const V = {
   dirty: true,
   timer: 0,
   filter: 'all',
+  blipKinds: [], // kinds of the blips drawn last frame (tests)
+  poiTypes: [], // types of the POIs drawn last frame (tests)
   selected: null, // {kind:'poi'|'blip'|'waypoint', ref}
   pointers: new Map(),
   gesture: null,
@@ -110,8 +115,18 @@ function clampZoom(z) {
 /** zoom that fits the island into the viewport */
 function fitZoom() {
   const w = G.world;
+  const b = w && w.islandBox;
+  if (b && Number.isFinite(b.x1 - b.x0) && b.x1 > b.x0 && b.z1 > b.z0) return Math.max(0.005, Math.min(V.w / ((b.x1 - b.x0) * 1.06), (V.h * 0.72) / ((b.z1 - b.z0) * 1.06)));
   const r = w && Number.isFinite(w.islandRadius) ? w.islandRadius * 1.08 : 700;
-  return Math.max(0.01, Math.min(V.w, V.h * 0.8) / (2 * r));
+  return Math.max(0.005, Math.min(V.w, V.h * 0.8) / (2 * r));
+}
+
+/** centre of the main island (world box), else the origin */
+function islandCentre(out) {
+  const b = G.world && G.world.islandBox;
+  out.x = b && Number.isFinite(b.x0 + b.x1) ? (b.x0 + b.x1) / 2 : 0;
+  out.z = b && Number.isFinite(b.z0 + b.z1) ? (b.z0 + b.z1) / 2 + (b.z1 - b.z0) * 0.04 : 0;
+  return out;
 }
 
 function measure() {
@@ -182,34 +197,39 @@ function flyTo(x, z, zoom) {
 
 function placeBox(x, y, r, kind, ref) {
   let b = V.placed[V.placedN];
-  if (!b) b = V.placed[V.placedN] = { x: 0, y: 0, r: 0, kind: '', ref: null };
+  if (!b) b = V.placed[V.placedN] = { x: 0, y: 0, r: 0, kind: '', ref: null, n: 1, s: 0, sel: false };
   b.x = x;
   b.y = y;
   b.r = r;
   b.kind = kind;
   b.ref = ref;
+  b.n = 1;
+  b.s = r * 2;
+  b.sel = false;
   V.placedN++;
 }
 
-function overlaps(x, y, r) {
-  for (let i = 0; i < V.placedN; i++) {
-    const b = V.placed[i];
-    const dx = b.x - x;
-    const dy = b.y - y;
-    const rr = b.r + r;
-    if (dx * dx + dy * dy < rr * rr * 0.8) return true;
+/** true when a POI passes the category filter and the zoom declutter */
+function poiVisible(q, st) {
+  if (V.filter === 'all') {
+    // the default view hides the very numerous minor types (parking, bus stops, treasure)
+    if (!st.map) return false;
+    const z = V.zoom;
+    if (st.prio <= 0) return z > 0.9;
+    if (st.prio === 1) return z > 0.45;
+    if (st.prio === 2) return z > 0.2;
+    return true;
   }
-  return false;
+  // a category chip shows the whole category (clusters keep it readable)
+  if (st.cat !== V.filter) return false;
+  if (st.radar === 2) return V.zoom > 0.9 && !poiFound(q);
+  return true;
 }
 
-function poiVisible(q, st) {
-  if (V.filter !== 'all') return st.cat === V.filter;
-  // declutter by zoom: minor types only when zoomed in
-  const z = V.zoom;
-  if (st.prio <= 0) return z > 0.9;
-  if (st.prio === 1) return z > 0.45;
-  if (st.prio === 2) return z > 0.2;
-  return true;
+/** true when a blip passes the category filter (kind → category; GPS targets always show) */
+function blipVisible(bl) {
+  if (V.filter === 'all' || bl.route) return true;
+  return blipCategory(bl.kind) === V.filter;
 }
 
 const labelBoxes = [];
@@ -249,6 +269,305 @@ function drawPin(ctx, x, y, s, color) {
   ctx.fill();
 }
 
+// ------------------------------------------------------------------------------------------------
+// street-zoom underlay: crisp base-terrain tiles rendered by the world map (mapImage.mgTile),
+// cached (LRU) and generated progressively inside a per-tick time budget; the blurry 8 m / px
+// raster stays underneath as the fallback and fades out above zoom 0.3.
+// ------------------------------------------------------------------------------------------------
+
+const TILE_N = 128; // px per tile edge
+const TILE_MAX = 72; // cached tiles (64 KB each)
+const tiles = new Map(); // key → tile
+const tileFree = []; // recycled canvases
+let tileFrame = 0;
+let tileJob = null; // {t, it}
+let tileImg = null; // shared ImageData
+const tileStats = { ready: 0, pending: 0, built: 0, wanted: 0 };
+
+function tileMetres(lvl) {
+  return lvl ? 256 : 512;
+}
+
+function tileFor(lvl, i, j) {
+  const key = lvl * 1e6 + (i + 500) * 1000 + (j + 500);
+  let t = tiles.get(key);
+  if (!t) {
+    const m = tileMetres(lvl);
+    t = { key, lvl, x0: i * m, z0: j * m, m, canvas: null, ready: false, used: 0, failed: 0 };
+    tiles.set(key, t);
+  }
+  t.used = tileFrame;
+  return t;
+}
+
+/** draws the tiles over the view (world transform active); returns the count still missing */
+function drawTiles(ctx, vx0, vz0, vx1, vz1, alpha) {
+  const img = G.world && G.world.mapImage;
+  if (!img || typeof img.mgTile !== 'function') return 0;
+  tileFrame++;
+  const lvl = V.zoom > 1.0 ? 1 : 0;
+  const m = tileMetres(lvl);
+  const i0 = Math.floor(vx0 / m);
+  const i1 = Math.floor(vx1 / m);
+  const j0 = Math.floor(vz0 / m);
+  const j1 = Math.floor(vz1 / m);
+  let missing = 0;
+  let wanted = 0;
+  ctx.globalAlpha = alpha;
+  const eps = m * 0.003;
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const t = tileFor(lvl, i, j);
+      wanted++;
+      if (t.ready) {
+        ctx.drawImage(t.canvas, t.x0 - eps, t.z0 - eps, m + eps * 2, m + eps * 2);
+        continue;
+      }
+      missing++;
+      if (lvl === 1) {
+        // coarse parent while the fine tile builds
+        const pt = tiles.get(0 * 1e6 + (Math.floor(i / 2) + 500) * 1000 + (Math.floor(j / 2) + 500));
+        if (pt && pt.ready) {
+          pt.used = tileFrame;
+          ctx.drawImage(pt.canvas, (i & 1) * TILE_N * 0.5, (j & 1) * TILE_N * 0.5, TILE_N * 0.5, TILE_N * 0.5, t.x0 - eps, t.z0 - eps, m + eps * 2, m + eps * 2);
+        }
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+  tileStats.wanted = wanted;
+  tileStats.pending = missing;
+  return missing;
+}
+
+function evictTiles() {
+  if (tiles.size <= TILE_MAX) return;
+  // drop the least recently used tiles that are not on screen
+  let n = tiles.size - TILE_MAX;
+  while (n-- > 0) {
+    let worst = null;
+    for (const t of tiles.values()) if (t.used !== tileFrame && (!worst || t.used < worst.used)) worst = t;
+    if (!worst) break;
+    if (worst.canvas) tileFree.push(worst.canvas);
+    if (tileJob && tileJob.t === worst) tileJob = null;
+    tiles.delete(worst.key);
+  }
+}
+
+/** builds missing on-screen tiles for up to `budgetMs`; returns true when a tile completed */
+function pumpTiles(budgetMs) {
+  const img = G.world && G.world.mapImage;
+  if (!img || typeof img.mgTile !== 'function' || V.zoom <= 0.3) return false;
+  const t0 = performance.now();
+  let done = false;
+  while (performance.now() - t0 < budgetMs) {
+    if (!tileJob) {
+      let pick = null;
+      let best = Infinity;
+      for (const t of tiles.values()) {
+        if (t.ready || t.used !== tileFrame || t.failed > 2) continue;
+        const d = Math.abs(t.x0 + t.m / 2 - V.cx) + Math.abs(t.z0 + t.m / 2 - V.cz) + (t.lvl === 0 ? 0 : 1);
+        if (d < best) {
+          best = d;
+          pick = t;
+        }
+      }
+      if (!pick) break;
+      if (!tileImg) {
+        try {
+          tileImg = new ImageData(TILE_N, TILE_N);
+        } catch (_) {
+          return false;
+        }
+      }
+      let it = null;
+      try {
+        it = img.mgTile(pick.x0, pick.z0, pick.m, TILE_N, tileImg.data);
+      } catch (_) {
+        it = null;
+      }
+      if (!it || typeof it.next !== 'function') {
+        pick.failed = 9;
+        continue;
+      }
+      tileJob = { t: pick, it };
+    }
+    let r = null;
+    try {
+      r = tileJob.it.next();
+    } catch (_) {
+      tileJob.t.failed = 9;
+      tileJob = null;
+      continue;
+    }
+    if (!r.done) continue;
+    const t = tileJob.t;
+    tileJob = null;
+    if (r.value !== true) {
+      t.failed++;
+      continue;
+    }
+    const cv = tileFree.pop() || document.createElement('canvas');
+    cv.width = cv.height = TILE_N;
+    cv.getContext('2d').putImageData(tileImg, 0, 0);
+    t.canvas = cv;
+    t.ready = true;
+    tileStats.built++;
+    done = true;
+  }
+  if (done) {
+    evictTiles();
+    V.dirty = true;
+  }
+  return done;
+}
+
+// ------------------------------------------------------------------------------------------------
+// place names (vector only — nothing is baked into the map image)
+// ------------------------------------------------------------------------------------------------
+
+const FONT = '"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif';
+let cityAt = null; // {x, z} centroid of the city districts
+
+function cityCentre() {
+  if (cityAt) return cityAt;
+  const ds = G.world && G.world.districts;
+  let sx = 0;
+  let sz = 0;
+  let sw = 0;
+  if (ds) {
+    for (const d of ds) {
+      if (d.kind !== 'city' || !d.center) continue;
+      const w = Math.max(1, d.area || 1);
+      sx += d.center.x * w;
+      sz += d.center.z * w;
+      sw += w;
+    }
+  }
+  cityAt = sw > 0 ? { x: sx / sw, z: sz / sw } : { x: 350, z: 1000 };
+  return cityAt;
+}
+
+/** true when the label box (centre x, y, half extents) covers a drawn icon */
+function boxOnIcon(x, y, hw, hh) {
+  let n = 0;
+  for (let i = 0; i < V.placedN; i++) {
+    const b = V.placed[i];
+    if (Math.abs(b.x - x) < hw + b.r * 0.8 && Math.abs(b.y - y) < hh + b.r * 0.8) n++;
+  }
+  return n;
+}
+
+// label nudges (css px) tried in order; the first clear one wins, else the least covered
+const LABEL_NUDGE = [0, 0, 0, -22, 0, 22, 0, -40, 0, 40, -70, 0, 70, 0, 0, -62, 0, 62, -70, -30, 70, -30, -70, 30, 70, 30];
+function placeLabel(ctx, text, wx, wz, dy, size, weight, color, force) {
+  let x = sxOf(wx);
+  let y = syOf(wz) + dy;
+  if (x < -80 || x > V.w + 80 || y < -30 || y > V.h + 30) return false;
+  ctx.font = weight + ' ' + size + 'px ' + FONT;
+  const tw = ctx.measureText(text).width / 2 + 5;
+  const th = size * 0.65;
+  let best = 0;
+  let bestN = 1e9;
+  for (let i = 0; i < LABEL_NUDGE.length; i += 2) {
+    const n = boxOnIcon(x + LABEL_NUDGE[i], y + LABEL_NUDGE[i + 1], tw, th);
+    if (n < bestN) {
+      bestN = n;
+      best = i;
+      if (!n) break;
+    }
+  }
+  x += LABEL_NUDGE[best];
+  y += LABEL_NUDGE[best + 1];
+  if (labelHit(x, y, tw, th) && !force) return false;
+  ctx.lineWidth = Math.max(3, size * 0.24);
+  ctx.strokeStyle = 'rgba(5,7,14,.82)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+  return true;
+}
+
+function drawPlaceLabels(ctx) {
+  const w = G.world;
+  const ds = w && w.districts;
+  const z = V.zoom;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  // the city as a whole (island scale)
+  if (z < 0.16) {
+    const c = cityCentre();
+    placeLabel(ctx, 'ムゲンシティ', c.x, c.z, 0, Math.round(Math.max(15, Math.min(19, 13 + z * 60))), 900, '#2DE2E6');
+  }
+  if (ds) {
+    // towns (always), city districts (district scale), nature regions / islands (island scale)
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < ds.length; i++) {
+        const d = ds[i];
+        const c = d.center;
+        if (!c || !Number.isFinite(c.x) || (c.x === 0 && c.z === 0) || !d.name) continue;
+        if (pass === 0) {
+          if (d.kind !== 'town' || z > 1.4) continue;
+          placeLabel(ctx, d.name, c.x, c.z, -24, z < 0.16 ? 12 : 14, 800, '#FFD23F');
+        } else if (pass === 1) {
+          if (d.kind !== 'city' || z < 0.14 || z > 1.1 || !(d.radius < 1500)) continue;
+          placeLabel(ctx, d.name, c.x, c.z, -28, Math.round(Math.max(12, Math.min(20, 11 + z * 20))), 900, 'rgba(236,240,255,.92)');
+        } else {
+          if (d.kind === 'city' || d.kind === 'town' || z > 0.3) continue;
+          placeLabel(ctx, d.name, c.x, c.z, 0, d.kind === 'island' ? 11 : 12, 700, d.kind === 'island' ? 'rgba(210,240,255,.85)' : 'rgba(226,232,214,.72)');
+        }
+      }
+    }
+  }
+  // the peak and the lake
+  if (z < 0.7) {
+    const pk = w && w.sites && w.sites.peak;
+    if (pk && Number.isFinite(pk.x)) {
+      const x = sxOf(pk.x);
+      const y = syOf(pk.z);
+      if (x > -40 && x < V.w + 40 && y > -40 && y < V.h + 40) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - 7);
+        ctx.lineTo(x + 6.5, y + 4.5);
+        ctx.lineTo(x - 6.5, y + 4.5);
+        ctx.closePath();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(5,7,14,.85)';
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        const hgt = w.stats && Number.isFinite(w.stats.peak) ? Math.round(w.stats.peak) : 0;
+        placeLabel(ctx, (pk.name || '無限岳') + (hgt ? ' ' + hgt + 'm' : ''), pk.x, pk.z, 16, 12, 800, '#ffffff', true);
+      }
+    }
+    const wb = w && w.waterBodies;
+    if (wb) {
+      for (let i = 0; i < wb.length; i++) {
+        const b = wb[i];
+        if (b.type !== 'lake' || !b.name || !Number.isFinite(b.x)) continue;
+        placeLabel(ctx, b.name, b.x, b.z, 0, 12, 700, 'rgba(214,240,255,.95)');
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// drawing
+// ------------------------------------------------------------------------------------------------
+
+/** index of the first placed box overlapping (x, y, r), else -1 */
+function overlapIndex(x, y, r) {
+  for (let i = 0; i < V.placedN; i++) {
+    const b = V.placed[i];
+    const dx = b.x - x;
+    const dy = b.y - y;
+    const rr = b.r + r;
+    if (dx * dx + dy * dy < rr * rr * 0.8) return i;
+  }
+  return -1;
+}
+
 function draw() {
   const ctx = V.ctx;
   if (!ctx || !V.w) return;
@@ -277,7 +596,11 @@ function draw() {
     const u1 = Math.min(img.width, Math.ceil((vx1 - ext.x0) * sx));
     const v1 = Math.min(img.height, Math.ceil((vz1 - ext.z0) * sz));
     if (u1 > u0 && v1 > v0) ctx.drawImage(img, u0, v0, u1 - u0, v1 - v0, ext.x0 + u0 / sx, ext.z0 + v0 / sz, (u1 - u0) / sx, (v1 - v0) / sz);
-    ctx.fillStyle = 'rgba(8,12,24,.3)';
+    // crisp terrain tiles fade in above zoom 0.3
+    const ta = V.zoom <= 0.3 ? 0 : Math.min(1, (V.zoom - 0.3) / 0.12);
+    if (ta > 0) drawTiles(ctx, vx0, vz0, vx1, vz1, ta);
+    else tileStats.pending = tileStats.wanted = 0;
+    ctx.fillStyle = ta > 0 ? 'rgba(8,12,24,' + (0.3 + 0.14 * ta).toFixed(3) + ')' : 'rgba(8,12,24,.3)';
     ctx.fillRect(vx0, vz0, vx1 - vx0, vz1 - vz0);
   }
   const mPerPx = 1 / k;
@@ -313,42 +636,20 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   V.placedN = 0;
   labelN = 0;
-  // district labels (large districts with a centre at the origin are skipped)
-  const ds = G.world && G.world.districts;
-  if (ds && V.zoom < 1.1 && V.zoom > 0.14) {
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const fs = Math.round(Math.max(12, Math.min(20, 11 + V.zoom * 20)));
-    ctx.font = '900 ' + fs + 'px "Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif';
-    ctx.lineJoin = 'round';
-    for (let i = 0; i < ds.length; i++) {
-      const d = ds[i];
-      if (!d.center || !(d.radius < 1500)) continue;
-      const x = sxOf(d.center.x);
-      const y = syOf(d.center.z) - 28;
-      if (x < -60 || x > V.w + 60 || y < -20 || y > V.h + 20) continue;
-      const tw = ctx.measureText(d.name).width / 2 + 6;
-      if (labelHit(x, y, tw, fs * 0.7)) continue;
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(5,7,14,.8)';
-      ctx.strokeText(d.name, x, y);
-      ctx.fillStyle = 'rgba(236,240,255,.92)';
-      ctx.fillText(d.name, x, y);
-    }
-  }
   // player arrow (placed first so icons avoid it)
   const pl = G.player;
   let yaw = 0;
   if (pl) yaw = pl.vehicle && Number.isFinite(pl.vehicle.yaw) ? pl.vehicle.yaw : Number.isFinite(pl.yaw) ? pl.yaw : 0;
   const px = sxOf(P.x);
   const py = syOf(P.z);
-  placeBox(px, py, 12, 'player', null);
+  placeBox(px, py, 13, 'player', null);
   // waypoint
   const wp = store.waypoint;
   if (wp) placeBox(sxOf(wp.x), syOf(wp.z) - 16, 14, 'waypoint', wp);
-  // blips
+  // blips (filtered by kind)
+  V.blipKinds.length = 0;
   for (const bl of store.blips.values()) {
-    if (bl.radarOnly || !blipPos(bl, B)) continue;
+    if (bl.radarOnly || !blipVisible(bl) || !blipPos(bl, B)) continue;
     let x = sxOf(B.x);
     let y = syOf(B.z);
     const s = bl.big ? 26 : 22;
@@ -372,10 +673,16 @@ function draw() {
     }
     ctx.globalAlpha = 1;
     placeBox(x, y, s / 2, 'blip', bl);
+    V.blipKinds.push(bl.kind || '');
   }
-  // POIs (priority order, decluttered)
+  // POIs: place by priority; a POI landing on another POI joins it as a cluster (+n badge, tap =
+  // zoom in), one landing on the player / a blip / the waypoint is dropped
+  const firstPoi = V.placedN;
+  V.poiTypes.length = 0;
   const pois = G.world && G.world.pois;
+  let shown = 0;
   if (pois) {
+    const s0 = V.zoom > 0.9 ? 24 : 21;
     for (let pass = 5; pass >= 0; pass--) {
       for (let i = 0; i < pois.length; i++) {
         const q = pois[i];
@@ -386,38 +693,104 @@ function draw() {
         const y = syOf(q.z);
         if (x < -20 || x > V.w + 20 || y < -20 || y > V.h + 20) continue;
         const sel = V.selected && V.selected.ref === q;
-        const s = sel ? 30 : V.zoom > 0.9 ? 24 : 21;
-        if (!sel && overlaps(x, y, s / 2)) continue;
-        if (sel) {
-          ctx.beginPath();
-          ctx.arc(x, y, s * 0.82, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(45,226,230,.22)';
-          ctx.fill();
+        const s = sel ? 30 : s0;
+        if (!sel) {
+          const hit = overlapIndex(x, y, s / 2);
+          if (hit >= 0) {
+            const b = V.placed[hit];
+            if (b.kind === 'poi' || b.kind === 'cluster') {
+              b.kind = 'cluster';
+              b.n++;
+            }
+            continue;
+          }
         }
-        drawBadge(ctx, x, y, s, st.icon, st.color, null);
         placeBox(x, y, s / 2, 'poi', q);
-        if (V.zoom > 1.2 || sel) {
-          ctx.font = '800 11px "Hiragino Sans","Noto Sans JP",system-ui,sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = 'rgba(5,7,14,.85)';
-          const label = q.name || st.label;
-          ctx.strokeText(label, x, y + s / 2 + 3);
-          ctx.fillStyle = '#fff';
-          ctx.fillText(label, x, y + s / 2 + 3);
-        }
+        V.poiTypes.push(q.type);
+        const b = V.placed[V.placedN - 1];
+        b.n = 1;
+        b.s = s;
+        b.sel = !!sel;
+      }
+    }
+    // draw the placed POIs / clusters
+    for (let i = firstPoi; i < V.placedN; i++) {
+      const b = V.placed[i];
+      const q = b.ref;
+      const st = poiStyle(q.type);
+      const x = b.x;
+      const y = b.y;
+      const s = b.s;
+      shown += b.n;
+      if (b.sel) {
+        ctx.beginPath();
+        ctx.arc(x, y, s * 0.82, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(45,226,230,.22)';
+        ctx.fill();
+      }
+      if (b.kind === 'cluster') {
+        // stacked look: a second ring behind
+        ctx.beginPath();
+        ctx.arc(x + 3, y - 3, s / 2, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(10,12,22,.85)';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = st.color;
+        ctx.globalAlpha = 0.55;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      drawBadge(ctx, x, y, s, st.icon, st.color, null);
+      if (b.kind === 'cluster') {
+        const t = b.n > 99 ? '99+' : String(b.n);
+        ctx.font = '800 10px ' + FONT;
+        const tw = Math.max(15, ctx.measureText(t).width + 8);
+        const cx = x + s * 0.42;
+        const cy = y - s * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(cx - tw / 2 + 7.5, cy - 7.5);
+        ctx.arc(cx + tw / 2 - 7.5, cy, 7.5, -Math.PI / 2, Math.PI / 2);
+        ctx.arc(cx - tw / 2 + 7.5, cy, 7.5, Math.PI / 2, Math.PI * 1.5);
+        ctx.closePath();
+        ctx.fillStyle = st.color;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(6,8,16,.9)';
+        ctx.stroke();
+        ctx.fillStyle = '#0a0c16';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(t, cx, cy + 0.5);
+      } else if (V.zoom > 1.2 || b.sel) {
+        ctx.font = '800 11px ' + FONT;
+        const label = q.name || st.label;
+        const hw = ctx.measureText(label).width / 2 + 3;
+        if (labelHit(x, y + s / 2 + 9, hw, 7.5) && !b.sel) continue;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(5,7,14,.85)';
+        ctx.strokeText(label, x, y + s / 2 + 3);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(label, x, y + s / 2 + 3);
       }
     }
   }
+  V.shownPois = shown;
+  V.drawnPois = V.placedN - firstPoi;
+  // place names on top of the icons, nudged off them when possible
+  drawPlaceLabels(ctx);
   // waypoint pin on top
   if (wp) drawPin(ctx, sxOf(wp.x), syOf(wp.z), 17, '#FF3D71');
-  // player arrow: north-up → angle = π − yaw
+  // player arrow: north-up → angle = π − yaw; always on top, outlined
   ctx.beginPath();
   ctx.arc(px, py, 15, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(45,226,230,.18)';
   ctx.fill();
-  drawArrow(ctx, px, py, Math.PI - yaw, 10, '#ffffff', 'rgba(6,8,16,.9)');
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(45,226,230,.6)';
+  ctx.stroke();
+  drawArrow(ctx, px, py, Math.PI - yaw, 10, '#ffffff', 'rgba(6,8,16,.95)');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   updateScale();
 }
@@ -689,6 +1062,12 @@ function tapAt(x, y) {
     }
   }
   if (G.audio) G.audio.play('ui_tap', { volume: 0.5 });
+  if (best && best.kind === 'cluster') {
+    // a cluster: zoom in around it
+    closeCard();
+    zoomAt(best.x, best.y, 2.4, true);
+    return;
+  }
   if (best) {
     showCard({ kind: best.kind, ref: best.ref });
     return;
@@ -750,10 +1129,15 @@ function buildChips(node) {
     const c = poiStyle(pois[i].type).cat;
     counts[c] = (counts[c] || 0) + 1;
   }
+  // owned properties / vehicles (blips with a category kind, e.g. eco_world's kind 'base')
+  for (const bl of store.blips.values()) {
+    const c = blipCategory(bl.kind);
+    if (c && !bl.radarOnly) counts[c] = (counts[c] || 0) + 1;
+  }
   const chips = [];
   for (const cat of POI_CATEGORIES) {
     if (cat.id !== 'all' && !counts[cat.id]) continue;
-    const ch = el('button', { class: 'mg-mv-chip' + (V.filter === cat.id ? ' on' : ''), attrs: { type: 'button' } });
+    const ch = el('button', { class: 'mg-mv-chip' + (V.filter === cat.id ? ' on' : ''), attrs: { type: 'button', 'data-cat': cat.id } });
     ch.innerHTML =
       (cat.id === 'all' ? icon(cat.icon, 16) : '<span class="dot" style="color:' + cat.color + '"></span>') + '<span>' + esc(cat.label) + '</span>' + (cat.id !== 'all' ? '<i>' + counts[cat.id] + '</i>' : '');
     onTap(ch, () => {
@@ -786,9 +1170,17 @@ function openView(container, data) {
   const legendBtn = iconButton('list', { label: '凡例', onTap: () => toggleLegend() });
   bar.appendChild(legendBtn);
   top.appendChild(bar);
-  const chips = el('div', { class: 'mg-mv-chips' });
+  const chips = el('div', { class: 'mg-mv-chips fr' });
   buildChips(chips);
   top.appendChild(chips);
+  // scroll fade cue: the row fades at the edge(s) that have more chips behind them
+  const chipFade = () => {
+    const max = chips.scrollWidth - chips.clientWidth;
+    chips.classList.toggle('fl', chips.scrollLeft > 4);
+    chips.classList.toggle('fr', max > 4 && chips.scrollLeft < max - 4);
+  };
+  chips.addEventListener('scroll', chipFade, { passive: true });
+  requestAnimationFrame(chipFade);
   root.appendChild(top);
   const side = el('div', { class: 'mg-mv-side' });
   side.appendChild(iconButton('plus', { label: 'ズームイン', onTap: () => zoomAt(V.w / 2, V.h / 2, 1.8, true) }));
@@ -853,6 +1245,11 @@ function openView(container, data) {
   const fz = d.focus && Number.isFinite(d.focus.z) ? d.focus.z : P.z;
   V.cx = V.tcx = fx;
   V.cz = V.tcz = fz;
+  if (d.zoom === 0 && !d.focus) {
+    const c = islandCentre({ x: 0, z: 0 });
+    V.cx = V.tcx = c.x;
+    V.cz = V.tcz = c.z;
+  }
   const z0 = d.zoom !== undefined ? levelZoom(d.zoom) : V.lastZoom || 0.55;
   V.zoom = clampZoom(G.flags && G.flags.test ? z0 : z0 * 0.8);
   V.tzoom = clampZoom(z0);
@@ -914,11 +1311,24 @@ export const mapView = {
     });
   },
 
+  /** setFilter(categoryId) — the category chip filter ('all' or a POI_CATEGORIES id, e.g. 'base') */
+  setFilter(id) {
+    V.filter = typeof id === 'string' && id ? id : 'all';
+    if (V.root) for (const n of V.root.querySelectorAll('.mg-mv-chip')) n.classList.toggle('on', n.dataset.cat === V.filter);
+    V.dirty = true;
+  },
+
   /** setZoom(level): 0 = whole island, 1 = district, 2 = street, or css px per meter */
   setZoom(z) {
     const nz = levelZoom(z);
     V.tzoom = nz;
     V.lastZoom = nz;
+    if (V.open && z === 0) {
+      const c = islandCentre({ x: 0, z: 0 });
+      V.tcx = c.x;
+      V.tcz = c.z;
+      V.follow = false;
+    }
     if (V.open) {
       V.anim = true;
       V.dirty = true;
@@ -927,6 +1337,26 @@ export const mapView = {
 
   get state() {
     return V;
+  },
+  /** street-zoom terrain tiles {ready, pending, built, wanted} (pending / wanted: on screen) */
+  get tileStats() {
+    let r = 0;
+    for (const t of tiles.values()) if (t.ready) r++;
+    tileStats.ready = r;
+    return tileStats;
+  },
+  /** builds the visible street-zoom tiles now (tests / screenshots); returns the count still missing */
+  flushTiles(maxMs) {
+    if (!V.open) return 0;
+    const t0 = performance.now();
+    const lim = maxMs > 0 ? maxMs : 4000;
+    draw();
+    while (performance.now() - t0 < lim) {
+      pumpTiles(50);
+      draw();
+      if (!tileStats.pending) break;
+    }
+    return tileStats.pending;
   },
 
   tick(rdt) {
@@ -944,6 +1374,7 @@ export const mapView = {
       }
       V.dirty = true;
     }
+    if (V.zoom > 0.3) pumpTiles(G.time && G.time.paused ? 8 : 4);
     if (V.follow && !V.anim) {
       focusPos(P);
       if (Math.abs(P.x - V.cx) + Math.abs(P.z - V.cz) > 0.5) {

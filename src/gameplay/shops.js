@@ -24,9 +24,70 @@ import { yen, toast, sfx, floatAt, entranceOf, wealthOf, isOpenAt, hoursLabel, r
 import { CATALOG, EXTRA_ITEMS, EXTRA_USES, GUN_TIERS, TIER_LEVEL, TIER_MISSIONS, gunTierUnlocked, deliver } from './eco_catalog.js';
 import { openDealer, openModGarage, openPaintShop, openFuel, serviceOpenFor, vehicleShop } from './eco_vehicle.js';
 import { style } from './eco_style.js';
+import { VEHICLE_DEFS } from '../entities/vehicles/defs.js';
 import { games } from './eco_games.js';
 
 const types = new Map();
+
+// ------------------------------------------------------------------------------------------------
+// road dealer presentation: karts are listed after the real cars, compact tab labels so every
+// class tab fits the panel width (the showroom itself is eco_vehicle.openDealer)
+// ------------------------------------------------------------------------------------------------
+
+const DEALER_TAB_LABEL = { car: '車', bike: '二輪', truck: '大型', bus: '大型', bicycle: '二輪' };
+const isKartId = (id) => {
+  const d = id && VEHICLE_DEFS[id];
+  return !!d && (d.engine === 'kart' || /kart/.test(String(id)));
+};
+
+/** arrangeDealerTabs(spec) — in place: kart rows after the cars, short tab labels */
+export function arrangeDealerTabs(spec, poi) {
+  if (!spec || !Array.isArray(spec.tabs)) return spec;
+  // bicycles join the motorbikes (二輪), buses the trucks (大型), so every tab fits the panel width
+  const merge = (into, from) => {
+    const a = spec.tabs.find((t) => t.id === into);
+    const b = spec.tabs.find((t) => t.id === from);
+    if (a && b && Array.isArray(a.items) && Array.isArray(b.items)) {
+      a.items = a.items.concat(b.items);
+      spec.tabs.splice(spec.tabs.indexOf(b), 1);
+    }
+  };
+  merge('bike', 'bicycle');
+  merge('truck', 'bus');
+  const disc = discountBadge(poi);
+  for (const t of spec.tabs) {
+    if (disc && Array.isArray(t.items)) for (const it of t.items) if (it && !it.badge && it.price > 0) it.badge = disc;
+    if (DEALER_TAB_LABEL[t.id]) t.label = DEALER_TAB_LABEL[t.id];
+    if (!Array.isArray(t.items) || t.items.length < 2) continue;
+    const cars = [];
+    const karts = [];
+    for (const it of t.items) (isKartId(it && it.id) ? karts : cars).push(it);
+    for (const it of karts) if (typeof it.sub === 'string') it.sub = it.sub.replace('乗用車', 'カート');
+    if (karts.length && cars.length) t.items = cars.concat(karts);
+  }
+  return spec;
+}
+
+/** the road dealer (eco_vehicle.openDealer) with the presentation above applied to its list */
+function openRoadDealer(poi) {
+  const U = G.ui;
+  if (!U || typeof U.listPanel !== 'function') return openDealer(poi, 'road');
+  const orig = U.listPanel;
+  U.listPanel = function (spec, ...rest) {
+    U.listPanel = orig;
+    try {
+      arrangeDealerTabs(spec, poi);
+    } catch (err) {
+      reportError(err, 'economy', 'dealer.tabs');
+    }
+    return orig.call(this, spec, ...rest);
+  };
+  try {
+    return openDealer(poi, 'road');
+  } finally {
+    if (U.listPanel !== orig) U.listPanel = orig;
+  }
+}
 
 /** entrance marker POI types → {label, icon, open (shop type), preset (greeter), hours} */
 const ENTRANCES = {
@@ -94,8 +155,27 @@ function clerkOf(poi) {
       /* ignore */
     }
   }
-  return greeters.get(poi.id) || null;
+  const gr = greeters.get(poi.id);
+  if (gr) return gr;
+  // any other live NPC working this counter (scripted clerks: isClerk + workplace)
+  const E = G.entities;
+  if (E && typeof E.query === 'function' && Number.isFinite(poi.x)) {
+    clerkHits.length = 0;
+    clerkAt.x = poi.x;
+    clerkAt.y = poi.y || 0;
+    clerkAt.z = poi.z;
+    try {
+      E.query(clerkAt, 40, isClerkFor, clerkHits);
+    } catch (_) {
+      clerkHits.length = 0;
+    }
+    for (const n of clerkHits) if (n.workplace && n.workplace.id === poi.id) return n;
+  }
+  return null;
 }
+const clerkHits = [];
+const clerkAt = { x: 0, y: 0, z: 0 };
+const isClerkFor = (e) => !!(e && e.isClerk && e.alive !== false && e.workplace);
 
 function poiPrice(base, poi, kind) {
   const E = G.economy;
@@ -106,8 +186,16 @@ function poiPrice(base, poi, kind) {
 // generic list shop
 // ------------------------------------------------------------------------------------------------
 
+/** 割引 badge text when the shop's district gives the hero discount (G.economy.discountAt) */
+function discountBadge(poi) {
+  const E = G.economy;
+  const d = E && typeof E.discountAt === 'function' && poi && typeof poi === 'object' ? E.discountAt(poi) : 0;
+  return d >= 0.01 ? '割引 ' + Math.round(d * 100) + '%' : null;
+}
+
 function itemRow(type, it, poi, handle, extra) {
   const price = it.price > 0 ? poiPrice(it.price, poi, it.kind) : it.price;
+  const disc = price > 0 && !it.badge && !it.owned ? discountBadge(poi) : null;
   return Object.assign({
     id: it.id,
     label: it.label,
@@ -121,7 +209,7 @@ function itemRow(type, it, poi, handle, extra) {
     locked: !!it.locked,
     lockedLabel: it.lockedLabel,
     owned: it.owned,
-    badge: it.badge,
+    badge: it.badge || disc || undefined,
     stats: it.stats,
     detail: it.maxQty > 1 || it.desc ? undefined : false,
     action: (_row, info) => {
@@ -212,6 +300,31 @@ function gunItems(tab, poi, handle) {
     out.push(itemRow('gun_shop', { id: 'parachute', label: 'パラシュート', icon: 'parachute', price: 5000, give: { item: 'parachute', n: 1 } }, poi, handle));
   }
   return out;
+}
+
+/** gadget rows (G.gadgets.shopItems): buying `gadget_<id>` unlocks the gadget; owned ones show 所持中 */
+function gadgetRaw() {
+  const Gd = G.gadgets;
+  let list = null;
+  try {
+    list = Gd && typeof Gd.shopItems === 'function' ? Gd.shopItems() : null;
+  } catch (err) {
+    reportError(err, 'shops', 'gadgets.shopItems');
+  }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const g of list) {
+    if (!g || typeof g.id !== 'string' || !(g.price > 0)) continue;
+    const owned = !!g.owned;
+    out.push({ id: g.id, label: g.name || g.id, sub: owned ? '所持中・ガジェットボタンで装備' : g.desc, desc: owned ? undefined : g.desc, icon: g.icon || 'gadget', price: g.price, owned, disabled: owned, give: { item: g.id, n: 1 }, gadget: g.gadget });
+  }
+  // not yet owned first, cheapest first
+  out.sort((a, b) => (a.owned ? 1 : 0) - (b.owned ? 1 : 0) || a.price - b.price);
+  return out;
+}
+
+function gadgetItems(poi, handle) {
+  return gadgetRaw().map((it) => itemRow('gun_shop', it, poi, handle));
 }
 
 function hospitalRaw() {
@@ -321,7 +434,8 @@ function lootItems(type, poi, handle) {
 function reportTheft(poi, severity) {
   const p = G.player;
   const pos = (poi && { x: poi.x, y: poi.y, z: poi.z }) || (p && p.pos);
-  if (G.police && G.police.reportCrime && pos) G.police.reportCrime('robbery', pos, { severity, instigator: p });
+  // grab-and-run (shelf / unattended till): shoplifting — armed hold-ups stay 'robbery'
+  if (G.police && G.police.reportCrime && pos) G.police.reportCrime('shoplifting', pos, { severity, instigator: p });
   G.events.emit('stimulus', { kind: 'theft', pos: p ? p.pos : pos, radius: 12, intensity: 0.5, source: p });
 }
 
@@ -932,7 +1046,8 @@ export const shops = registerSystem({
     const self = this;
     this.register({ type: 'gun_shop', name: '銃砲店', icon: 'weapon', hours: CATALOG.gun_shop.hours, open(poi) {
       const tabs = [{ id: 'weapons', label: '武器' }, { id: 'ammo', label: '弾薬' }, { id: 'armor', label: '防具' }];
-      openList('gun_shop', { name: '銃砲店', icon: 'weapon', tabs }, poi, { sub: '解禁ランク ' + (gunTierUnlocked() + 1) + ' / 4', itemsFor: (t, h) => gunItems(t || 'weapons', poi, h) });
+      if (gadgetRaw().length) tabs.push({ id: 'gadgets', label: 'ガジェット' });
+      openList('gun_shop', { name: '銃砲店', icon: 'weapon', tabs }, poi, { sub: '解禁ランク ' + (gunTierUnlocked() + 1) + ' / 4', itemsFor: (t, h) => (t === 'gadgets' ? gadgetItems(poi, h) : gunItems(t || 'weapons', poi, h)) });
       ecoHint('eco_guns', '射撃スキルやミッションの進行で、より強力な武器が解禁されます。', { title: '銃砲店', icon: 'weapon' });
       return true;
     }, items: [] });
@@ -950,6 +1065,10 @@ export const shops = registerSystem({
           return { id, label: W[wid].name + ' の弾薬', price: W[wid].ammoPrice, kind: 'ammo', give: { ammo: wid, n: W[wid].ammo } };
         }
         if (id === 'armor50') return { id, label: 'ボディアーマー', price: 5000, give: { armor: 50 } };
+        if (id.indexOf('gadget_') === 0) {
+          const g = gadgetRaw().find((x) => x.id === id);
+          if (g) return g;
+        }
         if (id === 'armor100') return { id, label: '重装アーマー', price: 12000, give: { armor: 100 } };
       }
       return orig.call(self, type, id);
@@ -970,7 +1089,7 @@ export const shops = registerSystem({
     } });
     this.register({ type: 'clothing_shop', name: 'ブティック', icon: 'shirt', open: (poi) => style.openShop(poi) });
     this.register({ type: 'barber', name: '理容室', icon: 'scissors', hours: [9, 20], open: (poi) => style.openBarber(poi) });
-    this.register({ type: 'car_dealer', name: 'カーディーラー', icon: 'car', open: (poi) => openDealer(poi, 'road') });
+    this.register({ type: 'car_dealer', name: 'カーディーラー', icon: 'car', open: (poi) => openRoadDealer(poi) });
     this.register({ type: 'hangar', name: '航空機販売', icon: 'plane', open: (poi) => openDealer(poi, 'air') });
     this.register({ type: 'helipad', name: 'ヘリ販売', icon: 'heli', open: (poi) => openDealer(poi, 'air') });
     this.register({ type: 'marina', name: 'マリンショップ', icon: 'boat', open(poi) {

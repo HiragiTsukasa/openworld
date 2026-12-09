@@ -356,6 +356,81 @@ export default async (page, h) => {
     h.assert(ent.has && ent.type === 'marker', 'shop entrance marker streamed in (' + ent.type + ')');
     h.assert(ent.acts.includes('shop'), 'entrance offers the shop interaction (' + ent.acts.join(',') + ')');
   }
+
+  // ---- map-eco wiring: gadget rows in the gun shop, hero-district discount, ferris wheel ticket -----
+  const wire = await h.evalG((G) => {
+    const o = {};
+    const E = G.economy;
+    const S = G.shops;
+    const Gd = G.gadgets;
+    E.set(2000000, 'test');
+    // gadgets: listed from G.gadgets.shopItems(), bought as gadget_<id>, owned state shown
+    const list = Gd.shopItems();
+    const notOwned = list.find((g) => !g.owned && g.price > 0 && g.price < 200000);
+    const ownedOne = list.find((g) => g.owned);
+    o.gadgets = list.length;
+    o.target = notOwned ? notOwned.id : null;
+    const gun = G.world.pois.find((q) => q.type === 'gun_shop');
+    if (notOwned) {
+      const m0 = E.money;
+      o.bought = S.buy('gun_shop', notOwned.id, { poi: gun });
+      o.unlocked = Gd.has(notOwned.gadget);
+      o.paid = m0 - E.money;
+      o.again = S.buy('gun_shop', notOwned.id, { poi: gun }); // owned now → refused
+    }
+    if (ownedOne) o.ownedRefused = S.buy('gun_shop', ownedOne.id, { poi: gun }) === false;
+    // the panel lists the tab with an owned row
+    G.debug.setTime(13);
+    S.open(gun || 'gun_shop');
+    o.tabs = [...document.querySelectorAll('.mg-tab')].map((n) => n.textContent.trim());
+    if (G.ui.panelOpen) G.ui.closePanel();
+    // hero discount: memory.discountAt(pos) → price and 割引 badge
+    const kon = G.world.pois.find((q) => q.type === 'convenience_store');
+    const M = G.worldEvents && G.worldEvents.memory;
+    if (kon && M) {
+      const plain = E.price(10000, { poi: kon, noDiscount: true });
+      M.addHero(kon, 1, 'test');
+      o.disc = E.discountAt(kon);
+      const cut = E.price(10000, { poi: kon });
+      const plain2 = E.price(10000, { poi: kon, noDiscount: true });
+      o.discOk = o.disc > 0.1 && Math.abs(cut - plain2 * (1 - o.disc)) <= 100 && plain > 0;
+      S.open(kon);
+      o.badge = [...document.querySelectorAll('.mg-panel *')].some((n) => n.children.length === 0 && /割引/.test(n.textContent));
+      if (G.ui.panelOpen) G.ui.closePanel();
+      M.reset();
+    }
+    // ferris wheel: ¥500 on landmark:ride {on:true}, once per ride, one toast
+    const toasts = [];
+    const orig = G.ui.notify;
+    G.ui.notify = function (t, opt) {
+      toasts.push(String(t));
+      return orig.apply(this, arguments);
+    };
+    try {
+      const fw = G.world.pois.find((q) => q.type === 'ferris_wheel') || null;
+      const m0 = E.money;
+      G.events.emit('landmark:ride', { poi: fw, on: true });
+      G.events.emit('landmark:ride', { poi: fw, on: true }); // duplicate start: not charged twice
+      o.ride = m0 - E.money;
+      o.rideToasts = toasts.length;
+      G.events.emit('landmark:ride', { poi: fw, on: false });
+      // broke: free ride, still one toast
+      E.set(100, 'test');
+      toasts.length = 0;
+      G.events.emit('landmark:ride', { poi: fw, on: true });
+      o.broke = E.money === 100 && toasts.length === 1;
+      G.events.emit('landmark:ride', { poi: fw, on: false });
+    } finally {
+      G.ui.notify = orig;
+    }
+    E.set(E.startMoney || 5000, 'test');
+    return o;
+  });
+  h.log('wiring ' + JSON.stringify(wire));
+  h.assert(wire.gadgets > 0 && wire.target && wire.bought === true && wire.unlocked === true && wire.paid > 0 && wire.again === false, 'gun shop sells gadget_<id> items that unlock the gadget');
+  h.assert(wire.ownedRefused !== false && wire.tabs.includes('ガジェット'), 'gadget tab listed, owned gadgets are not sold again (' + wire.tabs.join('/') + ')');
+  h.assert(wire.discOk && wire.badge, 'hero-district discount lowers prices and shows a 割引 badge (' + wire.disc + ')');
+  h.assert(wire.ride === 500 && wire.rideToasts === 1 && wire.broke, 'ferris wheel ride charges ¥500 once with one toast (' + wire.ride + ', ' + wire.rideToasts + ')');
   h.assert(sv.errors === base.errors && (ent.skip || ent.errors === base.errors), 'no errors in economy scenario');
   h.log('economy: robbery ¥' + rob.gained + ', business ¥' + biz.got + '/10h, completion ' + sv.o.completion + '%');
 };

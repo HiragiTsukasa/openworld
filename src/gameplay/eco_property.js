@@ -350,6 +350,30 @@ export const properties = {
     return { ok: true, text: p.name + ' を購入した' };
   },
 
+  /**
+   * grant(id, {source, quiet}) → {ok, text}: the deed changes hands for free (mission rewards,
+   * gifts). Same bookkeeping as buy() — stats, blips, `property:buy {prop, source}` (+
+   * `property:grant {prop, source}`) — without touching the money; `quiet` skips the banner
+   * (the mission pass screen lists the reward itself).
+   */
+  grant(id, opts) {
+    const o = opts || {};
+    const p = this.get(id);
+    if (!p) return { ok: false, text: '物件が見つかりません' };
+    if (p.owned) return { ok: false, text: 'すでに所有しています' };
+    p.owned = true;
+    if (p.kind === 'business') p.pending = 0;
+    this._countOwned();
+    if (!o.quiet) {
+      sfx('level_up', { volume: 0.6 });
+      if (G.ui && G.ui.banner) G.ui.banner(p.kind === 'business' ? 'ビジネス獲得' : '物件獲得', p.name, { style: 'pass', duration: 2.6 });
+    }
+    const src = o.source || 'grant';
+    G.events.emit('property:buy', { prop: p, source: src });
+    G.events.emit('property:grant', { prop: p, source: src });
+    return { ok: true, text: p.name + ' を手に入れた' };
+  },
+
   _countOwned() {
     let s = 0;
     let b = 0;

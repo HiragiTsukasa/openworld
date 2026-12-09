@@ -369,10 +369,38 @@ export default async (page, h) => {
     out.appId = G.phone ? G.phone.app : null;
     G.phone.close();
     G.debug.advance(0.3, { render: false });
+    out.objectText = [];
+    out.kmh = { rows: 0, bad: [] };
     for (const c of ['vehicles', 'people', 'animals', 'stunt', 'props', 'structures', 'weapons', 'items']) {
       S.openCatalog(c);
       G.debug.advance(0.2, { render: false });
       if (!G.ui.panelOpen) out.tabErrors.push(c + ':nopanel');
+      // every tab of the catalogue: no '[object …]' leaking into the text
+      const tabEls = [...document.querySelectorAll('.mg-lp .mg-tab')];
+      const seen = [document.body.innerText];
+      for (const tb of tabEls) {
+        tb.click();
+        G.debug.advance(0.05, { render: false });
+        seen.push(document.body.innerText);
+      }
+      if (seen.some((t) => t.includes('[object'))) out.objectText.push(c);
+      if (c === 'vehicles') {
+        // km/h like the dealer (maxSpeed m/s × 3.6), seats from the seat list
+        const text = seen.join('\n');
+        for (const id of Object.keys(G.vehicles.defs)) {
+          const d = G.vehicles.defs[id];
+          const name = d.name || d.model;
+          if (!name || !text.includes(name)) continue;
+          const dealer = Math.round(d.maxSpeed * 3.6);
+          const seats = Array.isArray(d.seats) ? d.seats.length : Number.isFinite(d.seats) ? d.seats : 1;
+          const want = dealer + ' km/h · ' + seats + '人乗り';
+          out.kmh.rows++;
+          if (!text.includes(want)) out.kmh.bad.push(id + ':' + want);
+        }
+        const pico = Object.keys(G.vehicles.defs).find((id) => /ピコ/.test(G.vehicles.defs[id].model || G.vehicles.defs[id].name || ''));
+        out.pico = pico ? Math.round(G.vehicles.defs[pico].maxSpeed * 3.6) : -1;
+        out.picoShown = pico ? text.includes(out.pico + ' km/h') : false;
+      }
       G.ui.closePanel();
       G.debug.advance(0.2, { render: false });
       if (G.phone.isOpen) G.phone.close();
@@ -390,6 +418,9 @@ export default async (page, h) => {
   h.assert(world.wind > 20, 'storm waves raise the wind');
   h.assert(world.tabs.length >= 8 && world.tabErrors.length === 0 && world.appId === 'creative', 'creative app: every tab + catalogue opens (' + world.tabErrors + ')');
   h.assert(world.newErrors.length === 0, 'app renders without errors (' + world.newErrors + ')');
+  h.assert(world.objectText.length === 0, 'catalogue text has no [object …] (' + world.objectText + ')');
+  h.assert(world.kmh.rows >= 10 && world.kmh.bad.length === 0, 'vehicle catalogue km/h + seats match the dealer (' + world.kmh.rows + ' rows, ' + world.kmh.bad.slice(0, 3) + ')');
+  h.assert(world.pico > 160 && world.pico < 190 && world.picoShown, 'ピコ shows ~175 km/h (' + world.pico + ')');
 
   // ---- build: place → save → load round-trip, undo, inspector ---------------------------------------------
   const build = await h.evalG((G) => {

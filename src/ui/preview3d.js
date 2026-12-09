@@ -55,6 +55,34 @@ function gradientTexture(stops, w, h, radial) {
   return t;
 }
 
+const _mb = new THREE.Box3();
+/**
+ * modelBox(obj, out) — bounds of what the model visibly is: visible meshes only, skipping glow /
+ * beam / light-cone helpers (transparent + no depth write + additive or faint) and anything tagged
+ * userData.noBounds / previewIgnore, so the camera fits the real body (a tiny kart is not framed
+ * as if its invisible headlight cones were part of it).
+ */
+function modelBox(obj, out) {
+  out.makeEmpty();
+  obj.updateMatrixWorld(true);
+  obj.traverseVisible((c) => {
+    if (!c.isMesh || !c.geometry) return;
+    const ud = c.userData;
+    if (ud && (ud.noBounds || ud.previewIgnore)) return;
+    const m = Array.isArray(c.material) ? c.material[0] : c.material;
+    if (m && m.transparent && m.depthWrite === false && (m.blending === THREE.AdditiveBlending || m.opacity < 0.6)) return;
+    if (c.isInstancedMesh) _mb.setFromObject(c);
+    else {
+      if (!c.geometry.boundingBox) c.geometry.computeBoundingBox();
+      if (!c.geometry.boundingBox) return;
+      _mb.copy(c.geometry.boundingBox).applyMatrix4(c.matrixWorld);
+    }
+    if (!_mb.isEmpty() && Number.isFinite(_mb.min.x + _mb.max.x + _mb.min.y + _mb.max.y)) out.union(_mb);
+  });
+  if (out.isEmpty()) out.setFromObject(obj);
+  return out;
+}
+
 function ensureScene() {
   if (S.scene) return;
   const scene = new THREE.Scene();
@@ -229,7 +257,9 @@ export function preview3D(obj, opts) {
     S.holder.add(obj);
     S.holder.position.set(0, 0, 0);
     S.holder.updateMatrixWorld(true);
-    _box.setFromObject(obj);
+    S.pivot.rotation.y = 0;
+    S.pivot.updateMatrixWorld(true);
+    modelBox(obj, _box);
     if (_box.isEmpty()) _box.set(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1, 0.5));
     _box.getSize(_size);
     _box.getCenter(_center);

@@ -339,6 +339,26 @@ function updateSigns() {
 }
 
 // ------------------------------------------------------------------------------------------------
+// landmark rides
+// ------------------------------------------------------------------------------------------------
+
+const RIDE_FEE = 500;
+let rideOn = false;
+
+function chargeRide(poi) {
+  const E = G.economy;
+  if (!E) return 0;
+  const name = (poi && poi.name) || '観覧車';
+  if (E.spend(RIDE_FEE, 'ride')) {
+    if (E.receipt) E.receipt({ shop: name, poi: poi && typeof poi === 'object' ? poi : null, lines: [{ label: '乗車券', qty: 1, price: RIDE_FEE }], total: RIDE_FEE, icon: 'ferris' });
+    G.events.emit('shop:purchase', { shop: 'ride', item: 'ride_ticket', price: RIDE_FEE, poi: poi || null });
+    return RIDE_FEE;
+  }
+  toast('所持金が足りないので、今回は係員のサービスで無料', 'info', 'ferris');
+  return 0;
+}
+
+// ------------------------------------------------------------------------------------------------
 // blips
 // ------------------------------------------------------------------------------------------------
 
@@ -594,8 +614,12 @@ export const world = {
     endVisit(poi || (visit && visit.poi));
   },
 
+  /** ticket price of a landmark ride (yen) */
+  rideFee: RIDE_FEE,
+
   reset() {
     clearBlips();
+    rideOn = false;
     visit = null;
     timers.length = 0;
     fx.greetT.clear();
@@ -630,6 +654,17 @@ export const world = {
       }
     });
     on('fasttravel:done', () => visit && endVisit(visit.poi));
+    // landmark rides (ferris wheel): ¥500 ticket, one receipt toast; short on cash = free ride
+    on('landmark:ride', (e) => {
+      if (!e) return;
+      if (!e.on) {
+        rideOn = false;
+        return;
+      }
+      if (rideOn) return;
+      rideOn = true;
+      chargeRide(e.poi || null);
+    });
   },
 
   start() {

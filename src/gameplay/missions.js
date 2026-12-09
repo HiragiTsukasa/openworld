@@ -119,16 +119,20 @@ function grantUnlocks(def, replay) {
   }
   if (u.property) {
     const P = G.economy && G.economy.properties;
-    if (P && Array.isArray(P.list) && P.buy) {
+    if (P && Array.isArray(P.list) && (P.grant || P.buy)) {
       const cands = P.list.filter((p) => p.kind === (u.property.kind || 'safehouse') && !p.owned && p.price > 0);
       cands.sort((a, b) => (u.property.best ? b.price - a.price : a.price - b.price));
       const p = cands[u.property.best ? Math.min(cands.length - 1, 2) : 0];
       if (p) {
-        // a gift: the deed's value is credited and spent at once (properties have no grant API)
-        G.economy.add(p.price, 'mission:property');
-        const r = safe(() => P.buy(p.id), 'grantProperty');
+        let r = null;
+        if (typeof P.grant === 'function') r = safe(() => P.grant(p.id, { source: 'mission', quiet: true }), 'grantProperty');
+        else {
+          // older economy without grant(): credit the deed's value and buy it at once
+          G.economy.add(p.price, 'mission:property');
+          r = safe(() => P.buy(p.id), 'grantProperty');
+          if (!(r && r.ok)) G.economy.spend(p.price, 'mission:property');
+        }
         if (r && r.ok) rows.push({ label: '物件: ' + p.name, icon: 'home' });
-        else G.economy.spend(p.price, 'mission:property');
       }
     }
   }

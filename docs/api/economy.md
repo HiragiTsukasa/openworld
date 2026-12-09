@@ -49,9 +49,12 @@ Bounded exploits:
 
 Penalties (`G.economy.penaltyFor(kind, level)` / `chargePenalty`): hospital 6 % of cash, min
 ¥1,000, max ¥120,000; arrest 5 % + ¥4,000 per wanted level, min ¥2,000, max ¥200,000; never
-more than the cash on hand, rounded to ¥100 (¥1,000 above ¥10k). Until the respawn flow in
-`player.js` calls `chargePenalty`, any `hospital` / `fine` charge above the fair fee is refunded
-at once (`refund`, 保険適用… toast). Insurance on a destroyed owned
+more than the cash on hand, rounded to ¥100 (¥1,000 above ¥10k). The respawn / busted flows in
+`player.js` call `chargePenalty('hospital' | 'arrest', level)` (the fine uses the wanted level at
+the moment of the arrest) and show one toast; no refund follows. A `hospital` / `fine` charge
+made any other way above the fair fee is still refunded at once (`refund`, 保険適用… toast).
+Ferris wheel ride (`landmark:ride {on: true}`): ¥500 (`ride`, receipt toast, `shop:purchase
+{shop: 'ride'}`), free with a toast when the player cannot pay; charged once per ride. Insurance on a destroyed owned
 vehicle: 8 % of its value (¥8k – ¥2.5M). Garage delivery ¥500.
 
 Money safety: `MONEY_MAX` = ¥999,999,999,999; `add` ignores NaN / ±Infinity and clamps,
@@ -69,7 +72,8 @@ money / bank, caps the ledger and ignores malformed sub-states and unknown ids.
 | `pay(n, reason, {silent})` → bool | spend + error sound / toast on failure |
 | `set(n, reason)` | absolute (tests, debug) |
 | `netWorth()` | money + bank + stock portfolio |
-| `price(base, {poi, pos, kind, noRep})` | district wealth ×0.9–1.3, district reputation (`G.npcs.reputation`) −12 %…+15 %, skill perks for `kind` `'garage' | 'ammo' | 'aircraft'`; nice rounding. No `poi`/`pos` → only perks. |
+| `price(base, {poi, pos, kind, noRep, noDiscount})` | district wealth ×0.9–1.3, district reputation (`G.npcs.reputation`) −12 %…+15 %, the hero-district discount (`discountAt`), skill perks for `kind` `'garage' | 'ammo' | 'aircraft'`; nice rounding. No `poi`/`pos` → only perks. |
+| `discountAt(poiOrPos)` → 0..0.15 | `G.worldEvents.memory.discountAt(pos)` (a district that loves the player); shops show a 割引 N% badge |
 | `sellPrice(base, {poi})` | what a shop pays |
 | `deposit(n | 'all')`, `withdraw(n | 'all')` → bool | reasons `bank:*`, emit `bank:change` |
 | `payInterest(days)`, `ledger(n)` → newest first `[{day, hour, delta, reason, label, money}]`, `flow()` | |
@@ -102,6 +106,7 @@ capped at 36 h of income.
 |---|---|
 | `list`, `get(id)`, `forPoi(poi)`, `homeId()`, `ownedIds()`, `isOwned(id)`, `completion()` | |
 | `buy(id)` → `{ok, text}` | emits `property:buy {prop}` |
+| `grant(id, {source, quiet})` → `{ok, text}` | hands the deed over for free (mission rewards); money untouched; banner unless `quiet`; emits `property:buy {prop, source}` and `property:grant {prop, source}` |
 | `hourly(id)`, `accrue(hours)`, `collect(id, {remote})` → ¥, `collectAll({remote})`, `incomeSummary()` → `{pending, perDay}` | remote collection (phone) costs 5 %; emits `business:collect {prop, amount}` |
 | `garageList()` → records `{uid, id, color, plate, upgrades, home, state: 'stored'|'out'|'wrecked', live}` | |
 | `addVehicle({id, color, plate, upgrades, home})`, `store(vehicle, propId?)`, `deliver(uid, {free, near, instant, courier})`, `insure(uid, {deliver})`, `insuranceFee(uid)`, `sellVehicle(uid)`, `recordOf(vehicle)`, `freeSlots(def?)`, `bestHome(def, pos)` | stored vehicles respawn parked at their safehouse when the player is near; `garage:store`, `garage:deliver` |
@@ -180,10 +185,15 @@ camera roll / sway + blur, stumbles above 1.25), `luck`, `calm`. Emits `buff:cha
 | `get(type)`, `types`, `current`, `findItem(type, id)`, `isOpen(poiOrType)` | |
 | `open(poiOrType, payload?)` → bool | POI or type string; landmark counters call `open(poi)`, service bays `open(poi, servicePayload)`; respects opening hours; a dead clerk opens the unattended (loot) screen; re-entrant calls while a panel is opening are ignored |
 | `refuse(poi)` → bool | true when the clerk refuses service: wanted ≥ 1 (bubble + toast; ≥ 2 also reports `trespass`, at most every 30 s per shop) or the player is in a vehicle (except drive-in gas / dealer / hangar / helipad / marina). Exempt: police, hospital, paint / mod garage, safehouse, ATM, unattended counters. Checked by `open(poi)` without payload. |
-| `buy(type, itemId, {poi, qty, price})` → bool | spends, delivers (`give: {item | weapon | ammo | health | armor, n}`, `eat`, `buff`, `drink`, `sober`, `meal`, `onBuy`), `shop:purchase {shop, item, price, poi}` |
+| `buy(type, itemId, {poi, qty, price})` → bool | spends, delivers (`give: {item | weapon | ammo | health | armor, n}`, `eat`, `buff`, `drink`, `sober`, `meal`, `onBuy`), `shop:purchase {shop, item, price, poi}`; owned (`disabled`) rows are refused |
 | `sell(itemId, n, {poi, unit})` → ¥ | pawn / market / konbini buy-back |
-| `steal(type, itemId, poi)` → bool | shoplifting (stealth skill raises the odds; failure = theft report) |
-| `openWardrobe({home})`, `style` (`buyOutfit(partial, {poi})`, `haircut({style, color, beard})`, `owned`, `look`) | clothing / barber / home wardrobe with 3D preview; the look is saved and re-applied |
+| `steal(type, itemId, poi)` → bool | shoplifting (stealth skill raises the odds when a clerk — interior clerk, greeter or any live `isClerk` NPC whose `workplace.id` is the POI — is watching; caught = `shoplifting` crime, severity 0.5). Grab-and-run from an unattended till is also `shoplifting`; armed hold-ups stay `robbery` |
+| `openWardrobe({home})`, `style` (`buyOutfit(partial, {poi})`, `haircut({style, color, beard})`, `owned`, `look`) | clothing / barber / home wardrobe with 3D preview; the look persists in the player save (`player.look`) and is re-applied after load / respawn |
+
+Gun shop: a ガジェット tab lists `G.gadgets.shopItems()` as `gadget_<id>` items (buying one gives the
+inventory item, which unlocks the gadget); owned gadgets stay listed as 所持中 and cannot be bought
+again. Car dealer: short tabs (車 / 二輪 / トラック / バス, bicycles under 二輪), karts listed after
+the cars; the 3D preview frames the model's bounding box.
 | `vehicles` — `price(id, poi)`, `buy(id, {poi, color})`, `upgrade(v, kind)`, `respray(v, paintId, {paintShop})`, `repair(v)`, `repairCost(v)` | dealer / mod garage / paint shop actions without UI |
 | `games` — `slots.spin(bet, {instant, reels})`, `blackjack.deal(bet, rig?) / hit / stand / double`, `roulette.spin(bet, {type: 'num'|'red'|'black'|'odd'|'even'|'low'|'high', n}, {instant, result})`, `arcade.finish(reactionMs[], misses)`, `gym.finish(kind, good, reps)`, `stayAt(poi, 'rest'|'night'|'suite')`, `openCasino(poi, {tab})`, `house` → `{day, net, cap}` | in-game currency only; daily house limit ¥3M |
 | `robbery` → `{poi, paid, total, t, bank, alarm}` or null, `startRobbery(npc, {scripted})`, `stopRobbery()` | |
@@ -236,6 +246,6 @@ Phone apps: 銀行 (`bank`), 株 (`stocks`), 不動産 (`realestate`, map jump +
 記録 / 実績).
 
 Save keys: `economy` (money, bank, ledger, properties, garage, stocks, buffs, jobs), `shops`
-(owned clothes, look), `stats`. Each sub-state loads in its own try/catch; unknown property /
+(owned clothes; a copy of the look, applied only when an older save has no `player.look`), `stats`. Each sub-state loads in its own try/catch; unknown property /
 vehicle / ticker ids are dropped. Tests reset with `G.debug.resetState()` (money kept;
 properties, stocks, buffs, robberies, jobs, casino day and stats reset).

@@ -10,7 +10,7 @@ blocks progress.
 | file | role |
 |---|---|
 | `src/gameplay/sandbox.js` | system `sandbox` (order 88): spawn / caps / cheats / world / teleport / build / inspect API, save key `sandbox` |
-| `src/gameplay/sbx_app.js` | the クリエイティブ phone app (8 tabs) and the spawn catalogues (`G.ui.listPanel` with 3D previews) |
+| `src/gameplay/sbx_app.js` | the クリエイティブ phone app (8 tabs) and the spawn catalogues (`G.ui.listPanel` with 3D previews). Exports `vehicleKmh(def)` (`round(maxSpeed × 3.6)`, the dealer's figure) and `vehicleSeats(def)` (`seats.length`); the vehicle catalogue shows `NNN km/h · N人乗り` with the speed bar normalised to the fastest vehicle. The app's tab row scrolls sideways with an edge fade (`.fr` / `.fl`) while more tabs are off screen |
 | `src/gameplay/sbx_build.js` | build pieces (instanced, streamed, saved) and the placement controller (ghost, tool bar, undo) |
 | `src/gameplay/sbx_pieces.js` | piece definitions + procedural geometry (ramps, loop, pipe, pads, trampoline, ball …) |
 | `src/gameplay/sbx_chaos.js` | chaos effects (bounded, each with cleanup) |
@@ -289,7 +289,8 @@ Events: `photo:enter {}`, `photo:exit {}`, `photo:shot {count, shot, subjects}`,
 `tools/smoke.d/88_sandbox.mjs`: every vehicle id / NPC preset × mode / animal / prop / structure
 spawns within its cap; cheats measured (jump height, moon-gravity air time, sprint distance,
 stamina, invincibility, police, size, slow motion, flight, noclip through a block); world tools;
-every app tab and catalogue opens; build place → save → load round-trip, undo, inspector clone /
+every app tab and catalogue opens, no catalogue text contains `[object`, every vehicle row
+shows the dealer's km/h and its seat count (ピコ ≈ 175 km/h); build place → save → load round-trip, undo, inspector clone /
 delete; jetpack climbs, grapple pulls to a wall, wingsuit glides 8 s, drone flies on its own
 camera and returns, scanner / boombox / time watch / portals / magnet / skates / hoverboard;
 every chaos effect starts, stays bounded and leaves nothing behind.
