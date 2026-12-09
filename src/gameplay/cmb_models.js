@@ -477,6 +477,7 @@ function meshesOf(parts, own) {
   const out = [];
   for (const p of parts) {
     const m = new THREE.Mesh(p.geom, mat(p.key, own));
+    m.name = p.key;
     m.castShadow = true;
     m.receiveShadow = false;
     m.matrixAutoUpdate = true;
@@ -559,9 +560,14 @@ export function createProjectileModel(kind) {
       }
       K.add('glowOrange', sphere(0.022, 10), 0, 0, -0.22);
     } else if (kind === 'grenade') {
-      K.add('olive', sphere(0.034, 16), 0, 0, 0, 0, 0, 0, 1, 1.22, 1);
-      for (let i = -1; i <= 1; i++) K.add('dark', torusZ(0.0345, 0.002, 20), 0, i * 0.014, 0, Math.PI / 2);
-      K.add('gunmetal', cylY(0.014, 0.014, 0.03), 0, 0.052, 0);
+      // about twice life size, with a fuse light: it has to read in flight on a phone screen
+      K.add('olive', sphere(0.064, 18), 0, 0, 0, 0, 0, 0, 1, 1.2, 1);
+      for (let i = -1; i <= 1; i++) K.add('dark', torusZ(0.0648, 0.0038, 22), 0, i * 0.027, 0, Math.PI / 2);
+      for (let i = 0; i < 6; i++) K.add('dark', torusZ(0.0648, 0.003, 18), 0, 0, 0, 0, (i / 6) * Math.PI);
+      K.add('gunmetal', cylY(0.027, 0.03, 0.05), 0, 0.094, 0);
+      K.add('gunmetal', box(0.012, 0.12, 0.034), 0.055, 0.052, 0, 0, 0, -0.3);
+      K.add('silver', torusZ(0.022, 0.004, 14), -0.045, 0.1, 0);
+      K.add('glowRed', sphere(0.021, 10), 0, 0.13, 0);
     } else if (kind === 'molotov') {
       K.add('glass', cylY(0.034, 0.031, 0.17), 0, 0.0, 0);
       K.add('glass', cylY(0.031, 0.013, 0.06), 0, 0.115, 0);

@@ -14,6 +14,7 @@ const _d = new THREE.Vector3();
 const _p = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 const _t = { x: 0, y: 0, z: 0 };
+const BLINK_LIGHT = { distance: 6 };
 const _dmg = { type: 'explosion', source: null, instigator: null, point: null, dir: null, impulse: 0, weapon: '' };
 const _ex = { radius: 1, damage: 0, force: 0, instigator: null, source: null, fire: false, size: 1 };
 const _rayOpts = { excludeBody: null, filter: null };
@@ -63,6 +64,8 @@ class Projectile {
     this.body = null;
     this.mesh = null;
     this.trail = null;
+    this.light = null; // grenade: the blinking fuse light mesh
+    this.blink = false;
     this.off = null;
     this.target = null;
     this.stuck = null;
@@ -121,7 +124,7 @@ export const projectiles = {
       p.radius = 0.2;
       if (G.fx && G.fx.trail) {
         try {
-          p.trail = G.fx.trail({ pos: p.pos, style: 'rocket', width: 0.35 });
+          p.trail = G.fx.trail({ entity: p, pos: p.pos, style: 'rocket', width: 0.35 });
         } catch (_) {
           p.trail = null;
         }
@@ -130,10 +133,22 @@ export const projectiles = {
       makeBody(p);
       if (p.kind === 'molotov' && G.fx && G.fx.trail) {
         try {
-          p.trail = G.fx.trail({ pos: p.pos, style: 'spark', color: 0xffa040, width: 0.08, life: 0.3, preset: 'fire', rate: 18, scale: 0.35 });
+          p.trail = G.fx.trail({ entity: p, pos: p.pos, style: 'spark', color: 0xffa040, width: 0.08, life: 0.3, preset: 'fire', rate: 18, scale: 0.35 });
         } catch (_) {
           p.trail = null;
         }
+      } else if (p.kind === 'grenade' && G.fx && G.fx.trail) {
+        // a thin smoke ribbon draws the arc; the fuse light (update) says where it is now
+        try {
+          p.trail = G.fx.trail({ entity: p, pos: p.pos, style: 'smoke', color: 0xe4e2dc, width: 0.11, grow: 0.5, life: 1.1, alpha: 0.5 });
+        } catch (_) {
+          p.trail = null;
+        }
+      }
+      p.light = null;
+      p.blink = false;
+      if (p.kind === 'grenade' && p.mesh) {
+        for (let i = 0; i < p.mesh.children.length; i++) if (p.mesh.children[i].name === 'glowRed') p.light = p.mesh.children[i];
       }
     }
     try {
@@ -208,6 +223,17 @@ export const projectiles = {
       } else if (p.body && G.physics && !G.physics.bind) {
         p.mesh.position.copy(p.pos);
       }
+      if (p.light) {
+        // fuse light: blinks faster and faster towards the bang, each blink throws a red glint
+        const left = p.fuse > 0 ? p.fuse - p.t : 9;
+        const on = Math.sin(p.t * (left < 0.9 ? 46 : left < 2 ? 24 : 13)) > -0.15;
+        p.light.visible = on;
+        if (on && !p.blink && G.fx && G.fx.lightFlash) {
+          const cam = G.camera ? G.camera.position : null;
+          if (!cam || cam.distanceToSquared(p.pos) < 45 * 45) G.fx.lightFlash(p.pos, 0xff3018, 7, 0.07, BLINK_LIGHT);
+        }
+        p.blink = on;
+      }
     }
   },
 };
@@ -268,7 +294,7 @@ function makeBody(p) {
   const ph = G.physics;
   if (!ph || !ph.RAPIER) return;
   const R = ph.RAPIER;
-  const desc = R.ColliderDesc.ball(p.kind === 'molotov' ? 0.06 : 0.05)
+  const desc = R.ColliderDesc.ball(p.kind === 'molotov' ? 0.06 : p.kind === 'grenade' ? 0.066 : 0.05)
     .setRestitution(p.kind === 'grenade' ? 0.38 : p.kind === 'sticky' ? 0.0 : 0.05)
     .setFriction(0.7)
     .setDensity(1);
@@ -482,6 +508,8 @@ function kill(p, exploded) {
     }
     p.trail = null;
   }
+  if (p.light) p.light.visible = true;
+  p.light = null;
   if (p.mesh) {
     releaseMesh(p.kind, p.mesh);
     p.mesh = null;

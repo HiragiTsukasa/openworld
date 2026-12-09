@@ -30,6 +30,90 @@ function lotLocal(lot, x, z, out) {
   return out;
 }
 
+const BG_CHUNK = 256; // m per grid chunk (one streaming chunk)
+const BG_N = 128; // 2 m cells per side
+const BG_MAX = 1536; // chunks kept (≈ 3 MB worst case; the oldest are forgotten beyond it)
+
+/**
+ * Session-persistent burnt ground: one 128 × 128 bitmap of 2 m cells per 256 m chunk, allocated
+ * on the first burn inside it (2 KB each). Unlike a list of circles it never forgets a big
+ * wildfire and a lookup is O(1).
+ *   mark(x, z, r) → cells newly marked     at(x, z) → boolean     count (burnt cells)     clear()
+ */
+export class BurnGrid {
+  constructor() {
+    this.map = new Map();
+    this.count = 0;
+    this._k = -1;
+    this._a = null;
+  }
+  _chunk(cx, cz, make) {
+    const key = (cx + 512) * 1024 + (cz + 512);
+    if (key === this._k && (this._a || !make)) return this._a;
+    let a = this.map.get(key) || null;
+    if (!a && make) {
+      if (this.map.size >= BG_MAX) {
+        const old = this.map.keys().next().value;
+        const oa = this.map.get(old);
+        for (let i = 0; i < oa.length; i++) {
+          let b = oa[i];
+          while (b) {
+            b &= b - 1;
+            this.count--;
+          }
+        }
+        this.map.delete(old);
+      }
+      a = new Uint8Array((BG_N * BG_N) >> 3);
+      this.map.set(key, a);
+    }
+    this._k = key;
+    this._a = a;
+    return a;
+  }
+  /** is the 2 m cell containing (x, z) burnt? */
+  at(x, z) {
+    if (!this.count) return false;
+    const cx = Math.floor(x / BG_CHUNK), cz = Math.floor(z / BG_CHUNK);
+    const a = this._chunk(cx, cz, false);
+    if (!a) return false;
+    const b = (Math.floor(z / CELL) - cz * BG_N) * BG_N + (Math.floor(x / CELL) - cx * BG_N);
+    return (a[b >> 3] & (1 << (b & 7))) !== 0;
+  }
+  /** burn every cell whose centre lies within r of (x, z) (always at least the cell under it) */
+  mark(x, z, r) {
+    if (!(x === x) || !(z === z)) return 0;
+    r = Math.max(0, Math.min(64, +r || 0));
+    const i0 = Math.floor((x - r) / CELL), i1 = Math.floor((x + r) / CELL);
+    const j0 = Math.floor((z - r) / CELL), j1 = Math.floor((z + r) / CELL);
+    const ic = Math.floor(x / CELL), jc = Math.floor(z / CELL);
+    const r2 = r * r;
+    let n = 0;
+    for (let j = j0; j <= j1; j++) {
+      const dz = (j + 0.5) * CELL - z;
+      for (let i = i0; i <= i1; i++) {
+        const dx = (i + 0.5) * CELL - x;
+        if (dx * dx + dz * dz > r2 && !(i === ic && j === jc)) continue;
+        const cx = Math.floor(i / BG_N), cz = Math.floor(j / BG_N);
+        const a = this._chunk(cx, cz, true);
+        const b = (j - cz * BG_N) * BG_N + (i - cx * BG_N);
+        const m = 1 << (b & 7);
+        if (a[b >> 3] & m) continue;
+        a[b >> 3] |= m;
+        n++;
+      }
+    }
+    this.count += n;
+    return n;
+  }
+  clear() {
+    this.map.clear();
+    this.count = 0;
+    this._k = -1;
+    this._a = null;
+  }
+}
+
 export class GrassField {
   constructor(parent) {
     const { mat } = vegMaterial({ name: 'grass', wind: { strength: 0.1, speed: 1.5, height: 0.9, flutter: 0.025 }, alphaTest: 0.05 });
@@ -39,6 +123,7 @@ export class GrassField {
     this.cx = 1e9;
     this.cz = 1e9;
     this.R = 0;
+    /** BurnGrid of G.vegetation (burnt ground grows no grass) */
     this.burns = null;
     this.count = 0;
   }
@@ -117,17 +202,7 @@ export class GrassField {
         const v = this.cellValue(Math.floor(px / CELL), Math.floor(pz / CELL));
         const w = (v & 255) / 255;
         if (w <= 0 || rnd(gx, gz, 504) > w * 1.25) continue;
-        if (burns && burns.length) {
-          let hit = false;
-          for (let i = 0; i < burns.length; i += 3) {
-            const bx = px - burns[i], bz = pz - burns[i + 1];
-            if (bx * bx + bz * bz < burns[i + 2] * burns[i + 2]) {
-              hit = true;
-              break;
-            }
-          }
-          if (hit) continue;
-        }
+        if (burns && burns.at(px, pz)) continue;
         const y = W.heightAt(px, pz);
         const dry = (v >> 8) / 255;
         const r1 = rnd(gx, gz, 505);

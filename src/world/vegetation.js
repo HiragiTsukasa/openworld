@@ -24,7 +24,7 @@ import { STRIDE, genTrees, genPlants, coarseGrid, cover, densityAt as natDensity
 import { build as buildAtlas, atlasReady, disposeAtlas } from './veg_tex.js';
 import { geometry, disposeModels } from './veg_models.js';
 import { U_CAM, vegMaterial, fadeMaterial, setFade, Pool, bakeImpostors, FarCards, canopyGeometry, canopyColor } from './veg_render.js';
-import { GrassField } from './veg_grass.js';
+import { GrassField, BurnGrid } from './veg_grass.js';
 
 const CHUNK = 256, HALF = 8192, SIDE = 64;
 const F_BROKEN = 1, F_BURNT = 2, F_PICKED = 4, F_GONE = 8;
@@ -79,7 +79,8 @@ export const vegetation = registerSystem({
   session: new Map(),
   picked: new Map(),
   datas: new Set(),
-  burns: [],
+  /** burnt ground, 2 m cells per chunk (BurnGrid, veg_grass.js) — never capped by fire size */
+  burnGrid: new BurnGrid(),
 
   provider: {
     name: 'vegetation',
@@ -118,7 +119,9 @@ export const vegetation = registerSystem({
     on('vehicle:collision', (e) => this._onVehicleHit(e));
     on('explosion', (e) => this._onExplosion(e));
     on('fire:start', (e) => {
-      if (e && e.pos) this.burnAt(e.pos, (e.fire && e.fire.radius) || 3);
+      // ground fires char what they burn cell by cell (G.fire → burnAt); anything else that
+      // catches fire (a car, a barrel) scorches the plants around it straight away
+      if (e && e.pos && !(e.fire && e.fire.ground)) this.burnAt(e.pos, (e.fire && e.fire.radius) || 3);
     });
     on('world:heights', () => {
       for (const d of this.datas) {
@@ -215,7 +218,7 @@ export const vegetation = registerSystem({
       }
     }
     this.grass = new GrassField(this.root);
-    this.grass.burns = this.burns;
+    this.grass.burns = this.burnGrid;
     this.canopy = new Pool(this.root, canopyGeometry(), fadeMaterial(new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, color: 0xffffff })), null, { cap: 2048, name: 'veg:canopy' });
     this._fades();
     return true;
@@ -584,8 +587,10 @@ export const vegetation = registerSystem({
       let R = this.D.grass;
       const above = this._camPos.y - (G.world && G.world.approxHeightAt ? G.world.approxHeightAt(cx, cz) : 0);
       if (above > R * 0.7) R = 0;
-      if (Math.hypot(cx - g.cx, cz - g.cz) > 3 || g.R !== R || g.dirty) {
+      // burns arrive in bursts while a fire moves: at most ~5 grass rebuilds a second for them
+      if (Math.hypot(cx - g.cx, cz - g.cz) > 3 || g.R !== R || (g.dirty && this._t - (g.builtT || 0) > 0.2)) {
         g.dirty = false;
+        g.builtT = this._t;
         g.rebuild(cx, cz, R, this.D.grassDensity * this.density);
       }
     }
@@ -923,10 +928,7 @@ export const vegetation = registerSystem({
       f += SPECIES[d.plants.data[i * STRIDE + 5] >> 3].fuel * 0.15;
       return false;
     });
-    for (let i = 0; i < this.burns.length; i += 3) {
-      const dx = x - this.burns[i], dz = z - this.burns[i + 1];
-      if (dx * dx + dz * dz < this.burns[i + 2] * this.burns[i + 2]) return clamp01(f * 0.1);
-    }
+    if (this.burnGrid.at(x, z)) return clamp01(f * 0.1);
     let g = 0;
     if (this.grass) {
       const v = this.grass.cellValue(Math.floor(x / 2), Math.floor(z / 2));
@@ -936,19 +938,29 @@ export const vegetation = registerSystem({
     return clamp01(f + g);
   },
 
+  /** burntAt(x, z) → true when the ground there has burnt this session (2 m cells) */
+  burntAt(x, z) {
+    return this.burnGrid.at(x, z);
+  },
+
   /**
-   * burnAt(pos, r) → number of trees / plants affected: trees turn into blackened snags, plants
-   * and grass inside r are removed, a scorch decal marks the ground. Persists for the session.
+   * burnAt(pos, r, opts?) → number of trees / plants affected: trees turn into blackened snags,
+   * plants and grass inside r are removed, the ground is recorded as burnt (burntAt) and a scorch
+   * decal marks it. Persists for the session. opts: {decal: false} no scorch decal (callers that
+   * draw their own char, e.g. G.fire), {trees: false} leave the trees standing, {keep: Set of
+   * treesNear() keys} trees to spare (still burning).
    */
-  burnAt(pos, r = 4) {
+  burnAt(pos, r = 4, opts) {
     if (!pos) return 0;
     r = Math.max(0.5, Math.min(60, +r || 4));
     let n = 0;
-    this._visit(pos.x, pos.z, r, false, (d, i) => {
+    const keep = opts && opts.keep && typeof opts.keep.has === 'function' && opts.keep.size ? opts.keep : null;
+    if (!opts || opts.trees !== false) this._visit(pos.x, pos.z, r, false, (d, i) => {
       const fl = d.tflags[i];
       if (fl & (F_BURNT | F_GONE)) return false;
       const sp = SPECIES[d.trees.data[i * STRIDE + 5] >> 3];
       if (sp.fuel < 0.2 || sp.id === 'stump') return false;
+      if (keep && keep.has(d.key * 65536 + i)) return false;
       this._setFlag(d, i, false, F_BURNT);
       this._dropCollider(d, i);
       n++;
@@ -962,11 +974,10 @@ export const vegetation = registerSystem({
       n++;
       return false;
     });
-    if (this.burns.length >= 64 * 3) this.burns.splice(0, 3);
-    this.burns.push(pos.x, pos.z, r * 0.9);
-    if (this.grass) this.grass.dirty = true;
-    this._dirty(true, true, false);
-    try {
+    const marked = this.burnGrid.mark(pos.x, pos.z, r * 0.9);
+    if (this.grass && marked) this.grass.dirty = true;
+    if (n) this._dirty(true, true, false);
+    if (!opts || opts.decal !== false) try {
       if (G.decals && G.decals.add) G.decals.add('scorch', new THREE.Vector3(pos.x, G.world.heightAt(pos.x, pos.z) + 0.05, pos.z), new THREE.Vector3(0, 1, 0), Math.min(12, r * 1.6));
     } catch (e) {
       /* optional */

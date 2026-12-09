@@ -27,6 +27,9 @@ const jobs = [];
 const pending = [];
 const wreckSeen = new WeakMap();
 const _v3 = new THREE.Vector3();
+const _front = { x: 0, y: 0, z: 0, dist: 0 };
+const FIRE_RETARGET = 3; // s between looks at where the fire is now
+const FIRE_FOLLOW = 30; // m from the truck to the nearest flames before it drives on
 let wreckScanT = 0;
 let nextJob = 1;
 
@@ -139,6 +142,12 @@ export function dispatch(kind, pos, opts) {
     station: station ? { x: station.x, z: station.z, name: station.name } : null,
     target: o.target || null,
     targets: o.target ? [o.target] : [],
+    aim: null, // fire: {x, y, z} the crew hoses now (the burning cell nearest to the truck)
+    aimT: 0,
+    burning: true,
+    moves: 0, // fire: times the truck followed the front
+    work: 0, // seconds on the scene, all stops together
+    still: 0,
     vehicle: v,
     driver: null,
     crew: [],
@@ -168,6 +177,9 @@ export function dispatch(kind, pos, opts) {
 function arrive(job) {
   job.phase = 'onscene';
   job.t = 0;
+  job.crewDone = false;
+  job.aim = null;
+  job.aimT = 0;
   const v = job.vehicle;
   if (job.kind !== 'police') v.siren(false);
   if (v.setIndicator) v.setIndicator(2);
@@ -325,7 +337,10 @@ function jobTick(job, dt) {
   switch (job.phase) {
     case 'enroute': {
       const d = Math.hypot(v.pos.x - job.pos.x, v.pos.z - job.pos.z);
+      // following a fire: the road may not lead any closer — where it stops is where it works
+      job.still = job.moves > 0 && Math.abs(v.speed) < 0.6 ? job.still + dt : 0;
       if (d < 16 + v.halfLength && Math.abs(v.speed) < 1.2 && job.t > 2) arrive(job);
+      else if (job.still > 5 && job.t > 7) arrive(job);
       else if (job.t > 200 || (job.driver && job.driver.hopeless)) {
         // could not get there: give up quietly
         leave(job);
@@ -334,6 +349,10 @@ function jobTick(job, dt) {
     }
     case 'onscene':
       sceneTick(job, dt, distP);
+      break;
+    case 'regroup':
+      // fire: everybody back on the truck, then on to where it burns now
+      if (crewBack(job) || job.t > 20) redeploy(job);
       break;
     case 'return':
       if (crewBack(job) || job.t > 25) leave(job);
@@ -348,20 +367,120 @@ function jobTick(job, dt) {
   if (job.towed) tow(job);
 }
 
+/** fire crew: stand on the truck's side of the flames, a hose length back, fanned out */
+function crewToFire(job) {
+  const v = job.vehicle;
+  const aim = job.aim || job.pos;
+  let dx = v.pos.x - aim.x;
+  let dz = v.pos.z - aim.z;
+  const l = Math.hypot(dx, dz);
+  if (l > 0.5) {
+    dx /= l;
+    dz /= l;
+  } else {
+    dx = 1;
+    dz = 0;
+  }
+  const back = Math.min(7, Math.max(3, l - 3));
+  for (let i = 0; i < job.crew.length; i++) {
+    const n = job.crew[i];
+    const side = (i - (job.crew.length - 1) * 0.5) * 3.2;
+    crewGo(n, aim.x + dx * back - dz * side, aim.y, aim.z + dz * back + dx * side, 1.6);
+  }
+}
+
+/**
+ * fire: every few seconds the crew re-aims at the burning cell nearest to the truck — the
+ * fire's current front, not where it was when they were called. → true when the front has left
+ * the truck behind (> 30 m) and the crew packs up to follow it.
+ */
+function retargetFire(job) {
+  const F = G.fire;
+  const v = job.vehicle;
+  if (!job.aim) job.aim = { x: job.pos.x, y: job.pos.y, z: job.pos.z };
+  let c = null;
+  try {
+    c = F && typeof F.nearest === 'function' ? F.nearest(v.pos, 140, _front) : null;
+  } catch (_) {
+    c = null;
+  }
+  if (!c) {
+    job.burning = !!(F && F.at && !F.nearest && F.at(job.aim, 14));
+    return false;
+  }
+  job.burning = true;
+  const moved = Math.hypot(c.x - job.aim.x, c.z - job.aim.z);
+  job.aim.x = c.x;
+  job.aim.y = c.y;
+  job.aim.z = c.z;
+  if (c.dist > FIRE_FOLLOW && job.moves < 6 && job.t > 4 && Math.hypot(c.x - job.pos.x, c.z - job.pos.z) > 20) {
+    job.moves++;
+    stopJets(job);
+    job.pos.x = c.x;
+    job.pos.y = c.y;
+    job.pos.z = c.z;
+    job.phase = 'regroup';
+    job.t = 0;
+    for (const n of job.crew) if (n) n._goingBack = false;
+    return true;
+  }
+  if (moved > 2.5 && job.crewDone) crewToFire(job);
+  return false;
+}
+
+/** fire: drive on to the new front (job.pos) */
+function redeploy(job) {
+  const v = job.vehicle;
+  const d = job.driver;
+  job.phase = 'enroute';
+  job.t = 0;
+  job.still = 0;
+  job.crewDone = false;
+  if (v.setIndicator) v.setIndicator(0);
+  try {
+    v.siren(true);
+  } catch (_) {
+    /* no siren */
+  }
+  if (d && d.active) {
+    d.setMode('goto', { x: job.pos.x, y: job.pos.y, z: job.pos.z });
+  }
+}
+
+function aimJet(h, x, y, z, aim) {
+  if (!h || !h.pos || !h.dir) return;
+  h.pos.set(x, y, z);
+  const dx = aim.x - x;
+  const dz = aim.z - z;
+  const l = Math.hypot(dx, dz) || 1;
+  // a flat arc that lands on the flames, near or 45 m out
+  h.dir.set(dx, (aim.y - y) + 1.2 + l * 0.3, dz).normalize();
+  h.scale = Math.min(1.6, 0.6 + l * 0.05);
+  if (h.velocity) {
+    const extra = Math.max(0, l * 1.05 - 17);
+    h.velocity.set((dx / l) * extra, extra * 0.12, (dz / l) * extra);
+  }
+}
+
 function sceneTick(job, dt, distP) {
   const v = job.vehicle;
   const t = job.t;
   const seen = distP < 120;
+  job.work += dt;
   if (t < 0.8) return;
   if (!job.crewDone) {
     job.crewDone = true;
     if (seen) crewOut(job);
     // crew to the incident
-    for (let i = 0; i < job.crew.length; i++) {
-      const n = job.crew[i];
-      const a = (i / Math.max(1, job.crew.length)) * Math.PI * 2;
-      const r = job.kind === 'fire' ? 6 : 1.4;
-      crewGo(n, job.pos.x + Math.cos(a) * r, job.pos.y, job.pos.z + Math.sin(a) * r, job.kind === 'fire' ? 2 : 0.9);
+    if (job.kind === 'fire') {
+      retargetFire(job);
+      if (job.phase === 'onscene') crewToFire(job);
+    } else {
+      for (let i = 0; i < job.crew.length; i++) {
+        const n = job.crew[i];
+        const a = (i / Math.max(1, job.crew.length)) * Math.PI * 2;
+        crewGo(n, job.pos.x + Math.cos(a) * 1.4, job.pos.y, job.pos.z + Math.sin(a) * 1.4, 0.9);
+      }
     }
     if (job.kind === 'ambulance' && G.audio) G.audio.play('door_open', { pos: v.pos, volume: 0.6 });
     return;
@@ -395,36 +514,39 @@ function sceneTick(job, dt, distP) {
   }
   if (job.kind === 'fire') {
     const F = G.fire;
-    const burning = F && F.at ? F.at(job.pos, 14) : false;
-    if (seen && !job.jets.length && t > 2.5) {
+    job.aimT -= dt;
+    if (job.aimT <= 0 || !job.aim) {
+      job.aimT = FIRE_RETARGET;
+      if (retargetFire(job)) return;
+    }
+    const aim = job.aim;
+    const burning = job.burning;
+    if (seen && !job.jets.length && t > 2.5 && burning) {
       // roof monitor on the truck + the crew's hose
       _v3.set(v.pos.x, v.pos.y + 3.3, v.pos.z);
-      jet(job, _v3, job.pos);
+      jet(job, _v3, aim);
       for (let i = 0; i < job.crew.length && i < 1; i++) {
         const n = job.crew[i];
         if (n && n.pos) {
           _v3.set(n.pos.x, n.pos.y + 1.1, n.pos.z);
-          jet(job, _v3, job.pos);
+          jet(job, _v3, aim);
         }
       }
     }
-    // keep the hose nozzles on the crew
+    // keep the monitor and the hose nozzles on the fire as it (and the crew) moves
+    if (job.jets.length) aimJet(job.jets[0], v.pos.x, v.pos.y + 3.3, v.pos.z, aim);
     for (let i = 1; i < job.jets.length; i++) {
       const n = job.crew[i - 1];
-      const h = job.jets[i];
-      if (n && h && h.pos) {
-        h.pos.set(n.pos.x, n.pos.y + 1.1, n.pos.z);
-        h.dir.set(job.pos.x - n.pos.x, 1.2, job.pos.z - n.pos.z).normalize();
-      }
+      if (n && n.pos) aimJet(job.jets[i], n.pos.x, n.pos.y + 1.1, n.pos.z, aim);
     }
     if (t > 4 && F && F.extinguish && ((t | 0) !== ((t - dt) | 0))) {
       try {
-        if (t > 7 || !seen) F.extinguish(job.pos, 12);
+        if (t > 7 || !seen) F.extinguish(aim, 12);
       } catch (err) {
         reportError(err, 'traffic', 'extinguish');
       }
     }
-    if ((t > 9 && !burning) || t > 45) {
+    if ((t > 9 && !burning) || job.work > 150) {
       stopJets(job);
       job.phase = 'return';
       job.t = 0;

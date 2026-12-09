@@ -36,6 +36,7 @@ const MAX_ENTITY_FIRES = 28;
 const MAX_SPILLS = 160;
 const FAR_SIM = 150; // m: beyond → quarter-rate simulation
 const DROP_DIST = 460; // m: beyond → dropped
+const MONITOR_REACH = 45; // m: a standing fire truck's roof monitor
 const UP = new THREE.Vector3(0, 1, 0);
 
 // fuel of the bare surface (vegetation adds to it); hard / wet surfaces never burn
@@ -55,8 +56,17 @@ const blocked = new Map(); // key → game time until which the cell cannot burn
 const spills = new Map(); // key → {x, y, z, t, leak}
 const fuelCache = new Map(); // key → ground fuel 0..1.2
 const leaks = new Map(); // vehicle → {left, t, lx, lz, dripT, instigator}
-const vegQueue = []; // x, z, treeish triples waiting for G.vegetation.burnAt
-const vegBlocks = new Set();
+const vegQueue = []; // x, y, z, r, flags (1: trees too, 2: may fell) of small G.vegetation.burnAt calls
+const blockQueue = []; // block key, due time: 8 m blocks the fire has left (stragglers char there)
+const vegBlocks = new Set(); // blocks queued / done
+const blockLive = new Map(); // block key → burning vegetation cells inside
+const crownTrees = new Set(); // G.vegetation tree keys with a crown fire (one cell owns a tree)
+const _trees = [];
+const _tp = { x: 0, y: 0, z: 0 };
+const burnCell = { decal: false, trees: false };
+const burnTree = { decal: false };
+const burnBlock = { decal: false, keep: crownTrees };
+const crownStat = { n: 0, top: 0, flames: 0 };
 const heatOf = new WeakMap(); // entity → {h, t}
 const proxies = [];
 const _near = [];
@@ -87,6 +97,7 @@ let emberAcc = 0;
 let puffAcc = 0;
 let plumeAcc = 0;
 const plumeOpts = { count: 2, scale: 3, life: 2, speed: 1.5 };
+const CROWN_EMBERS = { count: 7, scale: 1.3 };
 let proxyT = 0;
 let simMs = 0;
 let fxMs = 0;
@@ -289,7 +300,7 @@ function igniteCell(cx, cz, owner, burn, inten, kind, px, py, pz) {
   }
   if (cells.length >= cap) evictCell();
   if (cells.length >= cap) return null;
-  c = cellPool.pop() || { key: 0, cx: 0, cz: 0, x: 0, y: 0, z: 0, fuel: 0, burn0: 1, inten: 1, heat: 0, kind: 0, owner: null, spreadT: 0, wet: 0, seed: 0, age: 0, tall: 0, elevated: false, wall: false, far: false, contained: false, alive: false };
+  c = cellPool.pop() || { key: 0, cx: 0, cz: 0, x: 0, y: 0, z: 0, fuel: 0, burn0: 1, inten: 1, heat: 0, kind: 0, owner: null, spreadT: 0, wet: 0, seed: 0, age: 0, tall: 0, elevated: false, wall: false, far: false, contained: false, alive: false, blk: false, crownH: 0, tx: 0, ty: 0, tz: 0, tkey: 0 };
   const h = hash(cx, cz);
   c.key = key;
   c.contained = false;
@@ -319,10 +330,18 @@ function igniteCell(cx, cz, owner, burn, inten, kind, px, py, pz) {
   c.wall = false;
   c.far = false;
   c.alive = true;
+  c.blk = false;
+  c.crownH = 0;
   if (kind === 1) {
     const f = fuelCache.get(key);
     c.tall = f > 0.75 ? clamp((f - 0.75) * 2.6, 0, 1) : 0;
+    if (!c.elevated) {
+      c.blk = true;
+      const bk = keyOf(Math.floor(cx / VEG_BLOCK), Math.floor(cz / VEG_BLOCK));
+      blockLive.set(bk, (blockLive.get(bk) || 0) + 1);
+    }
   }
+  if (!c.elevated) attachCrown(c);
   cells.push(c);
   cellMap.set(key, c);
   owner.cells++;
@@ -330,6 +349,51 @@ function igniteCell(cx, cz, owner, burn, inten, kind, px, py, pz) {
   if (kind === 2) spills.delete(key);
   if (!c.elevated && hash(cz, cx) < 0.5) scorchWall(c);
   return c;
+}
+
+/**
+ * crown fire: a cell next to a standing tree owns it — flames climb into its crown while the
+ * cell burns and the tree chars to a snag when the cell burns out (saved when it is put out)
+ */
+function attachCrown(c) {
+  const V = G.vegetation;
+  if (!V || typeof V.treesNear !== 'function') return;
+  _tp.x = c.x;
+  _tp.y = c.y;
+  _tp.z = c.z;
+  let list = null;
+  try {
+    list = V.treesNear(_tp, 3, _trees);
+  } catch (_) {
+    list = null;
+  }
+  if (!list || !list.length) return;
+  let best = null;
+  let bd = 1e9;
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (!t || t.burnt || t.broken || !(t.height >= 3.5) || t.species === 'cactus' || crownTrees.has(t.key)) continue;
+    const dx = t.x - c.x;
+    const dz = t.z - c.z;
+    const d = dx * dx + dz * dz;
+    if (d < bd) {
+      bd = d;
+      best = t;
+    }
+  }
+  if (!best) return;
+  c.crownH = Math.min(26, best.height);
+  c.tx = best.x;
+  c.ty = Number.isFinite(best.y) ? best.y : c.y;
+  c.tz = best.z;
+  c.tkey = best.key;
+  crownTrees.add(best.key);
+  if (c.tall < 0.5) c.tall = 0.5;
+}
+
+function queueVeg(x, y, z, r, flags) {
+  if (vegQueue.length >= 5 * 220) return;
+  vegQueue.push(x, y, z, r, flags);
 }
 
 /** buildings do not burn: a flame next to a wall leaves soot on it */
@@ -383,17 +447,32 @@ function cellOut(c, burnt, silent) {
   const o = c.owner;
   if (o) o.cells--;
   c.owner = null;
-  if (burnt || c.fuel < c.burn0 * 0.55) {
+  const gone = burnt || c.fuel < c.burn0 * 0.55;
+  let bk = -1;
+  let left = 1;
+  if (c.blk) {
+    c.blk = false;
+    bk = keyOf(Math.floor(c.cx / VEG_BLOCK), Math.floor(c.cz / VEG_BLOCK));
+    left = (blockLive.get(bk) || 1) - 1;
+    if (left > 0) blockLive.set(bk, left);
+    else blockLive.delete(bk);
+  }
+  if (c.crownH > 0) {
+    // the tree this cell was burning: a snag now (unless the fire was put out in time)
+    crownTrees.delete(c.tkey);
+    if (gone && !c.far) queueVeg(c.tx, c.ty, c.tz, 0.8, 1 | (Math.random() < 0.1 ? 2 : 0));
+    c.crownH = 0;
+  }
+  if (gone) {
     blocked.set(c.key, c.contained ? now + 20 : Infinity);
     if (!c.elevated && !c.far) {
       if (c.kind === 1) {
-        // vegetation chars per 8 m block (bounded G.vegetation.burnAt calls)
-        const bx = Math.floor(c.cx / VEG_BLOCK);
-        const bz = Math.floor(c.cz / VEG_BLOCK);
-        const bk = keyOf(bx, bz);
-        if (!vegBlocks.has(bk) && vegQueue.length < 90) {
+        // the cell's own grass / plants go now; the whole 8 m block (trees no flame touched,
+        // leftovers) chars once the fire has left it — bounded G.vegetation.burnAt calls
+        queueVeg(c.x, c.y, c.z, 1.5, 0);
+        if (left <= 0 && bk >= 0 && !vegBlocks.has(bk) && blockQueue.length < 2 * 400) {
           vegBlocks.add(bk);
-          vegQueue.push((bx + 0.5) * VEG_BLOCK * CELL, (bz + 0.5) * VEG_BLOCK * CELL, c.tall);
+          blockQueue.push(bk, now + 5);
         }
         charGround(c);
       } else if (G.decals && G.decals.add && !silent) {
@@ -578,12 +657,12 @@ function isFireTruck(e) {
 
 /** fire trucks standing at a fire hose the nearest flames (roof monitor: one spot per tick each) */
 function truckMonitors(f) {
-  G.entities.query(f.pos, f.radius + 36, isFireTruck, _trucks);
+  G.entities.query(f.pos, f.radius + MONITOR_REACH, isFireTruck, _trucks);
   for (let k = 0; k < _trucks.length; k++) {
     const v = _trucks[k];
     if (v.velocity && v.velocity.x * v.velocity.x + v.velocity.z * v.velocity.z > 16) continue;
     let best = null;
-    let bd = 36 * 36;
+    let bd = MONITOR_REACH * MONITOR_REACH;
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i];
       const dx = c.x - v.pos.x;
@@ -602,10 +681,10 @@ function truckMonitors(f) {
       _v3.set(best.x - _v.x, 0, best.z - _v.z);
       const d = Math.max(1, _v3.length());
       _v3.multiplyScalar(1 / d);
-      _v3.y = 0.35 + d * 0.012;
+      _v3.y = 0.3 + d * 0.011 + (best.crownH > 0 ? 0.12 : 0);
       _v3.normalize();
       monitorOpts.dir = _v3;
-      monitorOpts.speed = clamp(0.8 + d * 0.05, 1, 2.6);
+      monitorOpts.speed = clamp(0.8 + d * 0.052, 1, 3.2);
       P.emit('water_jet', _v, monitorOpts);
       P.emit('steam', _v2, STEAM_OPTS);
     }
@@ -1053,6 +1132,44 @@ function tickLeaks(dt) {
   }
 }
 
+/** burnt-out cells / trees / blocks → G.vegetation.burnAt (the char patches are drawn here) */
+function flushVeg() {
+  const V = G.vegetation;
+  const ok = V && typeof V.burnAt === 'function';
+  try {
+    let n = Math.min(16, vegQueue.length / 5);
+    while (n-- > 0) {
+      const flags = vegQueue.pop();
+      const r = vegQueue.pop();
+      const z = vegQueue.pop();
+      const y = vegQueue.pop();
+      const x = vegQueue.pop();
+      if (!ok) continue;
+      _v.set(x, y, z);
+      V.burnAt(_v, r, flags & 1 ? burnTree : burnCell);
+      if (flags & 2 && V.breakAt) V.breakAt(_v, 0.8, { type: 'fire', pos: _v });
+    }
+    // one block the fire has left (re-armed when it caught again meanwhile)
+    for (let i = 0; i < blockQueue.length; i += 2) {
+      if (blockQueue[i + 1] > now) continue;
+      const bk = blockQueue[i];
+      blockQueue.splice(i, 2);
+      if (blockLive.get(bk) > 0) {
+        vegBlocks.delete(bk);
+        break;
+      }
+      const bx = Math.floor(bk / 16384) - KOFF;
+      const bz = (bk % 16384) - KOFF;
+      const x = (bx + 0.5) * VEG_BLOCK * CELL;
+      const z = (bz + 0.5) * VEG_BLOCK * CELL;
+      if (ok) V.burnAt(_v.set(x, groundY(x, z), z), 6, burnBlock);
+      break;
+    }
+  } catch (err) {
+    reportError(err, 'fire', 'vegetation');
+  }
+}
+
 // ---- fx --------------------------------------------------------------------------------------------
 
 function pickCell(camX, camZ, maxD) {
@@ -1104,7 +1221,9 @@ function updateProxies(cam) {
       if (c.heat < 0.5) continue;
       const dx = c.x - cam.x;
       const dz = c.z - cam.z;
-      const d = dx * dx + dz * dz;
+      let d = dx * dx + dz * dz;
+      if (d >= 75 * 75) continue;
+      if (c.crownH > 0 && c.age > 2) d *= 0.35; // torching trees first
       if (d >= bd) continue;
       let clash = false;
       for (let j = 0; j < proxies.length; j++) {
@@ -1118,10 +1237,12 @@ function updateProxies(cam) {
     }
     if (!best) break;
     p.cell = best;
-    p.ent.pos.set(best.x, best.y + 0.15, best.z);
+    // a burning tree: the emitter (flames, light, crackle) sits in its crown
+    if (best.crownH > 0) p.ent.pos.set(best.tx, best.ty + best.crownH * 0.55, best.tz);
+    else p.ent.pos.set(best.x, best.y + 0.15, best.z);
     p.ent.alive = true;
     try {
-      p.handle = G.fx.attachFire(p.ent, { size: best.kind === 1 ? 1.2 + best.tall * 0.6 : 1, smoke: false }) || null;
+      p.handle = G.fx.attachFire(p.ent, { size: best.crownH > 0 ? clamp(1.6 + best.crownH * 0.07, 1.8, 3) : best.kind === 1 ? 1.2 + best.tall * 0.6 : 1, smoke: false }) || null;
     } catch (_) {
       p.handle = null;
     }
@@ -1174,6 +1295,41 @@ function updateFx(dt) {
       if (d2 < 300 * 300) flames.glow(c.x, c.y, c.z, 7.5, s, heat * 0.8);
     }
   }
+  // crown fire: the flames climb the tree a cell owns and torch its crown
+  crownStat.n = 0;
+  crownStat.top = 0;
+  crownStat.flames = 0;
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    const H = c.crownH;
+    if (!(H > 0)) continue;
+    crownStat.n++;
+    const dx = c.tx - cam.x;
+    const dz = c.tz - cam.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 > 520 * 520) continue;
+    // climbs for the first seconds, dies back with the cell's fuel
+    const k = clamp((c.age - 0.8) / 3.5, 0, 1) * Math.min(1, c.heat * 1.15);
+    if (k < 0.08) continue;
+    const s = c.seed;
+    const heat = Math.min(1.25, c.heat);
+    const y0 = c.ty + H * (0.62 - 0.4 * k); // flame foot: from the lower crown down the trunk
+    const fh = H * (0.5 + 0.42 * k) * (0.9 + 0.2 * s);
+    const fw = clamp(H * 0.42, 2.2, 7) * (0.85 + 0.3 * ((s * 4.1) % 1));
+    flames.flame(c.tx, y0, c.tz, fw, fh, s + 0.19, heat);
+    crownStat.flames++;
+    if (y0 + fh - c.ty > crownStat.top) crownStat.top = y0 + fh - c.ty;
+    if (d2 < 160 * 160) {
+      const a = s * 6.283 + 2.1;
+      flames.flame(c.tx + Math.cos(a) * fw * 0.3, c.ty + H * 0.34, c.tz + Math.sin(a) * fw * 0.3, fw * 0.7, H * 0.5 * k * (0.8 + 0.4 * ((s * 7.7) % 1)), s + 0.53, heat * 0.95);
+      crownStat.flames++;
+      if (!low && d2 < 90 * 90) {
+        // trunk fire linking the ground flames to the crown
+        flames.flame(c.tx - Math.cos(a) * 0.4, c.ty + 0.3, c.tz - Math.sin(a) * 0.4, 1.5, H * 0.45 * k, s + 0.83, heat * 0.9);
+        crownStat.flames++;
+      }
+    }
+  }
   flames.end(G.time.now !== undefined ? G.time.now : now);
   if (!cells.length) {
     if (proxies.length) stopProxies();
@@ -1192,7 +1348,9 @@ function updateFx(dt) {
       const big = Math.min(2.6, 0.9 + Math.sqrt(c.owner ? c.owner.cells : 1) * 0.2 + c.tall * 0.5);
       smokeOpts.scale = big * (c.kind === 0 ? 0.75 : 1);
       smokeOpts.color = c.kind === 1 && c.tall < 0.4 ? GRASS_SMOKE : undefined;
-      P.emit(c.wet > 0.3 ? 'steam' : 'smoke_column', _v.set(c.x, c.y + 0.9 + c.tall, c.z), smokeOpts);
+      if (c.crownH > 0 && c.age > 2) _v.set(c.tx, c.ty + c.crownH * 0.8, c.tz);
+      else _v.set(c.x, c.y + 0.9 + c.tall, c.z);
+      P.emit(c.wet > 0.3 ? 'steam' : 'smoke_column', _v, smokeOpts);
     }
     if (smokeAcc > 3) smokeAcc = 3;
     // one tall plume over the biggest fire: the landmark you see from the other side of town
@@ -1215,7 +1373,8 @@ function updateFx(dt) {
     if (emberAcc >= 1) {
       emberAcc -= 1;
       const c = pickCell(cam.x, cam.z, 90);
-      if (c) P.emit('ember', _v.set(c.x, c.y + 0.6 + c.tall, c.z), { count: 3 + ((c.tall * 3) | 0), scale: 1 });
+      if (c && c.crownH > 0 && c.age > 2) P.emit('ember', _v.set(c.tx, c.ty + c.crownH * 0.75, c.tz), CROWN_EMBERS);
+      else if (c) P.emit('ember', _v.set(c.x, c.y + 0.6 + c.tall, c.z), { count: 3 + ((c.tall * 3) | 0), scale: 1 });
       if (emberAcc > 2) emberAcc = 2;
     }
     puffAcc += dt * Math.min(5, 1 + nearCells * 0.06);
@@ -1277,7 +1436,7 @@ function setCaps() {
 
 function buildFlames() {
   if (flames) flames.dispose();
-  flames = createFlameField(cap * 4 + 16);
+  flames = createFlameField(cap * 6 + 16);
   if (G.scene) G.scene.add(flames.mesh);
   // the burnt ground survives a quality change (only its ring size follows the first level seen)
   if (!chars) {
@@ -1480,6 +1639,34 @@ export const fire = registerSystem({
     return false;
   },
 
+  /**
+   * nearest(pos, maxDist=60, out?) → out {x, y, z, dist} of the burning ground cell closest to
+   * `pos` (the fire's front as seen from there), or null. Fire crews re-aim with it.
+   */
+  nearest(pos, maxDist, out) {
+    if (!pos || !cells.length) return null;
+    const m = maxDist > 0 ? maxDist : 60;
+    let best = null;
+    let bd = m * m;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      const dx = c.x - pos.x;
+      const dz = c.z - pos.z;
+      const d = dx * dx + dz * dz;
+      if (d < bd) {
+        bd = d;
+        best = c;
+      }
+    }
+    if (!best) return null;
+    const o = out || {};
+    o.x = best.x;
+    o.y = best.y;
+    o.z = best.z;
+    o.dist = Math.sqrt(bd);
+    return o;
+  },
+
   /** heatAt(pos) → 0..1.5 flame intensity at a point (0 = not in flames). */
   heatAt(pos) {
     if (!pos) return 0;
@@ -1583,6 +1770,11 @@ export const fire = registerSystem({
       flameCap: flames ? flames.cap : 0,
       chars: chars ? chars.count : 0,
       proxies: proxies.reduce((n, p) => n + (p.handle ? 1 : 0), 0),
+      proxyTop: proxies.reduce((m, p) => (p.handle && p.cell ? Math.max(m, p.ent.pos.y - p.cell.y) : m), 0),
+      crowns: crownStat.n,
+      crownFlames: crownStat.flames,
+      crownTop: crownStat.top,
+      vegQueue: vegQueue.length / 5 + blockQueue.length / 2,
       wind: env.wind,
       rain: env.rain,
       dry: env.dry,
@@ -1598,6 +1790,9 @@ export const fire = registerSystem({
     for (let i = cells.length - 1; i >= 0; i--) cellOut(cells[i], true, true);
     leaks.clear();
     vegQueue.length = 0;
+    blockQueue.length = 0;
+    blockLive.clear();
+    crownTrees.clear();
     stopProxies();
     if (resetBurnt) {
       blocked.clear();
@@ -1618,7 +1813,7 @@ export const fire = registerSystem({
     now = G.time.game;
     tick++;
     fuelMisses = 0;
-    if (!cells.length && !hearths.length && !entFires.length && !leaks.size && !vegQueue.length) {
+    if (!cells.length && !hearths.length && !entFires.length && !leaks.size && !vegQueue.length && !blockQueue.length) {
       if ((tick & 255) === 0) this._gc();
       simMs *= 0.95;
       return;
@@ -1634,23 +1829,12 @@ export const fire = registerSystem({
         reportError(err, 'fire', 'entity');
       }
     }
-    // charred vegetation, one block at a time
-    if (vegQueue.length) {
+    // charred vegetation: a batch every 0.3 s (one vegetation rebuild for all of them)
+    if (vegQueue.length || blockQueue.length) {
       vegT -= dt;
       if (vegT <= 0) {
         vegT = 0.3;
-        const tall = vegQueue.pop();
-        const z = vegQueue.pop();
-        const x = vegQueue.pop();
-        const V = G.vegetation;
-        if (V && V.burnAt) {
-          try {
-            V.burnAt(_v.set(x, groundY(x, z), z), 6);
-            if (tall > 0.3 && V.breakAt && Math.random() < 0.14) V.breakAt(_v, 2.4, { type: 'fire', pos: _v });
-          } catch (err) {
-            reportError(err, 'fire', 'vegetation');
-          }
-        } else if (G.decals && G.decals.add) G.decals.add('scorch', _v.set(x, groundY(x, z) + 0.04, z), UP, 6, { life: 400 });
+        flushVeg();
       }
     }
     if ((tick & 255) === 0) this._gc();

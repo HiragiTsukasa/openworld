@@ -400,6 +400,59 @@ function release(sound) {
 const JET = { def: null, shooter: null, emitter: null, idle: 0, loop: null, groundT: 0, dir: new THREE.Vector3(), pos: new THREE.Vector3(), active: false };
 const JET_PRESET = { flamethrower: 'flame_jet', water_gun: 'water_jet', fire_extinguisher: 'steam' };
 const JET_COLOR = { fire_extinguisher: 0xf4f6f8 };
+// flamethrower on the ground: every hit at least `spacing` m from the last ones leaves a burning
+// pool (so a sweep draws a line of fire, also on asphalt); a held jet tops its pool up; at most
+// `cap` pools burn at once — the oldest has to burn down before a new one is lit
+const FLAME_GROUND = { spacing: 1, size: 1.3, fuel: 10, cap: 24, refresh: 2.5 };
+const flameLit = []; // {x, y, z, t} of the pools still burning
+const flamePool = [];
+const flameStat = { ignitions: 0, refreshed: 0, capped: 0 };
+
+function lightGround(hit, shooter) {
+  const F = G.fire;
+  if (!F || typeof F.ignite !== 'function' || !hit || !hit.point) return false;
+  const now = G.time && Number.isFinite(G.time.game) ? G.time.game : 0;
+  const pt = hit.point;
+  let n = 0;
+  let near = null;
+  let nd = FLAME_GROUND.spacing * FLAME_GROUND.spacing;
+  for (let i = 0; i < flameLit.length; i++) {
+    const e = flameLit[i];
+    if (now - e.t >= FLAME_GROUND.fuel || now < e.t) {
+      flamePool.push(e);
+      continue;
+    }
+    flameLit[n++] = e;
+    const dx = e.x - pt.x;
+    const dy = e.y - pt.y;
+    const dz = e.z - pt.z;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d < nd) {
+      nd = d;
+      near = e;
+    }
+  }
+  flameLit.length = n;
+  if (near) {
+    if (now - near.t < FLAME_GROUND.refresh) return false;
+    near.t = now;
+    flameStat.refreshed++;
+  } else {
+    if (flameLit.length >= FLAME_GROUND.cap) {
+      flameStat.capped++;
+      return false;
+    }
+    const e = flamePool.pop() || { x: 0, y: 0, z: 0, t: 0 };
+    e.x = pt.x;
+    e.y = pt.y;
+    e.z = pt.z;
+    e.t = now;
+    flameLit.push(e);
+    flameStat.ignitions++;
+  }
+  F.ignite(pt, { size: FLAME_GROUND.size, instigator: shooter, fuel: FLAME_GROUND.fuel, normal: hit.normal });
+  return true;
+}
 
 const _jetRay = { excludeBody: null };
 const DOWN = new THREE.Vector3(0, -1, 0);
@@ -410,6 +463,10 @@ function jetFilter(e) {
 export const jets = {
   get active() {
     return JET.active;
+  },
+  /** flamethrower ground fire: {ignitions, refreshed, capped, burning, cap, spacing, size, fuel} */
+  get ground() {
+    return { ignitions: flameStat.ignitions, refreshed: flameStat.refreshed, capped: flameStat.capped, burning: flameLit.length, cap: FLAME_GROUND.cap, spacing: FLAME_GROUND.spacing, size: FLAME_GROUND.size, fuel: FLAME_GROUND.fuel };
   },
   get weapon() {
     return JET.def ? JET.def.id : '';
@@ -467,7 +524,7 @@ export const jets = {
     // ground / wall point
     JET.groundT -= 1 / Math.max(1, def.rate || 12);
     if (JET.groundT <= 0 && G.physics && G.physics.raycast) {
-      JET.groundT = 0.3;
+      JET.groundT = def.fire ? 0.14 : 0.3;
       _jetRay.excludeBody = shooter && shooter.body ? shooter.body : null;
       let hit = G.physics.raycast(origin, JET.dir, range, _jetRay);
       if (!hit) {
@@ -476,7 +533,7 @@ export const jets = {
         hit = G.physics.raycast(_v, DOWN, def.fire ? 2.4 : 4.5, _jetRay);
       }
       if (hit) {
-        if (def.fire && G.fire && G.fire.ignite && Math.random() < 0.7) G.fire.ignite(hit.point, { size: 0.9, instigator: shooter, fuel: 7, normal: hit.normal });
+        if (def.fire) lightGround(hit, shooter);
         // water soaks a spot in about three ticks, foam smothers almost at once
         if (def.extinguish && G.fire && G.fire.extinguish) G.fire.extinguish(hit.point, def.id === 'fire_extinguisher' ? 3.5 : 2.5, def.id === 'fire_extinguisher' ? 0.8 : 0.45);
         if (def.water && G.decals) G.decals.add('water', hit.point, hit.normal, 1.2 + Math.random(), { life: 25 });
