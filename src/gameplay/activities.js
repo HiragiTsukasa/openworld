@@ -371,12 +371,25 @@ export const activities = registerSystem({
   },
 
   appItems(cat) {
-    if (cat === 'collect') return collect.appItems(this);
-    if (cat === 'rec') return this.recordItems();
     const out = [];
-    for (const def of list) if (def.cat === cat && !def.hidden) out.push(itemFor(def));
-    if (cat === 'mini') for (const p of PARTS) if (p.appItems && p !== collect) for (const it of safe(() => p.appItems(this), 'appItems') || []) out.push(it);
-    if (cat === 'stunt') for (const it of stunts.appItems(this)) out.push(it);
+    const add = (p, fn) => {
+      if (!p || typeof p[fn] !== 'function') return;
+      const items = safe(() => p[fn](this), fn + ':' + p.name);
+      if (Array.isArray(items)) for (const it of items) out.push(it);
+    };
+    if (cat === 'rec') return this.recordItems();
+    if (cat === 'collect') {
+      add(collect, 'appItems');
+      add(minis, 'collectItems');
+      return out;
+    }
+    if (cat === 'stunt') add(stunts, 'appItems');
+    if (cat === 'mini') {
+      add(fish, 'appItems');
+      add(club, 'appItems');
+      add(minis, 'appItems');
+    }
+    for (const def of list) if (def.cat === cat && !def.hidden && !def.appHidden) out.push(itemFor(def));
     return out;
   },
 
