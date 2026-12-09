@@ -112,19 +112,25 @@ const _roll = { x: 0, y: 0, z: 0 };
 
 /**
  * the first heavy responder of a 4+ star level: a lane point close by that the camera does not
- * see, heading towards the player, with the shortest drive to them (A* on the road graph for
- * the first few candidates) — it turns up in seconds instead of half a minute
+ * see, heading towards the player, with the shortest drive to them — it turns up in seconds
+ * instead of half a minute. Every spot returned has a road route (A* on the lane graph, the
+ * likeliest candidates first): a spot picked by straight-line guess can be a dead end or the far
+ * side of a block, from where the driver has no way round and stops at the first wall.
+ * → {lane, s, x, y, z, len (m of road to the player)} | null
  */
+const ROUTE_N = 8;
+const routeCand = [];
+for (let i = 0; i < ROUTE_N; i++) routeCand.push({ lane: null, s: 0, x: 0, y: 0, z: 0, dist: 0, est: 0, len: 0 });
+const routeBest = { lane: null, s: 0, x: 0, y: 0, z: 0, len: 0 };
+
 function findRouteSpawn(minR, maxR) {
   const P = G.player;
   const roads = G.roads;
   if (!P || !P.pos || !roads || !roads.randomLaneNear) return null;
   const px = P.pos.x;
   const pz = P.pos.z;
-  let best = null;
-  let bestLen = Infinity;
-  let paths = 0;
-  for (let i = 0; i < 14; i++) {
+  let n = 0;
+  for (let i = 0; i < 16 && n < ROUTE_N; i++) {
     let c = null;
     try {
       c = roads.randomLaneNear(px, pz, minR, maxR);
@@ -151,29 +157,54 @@ function findRouteSpawn(minR, maxR) {
       dot = 0.5;
     }
     if (dot < 0.25) continue; // driving away: a U-turn or a lap round the block
-    let len = dist * (1.9 - dot * 0.6);
-    if (typeof roads.findPath === 'function' && paths < 5) {
-      paths++;
-      try {
-        const path = roads.findPath(c.x, c.z, px, pz);
-        len = path && path.length > 0 ? Math.max(dist, path.length) : dist * 3;
-      } catch (_) {
-        /* keep the estimate */
-      }
-    }
-    if (len < bestLen) {
-      bestLen = len;
-      best = best || { lane: null, s: 0, x: 0, y: 0, z: 0, len: 0 };
-      best.lane = c.lane;
-      best.s = c.s;
-      best.x = c.x;
-      best.y = c.y;
-      best.z = c.z;
-    }
-    if (len < dist * 1.3 && paths > 0) break;
+    // insertion sort by the straight-line guess
+    const est = dist * (1.9 - dot * 0.6);
+    let j = n++;
+    const slot = routeCand[j];
+    for (; j > 0 && routeCand[j - 1].est > est; j--) routeCand[j] = routeCand[j - 1];
+    routeCand[j] = slot;
+    slot.lane = c.lane;
+    slot.s = c.s;
+    slot.x = c.x;
+    slot.y = c.y;
+    slot.z = c.z;
+    slot.dist = dist;
+    slot.est = est;
   }
-  if (best) best.len = bestLen;
-  return best && bestLen < maxR * 2.4 ? best : null;
+  let best = null;
+  const canPath = typeof roads.findPath === 'function';
+  for (let i = 0, paths = 0; i < n && paths < 6; i++) {
+    const c = routeCand[i];
+    c.len = c.est;
+    if (canPath) {
+      paths++;
+      let path = null;
+      try {
+        path = roads.findPath(c.x, c.z, px, pz);
+      } catch (_) {
+        path = null;
+      }
+      if (!path || !(path.length > 0)) continue;
+      c.len = Math.max(c.dist, path.length);
+      // the driver itself gives up on a short hop that the network turns into a long detour
+      if (c.dist < 90 && c.len > Math.max(160, c.dist * 3.2) - 5) continue;
+    }
+    if (!best || c.len < best.len) best = c;
+    if (c.len < c.dist * 1.3) break;
+  }
+  for (let i = 0; i < n; i++) if (routeCand[i] !== best) routeCand[i].lane = null;
+  if (!best || best.len >= maxR * 2.4) {
+    if (best) best.lane = null;
+    return null;
+  }
+  routeBest.lane = best.lane;
+  routeBest.s = best.s;
+  routeBest.x = best.x;
+  routeBest.y = best.y;
+  routeBest.z = best.z;
+  routeBest.len = best.len;
+  best.lane = null;
+  return routeBest;
 }
 
 function seatCount(v) {
@@ -766,6 +797,7 @@ function exitCrew(u, keepDriver, room = Infinity) {
     if (keepDriver && o.seat === 0) continue;
     if (out >= room) break;
     out++;
+    o.ordered = true;
     try {
       o.npc.exitVehicle({ instant: false });
     } catch (err) {

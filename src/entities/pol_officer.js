@@ -9,7 +9,7 @@
 // sweeps, giving up on unreachable targets. Officers ride in their unit's vehicle and get in / out.
 
 import { G, reportError } from '../core/game.js';
-import { S, OFFICER, FIRE, rnd, pick, d2, wrapPi, shout, lineOfSight, isNight, cameraSees, radio, playerSpeed } from './pol_shared.js';
+import { S, OFFICER, FIRE, caps, rnd, pick, d2, wrapPi, shout, lineOfSight, isNight, cameraSees, radio, playerSpeed } from './pol_shared.js';
 
 export const ARREST_TIME = 3.2;
 const THINK = 0.2;
@@ -30,6 +30,10 @@ export class Officer {
     this.unit = unit || null;
     this.seat = Number.isFinite(seat) ? seat : -1;
     this.mode = npc.vehicle ? 'ride' : 'approach';
+    // false = belongs inside its unit's vehicle (seated crew); true once the unit ordered it out, it
+    // was accepted on foot, or it never had a seat. Only ordered officers count against the cap.
+    this.ordered = !npc.vehicle;
+    this.wasOut = false;
     this.weapon = '';
     this.handle = null;
     this.aiming = false;
@@ -201,12 +205,18 @@ export class Officer {
     const n = this.npc;
     const P = G.player;
     if (n.vehicle) {
+      if (this.wasOut) {
+        // back aboard
+        this.wasOut = false;
+        this.ordered = false;
+      }
       this.mode = 'ride';
       this.mountT = 0;
       this.sees = seesPlayer(this);
       if (this.sees) this.seeT = G.time.game;
       return;
     }
+    this.wasOut = true;
     if (n.state === 'ragdoll' || n.state === 'getup' || n.state === 'injured' || n.state === 'dead' || (n.stunnedUntil && n.stunnedUntil > G.time.now)) {
       this.burst = 0;
       this.arrestT = 0;
@@ -231,6 +241,16 @@ export class Officer {
     }
     this.sees = seesPlayer(this);
     if (this.sees) this.seeT = G.time.game;
+    // out of the vehicle without the unit's order — the NPC brain lets a passenger bail out under
+    // gunfire within 14 m of a slow vehicle, the unit's own guns included: join the others on foot
+    // while the cap has room, else get back in
+    if (!this.ordered) {
+      const v = u && u.v;
+      const usable = v && v.alive !== false && !v.wrecked && !u.gone && v.driver !== P && u.kind !== 'heli' && u.kind !== 'attack';
+      if (usable && countOnFoot() >= caps().foot + 2 && this.mount(dt)) return;
+      this.ordered = true;
+      this.mountT = 0;
+    }
     // the unit wants its crew back in the car (the player drove off)
     if (u && u.recall && u.v && u.v.alive !== false && !u.v.wrecked && this.mount(dt)) return;
     const recent = G.time.game - this.seeT < 1.5;
@@ -788,12 +808,12 @@ export function officersTick(dt) {
   }
 }
 
-/** officers on foot (alive, not standing down) */
+/** officers on foot (alive, not standing down, not a crew member on its way back aboard) */
 export function countOnFoot() {
   let c = 0;
   for (let i = 0; i < S.officers.length; i++) {
     const o = S.officers[i];
-    if (o.alive && !o.npc.vehicle && o.mode !== 'leave') c++;
+    if (o.alive && !o.npc.vehicle && o.mode !== 'leave' && o.ordered) c++;
   }
   return c;
 }

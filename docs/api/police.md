@@ -166,7 +166,9 @@ gets the velocity: `spawnAI`'s `speed` only seeds rail mode), a lower unit stand
 when the cap is full. The director insists on a short way round first (road path ≤ 95 m for four
 tries 0.15 s apart, then ≤ 135 m for two, × 0.8 for tracked units), then takes any route spot,
 then the normal spawn. It reaches the player within ~12 s, typically 4–9 s (`stats.fastHeavy`;
-`unit.fast`). Later units of the row use the normal spawn rules. `reset()` re-arms it, so every
+`unit.fast`). Every such spot has a road route to the player (the candidates are sorted by a
+straight-line guess and checked with `G.roads.findPath`, at most six per try; a hop the driver
+would reject as a long detour is skipped). Later units of the row use the normal spawn rules. `reset()` re-arms it, so every
 wanted episode gets its fast lead unit.
 
 Vehicles of the law carry a faction like their crews (`vehicle.faction`: `'police'`; `'army'` for
@@ -199,7 +201,12 @@ near the impact point or in the line of fire.
   on-foot cap: a crew steps out only while the officers on foot (and those still in the door)
   are below `caps.foot + 2`; the rest stay aboard and follow, once a second, as room frees up
   (three vehicles unloading at once used to field 11 on the low tier). A wrecked vehicle's
-  crew always bails out.
+  crew always bails out. `officer.ordered` tells the two kinds of exit apart: false for a seated
+  crew member (and again once it is back aboard), true when the unit ordered it out. A crew
+  member that finds itself outside without the order — the NPC brain lets a passenger bail out
+  and flee from gunfire within 14 m of a slow vehicle, the unit's own guns included — joins the
+  others while the cap has room, else walks back and gets in; until then it does not count
+  (`stats().onFoot` = alive, on foot, not standing down, `ordered`).
 - Crew in a car fire from the windows at level ≥ 3.
 - A downed officer: radio line, colleagues provoked, `police:officerDown {npc, byPlayer, killer}`.
 - NPC crimes: nearby officers deal with the offender; for serious ones (murder, gunfire,

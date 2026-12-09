@@ -111,6 +111,7 @@ export default async (page, h) => {
     const t0 = performance.now();
     const rows = [];
     let over = '';
+    let overWho = '';
     for (let l = 1; l <= 6; l++) {
       G.police.setLevel(l);
       const kinds = {};
@@ -123,7 +124,11 @@ export default async (page, h) => {
         maxVeh = Math.max(maxVeh, st.veh);
         maxAir = Math.max(maxAir, st.air);
         maxFoot = Math.max(maxFoot, st.onFoot);
-        if (st.veh > st.caps.veh || st.air > st.caps.air || st.onFoot > st.caps.foot + 3) over += l + ':' + st.veh + '/' + st.air + '/' + st.onFoot + ' ';
+        if (st.veh > st.caps.veh || st.air > st.caps.air || st.onFoot > st.caps.foot + 3) {
+          over += l + ':' + st.veh + '/' + st.air + '/' + st.onFoot + ' ';
+          // who is out there (kind, unit id, unit state, officer mode) — for the failure report
+          if (!overWho) overWho = G.police.officers.filter((o) => o.alive && !o.npc.vehicle).map((o) => o.kind[0] + (o.unit ? o.unit.id + (o.unit.def || o.unit.kind) + '/' + o.unit.state + (o.unit.standing ? '/sd' : '') : '-') + ':' + o.mode + ':' + o.npc.state).join(' ');
+        }
         for (const u of G.police.units) if (!u.standing) kinds[u.kind === 'car' || u.kind === 'adopted' ? u.def : u.kind] = 1;
         for (const o of G.police.officers) if (o.alive) kinds['o_' + o.kind] = 1;
       }
@@ -132,11 +137,11 @@ export default async (page, h) => {
     }
     const st = G.police.stats();
     P.arrest = arrest0;
-    return { rows, over, caps: st.caps, spawned: st.spawned, peak: st.peak, ms: Math.round(performance.now() - t0), errors: G.debug.errors.length, dist: G.police.units.map((u) => (u.v ? Math.round(Math.hypot(u.v.pos.x - P.pos.x, u.v.pos.z - P.pos.z)) : -1)).join(',') };
+    return { rows, over, overWho, caps: st.caps, spawned: st.spawned, peak: st.peak, ms: Math.round(performance.now() - t0), errors: G.debug.errors.length, dist: G.police.units.map((u) => (u.v ? Math.round(Math.hypot(u.v.pos.x - P.pos.x, u.v.pos.z - P.pos.z)) : -1)).join(',') };
   });
   h.log('escalation: ' + JSON.stringify(esc));
   const kindsAt = (l) => (esc.rows[l - 1] ? esc.rows[l - 1].kinds.split(',') : []);
-  h.assert(esc.over === '', 'unit counts stay within the quality caps (' + esc.over + ')');
+  h.assert(esc.over === '', 'unit counts stay within the quality caps (' + esc.over + (esc.overWho ? '| ' + esc.overWho : '') + ')');
   h.assert(kindsAt(1).includes('police') && kindsAt(1).includes('o_officer'), 'level 1 fields a cruiser and officers');
   h.assert(kindsAt(3).includes('heli') && kindsAt(3).includes('o_marksman'), 'level 3 adds a police helicopter with a marksman');
   h.assert(kindsAt(4).includes('swat_van') && kindsAt(4).includes('o_swat'), 'level 4 fields SWAT vans and SWAT');
@@ -373,7 +378,7 @@ export default async (page, h) => {
             const d = dist(van.v);
             out.minD = Math.min(out.minD, d);
             if (d < 32) out.arriveT = t;
-            if (Math.abs(t - Math.round(t)) < 0.01) out.trace.push(Math.round(d) + '/' + Math.round(Math.abs(van.v.speed || 0)) + '/' + van.state + '/' + (van.driver ? van.driver.mode : '-'));
+            if (Math.abs(t - Math.round(t)) < 0.01) out.trace.push(Math.round(d) + '/' + Math.round(Math.abs(van.v.speed || 0)) + '/' + van.state + '/' + (van.driver ? van.driver.mode : '-') + (Math.abs(van.v.speed || 0) < 1 && van.driver && van.driver.describe ? ' [' + van.driver.describe() + ' arrived=' + !!van.driver.arrived + ' route=' + !!van.driver.route + ']' : ''));
           }
         }
         if (out.arriveT > 0) delete out.trace; // kept for a failure report only
