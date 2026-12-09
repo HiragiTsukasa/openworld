@@ -446,9 +446,15 @@ const fishing = {
     const d = s.data;
     if (!d) return;
     if (d.phase === 'ready') {
-      d.power = 0.7;
-      cast(d);
-      d.flyT = 0.69;
+      // aim along the shore until a cast reaches open water (decks / moored hulls in the way)
+      const y0 = d.yaw;
+      for (let k = 0; k < 9 && d.phase === 'ready'; k++) {
+        d.yaw = y0 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.35;
+        d.power = 0.7;
+        cast(d);
+      }
+      if (d.phase === 'ready') d.yaw = y0;
+      else d.flyT = 0.69;
     } else if (d.phase === 'wait') d.biteT = 0;
     else if (d.phase === 'bite') hook(d);
     else if (d.phase === 'reel') {

@@ -294,6 +294,7 @@ function trackJump(dt) {
   const P = G.player;
   jp.t += dt;
   if (!v || v.wrecked || !P || P.vehicle !== v) {
+    if (jp.air && !jp.done) G.events.emit('activity:jump', { id: jp.J.id, phase: 'fail', reason: v && v.wrecked ? 'wrecked' : 'bailed' });
     endJumpFx(jp);
     jump = null;
     return;

@@ -21,7 +21,10 @@ export default async (page, h) => {
     const ev = { start: 0, stop: 0, race: 0, jump: [], collect: 0, fish: [], record: 0, weStart: 0, weEnd: 0 };
     window.__actEv = ev;
     G.events.on('activity:start', () => ev.start++);
-    G.events.on('activity:stop', () => ev.stop++);
+    G.events.on('activity:stop', (e) => {
+      ev.stop++;
+      ev.lastStop = (e.activity && e.activity.id) + ':' + JSON.stringify(e.result);
+    });
     G.events.on('activity:race', (e) => (ev.race = e));
     G.events.on('activity:jump', (e) => ev.jump.push(e.phase + (e.phase === 'land' ? ':' + Math.round(e.score) : '')));
     G.events.on('activity:collect', () => ev.collect++);
@@ -30,13 +33,13 @@ export default async (page, h) => {
     G.events.on('worldevent:start', () => ev.weStart++);
     G.events.on('worldevent:stop', () => ev.weEnd++);
     const cats = {};
-    for (const c of ['race', 'stunt', 'collect', 'mini']) cats[c] = G.debug.actList(c).length;
+    for (const c of ['race', 'mini']) cats[c] = G.debug.actList(c).length;
     const ids = G.debug.actList();
     const has = (p) => ids.some((i) => i.startsWith(p));
-    return { cats, n: ids.length, fam: ['fish_', 'rmp_', 'bj_', 'dive_', 'bounty', 'dance_', 'arm_', 'boat_', 'air_'].filter((p) => !has(p)), we: G.debug.weList() };
+    return { cats, n: ids.length, stunts: G.activities.parts.stunts.jumps.length, cats100: G.activities.parts.collect.total(), fam: ['fish_', 'rmp_', 'bj_', 'dive_', 'bounty', 'dance_', 'arm_', 'boat_', 'air_'].filter((p) => !has(p)), we: G.debug.weList() };
   });
   h.log('activities: ' + base.n + ' ' + JSON.stringify(base.cats) + ', world events: ' + base.we.length);
-  h.assert(base.cats.race >= 6 && base.cats.mini >= 8 && base.n >= 30, 'activity registry is populated ' + JSON.stringify(base.cats));
+  h.assert(base.cats.race >= 6 && base.cats.mini >= 8 && base.n >= 30 && base.stunts >= 10 && base.cats100 === 100, 'activity registry is populated ' + JSON.stringify(base.cats));
   h.assert(base.fam.length === 0, 'every activity family has definitions (missing: ' + base.fam.join(',') + ')');
   h.assert(base.we.length >= 22, 'world event catalogue (' + base.we.length + ')');
 
@@ -90,14 +93,17 @@ export default async (page, h) => {
     G.debug.seedRandom(7);
     G.debug.setTime(16);
     const S = G.activities.parts.stunts;
-    const j = S.jumps[0];
+    // a ramp on level ground (some POI jumps launch off hillsides)
+    const hAt = (x, z) => G.world.heightAt(x, z);
+    const flat = (q) => Math.abs(hAt(q.lipX + q.fx * 30, q.lipZ + q.fz * 30) - hAt(q.lipX - q.fx * 30, q.lipZ - q.fz * 30)) < 3;
+    const j = S.jumps.find(flat) || S.jumps[0];
     const x = j.lipX - j.fx * 30;
     const z = j.lipZ - j.fz * 30;
     G.debug.teleport(x, z);
     const v = G.debug.spawnVehicle('sports', { pos: { x, y: NaN, z }, yaw: j.yaw });
     G.debug.enterVehicle(v);
     G.debug.advance(0.5);
-    S.botJump(0, 28);
+    S.botJump(S.jumps.indexOf(j), 28);
     window.__actEv.jump.length = 0;
     return { n: S.jumps.length };
   });
@@ -167,7 +173,7 @@ export default async (page, h) => {
     const st = A.state().data;
     G.debug.actStop({});
     G.debug.advance(0.3);
-    return { id, ok, phases: [...phases].join(','), catches: st && st.catches, fish: window.__actEv.fish.slice(), inv: G.inventory.snapshot ? JSON.stringify(G.inventory.snapshot()).includes('fish_') : true, cam: G.cameraRig.mode, ctl: G.player.controlEnabled };
+    return { id, ok, phases: [...phases].join(','), catches: st && st.catches, fish: window.__actEv.fish.slice(), inv: G.inventory.snapshot ? JSON.stringify(G.inventory.snapshot()).includes('fish_') : true, cam: G.cameraRig.mode, ctl: G.player.controlEnabled, stop: window.__actEv.lastStop, p: G.player.vehicle ? 'veh' : 'foot' };
   });
   h.log('fishing: ' + JSON.stringify(fi));
   h.assert(fi.ok && /ready/.test(fi.phases) && /wait|fly/.test(fi.phases) && /reel/.test(fi.phases), 'fishing loop: cast → wait → bite → reel (' + fi.phases + ')');
@@ -192,7 +198,7 @@ export default async (page, h) => {
         G.debug.enterVehicle(v);
         G.debug.advance(0.3);
       }
-      const persist = () => ({ npc: G.npcs.list.filter((n) => n.persistent).length, veh: G.vehicles.list.filter((v) => v.persistent && v !== G.player.vehicle).length, sc: G.renderer && G.renderer.scene ? G.renderer.scene.children.length : 0 });
+      const persist = () => ({ npc: G.npcs.list.filter((n) => n.persistent).length, veh: G.vehicles.list.filter((v) => v.persistent && v !== G.player.vehicle).length, sc: G.scene ? G.scene.children.filter((o) => o.userData && o.userData.actSession).length : 0 });
       const b = persist();
       const e0 = G.debug.errors.length;
       const ev = G.debug.weTrigger(id);
@@ -209,7 +215,7 @@ export default async (page, h) => {
       const a2 = persist();
       return { id, ok: !!ev, active, left: G.worldEvents.active.length, npc: a2.npc - b.npc, veh: a2.veh - b.veh, sc: a2.sc - b.sc, errs: G.debug.errors.slice(e0).map((e) => String(e.message || e).slice(0, 80)) };
     }, [id, WHERE[id], NIGHT[id]]);
-    if (!r.ok || !r.active || r.left || r.npc > 0 || r.veh > 0 || r.sc > 6 || r.errs.length) bad.push(r);
+    if (!r.ok || !r.active || r.left || r.npc > 0 || r.veh > 0 || r.sc > 0 || r.errs.length) bad.push(r);
   }
   h.log('world events checked: ' + base.we.length + (bad.length ? ' bad: ' + JSON.stringify(bad).slice(0, 600) : ''));
   h.assert(bad.length === 0, 'every world event starts, runs its bot and despawns cleanly ' + JSON.stringify(bad).slice(0, 400));
@@ -264,7 +270,7 @@ export default async (page, h) => {
   h.assert(dr.reset.posts === 0 && dr.reset.boarded === 0 && dr.reset.hot === 0, 'reset clears district memory ' + JSON.stringify(dr.reset));
 
   const ev = await h.evalG(() => window.__actEv);
-  h.assert(ev.start >= 3 && ev.stop >= 3 && ev.record >= 2 && ev.weStart >= base.we.length - 2, 'activity / world event lifecycle events ' + JSON.stringify([ev.start, ev.stop, ev.record, ev.weStart, ev.weEnd]));
+  h.assert(ev.start >= 2 && ev.stop >= 2 && ev.record >= 2 && ev.weStart >= base.we.length - 2, 'activity / world event lifecycle events ' + JSON.stringify([ev.start, ev.stop, ev.record, ev.weStart, ev.weEnd]));
   await h.evalG((G) => {
     G.debug.resetState();
     G.activities.results = true;

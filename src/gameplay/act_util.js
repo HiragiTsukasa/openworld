@@ -174,8 +174,10 @@ export class Session {
   }
 
   add(obj) {
-    if (obj && G.scene) G.scene.add(obj);
-    if (obj) this._o.push(obj);
+    if (!obj) return obj;
+    if (G.scene) G.scene.add(obj);
+    obj.userData.actSession = true; // tests check nothing tagged is left in the scene after cleanup
+    this._o.push(obj);
     return obj;
   }
 

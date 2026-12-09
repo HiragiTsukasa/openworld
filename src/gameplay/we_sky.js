@@ -116,13 +116,22 @@ function streakPool(ev, n) {
 let whaleGeo = null;
 function whaleMesh() {
   if (!whaleGeo) {
-    whaleGeo = merge([
-      colored(new THREE.SphereGeometry(1, 18, 10), 0x2c3a4c, mat(0, 0, 0, 0, 0, 0, 2, 1.6, 7)),
-      colored(new THREE.SphereGeometry(1, 12, 8), 0xc9ced6, mat(0, -0.75, 0.6, 0, 0, 0, 1.6, 0.8, 5.4)),
-      colored(new THREE.BoxGeometry(5, 0.25, 1.6), 0x2c3a4c, mat(0, 0.2, -7.4, 0, 0, 0)),
-      colored(new THREE.BoxGeometry(0.4, 1.4, 1.4), 0x2c3a4c, mat(1.8, -0.4, 2, 0, 0, 0.9)),
-      colored(new THREE.BoxGeometry(0.4, 1.4, 1.4), 0x2c3a4c, mat(-1.8, -0.4, 2, 0, 0, -0.9)),
-    ]);
+    // humpback: tapered lathe body (head +z), pale grooved belly, long pectoral fins, flukes
+    const prof = [[0, -8.6], [0.35, -8], [0.9, -6], [1.45, -3.5], [1.8, -1], [1.9, 1.5], [1.75, 4], [1.3, 6], [0.7, 7.4], [0, 8]];
+    const body = new THREE.LatheGeometry(prof.map((q) => new THREE.Vector2(q[0], q[1])), 20);
+    body.rotateX(Math.PI / 2);
+    body.scale(1, 0.82, 1);
+    const DARK = 0x26323f;
+    const parts = [
+      colored(body, DARK),
+      colored(new THREE.SphereGeometry(1, 14, 8), 0xe2e6ea, mat(0, -0.62, 1.4, 0, 0, 0, 1.5, 1.0, 5.8)),
+      colored(new THREE.BoxGeometry(0.22, 0.5, 1.0), DARK, mat(0, 1.45, -3.6, -0.35, 0, 0)),
+    ];
+    for (const sd of [-1, 1]) {
+      parts.push(colored(new THREE.BoxGeometry(3.8, 0.16, 0.85), 0x3a4756, mat(sd * 3.2, -0.85, 3.1, 0, sd * 0.55, sd * -0.32)));
+      parts.push(colored(new THREE.BoxGeometry(2.7, 0.16, 1.25), DARK, mat(sd * 1.25, 0.05, -8.9, 0, sd * -0.38, 0)));
+    }
+    whaleGeo = merge(parts);
   }
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
   const mesh = new THREE.Mesh(whaleGeo, m);
@@ -133,13 +142,20 @@ function whaleMesh() {
 // ---- lantern strings -----------------------------------------------------------------------------------------------
 function lanterns(ev, cx, cy, cz, half, yaw) {
   const N = 4 * 11;
-  const geo = new THREE.SphereGeometry(0.32, 10, 8);
-  geo.scale(1, 1.3, 1);
-  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false });
+  // 提灯: a ribbed paper body (instance-tinted) between dark lacquered caps
+  const body = new THREE.SphereGeometry(0.3, 12, 9);
+  body.scale(1, 1.32, 1);
+  const geo = merge([
+    colored(body, 0xffffff),
+    colored(new THREE.CylinderGeometry(0.17, 0.19, 0.1, 10), 0x050302, mat(0, 0.4, 0, 0, 0, 0)),
+    colored(new THREE.CylinderGeometry(0.19, 0.17, 0.1, 10), 0x050302, mat(0, -0.4, 0, 0, 0, 0)),
+  ]);
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, fog: false });
   const im = new THREE.InstancedMesh(geo, m, N);
   const o = new THREE.Object3D();
   const c = new THREE.Color();
   const corners = [[-half, -half], [half, -half], [half, half], [-half, half]];
+  const rope = [];
   const ca = Math.cos(yaw);
   const sa = Math.sin(yaw);
   let k = 0;
@@ -156,7 +172,8 @@ function lanterns(ev, cx, cy, cz, half, yaw) {
       o.position.set(x, Math.max(cy, groundY(x, z)) + 4.6 - sag, z);
       o.updateMatrix();
       im.setMatrixAt(k, o.matrix);
-      im.setColorAt(k, c.setHex(i % 3 === 1 ? 0xfff1d6 : 0xff3a3a).multiplyScalar(2.2));
+      im.setColorAt(k, c.setHex(i % 3 === 1 ? 0xfff1d6 : 0xff4030).multiplyScalar(1.35));
+      rope.push(x, Math.max(cy, groundY(x, z)) + 5.0 - sag, z);
       k++;
     }
   }
@@ -168,6 +185,24 @@ function lanterns(ev, cx, cy, cz, half, yaw) {
     m.dispose();
   };
   ev.s.add(im);
+  // the rope the lanterns hang from (10 spans per side)
+  const seg = [];
+  for (let sd = 0; sd < 4; sd++) {
+    for (let i = 0; i < 10; i++) {
+      const a = (sd * 11 + i) * 3;
+      seg.push(rope[a], rope[a + 1], rope[a + 2], rope[a + 3], rope[a + 4], rope[a + 5]);
+    }
+  }
+  const rg = new THREE.BufferGeometry();
+  rg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  const rm = new THREE.LineBasicMaterial({ color: 0x1a1410 });
+  const rl = new THREE.LineSegments(rg, rm);
+  rl.frustumCulled = false;
+  rl.userData.dispose = () => {
+    rg.dispose();
+    rm.dispose();
+  };
+  ev.s.add(rl);
   // posts at the corners
   const pg = new THREE.CylinderGeometry(0.12, 0.14, 5, 8);
   const pm = new THREE.MeshStandardMaterial({ color: 0x5a3a22, roughness: 0.9 });
