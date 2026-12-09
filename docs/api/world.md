@@ -179,12 +179,42 @@ lot = `lot.y` (flat pads). Parking lots carry bays in `spots`. The lot RNG of a 
 seeded from the street's end positions (not its index), so editing one part of the road plan
 leaves lots elsewhere unchanged.
 
+* **Lot banks** (`bld_plan.lotBanks`, `BANK_RISE` 0.35 m): a pad is level, but the terrain is a
+  4 m lattice, so where the ground just outside an edge differs (a sloped street, a neighbouring
+  pad on another level) the cell straddling the edge carries the step up to ≈ 4.6 m into the lot
+  as a bank. Plans sample the final height 2.2 m outside the corners / edge midpoints (8
+  `sampleHeight` calls per lot) and inset the buildable rectangle off a rising bank (front ≤ 3 m,
+  other sides ≤ 5 m, ≥ 60 % of each axis kept: `plan.bank {x0, x1, z0, z1, drop}`); next to a
+  falling edge (> 1 m) buildings get a concrete foundation `b.plinth` (lot-relative y, down to
+  the lower ground). LOD0 adds concrete retaining walls (擁壁) just inside the back / side edges
+  in ≈ 4 m stepped sections: up to the higher ground beyond, or down to the lower ground with a
+  0.45 m parapet (visual only; the terrain collider carries the bank). Beyond the 4.5 m level
+  apron the natural ground blends back as an earth bank (3–10 m, `LotPads`).
+* **Runway approach** (`lots.js RUNWAY_CLEAR {half: 60, length: 1500, slope: 1/20, minH: 9}`):
+  past each threshold of `sites.runway`, within ±60 m of the centre line, nothing may rise above
+  the 1:20 surface from the threshold. `runwayClearZones(net)` gives the zones,
+  `approachCap(zones, cx, cz, w, d, yaw, y)` the height a rectangle may use; lots with less than
+  9 m are not made, the others carry `lot.maxH` and `bld_plan` drops any building whose top
+  (+ 4 m for roof clutter) would pierce it. Smoke 11 checks the plans and raycasts the glide
+  paths both ways.
+* **Façades**: `plan.party` (bits 2 back, 4 right, 8 left) marks lot sides with a built-up
+  neighbouring lot right against them; zakkyo rows draw a plain wall only on a true party wall
+  (`b.blank` face bits at LOD0, a row neighbour or `plan.party` at the lot edge); every face
+  looking onto a street, a crossing, a plaza or a gap carries the facade (smoke 60).
+
+POIs: the helipad lot is zone `special` (not a car park). Collectibles are 招き猫. Stunt jumps
+(`pois.js JUMP_DROP` 7 m): a landing window 11–55 m past the POI (beyond the lip) drops at most
+7 m below the ramp base, rises at most 1.5 m and stays out of water; candidates prefer a ≈ 2.5 m
+drop on even ground (smoke 10 asserts drop ≤ 8 m).
+
 POIs `{id, type, name (JP), x, y, z, yaw, lot | null, district, data}`; every type of §8.2
 exists, 14 safehouses. A POI on a lot stands 1.5 m inside its front edge, facing the street.
 The **new-game home** (first safehouse, `spawnPoint` on the sidewalk in front of it) is a home in
 南住宅街 on a quiet street (`street`, one lane each way, sidewalks, no ramp), on a straight
 stretch with no left turn, bridge or parking lot just ahead (a first drive from the door is
-clean), chosen among the first 400 candidates by an open-view score (few built lots / little
+clean). The established home lot near (1216, 1276) on the street (1228,1187)–(1193,1296)
+(`HOME_PIN`, any quiet fault-free home lot within 22 m) is taken first, so road-plan changes that
+re-seed lots nearby keep the spawn street; otherwise it is chosen among the first 400 candidates by an open-view score (few built lots / little
 relief 12–36 m across the street) plus distance to `HOME_HINT` (1122, 1036). `spawnPoint.yaw`
 looks down the street in the near lane's driving direction (slightly towards the road), so the
 title and the first frame show the street, the home and the starter car; other safehouses prefer south-east facing houses near
@@ -258,6 +288,20 @@ apart, grades ≤ 12 % (10 m baseline), no road through a lake or the sea. Route
 are smoothed and then **untangled** (a simplified switchback that folds over itself is turned
 into a plain hairpin by reversing the piece between the two crossing edges), so no road
 crosses itself (smoke 14).
+
+**Junction merge** (`roadplan.mergeJunctions`, `JUNCTION_MERGE` 16.5 m, last planning step):
+two at-grade intersections (≥ 3 edges each) closer than 16.5 m become one node — the lower id
+survives (or the `keep` node; it takes the position of the busier node), the short connector
+and any edge that would loop back to the node are dropped, a duplicate arm to the same far node
+keeps the higher road class, and an arm that would leave within ≈ 32° of another (cos > 0.85)
+is dropped when it is the minor street with a far node that stays connected (22°–32° forks of
+two major roads stay; under 22° the pair is left alone). Edges are
+re-pointed in place, so segment / node order (and every id that does not take part) is
+unchanged. Pairs with a grade-separated arm are left alone. Smoke 12 asserts no two
+intersections closer than 15 m and no segment looping to its own node. Interchange ramps sit on
+the ground: on a carriageway the nearest centre line wins the terrain flattening (as in
+`corridorAt`), so a ramp running next to the crossing road is not flattened to the other road's
+profile (smoke 12: 0 ramp profile samples off the ground).
 
 * **Segments** (`roads.segments[i]`): `type` (expressway arterial street alley rural dirt runway
   taxiway) and finer `cls` (+ ramp narrow mountain expressway3 …), `lanes` per direction,
@@ -479,6 +523,11 @@ of the island for intruding static / prop colliders (current result: none).
 ## Notes for other modules
 
 * Never assume chunk content exists outside the rings; query `G.world` (global, always ready).
+* Vegetation placement (`veg_place.js`, owned here, documented in vegetation.md) keeps trees out
+  of every `G.landmarks.list` footprint (lot, lotless and `lmv_*` virtual sites, +2.5 m), landmark
+  lots and the 焔島 crater (235 m), and street trees off the street furniture: the chunk's props
+  are replayed read-only with `prop_place.placeChunk` (same seed / road index as props.js) and a
+  tree keeps 0.9 m + the prop's radius (small 0.6, medium 1.0, big 1.8 m) clear (smoke 54).
 * Height-dependent placement: `heightAt` near the player; `G.terrain.lodHeight(x, z, lod)` for
   geometry shown only at a coarse LOD.
 * Fog / view distance belong to `G.sky`; the far terrain mesh covers the whole 16 km world.

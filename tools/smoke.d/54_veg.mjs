@@ -60,7 +60,24 @@ export default async (page, h) => {
       (G, kind) => {
         const V = G.vegetation;
         let p = G.player.pos;
-        if (kind !== 'here') {
+        const W = G.world;
+        // landmark footprints (lots, lotless and lmv_* virtual sites) and the crater floor
+        const lms = (G.landmarks && G.landmarks.list) || [];
+        const crater = W.sites && W.sites.crater;
+        if (kind === 'crater' || kind === 'landmark') {
+          let at = null;
+          if (kind === 'crater' && crater) at = { x: crater.x + 245, z: crater.z };
+          if (kind === 'landmark') {
+            const r = lms.find((q) => q.virtual && q.w > 0) || lms.find((q) => q.lotless && q.w > 0);
+            if (r) at = { x: r.cx + r.w / 2 + 6, z: r.cz };
+          }
+          if (!at) return { kind, skipped: true };
+          G.player.teleport(at.x, NaN, at.z, 0);
+          G.debug.settle(30000);
+          G.debug.advance(0.5, { render: true });
+          G.debug.settle(30000);
+          p = G.player.pos;
+        } else if (kind !== 'here') {
           const f = V.find(kind);
           if (!f) return { kind, skipped: true };
           G.player.teleport(f.x, NaN, f.z, 0);
@@ -69,8 +86,20 @@ export default async (page, h) => {
           G.debug.settle(30000);
           p = G.player.pos;
         }
-        const W = G.world;
         const corr = { kind: 0 };
+        const inLandmark = (x, z) => {
+          for (const r of lms) {
+            if (!(r.w > 0 && r.d > 0)) continue;
+            const dx = x - r.cx;
+            const dz = z - r.cz;
+            if (dx * dx + dz * dz > (r.w * r.w + r.d * r.d) / 4) continue;
+            const c = Math.cos(r.yaw || 0);
+            const s = Math.sin(r.yaw || 0);
+            if (Math.abs(dx * c - dz * s) < r.w / 2 && Math.abs(dx * s + dz * c) < r.d / 2) return r.key || r.type || 'landmark';
+          }
+          return null;
+        };
+        const tmp = { x: 0, y: 0, z: 0 };
         const bad = [];
         let trees = 0, plants = 0;
         const check = (x, y, z, sp, isPlant) => {
@@ -82,6 +111,17 @@ export default async (page, h) => {
           if (G.buildings && G.buildings.at && G.buildings.at(x, z)) bad.push(['building', sp, Math.round(x), Math.round(z)]);
           const water = sp === 'lotus' || sp === 'seaweed' || sp === 'reeds' || sp === 'rock' || sp === 'boulder' || sp === 'shells' || sp === 'drift';
           if (!water && W.isWater(x, z) && W.waterLevelAt(x, z) > y + 0.3) bad.push(['water', sp, Math.round(x), Math.round(z)]);
+          if (isPlant) return;
+          // trees: never inside a landmark footprint / the crater, never on street furniture
+          const lm = inLandmark(x, z);
+          if (lm) bad.push(['landmark', sp, Math.round(x), Math.round(z), lm]);
+          if (crater && Math.hypot(x - crater.x, z - crater.z) < 220) bad.push(['crater', sp, Math.round(x), Math.round(z)]);
+          if (G.props && G.props.inspect) {
+            tmp.x = x;
+            tmp.y = y;
+            tmp.z = z;
+            for (const q of G.props.inspect(tmp, 0.9)) if (!q.free && Math.hypot(q.x - x, q.z - z) < 0.9) bad.push(['prop', sp, Math.round(x), Math.round(z), q.kind]);
+          }
         };
         V._visit(p.x, p.z, 230, false, (d, i) => {
           const o = i * 8, A = d.trees.data;
@@ -99,14 +139,14 @@ export default async (page, h) => {
       },
       kind,
     );
-  for (const kind of ['here', 'park', 'street', 'farm']) {
+  for (const kind of ['here', 'park', 'street', 'farm', 'crater', 'landmark']) {
     const r = await validity(kind);
     if (r.skipped) {
       h.log('validity ' + kind + ': no spot');
       continue;
     }
     h.log('validity ' + kind + ' trees ' + r.trees + ' plants ' + r.plants + ' draws ' + r.stats.drawCalls + ' tris ' + r.stats.tris);
-    h.assert(r.nbad === 0, 'no vegetation on roads / in buildings / in water at ' + kind + ' (' + JSON.stringify(r.bad) + ')');
+    h.assert(r.nbad === 0, 'no vegetation on roads / in buildings / in water, no tree on props / in landmark sites at ' + kind + ' (' + JSON.stringify(r.bad) + ')');
     h.assert(r.stats.drawCalls <= 45, 'draw calls bounded at ' + kind + ' (' + r.stats.drawCalls + ')');
   }
 

@@ -24,7 +24,7 @@ const BASIC_CITY = [
 
 const RESTAURANTS = ['ラーメン 無限軒', '定食 さくら', 'カフェ こもれび', '寿司 波千鳥', '洋食 つばめ亭', 'そば処 霧の庵', '焼肉 炎丸', 'カレー 星の子', 'うどん 白波', 'お好み焼き 鉄平', '海鮮食堂 はまかぜ', '農家レストラン いなほ', 'ピザ ソーレ', '中華 龍宮', '喫茶 ゆうなぎ', 'とんかつ 金の豚', '天ぷら 若竹', '居酒屋 よっちゃん', 'ベーカリー こむぎ'];
 const BARS = ['バー 月あかり', 'スナック 夜桜', 'ビアホール 黄金', 'バー ネコの手', 'サルーン 砂嵐', '立ち飲み 一番星', 'ジャズバー 蒼', 'バー 灯台守', '酒場 港の灯', 'バー 湯けむり'];
-const CLOTHES = ['ブティック ハナミ', '古着屋 ミドリ', 'サーフショップ ウネリ', 'ファッション ソラ', '洋品店 まるい', 'ストリート KAZE', 'ワークマン風 作業着店 ガテン', '呉服 京屋', '衣料 ふじや'];
+const CLOTHES = ['ブティック ハナミ', '古着屋 ミドリ', 'サーフショップ ウネリ', 'ファッション ソラ', '洋品店 まるい', 'ストリート KAZE', '作業着の店 ガテン', '呉服 京屋', '衣料 ふじや'];
 
 /**
  * District programme: [type, name, zones, minArea, flags] — flags: 'main' (fronting an
@@ -159,8 +159,17 @@ function sitePois() {
 // new-game home
 // ------------------------------------------------------------------------------------------------
 
+/** stunt jumps: the most a landing zone may lie below the ramp base (m) */
+export const JUMP_DROP = 7;
+
 /** the new-game home: a home in 南住宅街 near this point (north edge, by the city centre), on a straight two-way street */
 const HOME_HINT = { district: 'res_south', x: 1122, z: 1036 };
+/**
+ * the established home (the spawn street (1228,1187)–(1193,1296) every opening scene, test spot and
+ * tutorial was made on): a quiet, fault-free home lot within 22 m of it is taken first, so road
+ * plan changes elsewhere (which can re-seed lots nearby) keep the spawn on that street
+ */
+const HOME_PIN = { x: 1216, z: 1276, r: 22 };
 const _hp = { x: 0, z: 0 };
 
 /**
@@ -289,6 +298,18 @@ function pickHome(net, lots, lotWorld, lotAt, tmpC, groundAt) {
     }
     return empty * 1.5 + Math.max(0, relief - 1) * 4;
   };
+  // the established home first
+  {
+    let best = null;
+    let bd = HOME_PIN.r;
+    for (const l of cands) {
+      const d = Math.hypot(l.cx - HOME_PIN.x, l.cz - HOME_PIN.z);
+      if (d >= bd || !quiet(l) || nearParking(l) || streetFaults(net, l, lotWorld, tmpC, 0) > 0) continue;
+      bd = d;
+      best = l;
+    }
+    if (best) return best;
+  }
   // pass 0: the best opening scene among the nearest quiet streets without faults
   {
     let best = null;
@@ -355,7 +376,7 @@ export function buildPois(ctx) {
     return poi;
   };
   const lotless = (type, name, x, z, yaw, data) => ctx.addPoi(type, name, x, Math.max(ctx.groundAt(x, z), 0), z, yaw, null, data || null);
-  const ZONE_FOR = { hospital: 'special', police_station: 'special', fire_station: 'special', gas_station: 'special', shrine: 'special', temple: 'special', onsen: 'special', hangar: 'industrial', helipad: 'parking', farm: 'farm', lumber_mill: 'industrial', car_dealer: 'commercial', safehouse: null };
+  const ZONE_FOR = { hospital: 'special', police_station: 'special', fire_station: 'special', gas_station: 'special', shrine: 'special', temple: 'special', onsen: 'special', hangar: 'industrial', helipad: 'special', farm: 'farm', lumber_mill: 'industrial', car_dealer: 'commercial', safehouse: null };
 
   /** best free lot of a district for a programme entry */
   const pick = (did, zones, minArea, flags) => {
@@ -569,8 +590,25 @@ export function buildPois(ctx) {
     }
   }
 
-  // ---- stunt jumps: beyond dead ends with a drop ahead ---------------------------------------------
+  // ---- stunt jumps: beyond dead ends, landing on even ground at most JUMP_DROP below the road ------
   {
+    /** landing window ahead of a ramp base (x, z) at height h0 → {drop, rough} | null */
+    const landingOf = (x, z, dx, dz, h0, from) => {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let t = from; t <= from + 44; t += 4) {
+        const h = HF.gridHeight(x + dx * t, z + dz * t);
+        if (h < lo) lo = h;
+        if (h > hi) hi = h;
+        if (ctx.water) {
+          ctx.water(x + dx * t, z + dz * t, wq);
+          if (wq.kind && wq.dist < 4) return null;
+        }
+      }
+      const drop = h0 - lo;
+      if (drop > JUMP_DROP || hi - h0 > 1.5) return null;
+      return { drop, rough: hi - lo };
+    };
     const cands = [];
     for (const n of net.nodes) {
       if (n.arms.length !== 1) continue;
@@ -584,7 +622,8 @@ export function buildPois(ctx) {
         const z = n.z + dz * t;
         corridorAt(net, x, z, tmpC);
         if (tmpC.kind) ok = false;
-        else if (ctx.lotAt(x, z)) ok = false;
+        // a car may veer: no lot (building) within 8 m either side of the flight line
+        else if (ctx.lotAt(x, z) || ctx.lotAt(x + dz * 8, z - dx * 8) || ctx.lotAt(x - dz * 8, z + dx * 8)) ok = false;
         else if (HF.coastAt(x, z) < 6) ok = false;
         else if (ctx.water) {
           ctx.water(x, z, wq);
@@ -593,10 +632,13 @@ export function buildPois(ctx) {
       }
       if (!ok) continue;
       const h0 = n.y;
-      const h1 = HF.gridHeight(n.x + dx * 45, n.z + dz * 45);
       const rise = HF.gridHeight(n.x + dx * 12, n.z + dz * 12) - h0;
       if (rise > 2) continue;
-      cands.push({ n, dx, dz, score: h0 - h1 + rng.range(0, 3) + (seg.type === 'dirt' || seg.type === 'rural' ? 4 : 0) });
+      // the landing zone (node + 18..62 m, past the ramp lip at + 11.5 m): a capped drop and
+      // even ground, so a jump never launches a car into a long fall or into a slope ahead
+      const L = landingOf(n.x, n.z, dx, dz, h0, 18);
+      if (!L) continue;
+      cands.push({ n, dx, dz, score: 8 - Math.abs(L.drop - 2.5) - L.rough * 1.5 + rng.range(0, 3) + (seg.type === 'dirt' || seg.type === 'rural' ? 4 : 0) });
     }
     cands.sort((a, b) => b.score - a.score);
     const placed = [];
@@ -621,6 +663,15 @@ export function buildPois(ctx) {
       if (placed.some((q) => Math.hypot(q.x - x, q.z - z) < 320)) continue;
       corridorAt(net, x, z, tmpC);
       if (tmpC.kind || HF.coastAt(x, z) < 8) continue;
+      // the ramp runs along the track: its landing zone must be clear and even too
+      let clear = true;
+      for (let t = 10; t <= 66 && clear; t += 8) {
+        corridorAt(net, x + P.dx * t, z + P.dz * t, tmpC);
+        const qx = x + P.dx * t;
+        const qz = z + P.dz * t;
+        if (tmpC.kind || ctx.lotAt(qx, qz) || ctx.lotAt(qx + P.dz * 8, qz - P.dx * 8) || ctx.lotAt(qx - P.dz * 8, qz + P.dx * 8) || HF.coastAt(x + P.dx * t, z + P.dz * t) < 6) clear = false;
+      }
+      if (!clear || !landingOf(x - P.dx * 7, z - P.dz * 7, P.dx, P.dz, ctx.groundAt(x, z), 18)) continue;
       placed.push({ x, z });
       ctx.addPoi('stunt_jump', (s.name || 'ダート') + ' ジャンプ台', x, ctx.groundAt(x, z), z, Math.atan2(P.dx, P.dz), null, { length: 9, height: 2.6, speed: 20 });
     }
@@ -643,7 +694,7 @@ export function buildPois(ctx) {
         if (wq.kind && wq.dist < 8) return false;
       }
       got.push({ x, z });
-      ctx.addPoi('collectible', 'ムゲンコイン', x, ctx.groundAt(x, z), z, 0, null, { index: got.length });
+      ctx.addPoi('collectible', '招き猫', x, ctx.groundAt(x, z), z, 0, null, { index: got.length });
       return true;
     };
     // city parks and plazas first

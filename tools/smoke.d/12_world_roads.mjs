@@ -77,7 +77,7 @@ export default async (page, h) => {
         // grade-separated pieces may pass under a deck: query with the road's own height
         const c = R.corridorAt(p.x, p.z, undefined, p.y);
         if (c.kind !== 1 || c.segment !== s) continue;
-        // (ramps share the ground with the main carriageway in their tapers: logged only)
+        // (ramps too: on a carriageway the nearest centre line owns the terrain, tapers included)
         // (heightAt: groundAt also includes raised medians and sidewalks next to the lanes)
         const d = Math.abs(W.heightAt(p.x, p.z) - p.y);
         if (s.cls === 'ramp') {
@@ -135,6 +135,21 @@ export default async (page, h) => {
     const flagged = R.bridges.every((b) => b.segment && b.segment.bridge === true);
     // every road but the airfield is part of the one traffic network (no isolated pieces)
     const cut = R.lanes.filter((l) => !l.traffic && !skip[l.segment.type]).map((l) => l.segment.name || l.segment.cls);
+    // junction clusters are merged: no two intersections closer than 15 m (island-wide)
+    const close = [];
+    const J = R.intersections.filter((n) => (n.arms || []).length >= 3);
+    for (let i = 0; i < J.length; i++) {
+      for (let j = i + 1; j < J.length; j++) {
+        const dx = J[i].x - J[j].x;
+        const dz = J[i].z - J[j].z;
+        if (dx * dx + dz * dz < 225 && close.length < 8) close.push([J[i].id, J[j].id, Math.round(J[i].x), Math.round(J[i].z), +Math.hypot(dx, dz).toFixed(1)]);
+      }
+    }
+    out.closeJunctions = close;
+    // (no segment loops back to its own node)
+    let loops = 0;
+    for (const s of segs) if (s.a === s.b) loops++;
+    out.loops = loops;
     Object.assign(out, { junctions, atGrade, atGradeAt, noRadius, noControl, noPriority, bridgeKinds: kinds, bridgesFlagged: flagged, stats: R.stats, cutOff: cut.length, cutOffAt: [...new Set(cut)].slice(0, 6) });
     // ---- A* between the towns ----------------------------------------------------------------
     const places = [];
@@ -219,7 +234,9 @@ export default async (page, h) => {
   h.assert(r.maxGap <= 8.01, 'road polylines have points ≤ 8 m apart (max ' + r.maxGap.toFixed(2) + ' m at ' + JSON.stringify(r.gapAt) + ')');
   h.assert(r.steep <= r.grades * 0.001, 'grades stay ≤ 12 % over 10 m (' + r.steep + ' of ' + r.grades + ' samples above 12.5 %, worst ' + r.steepWorst.toFixed(3) + ' at ' + JSON.stringify(r.steepAt) + ')');
   h.assert(r.wet === 0, 'no road runs through a lake or the sea (' + r.wet + ' of ' + r.wetN + ' samples, ' + JSON.stringify(r.wetAt) + ')');
-  h.log('ramp profile samples off the ground: ' + r.rampBad + ' of ' + r.rampN);
+  h.assert(r.rampN > 200 && r.rampBad === 0, 'interchange ramps sit on the ground: heightAt = ramp profile (' + r.rampBad + ' of ' + r.rampN + ' samples off)');
+  h.assert(r.closeJunctions.length === 0, 'no two intersections closer than 15 m (' + JSON.stringify(r.closeJunctions) + ')');
+  h.assert(r.loops === 0, 'no segment loops back to its own node (' + r.loops + ')');
   h.log('profile samples where switchback legs touch: ' + r.profTouch);
   h.assert(r.profBad <= r.profN * 0.001, 'heightAt follows the road profile on the centre lines (' + r.profBad + ' of ' + r.profN + ' samples > 8 cm, worst ' + r.profWorst.toFixed(2) + ' m at ' + JSON.stringify(r.profAt) + ')');
   h.assert(r.bridgeN > 50 && r.bridgeLow <= r.bridgeN * 0.02, 'bridges leave the ground below them alone (' + r.bridgeLow + ' of ' + r.bridgeN + ' deck samples above the ground)');

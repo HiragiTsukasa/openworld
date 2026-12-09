@@ -8,6 +8,7 @@
 // The LOD0 detail pass (bld_detail.js) decorates these parts; LOD1 shells and the far skyline
 // render them as boxes / prisms; colliders are made from them.
 
+import { G } from '../core/game.js';
 import { RNG } from '../core/rng.js';
 import { facadeId, PALETTE } from './bld_shared.js';
 
@@ -46,7 +47,7 @@ class Ctx {
  */
 export function planLot(lot, ctx) {
   const rng = new RNG(((lot.seed >>> 0) ^ 0x6b1d) >>> 0);
-  const plan = { lot, open: null, buildings: [], extras: [], sides: ctx.sides === undefined ? 1 : ctx.sides | 1 };
+  const plan = { lot, open: null, buildings: [], extras: [], sides: ctx.sides === undefined ? 1 : ctx.sides | 1, party: neighbourSides(lot) };
   const zone = lot.zone || 'residential';
   const poiType = lot.poi ? lot.poi.type : null;
   const S = ctx.style;
@@ -62,6 +63,15 @@ export function planLot(lot, ctx) {
   if (zone === 'plaza') {
     plan.open = 'plaza';
     return plan;
+  }
+  // slopes: keep the footprints off the lattice banks at stepped edges
+  const bank = lotBanks(lot);
+  if (bank) {
+    plan.bank = bank;
+    R.x0 += bank.x0;
+    R.x1 -= bank.x1;
+    R.z0 += bank.z0;
+    R.z1 -= bank.z1;
   }
   if (zone === 'parking') {
     if ((S === 'downtown' || S === 'neon') && w * d > 900 && rng.chance(0.55) && !poiType) addB(env, planGarage(env, R));
@@ -136,6 +146,100 @@ export function planLot(lot, ctx) {
   return finish(plan);
 }
 
+/** lot zones with buildings (a neighbour lot of another zone leaves a side open to view) */
+const BUILT_ZONES = new Set(['commercial', 'office', 'residential', 'house', 'industrial', 'special']);
+const _nb = [[2, 0, -1], [4, 1, 0], [8, -1, 0]];
+
+/**
+ * neighbourSides(lot) → bit mask of lot sides (2 back, 4 right, 8 left) with a built-up
+ * neighbouring lot right next to them: only those may carry blank party walls (bld_detail).
+ */
+function neighbourSides(lot) {
+  const W = G.world;
+  if (!W || typeof W.lotAt !== 'function') return 2 | 4 | 8;
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  let mask = 0;
+  for (const [bit, sx, sz] of _nb) {
+    let hits = 0;
+    for (const f of [-0.3, 0, 0.3]) {
+      const lx = sx !== 0 ? sx * (lot.w / 2 + 2.2) : f * lot.w;
+      const lz = sz !== 0 ? sz * (lot.d / 2 + 2.2) : f * lot.d;
+      let o = null;
+      try {
+        o = W.lotAt(lot.cx + lx * c + lz * s, lot.cz - lx * s + lz * c);
+      } catch (_) {
+        o = null;
+      }
+      if (o && o !== lot && BUILT_ZONES.has(o.zone)) hits++;
+    }
+    if (hits >= 2) mask |= bit;
+  }
+  return mask;
+}
+
+// ---- slopes: lot banks -------------------------------------------------------------------------
+// A lot pad is level at lot.y, but the terrain is a 4 m lattice: where the ground just outside an
+// edge (a sloped street, a neighbouring pad on another level) differs, the lattice cell straddling
+// that edge carries the step a few metres into the lot as a bank. Footprints keep off a rising
+// bank (no wall digs into it) and buildings next to a falling one get a foundation plinth down to
+// the ground (`b.plinth`, bld_detail); bld_detail adds retaining walls along stepped edges.
+/** tolerated rise of the ground under a wall (m) */
+export const BANK_RISE = 0.35;
+/** reach of a lattice bank into the lot (4 m cells, rotated lots) */
+const BANK_REACH = 4.6;
+/** edges in lot frame: [key, outward normal x, z] */
+const _edges = [['z1', 0, 1], ['z0', 0, -1], ['x1', 1, 0], ['x0', -1, 0]];
+
+/**
+ * lotBanks(lot) → {x0, x1, z0, z1 (footprint insets, m), drop (deepest fall outside, m)} or null
+ * on level ground. 8 direct height samples 2.2 m outside the corners and edge midpoints.
+ */
+export function lotBanks(lot) {
+  const W = G.world;
+  if (!W || typeof W.sampleHeight !== 'function') return null;
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  const ox = lot.w / 2 + 2.2;
+  const oz = lot.d / 2 + 2.2;
+  const at = (lx, lz) => W.sampleHeight(lot.cx + lx * c + lz * s, lot.cz - lx * s + lz * c) - lot.y;
+  // corners (+x+z, -x+z, -x-z, +x-z) and edge midpoints
+  const k0 = at(ox, oz);
+  const k1 = at(-ox, oz);
+  const k2 = at(-ox, -oz);
+  const k3 = at(ox, -oz);
+  const m = { z1: at(0, oz), z0: at(0, -oz), x1: at(ox, 0), x0: at(-ox, 0) };
+  const ends = { z1: [k0, k1], z0: [k2, k3], x1: [k0, k3], x0: [k1, k2] };
+  const out = { x0: 0, x1: 0, z0: 0, z1: 0, drop: 0 };
+  let any = false;
+  for (const [k] of _edges) {
+    const hi = Math.max(m[k], ends[k][0], ends[k][1]);
+    const lo = Math.min(m[k], ends[k][0], ends[k][1]);
+    if (hi > BANK_RISE) {
+      // the street front keeps closer (a shopfront set far back reads wrong): at most 3 m
+      out[k] = Math.min(k === 'z1' ? 3 : 5, BANK_REACH * (1 - BANK_RISE / hi));
+      any = true;
+    }
+    if (-lo > out.drop) out.drop = -lo;
+  }
+  if (out.drop > 1) any = true;
+  if (!any) return null;
+  // never squeeze the buildable area below 60 % per axis
+  const sx = (lot.w - 0.8) * 0.4;
+  if (out.x0 + out.x1 > sx) {
+    const f = sx / (out.x0 + out.x1);
+    out.x0 *= f;
+    out.x1 *= f;
+  }
+  const sz = (lot.d - 0.8) * 0.4;
+  if (out.z0 + out.z1 > sz) {
+    const f = sz / (out.z0 + out.z1);
+    out.z0 *= f;
+    out.z1 *= f;
+  }
+  return out;
+}
+
 /** keep every footprint inside the lot (tiny / odd lots): clamp parts, drop degenerate ones */
 function contain(plan) {
   const lot = plan.lot;
@@ -203,6 +307,9 @@ function finish(plan) {
   return plan;
 }
 
+/** room kept above a building under a runway approach cap for roof clutter (m) */
+const APPROACH_MARGIN = 4;
+
 const DEFAULT_ROOFS = new Set([0x86847f, 0x8d8b86, 0x7c7e80]);
 const FLAT_ROOFS = [0x6f6d69, 0x605e5b, 0x77726a, 0x5b6061, 0x6a7069, 0x7d756b, 0x56595c, 0x837f78];
 
@@ -222,6 +329,11 @@ function addB(env, b) {
     if (p.kind !== 'crown' && p.kind !== 'spire' && p.y1 > roofTop) roofTop = p.y1;
   }
   b.height = Math.max(b.height || 0, top);
+  // runway approach (lots.js `lot.maxH`): nothing may pierce the 1:20 surface — roof clutter,
+  // billboards and masts included (4 m margin); a building that does not fit is not built
+  if (lot.maxH !== undefined && b.height + APPROACH_MARGIN > lot.maxH) return null;
+  // a lot edge falling away: a concrete foundation down to the ground (bld_detail draws it)
+  if (plan.bank && plan.bank.drop > 1) b.plinth = -Math.min(plan.bank.drop + 0.4, 9);
   // flat roofs: weathered membrane / concrete tones, one per building (plain grey reads as white from above)
   const rc = FLAT_ROOFS[(Math.imul(b.id, 0x85ebca6b) >>> 9) % FLAT_ROOFS.length];
   for (const p of b.parts) if (p.roof === 'flat' && DEFAULT_ROOFS.has(p.roofCol)) p.roofCol = rc;

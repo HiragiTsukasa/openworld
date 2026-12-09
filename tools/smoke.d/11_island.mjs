@@ -173,6 +173,85 @@ export default async (page, h) => {
   h.assert(col.worst < 0.03, 'collider surface equals heightAt within 3 cm (worst ' + col.worst.toFixed(4) + ' m)');
   h.assert(col.biomes.length >= 6 && col.steep >= 3, 'the probe covers ≥ 6 biomes and steep ground (' + col.biomes.join(',') + ', steep ' + col.steep + ')');
 
+  // ---- airport: approach clear zones (nothing above 1:20 within ±60 m of the centreline for
+  // 1.5 km past each threshold, lots.js RUNWAY_CLEAR), glide-path raycasts, helipad lots -------------
+  const ap = await h.evalG((G) => {
+    const W = G.world;
+    const P = G.physics;
+    const rw = W.sites.runway;
+    const ax = Math.sin(rw.yaw);
+    const az = Math.cos(rw.yaw);
+    const out = { checked: 0, over: [], rays: 0, hits: [], ground: [], helipads: [] };
+    const ends = [-1, 1].map((sg) => {
+      const tx = rw.x + ax * (rw.length / 2) * sg;
+      const tz = rw.z + az * (rw.length / 2) * sg;
+      return { sg, tx, tz, ty: W.heightAt(tx, tz) };
+    });
+    // data: every planned building near the approaches stays under the surface (4 corners / part)
+    for (const l of W.lots) {
+      for (const e of ends) {
+        const du = (l.cx - e.tx) * ax * e.sg + (l.cz - e.tz) * az * e.sg;
+        const dv = Math.abs((l.cx - e.tx) * az - (l.cz - e.tz) * ax);
+        if (du < -40 || du > 1540 || dv > 60 + Math.hypot(l.w, l.d) / 2) continue;
+        const plan = G.buildings.plan(l);
+        if (!plan) continue;
+        const c = Math.cos(l.yaw);
+        const s = Math.sin(l.yaw);
+        for (const b of plan.buildings) {
+          out.checked++;
+          for (const p of b.parts) {
+            for (const [lx, lz] of [[p.x0, p.z0], [p.x1, p.z0], [p.x0, p.z1], [p.x1, p.z1]]) {
+              const x = l.cx + lx * c + lz * s;
+              const z = l.cz - lx * s + lz * c;
+              const u = (x - e.tx) * ax * e.sg + (z - e.tz) * az * e.sg;
+              const v = Math.abs((x - e.tx) * az - (z - e.tz) * ax);
+              if (u < 0 || u > 1500 || v > 60) continue;
+              const top = l.y + b.height;
+              const lim = e.ty + u / 20;
+              if (top > lim && out.over.length < 6) out.over.push(l.id + '/' + b.type + ' ' + top.toFixed(1) + '>' + lim.toFixed(1));
+            }
+          }
+        }
+      }
+    }
+    // runtime: glide-path raycasts (1:20 from 1.5 m over each threshold) through the loaded colliders
+    const groups = P.GROUPS ? P.GROUPS.STATIC | P.GROUPS.PROP : undefined;
+    for (const e of ends) {
+      for (const at of [250, 700]) {
+        G.debug.teleport(e.tx + ax * e.sg * at, e.tz + az * e.sg * at);
+        G.debug.settle(30000);
+        const k = Math.hypot(1, 1 / 20);
+        for (const off of [-40, 0, 40]) {
+          const o = { x: e.tx + az * off, y: e.ty + 1.5, z: e.tz - ax * off };
+          const dir = { x: (ax * e.sg) / k, y: 1 / 20 / k, z: (az * e.sg) / k };
+          const hit = P.raycast(o, dir, 1500 * k, { groups });
+          out.rays++;
+          if (hit && out.hits.length < 6) out.hits.push(at + '/' + off + ' ' + (hit.entity ? hit.entity.type : '-') + ' @' + hit.distance.toFixed(0) + 'm y' + hit.point.y.toFixed(1));
+          // the ground itself below the surface (samples every 20 m)
+          for (let u = 20; u <= 1500; u += 20) {
+            const x = o.x + ax * e.sg * u;
+            const z = o.z + az * e.sg * u;
+            const gy = W.heightAt(x, z);
+            if (gy > e.ty + 1.5 + u / 20 && out.ground.length < 6) out.ground.push(Math.round(x) + ',' + Math.round(z) + ' ' + gy.toFixed(1));
+          }
+        }
+      }
+    }
+    // helipads: their own special lot (not a car park with bays)
+    for (const p of W.poisOfType('helipad')) {
+      const l = p.lot || W.lotAt(p.x, p.z);
+      out.helipads.push(p.name + ':' + (l ? l.zone : 'site'));
+    }
+    G.debug.teleport(0, 0);
+    G.debug.settle(30000);
+    return out;
+  });
+  h.log('airport approach', JSON.stringify(ap));
+  h.assert(ap.checked > 0 && ap.over.length === 0, 'no building near the approaches rises above the 1:20 surface (' + ap.checked + ' checked; ' + ap.over.join('; ') + ')');
+  h.assert(ap.rays === 12 && ap.hits.length === 0, 'glide-path raycasts west and east are clear of structures (' + ap.hits.join('; ') + ')');
+  h.assert(ap.ground.length === 0, 'the ground stays under the approach surfaces (' + ap.ground.join('; ') + ')');
+  h.assert(ap.helipads.length >= 1 && ap.helipads.every((s) => !s.endsWith(':parking')), 'helipads are not car parks (' + ap.helipads.join(', ') + ')');
+
   // ---- streaming stress: 12 teleports + a 150 m/s straight flight --------------------------------
   const st = await h.evalG((G) => {
     const C = G.chunks;

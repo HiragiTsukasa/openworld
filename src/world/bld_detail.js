@@ -12,11 +12,81 @@
 // All coordinates are lot-local (x along the frontage, +z = street side, y up from lot.y).
 
 import { RNG } from '../core/rng.js';
+import { G } from '../core/game.js';
 import { U } from './bld_atlas.js';
 import { PALETTE, facadeKind, tintOf, craneMastX } from './bld_shared.js';
 
 const FRONT = 1, BACK = 2, RIGHT = 4, LEFT = 8, TOP = 16, BOTTOM = 32;
 const SIDES = FRONT | BACK | RIGHT | LEFT;
+
+// ------------------------------------------------------------------------------------------------
+// slopes: retaining walls along stepped lot edges, foundation plinths (bld_plan `lotBanks`)
+// ------------------------------------------------------------------------------------------------
+
+const WALL_COL = 0x9b978e;
+const PLINTH_COL = 0x8e8a82;
+/** lot edges (the street front z1 is left open for doors / shopfronts): [outward normal x, z] */
+const WALL_EDGES = [[0, -1], [1, 0], [-1, 0]];
+
+/**
+ * lotWalls(X, lot) — concrete retaining walls (擁壁) just inside the back / side edges of a lot on a
+ * slope, in ~4 m stepped sections: up to the higher ground beyond the edge (+0.15 m), or down to
+ * the lower ground with a 0.45 m parapet where the lot is a terrace. Visual only (the terrain
+ * collider carries the bank).
+ */
+function lotWalls(X, lot) {
+  const W = G.world;
+  if (!W || typeof W.heightAt !== 'function') return;
+  const B = X.B;
+  const col = X.col(WALL_COL);
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  const hw = lot.w / 2;
+  const hd = lot.d / 2;
+  const T = 0.3;
+  const at = (lx, lz) => W.heightAt(lot.cx + lx * c + lz * s, lot.cz - lx * s + lz * c) - lot.y;
+  for (const [nx, nz] of WALL_EDGES) {
+    const L = nx ? lot.d : lot.w;
+    const n = Math.max(1, Math.round(L / 4));
+    for (let i = 0; i < n; i++) {
+      const a0 = -L / 2 + (L * i) / n;
+      const a1 = -L / 2 + (L * (i + 1)) / n;
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let j = 0; j < 3; j++) {
+        const a = a0 + ((a1 - a0) * j) / 2;
+        const v = nx ? at(nx * (hw + 1.2), a) : at(a, nz * (hd + 1.2));
+        if (v > hi) hi = v;
+        if (v < lo) lo = v;
+      }
+      let y0;
+      let y1;
+      if (hi > 0.8) {
+        y0 = -0.6;
+        y1 = Math.min(hi, 6) + 0.15;
+      } else if (lo < -0.8) {
+        y0 = Math.max(lo, -9) - 0.5;
+        y1 = 0.45;
+      } else continue;
+      if (nx) {
+        const x0 = nx > 0 ? hw - T : -hw;
+        B.box(X.struct, x0, y0, a0, x0 + T, y1, a1, col, SIDES | TOP);
+      } else {
+        const z0 = nz > 0 ? hd - T : -hd;
+        B.box(X.struct, a0, y0, z0, a1, y1, z0 + T, col, SIDES | TOP);
+      }
+    }
+  }
+}
+
+/** plinth(X, b) — a concrete foundation under the ground-standing parts, down to b.plinth */
+function plinth(X, b) {
+  const col = X.col(PLINTH_COL);
+  for (const p of b.parts) {
+    if (p.y0 > -1.1 || p.kind === 'core' || p.kind === 'skeleton') continue;
+    X.B.box(X.struct, p.x0 + 0.02, b.plinth, p.z0 + 0.02, p.x1 - 0.02, p.y0 + 0.05, p.z1 - 0.02, col, SIDES);
+  }
+}
 
 // ------------------------------------------------------------------------------------------------
 // entry
@@ -27,6 +97,8 @@ export function detailBuilding(X, b) {
   const rng = new RNG(((b.lot.seed >>> 0) ^ Math.imul(b.k + 1, 0x9e3779b1)) >>> 0);
   X.rng = rng;
   X.b = b;
+  if (b.k === 0 && X.plan && X.plan.bank) lotWalls(X, b.lot);
+  if (b.plinth) plinth(X, b);
   switch (b.type) {
     case 'tower':
     case 'hotel':
@@ -226,6 +298,63 @@ function streetFaces(X, p) {
   if (sides & 4 && p.x1 > lot.w / 2 - m) f |= RIGHT;
   if (sides & 8 && p.x0 < -lot.w / 2 + m) f |= LEFT;
   return f;
+}
+
+/**
+ * partyCover(X, b, p) → {f, h: [left, right]}: the LEFT / RIGHT faces of part p that stand against
+ * a neighbour (a row neighbour in the lot, or a building on the neighbouring lot right against the
+ * lot edge, plan.party) and how high (lot-relative y) that neighbour covers them. Only that much of
+ * the wall is plain: a side above a lower neighbour shows the facade.
+ */
+function partyCover(X, b, p) {
+  const out = { f: 0, h: [0, 0] };
+  const plan = X.plan;
+  const lot = X.lot;
+  if (!plan || !lot) {
+    out.f = LEFT | RIGHT;
+    out.h[0] = out.h[1] = p.y1;
+    return out;
+  }
+  for (let k = 0; k < 2; k++) {
+    const face = k ? RIGHT : LEFT;
+    let cover = 0;
+    const list = plan.buildings || [];
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      if (o === b || !o.parts || !o.parts[0]) continue;
+      const q = o.parts[0];
+      const gap = face === LEFT ? p.x0 - q.x1 : q.x0 - p.x1;
+      const overlap = Math.min(p.z1, q.z1) - Math.max(p.z0, q.z0);
+      if (gap > -0.5 && gap < 2.5 && overlap > (p.z1 - p.z0) * 0.5 && q.y1 > cover) cover = q.y1;
+    }
+    if (!cover) {
+      const atEdge = face === LEFT ? p.x0 < -lot.w / 2 + 2.5 : p.x1 > lot.w / 2 - 2.5;
+      const party = plan.party === undefined ? 2 | 4 | 8 : plan.party;
+      if (atEdge && party & (face === LEFT ? 8 : 4)) cover = neighbourTop(lot, face === LEFT ? -lot.w / 2 - 1.5 : lot.w / 2 + 1.5, p);
+    }
+    if (cover > p.y0 + 3) {
+      out.f |= face;
+      out.h[k] = Math.min(cover, p.y1);
+    }
+  }
+  return out;
+}
+
+/** lowest wall top (lot-relative) of the neighbouring lot's buildings at local x = lx along part p, 0 on a gap */
+function neighbourTop(lot, lx, p) {
+  const Bs = G.buildings;
+  if (!Bs || typeof Bs.at !== 'function') return p.y1;
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  let top = Infinity;
+  for (const f of [0.2, 0.5, 0.8]) {
+    const lz = p.z0 + (p.z1 - p.z0) * f;
+    const o = Bs.at(lot.cx + lx * c + lz * s, lot.cz - lx * s + lz * c);
+    if (!o || o.lot === lot) return 0;
+    const t = o.lot.y + (o.roofRel !== undefined ? o.roofRel : o.height) - lot.y;
+    if (t < top) top = t;
+  }
+  return top === Infinity ? 0 : top;
 }
 
 /** the part expressed in a frame rotated so that `face` becomes the front (+z) */
@@ -706,11 +835,23 @@ function zakkyo(X, b, rng) {
   const p = b.parts[0];
   const g = b.groundH || 4;
   const sf = streetFaces(X, p);
-  // corner buildings show their facade on the side street, party walls are plain
-  walls(X, p, FRONT | BACK | (sf & (LEFT | RIGHT)), 0x7a756e, { baseFaces: BACK & ~sf });
+  // only true party walls (a row neighbour or a built-up neighbouring lot right against the side)
+  // are plain; a side open to a street, a crossing, a plaza or a gap shows the facade
+  const pc = partyCover(X, b, p);
+  const party = pc.f & ~sf;
+  walls(X, p, SIDES & ~party, 0x7a756e, { baseFaces: BACK & ~sf });
   const sideCol = X.col(p.wall);
-  const party = (LEFT | RIGHT) & ~sf;
-  if (party) B.box(X.struct, p.x0, p.y0, p.z0, p.x1, p.y1, p.z1, sideCol, party);
+  // party walls: plain as high as the neighbour covers them, the facade above (`b.blank`: the
+  // faces plain all the way up)
+  b.blank = 0;
+  for (let k = 0; k < 2; k++) {
+    const face = k ? RIGHT : LEFT;
+    if (!(party & face)) continue;
+    const top = pc.h[k];
+    B.box(X.struct, p.x0, p.y0, p.z0, p.x1, top, p.z1, sideCol, face);
+    if (top < p.y1 - 0.5) walls(X, Object.assign({}, p, { y0: top }), face, 0x7a756e);
+    else b.blank |= face;
+  }
   sideShops(X, p, sf, g, { neon: b.p.neon && rng.chance(0.5), units: 1 });
   const poiSlot = b.poi ? X.atlas.poiSlot.get(b.poi.id) : undefined;
   shopFront(X, p, p.x0, p.x1, g - 0.2, { neon: b.p.neon && rng.chance(0.5), awning: !b.p.neon && rng.chance(0.4), poiSlot, units: p.x1 - p.x0 > 9 ? 2 : 1, fillTo: g });

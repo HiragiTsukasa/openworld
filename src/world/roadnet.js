@@ -1345,7 +1345,10 @@ export function roadFlatten(net, x, z, h, out) {
     const a = seg.points[k];
     const b = seg.points[k + 1];
     closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-    const d = Math.sqrt(_c.d2) - flatHalf(seg);
+    const dc = Math.sqrt(_c.d2);
+    // on a carriageway the nearest centre line wins (as in corridorAt): a ramp running beside
+    // the main line in its taper keeps its own profile instead of the wider road's flat margin
+    const d = dc <= seg.half ? dc - 1000 : dc - flatHalf(seg);
     if (d < best) {
       best = d;
       y = a.y + (b.y - a.y) * _c.t;

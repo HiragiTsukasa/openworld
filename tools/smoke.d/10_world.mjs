@@ -99,6 +99,36 @@ export default async (page, h) => {
   h.assert(api.providers.includes('terrain') && api.providers.includes('roadmesh'), 'terrain + roadmesh providers registered (' + api.providers + ')');
   h.log('lots ' + api.lots + ', POIs ' + Object.values(api.types).reduce((a, b) => a + b, 0) + ', districts ' + api.districts.join(' '));
 
+  // ---- stunt jumps: the landing zone (11–55 m past the POI, beyond the lip) never drops more
+  // than about 7 m below the ramp base (pois.js JUMP_DROP) and has no wall of ground ahead ----------
+  const jumps = await h.evalG((G) => {
+    const W = G.world;
+    const out = { n: 0, maxDrop: 0, maxRise: -99, bad: [] };
+    for (const p of W.poisOfType('stunt_jump')) {
+      const dx = Math.sin(p.yaw);
+      const dz = Math.cos(p.yaw);
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let t = 11; t <= 55; t += 4) {
+        const y = W.heightAt(p.x + dx * t, p.z + dz * t);
+        if (y < lo) lo = y;
+        if (y > hi) hi = y;
+        for (const o of [-6, 0, 6]) {
+          const b = G.buildings.at(p.x + dx * t + dz * o, p.z + dz * t - dx * o);
+          if (b && out.bad.length < 6) out.bad.push(p.name + ' building ' + b.type + ' at ' + t + ' m');
+        }
+      }
+      out.n++;
+      const drop = p.y - lo;
+      const rise = hi - p.y;
+      if (drop > out.maxDrop) out.maxDrop = drop;
+      if (rise > out.maxRise) out.maxRise = rise;
+      if ((drop > 8 || rise > 2.5) && out.bad.length < 6) out.bad.push(p.name + ' drop ' + drop.toFixed(1) + ' rise ' + rise.toFixed(1));
+    }
+    return out;
+  });
+  h.assert(jumps.n >= 20 && jumps.bad.length === 0, 'stunt jump landings: drop ≤ 8 m, no rise ahead, no building in the flight path (' + jumps.n + ' jumps, max drop ' + jumps.maxDrop.toFixed(1) + ', max rise ' + jumps.maxRise.toFixed(1) + '; ' + jumps.bad.join('; ') + ')');
+
   // ---- road graph ----------------------------------------------------------------------------
   const roads = await h.evalG((G) => {
     const R = G.roads;

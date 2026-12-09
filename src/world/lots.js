@@ -154,6 +154,78 @@ function roadClear(net, cx, cz, hw, hd, yaw, need) {
 
 const _wq = { level: 0, dist: 0, kind: 0, width: 0 };
 
+/**
+ * Runway approach clear zones: ±`half` m from the centre line for `length` m past each threshold.
+ * Nothing in them may rise above the 1:20 approach surface (`slope`) from the threshold: lots too
+ * low for a building (< `minH`) are not laid out; the others carry `lot.maxH` (m above `lot.y`),
+ * which the building planner (bld_plan.js) respects.
+ */
+export const RUNWAY_CLEAR = { half: 60, length: 1500, slope: 1 / 20, minH: 9 };
+
+/**
+ * runwayClearZones(net?) → the two approach zones `{cx, cz, w, d, yaw, dir, tx, tz, ty, fx, fz}`
+ * (lot-like rectangles beyond the thresholds; `tx, tz, ty` threshold point / elevation, `fx, fz`
+ * the outward unit direction).
+ */
+export function runwayClearZones(net) {
+  const rw = I.SITES && I.SITES.runway;
+  if (!rw) return [];
+  const fx = Math.sin(rw.yaw);
+  const fz = Math.cos(rw.yaw);
+  const off = rw.length / 2 + RUNWAY_CLEAR.length / 2;
+  const out = [];
+  for (const sgn of [1, -1]) {
+    const tx = rw.x + fx * (rw.length / 2) * sgn;
+    const tz = rw.z + fz * (rw.length / 2) * sgn;
+    // threshold elevation: the runway profile there (else the airport plateau)
+    let ty = HF.gridHeight(tx, tz);
+    if (net && net.segments) {
+      let bd = 120;
+      for (const s of net.segments) {
+        if (s.type !== 'runway') continue;
+        for (const p of s.points) {
+          const d = Math.hypot(p.x - tx, p.z - tz);
+          if (d < bd) {
+            bd = d;
+            ty = p.y;
+          }
+        }
+      }
+    }
+    out.push({ cx: rw.x + fx * off * sgn, cz: rw.z + fz * off * sgn, w: RUNWAY_CLEAR.half * 2, d: RUNWAY_CLEAR.length, yaw: rw.yaw, dir: sgn, tx, tz, ty, fx: fx * sgn, fz: fz * sgn });
+  }
+  return out;
+}
+
+/**
+ * approachCap(zones, cx, cz, w, d, yaw, y) → the most a structure on that rectangle (base `y`)
+ * may rise before it pierces a 1:20 approach surface (m), Infinity outside the zones.
+ */
+export function approachCap(zones, cx, cz, w, d, yaw, y) {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  let cap = Infinity;
+  for (const Z of zones) {
+    // nearest corner of the rectangle to the threshold (outward distance), within the zone width
+    let u = Infinity;
+    let inside = false;
+    for (let k = 0; k < 5; k++) {
+      const lx = k === 4 ? 0 : (k & 1 ? 0.5 : -0.5) * w;
+      const lz = k === 4 ? 0 : (k & 2 ? 0.5 : -0.5) * d;
+      const x = cx + lx * c + lz * s;
+      const z = cz - lx * s + lz * c;
+      const du = (x - Z.tx) * Z.fx + (z - Z.tz) * Z.fz;
+      const dv = Math.abs((x - Z.tx) * -Z.fz + (z - Z.tz) * Z.fx);
+      if (du > -10 && du < RUNWAY_CLEAR.length && dv < RUNWAY_CLEAR.half + 2) inside = true;
+      if (du < u) u = du;
+    }
+    if (!inside) continue;
+    const h = Math.max(0, u) * RUNWAY_CLEAR.slope + (Z.ty - y);
+    if (h < cap) cap = h;
+  }
+  return cap;
+}
+
 // ------------------------------------------------------------------------------------------------
 // builder
 // ------------------------------------------------------------------------------------------------
@@ -218,6 +290,8 @@ export function* buildLots(net, env) {
     if (hi - lo > maxRelief) return NaN;
     return sum / 9;
   };
+
+  const clearZones = runwayClearZones(net);
 
   const add = (cx, cz, w, d, yaw, zone, kind, y, di, extra) => {
     const def = defs[di];
@@ -341,7 +415,11 @@ export function* buildLots(net, env) {
           const yRoad = P.y + (seg.sidewalk ? CURB_H : 0.1);
           if (Math.abs(hm - yRoad) > (rural ? 8 : 6)) continue;
           if (!roadClear(net, cx, cz, w / 2, d / 2, yaw, ROAD_CLEAR)) continue;
-          add(cx, cz, w, d, yaw, m[0], m[1], yRoad, di, { street: seg.id, side });
+          // runway approach: only lots with room for a building under the 1:20 surface
+          const cap = approachCap(clearZones, cx, cz, w, d, yaw, yRoad);
+          if (cap < RUNWAY_CLEAR.minH) continue;
+          const lot = add(cx, cz, w, d, yaw, m[0], m[1], yRoad, di, { street: seg.id, side });
+          if (cap < 1000) lot.maxH = cap;
           placed = true;
         }
         s += placed ? w + spec.gap * srng.range(0.6, 1.4) : 5;

@@ -166,6 +166,64 @@ export default async (page, h) => {
   h.assert(col.side >= 5 && col.sideOk / col.side >= 0.9, 'facade raycasts hit the front face (' + col.sideOk + '/' + col.side + ', skipped ' + col.sideSkip + ': ' + col.fails.join('; ') + ')');
   h.log('colliders: ' + col.colliders + ', roof rays ' + col.downOk + '/' + col.down + ', facade rays ' + col.sideOk + '/' + col.side);
 
+  // ---- façades: a wall over 20 m wide that looks onto a street carries windows; plain walls only
+  // where a neighbour stands against them (party walls; bld_detail `b.blank`) --------------------------
+  const fac = await h.evalG((G) => {
+    const W = G.world;
+    const TYPES = new Set(['tower', 'hotel', 'office', 'zakkyo', 'apartment', 'shophouse', 'danchi']);
+    const FACES = [[1, 0, 1], [2, 0, -1], [4, 1, 0], [8, -1, 0]];
+    const out = { buildings: 0, wide: 0, street: 0, blank: [], zakkyo: 0, unrecorded: 0 };
+    const seen = new Set();
+    G.chunks.forEachLoaded((ch) => {
+      const d = ch.data && ch.data.buildings;
+      if (!d || d.lod !== 0) return;
+      for (const b of G.buildings.inChunk(ch)) {
+        if (seen.has(b.id) || !TYPES.has(b.type)) continue;
+        seen.add(b.id);
+        const lot = b.lot;
+        const c = Math.cos(lot.yaw);
+        const s = Math.sin(lot.yaw);
+        const wx = (lx, lz) => lot.cx + lx * c + lz * s;
+        const wz = (lx, lz) => lot.cz - lx * s + lz * c;
+        out.buildings++;
+        if (b.type === 'zakkyo') {
+          out.zakkyo++;
+          if (typeof b.blank !== 'number') out.unrecorded++;
+        }
+        for (const p of b.parts) {
+          if (p.kind === 'core' || p.kind === 'crown' || p.kind === 'spire' || p.kind === 'skeleton') continue;
+          if (p.y1 - Math.max(p.y0, 0) < 6) continue;
+          for (const [bit, nx, nz] of FACES) {
+            const width = nx ? p.z1 - p.z0 : p.x1 - p.x0;
+            if (width < 20) continue;
+            out.wide++;
+            // does the face look onto a street? rays out of it at 3 points, 2..16 m, stopped by buildings
+            let street = false;
+            for (const f of [-0.3, 0, 0.3]) {
+              const fx = nx ? (nx > 0 ? p.x1 : p.x0) : (p.x0 + p.x1) / 2 + f * width;
+              const fz = nz ? (nz > 0 ? p.z1 : p.z0) : (p.z0 + p.z1) / 2 + f * width;
+              for (let t = 2; t <= 16 && !street; t += 2) {
+                const x = wx(fx + nx * t, fz + nz * t);
+                const z = wz(fx + nx * t, fz + nz * t);
+                const o = G.buildings.at(x, z);
+                if (o && o !== b) break;
+                if (G.roads.isOnRoad(x, z)) street = true;
+              }
+            }
+            if (!street) continue;
+            out.street++;
+            const blank = p.fac < 0 || ((b.blank || 0) & bit) !== 0;
+            if (blank && out.blank.length < 6) out.blank.push(b.type + '#' + b.id + ' face ' + bit + ' ' + width.toFixed(0) + ' m');
+          }
+        }
+      }
+    });
+    return out;
+  });
+  h.log('façades ' + JSON.stringify(fac));
+  h.assert(fac.unrecorded === 0, 'LOD0 zakkyo record their plain party faces (b.blank; ' + fac.unrecorded + ' of ' + fac.zakkyo + ' without)');
+  h.assert(fac.street >= 10 && fac.blank.length === 0, 'street-facing walls over 20 m wide carry windows (' + fac.street + ' of ' + fac.wide + ' wide faces look onto a street; blank: ' + fac.blank.join('; ') + ')');
+
   // ---- roofs, at(), doors, parking ----------------------------------------------------------------------
   const misc = await h.evalG((G) => {
     const P = G.physics;
