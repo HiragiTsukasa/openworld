@@ -371,6 +371,9 @@ function renderPage(backAnim) {
     bd.appendChild(el('div', { class: 'mg-empty', text: 'このアプリは開けませんでした' }));
   }
   if (pg.scroll) bd.scrollTop = pg.scroll;
+  // tab rows get their scroll cue as soon as the page is laid out
+  cueAllTabs();
+  requestAnimationFrame(cueAllTabs);
 }
 
 function openApp(app) {
