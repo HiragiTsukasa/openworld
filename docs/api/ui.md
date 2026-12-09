@@ -228,7 +228,7 @@ context to `'menu'`; the `phone` button toggles it (not during title / loading /
 | call | notes |
 |---|---|
 | `notify(text, {icon, type, duration = 3.5, sub, sound})` | toast; type `info good bad money hint`. At most 2 at once (`TOAST_MAX`; fewer when the room between the objective and the bottom stack / radio popup is short, extras go back to the queue), one new toast per 0.6 s (bursts read one by one), queue max 8, held while a banner or panel covers the HUD. Duplicates merge: the same text on screen refreshes it with a `×n` badge, a queued one is counted once. `icon: 'radio'` → radio popup |
-| `banner(title \| null, sub, {style, duration = 3, kicker})` | style `area mission activity pass fail down busted`. `null` ends the current banner early. `kicker` = small label above the title; defaults ミッション開始 / アクティビティ / クリア / 失敗 (none for `area`, hidden when equal to the title). Every banner hides the toast feed; all but `area` hide the radio popup. While an intro holds the stage (a non-area banner, an activity countdown, an open panel, or `holdAreaBanners`), `area` banners wait: the latest is shown once the stage is free if still fresh (< 12 s) |
+| `banner(title \| null, sub, {style, duration = 3, kicker})` | style `area mission activity pass fail down busted`. `null` ends the current banner early. `kicker` = small label above the title; defaults ミッション開始 / アクティビティ / クリア / 失敗 (none for `area`, hidden when equal to the title). Every banner hides the toast feed; all but `area` hide the radio popup. While an intro holds the stage (a non-area banner, an activity countdown, an open panel, or `holdAreaBanners`) or there is no room under the objective (radio popup, subtitle, tall vehicle controls), `area` banners wait: the latest is shown once the stage is free if still fresh (< 12 s). District names never make the objective yield |
 | `holdAreaBanners(key, on)` | keeps area banners waiting while any key is held (activity countdowns use `'act-countdown'`) |
 | `holdFeed(key, on)` | the toast feed steps aside while any key is held, as during a banner (fishing bite `!`) |
 | `bannerShown` / `bannerStyle` | read-only: a banner is up / its style (`''` when none) |
@@ -261,7 +261,7 @@ size changes). Portrait slots, top to bottom:
 | middle | the banner under the objective, then the `'mid'` docks (activity countdown, splash) under the banner (`--mg-stage-top`) |
 | bottom stack | from the controls up: `'bottom'` docks (`--mg-bot-x`), prompt, subtitle, radio popup (`--mg-radio-b`), hint card (`--mg-stack-b`); `--mg-stack-top` = top of prompt / subtitle |
 
-When the middle cannot fit: 1) the objective card yields (fades, `.mg-obj-yield`) for the
+When the middle cannot fit (non-area banner and / or mid docks): 1) the objective card yields (fades, `.mg-obj-yield`) for the
 banner's duration, 2) the right / top docks yield too (`.mg-dock-yield`) and the stage starts under
 the bare top clusters, 3) the mid docks are clamped above the bottom stack. The radio popup is
 outside the flow (bottom stack) and hidden while a non-area banner shows.
