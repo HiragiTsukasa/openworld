@@ -15,7 +15,7 @@
 // {station, title, artist}`. Registers the phone app ミュージック (station list + volume).
 
 import { G, registerSystem } from '../core/game.js';
-import { STATIONS, songAt, locate, barEvents, stationInstruments } from './music.js';
+import { STATIONS, STYLE_TRIM, songAt, locate, barEvents, stationInstruments } from './music.js';
 import { INSTRUMENTS, renderInstrument } from './inst.js';
 import { hash } from './dsp.js';
 
@@ -161,6 +161,12 @@ function ceilingCurve() {
   return c;
 }
 
+/** linear gain for a style's loudness trim */
+function trimGain(style) {
+  const db = STYLE_TRIM[style] || 0;
+  return Math.pow(10, db / 20);
+}
+
 class StationPlayer {
   /**
    * @param {BaseAudioContext} ctx
@@ -202,7 +208,10 @@ class StationPlayer {
     this.ceil = ctx.createWaveShaper();
     this.ceil.curve = ceilingCurve();
     this.ceil.oversample = 'none';
-    this.tone.connect(this.hp).connect(this.glue).connect(this.ceil).connect(this.out);
+    // loudness trim per style (music.js STYLE_TRIM) ahead of the glue, so stations match in RMS
+    // while the compressor and the ceiling still guard the peaks
+    this.trim = g(1);
+    this.tone.connect(this.trim).connect(this.hp).connect(this.glue).connect(this.ceil).connect(this.out);
     this.mixBus = g(0.9);
     this.mixBus.connect(this.tone);
     this.duck = g(1);
@@ -282,6 +291,7 @@ class StationPlayer {
     const tt = Math.max(ctx.currentTime, t);
     this.dly.delayTime.setValueAtTime(Math.min(1.9, this.song.spb * 0.75), tt);
     this.tone.frequency.setValueAtTime(S.tone || 12000, tt);
+    this.trim.gain.setValueAtTime(trimGain(this.song.style), tt);
     // channel sends follow the style (new channels pick it up on creation)
     for (const [id, ch] of this.chans) {
       void id;
@@ -438,6 +448,7 @@ class StationPlayer {
     try {
       this.out.disconnect();
       this.tone.disconnect();
+      this.trim.disconnect();
       this.glue.disconnect();
       this.hp.disconnect();
       this.mixBus.disconnect();
@@ -714,6 +725,50 @@ export const radio = registerSystem({
       buffer,
       stats: { peak, rms: Math.sqrt(sum / L.length), dc: dc / L.length, nan, clip, silence: silentWin / Math.max(1, nw), notes: p.notes, skipped: p.skipped, song: p.song.title, bpm: p.song.bpm, style: p.song.style, bankMB: bank.bytes / 1048576 },
     };
+  },
+
+  /**
+   * loudness(index, {clocks, seconds, sampleRate}) → Promise<{db, dbs, peak}>
+   * Station loudness for calibration / tests: offline renders at several station clocks (different
+   * songs), cut into 0.4 s blocks and gated like broadcast loudness meters (blocks under -50 dBFS
+   * or 10 dB below the ungated mean are ignored, so intros and breaks do not skew it). db is the
+   * gated mean RMS in dBFS, dbs the plain RMS of each render, peak the max sample.
+   */
+  async loudness(index, opts) {
+    const o = opts || {};
+    const clocks = o.clocks || [30, 330, 760, 1240, 1810, 2470];
+    const sr = o.sampleRate || 16000;
+    const dbs = [];
+    const blocks = [];
+    let peak = 0;
+    const blk = Math.round(sr * 0.4);
+    for (const c of clocks) {
+      const r = await this.renderOffline(index, o.seconds || 6, { clock: c, sampleRate: sr });
+      if (!r) return null;
+      dbs.push(20 * Math.log10(Math.max(1e-6, r.stats.rms)));
+      if (r.stats.peak > peak) peak = r.stats.peak;
+      const L = r.buffer.getChannelData(0);
+      const R = r.buffer.getChannelData(1);
+      for (let s0 = 0; s0 + blk <= L.length; s0 += blk) {
+        let e = 0;
+        for (let i = s0; i < s0 + blk; i++) e += (L[i] * L[i] + R[i] * R[i]) * 0.5;
+        blocks.push(e / blk);
+      }
+    }
+    const gate = (min) => {
+      let sum = 0;
+      let n = 0;
+      for (const e of blocks) {
+        if (e > min) {
+          sum += e;
+          n++;
+        }
+      }
+      return n ? sum / n : 1e-12;
+    };
+    const ungated = gate(1e-5); // -50 dBFS absolute gate
+    const db = 10 * Math.log10(gate(Math.max(1e-5, ungated * 0.1)));
+    return { db, dbs, peak };
   },
 
   // ---- phone app ----------------------------------------------------------------------------------
