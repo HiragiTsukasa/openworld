@@ -141,7 +141,7 @@ export async function waitReady(page, timeoutMs = 180000) {
  *                              and cash / bank back to their boot values (the inventory is reset
  *                              by debug:resetState), player on foot and healthy, non-persistent
  *                              vehicles removed, boot flags (traffic / npc / animal density +
- *                              ambient, vehicle holds …), boot time (hour and day counter) /
+ *                              ambient, vehicle holds …), boot time (hour; the day counter keeps running) /
  *                              weather / quality restored, player at home + settled, then
  *                              `G.debug.seedRandom(seed)`. Returns `{ok, steps: [failed step]}`.
  *   h.snapshotBoot()           records the boot values the full reset restores (the harness
@@ -181,7 +181,6 @@ const SNAPSHOT_BOOT = (G) => {
   const snap = {
     flags,
     hour: G.time.hour,
-    day: G.time.day,
     dayLengthSec: G.time.dayLengthSec,
     weather: (G.weather && (G.weather.target || G.weather.current)) || 'clear',
     quality: G.quality ? G.quality.level : null,
@@ -310,10 +309,9 @@ const STANDARD_RESET = (G, a) => {
       if (boot.quality && G.quality && G.quality.level !== boot.quality) G.debug.setQuality(boot.quality);
     });
     step('time', () => {
+      // (the day counter is NOT rolled back: economy interest, stock ticks, job cooldowns and shop
+      // stamps treat `day * 24 + hour` as a monotonic clock)
       G.debug.setTime(boot.hour);
-      // the day counter too: day-of-cycle rules (e.g. the wedding scene on every third day) must not depend
-      // on how many midnights the earlier scenarios crossed
-      if (Number.isFinite(boot.day)) G.time.day = boot.day;
       if (Number.isFinite(boot.dayLengthSec)) G.time.dayLengthSec = boot.dayLengthSec;
     });
     step('weather', () => G.debug.setWeather(boot.weather));

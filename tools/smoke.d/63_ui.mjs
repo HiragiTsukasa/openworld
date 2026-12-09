@@ -289,6 +289,14 @@ export default async (page, h) => {
   h.assert(wp.wp && wp.marker && wp.card, 'tapping the full map sets a waypoint (+ 3D marker, card) ' + JSON.stringify(wp));
   const mx = frame.x + frame.w / 2;
   const my = frame.y + frame.h / 2;
+  // what lies under the first finger (a hidden HUD chip once swallowed the gesture) — for the message
+  const under = await h.evalG((G, a) => {
+    const e = document.elementFromPoint(a.x, a.y);
+    const P = G.player;
+    const c = document.querySelector('.mis-jobchip');
+    const cr = c ? c.getBoundingClientRect() : null;
+    return { panel: G.ui.panelOpen, ctx: G.input.context, el: e ? e.tagName + '.' + String(e.className).slice(0, 40) : null, hp: P && P.health, veh: !!(P && P.vehicle), wanted: G.police.level, paused: G.time.paused, chip: c ? { cls: c.className, top: c.style.top, left: c.style.left, r: [Math.round(cr.left), Math.round(cr.top), Math.round(cr.width), Math.round(cr.height)], txt: c.textContent.slice(0, 30) } : null, pt: [Math.round(a.x), Math.round(a.y)] };
+  }, { x: mx - 30, y: my });
   await down(11, mx - 30, my);
   await down(12, mx + 30, my);
   await move(11, mx - 90, my);
@@ -299,7 +307,7 @@ export default async (page, h) => {
     G.debug.advance(0.1, { render: false });
     return G.minimap.view.zoom;
   });
-  h.assert(z1 > z0 * 2, 'pinch-out zooms the full map (' + z0.toFixed(2) + ' → ' + z1.toFixed(2) + ')');
+  h.assert(z1 > z0 * 2, 'pinch-out zooms the full map (' + z0.toFixed(2) + ' → ' + z1.toFixed(2) + ', before the pinch ' + JSON.stringify(under) + ')');
   const radar = await h.evalG((G) => {
     G.ui.closePanel();
     G.debug.advance(2, { render: false });

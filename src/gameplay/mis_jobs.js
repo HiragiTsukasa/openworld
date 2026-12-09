@@ -485,11 +485,11 @@ function rankOf(id) {
 // ---- offer chip (get into a job vehicle) ------------------------------------------------------------
 const CSS = `
 .mis-jobchip{position:absolute;left:50%;bottom:var(--mg-stack-b,calc(var(--sab,0px) + 228px));transform:translateX(-50%) translateY(12px);opacity:0;max-width:calc(100% - 24px);
-  display:flex;align-items:center;gap:10px;padding:10px 16px 10px 12px;border-radius:999px;pointer-events:auto;cursor:pointer;
+  display:flex;align-items:center;gap:10px;padding:10px 16px 10px 12px;border-radius:999px;pointer-events:none;cursor:pointer;
   background:rgba(14,10,28,.78);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.14);
   box-shadow:0 10px 30px rgba(0,0,0,.45),0 0 0 1px rgba(255,61,113,.25) inset;color:#fff;font:800 14px/1.2 var(--mg-font,sans-serif);
   transition:opacity .25s ease,transform .25s ease;white-space:nowrap}
-.mis-jobchip.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.mis-jobchip.on{opacity:1;pointer-events:auto;transform:translateX(-50%) translateY(0)}
 .mis-jobchip.free{left:0;bottom:auto;transform:translateY(12px)}
 .mis-jobchip.free.on{transform:none}
 .mis-jobchip.wait{visibility:hidden;pointer-events:none}
