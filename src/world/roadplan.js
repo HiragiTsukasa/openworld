@@ -1183,8 +1183,172 @@ export function* planRoads(opts) {
   // (merged chains are simplified: a cut corner may now cross a neighbour)
   meta.crossings = splitCrossings(G, (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp);
   meta.trimmed = trimUnderSep(G);
+  meta.mergeSkipped = [];
+  meta.merged = mergeJunctions(G, JUNCTION_MERGE, meta.mergeSkipped);
   yield 0.95;
   return { graph: G, meta };
+}
+
+/** two junctions closer than this (m) become one (mergeJunctions) */
+export const JUNCTION_MERGE = 16.5;
+
+/**
+ * mergeJunctions(G, R) → count: junction clusters — two junction nodes (≥ 3 edges each) less
+ * than R apart joined by an at-grade edge (a T a few metres off a crossing, a corner cut by
+ * mergeChains, a crossing split next to a junction) — become one junction. The pair merges into
+ * the lower node id; the node with more arms (or a ramp terminal) keeps its position. The
+ * connector and any loop / duplicate edge the merge leaves are dropped. Edges are re-pointed
+ * in place, so the edge order (hence segment / lane ids elsewhere) stays as it was. Merges that
+ * would lay two arms on top of each other, or touch grade-separated / airfield roads, are left.
+ */
+function mergeJunctions(G, R, skipped) {
+  // (ramps are grade-separated but end at grade on the crossing road: their terminals may merge)
+  const flat = (e) => (!e.attrs.gradeSep || !!e.attrs.ramp) && !e.attrs.exclusive;
+  const other = (f, n) => (f.a === n ? f.b : f.a);
+  const da = { x: 0, z: 0 };
+  const db = { x: 0, z: 0 };
+  // direction of edge f leaving node n, as if n stood at (px, pz)
+  const dirFrom = (f, n, px, pz, out) => {
+    const P = f.pts;
+    const L = P.length;
+    const fwd = f.a === n;
+    let q = null;
+    for (let k = 1; k < L; k++) {
+      q = fwd ? P[k] : P[L - 1 - k];
+      if (Math.hypot(q.x - px, q.z - pz) >= 12) break;
+    }
+    const l = Math.hypot(q.x - px, q.z - pz) || 1;
+    out.x = (q.x - px) / l;
+    out.z = (q.z - pz) / l;
+    return out;
+  };
+  // move the n-end of edge f to (px, pz) (drop inner vertices the move leaves behind)
+  const repoint = (f, n, S, px, pz) => {
+    const P = f.pts;
+    if (f.a === n) {
+      f.a = S;
+      P[0] = { x: px, z: pz };
+      while (P.length > 2 && (Math.hypot(P[1].x - px, P[1].z - pz) < 4 || (P[2].x - P[1].x) * (P[1].x - px) + (P[2].z - P[1].z) * (P[1].z - pz) < 0)) P.splice(1, 1);
+    } else {
+      f.b = S;
+      const L = P.length;
+      P[L - 1] = { x: px, z: pz };
+      while (P.length > 2 && (Math.hypot(P[P.length - 2].x - px, P[P.length - 2].z - pz) < 4 || (P[P.length - 3].x - P[P.length - 2].x) * (P[P.length - 2].x - px) + (P[P.length - 3].z - P[P.length - 2].z) * (P[P.length - 2].z - pz) < 0)) P.splice(P.length - 2, 1);
+    }
+    f.len = polyLength(P);
+    const k = f.a === S ? 0 : P.length - 2;
+    G.hash.insert(Math.min(P[k].x, P[k + 1].x), Math.min(P[k].z, P[k + 1].z), Math.max(P[k].x, P[k + 1].x), Math.max(P[k].z, P[k + 1].z), { e: f, k });
+  };
+  let count = 0;
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = 0;
+    for (let i = 0; i < G.edges.length; i++) {
+      const e = G.edges[i];
+      if (!e.alive || !flat(e) || e.attrs.ramp || e.attrs.traffic === false) continue;
+      const A = e.a;
+      const B = e.b;
+      if (A === B || A.edges.length < 3 || B.edges.length < 3 || (A.keep && B.keep)) continue;
+      if (Math.hypot(A.x - B.x, A.z - B.z) >= R) continue;
+      let fine = true;
+      for (const N of [A, B]) for (const id of N.edges) if (!flat(G.edges[id])) fine = false;
+      if (!fine) {
+        if (skipped) skipped.push([Math.round(A.x), Math.round(A.z), 'sep']);
+        continue;
+      }
+      // survivor: the lower id (a ramp terminal always survives); position: the node with more arms
+      let S = A.id < B.id ? A : B;
+      if (A.keep) S = A;
+      if (B.keep) S = B;
+      const K = S === A ? B : A;
+      const at = S.keep || S.edges.length >= K.edges.length ? S : K;
+      const px = at.x;
+      const pz = at.z;
+      // the arms after the merge: one per far node (a duplicate keeps the higher-ranked / longer one)
+      const arms = new Map();
+      const drop = [];
+      for (const N of [S, K]) {
+        for (const id of N.edges) {
+          const f = G.edges[id];
+          const o = other(f, N);
+          if (o === S || o === K) {
+            drop.push(f);
+            continue;
+          }
+          const prev = arms.get(o);
+          if (!prev) {
+            arms.set(o, { f, N });
+            continue;
+          }
+          const rp = DROP_RANK[prev.f.attrs.cls] || 0;
+          const rf = DROP_RANK[f.attrs.cls] || 0;
+          if (rf > rp || (rf === rp && f.len > prev.f.len)) {
+            drop.push(prev.f);
+            arms.set(o, { f, N });
+          } else drop.push(f);
+        }
+      }
+      if (arms.size < 2) {
+        if (skipped) skipped.push([Math.round(A.x), Math.round(A.z), 'arms']);
+        continue;
+      }
+      // two arms on top of each other (cos > 0.93): the lower-ranked / shorter street goes (its far
+      // node keeps its other roads, a bend becomes a short dead end); arterials / rural roads /
+      // ramps are never dropped (the pair is left alone)
+      const list = [...arms.values()];
+      for (let guard = 0; guard < 8 && fine; guard++) {
+        let hit = null;
+        for (let u = 0; u < list.length && !hit; u++) {
+          dirFrom(list[u].f, list[u].N, px, pz, da);
+          for (let v = u + 1; v < list.length; v++) {
+            dirFrom(list[v].f, list[v].N, px, pz, db);
+            if (da.x * db.x + da.z * db.z > 0.93) {
+              hit = [u, v];
+              break;
+            }
+          }
+        }
+        if (!hit) break;
+        const fu = list[hit[0]].f;
+        const fv = list[hit[1]].f;
+        const ru = fu.attrs.ramp ? 99 : DROP_RANK[fu.attrs.cls] || 0;
+        const rv = fv.attrs.ramp ? 99 : DROP_RANK[fv.attrs.cls] || 0;
+        const vi = ru < rv || (ru === rv && fu.len < fv.len) ? hit[0] : hit[1];
+        const victim = list[vi];
+        const o = other(victim.f, victim.N);
+        const rank = victim.f.attrs.ramp ? 99 : DROP_RANK[victim.f.attrs.cls];
+        if (rank === undefined || rank >= 5 || o.edges.length < 2 || o.keep) {
+          fine = false;
+          if (skipped) skipped.push([Math.round(A.x), Math.round(A.z), 'acute', fu.attrs.cls, fv.attrs.cls, o.edges.length, list.length]);
+          break;
+        }
+        drop.push(victim.f);
+        list.splice(vi, 1);
+      }
+      if (fine && list.length < 2) fine = false;
+      if (!fine) continue;
+      for (const f of drop) G.removeEdge(f);
+      const moved = px !== S.x || pz !== S.z;
+      for (const { f, N } of list) {
+        if (N === K) {
+          const ix = K.edges.indexOf(f.id);
+          if (ix >= 0) K.edges.splice(ix, 1);
+          repoint(f, K, S, px, pz);
+          S.edges.push(f.id);
+        } else if (moved) repoint(f, S, S, px, pz);
+      }
+      if (moved) {
+        S.x = px;
+        S.z = pz;
+        G.nodeHash.insert(px, pz, px, pz, S);
+      }
+      K.alive = false;
+      K.edges.length = 0;
+      count++;
+      changed++;
+    }
+    if (!changed) break;
+  }
+  return count;
 }
 
 /**

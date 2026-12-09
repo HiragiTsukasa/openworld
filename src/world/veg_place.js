@@ -18,9 +18,13 @@
 // Instance records: STRIDE floats [x, y, z, yaw, scale, code (species*8+variant), tint 0..1, rank 0..1].
 
 import { G } from '../core/game.js';
+import { CONFIG } from '../core/config.js';
 import { hash2, simplex2 } from '../core/rng.js';
 import { SP, SPECIES, pack } from './veg_species.js';
 import * as SURF from './surface.js';
+import { isLandmarkLot } from './bld_shared.js';
+import { placeChunk, buildRoadIndex } from './prop_place.js';
+import { DEFS, KIND_LIST } from './prop_defs.js';
 
 export const STRIDE = 8;
 const CHUNK = 256;
@@ -248,9 +252,20 @@ function inBuilding(x, z, r) {
 
 const SITE_R = { dam: 160, observatory: 70, radio_tower: 45, lighthouse: 40, military_base: 240, airport_terminal: 200, hangar: 90, helipad: 22, stadium: 130, ferris_wheel: 55, prison: 110, lumber_mill: 50, train_station: 60, marina: 50, pier: 35, viewpoint: 12, onsen: 26, shrine: 15, temple: 17, boat_dock: 30 };
 
+/** the volcano crater bowl (焔島): no trees on the crater floor / lava lake */
+const CRATER_R = 235;
+/** clearance around landmark footprints (m) */
+const LM_MARGIN = 2.5;
+
+/**
+ * siteCircles(x0, z0) → [[x, z, r², type]] keep-clear circles of POI sites (SITE_R) and the
+ * crater near a chunk; `.rects` = landmark footprints [cx, cz, cos, sin, hw, hd, …] (every
+ * G.landmarks record: lots, lotless POIs, virtual lmv_* sites) grown by LM_MARGIN.
+ */
 function siteCircles(x0, z0) {
   const W = G.world;
   const out = [];
+  out.rects = [];
   if (!W.poisNear) return out;
   const list = W.poisNear(x0 + CHUNK / 2, z0 + CHUNK / 2, CHUNK * 0.71 + 260) || [];
   for (const p of list) {
@@ -258,6 +273,24 @@ function siteCircles(x0, z0) {
     if (!r) continue;
     if (p.x + r < x0 || p.x - r > x0 + CHUNK || p.z + r < z0 || p.z - r > z0 + CHUNK) continue;
     out.push([p.x, p.z, r * r, p.type]);
+  }
+  const cr = W.sites && W.sites.crater;
+  if (cr && !(cr.x + CRATER_R < x0 || cr.x - CRATER_R > x0 + CHUNK || cr.z + CRATER_R < z0 || cr.z - CRATER_R > z0 + CHUNK)) out.push([cr.x, cr.z, CRATER_R * CRATER_R, 'crater']);
+  let recs = null;
+  try {
+    recs = G.landmarks && G.landmarks.list;
+  } catch (_) {
+    recs = null;
+  }
+  if (Array.isArray(recs)) {
+    for (const r of recs) {
+      if (!r || !(r.w > 0) || !(r.d > 0) || !Number.isFinite(r.cx) || !Number.isFinite(r.cz)) continue;
+      const hw = r.w / 2 + LM_MARGIN, hd = r.d / 2 + LM_MARGIN;
+      const R = hw + hd;
+      if (r.cx + R < x0 || r.cx - R > x0 + CHUNK || r.cz + R < z0 || r.cz - R > z0 + CHUNK) continue;
+      const yaw = r.yaw || 0;
+      out.rects.push(r.cx, r.cz, Math.cos(yaw), Math.sin(yaw), hw, hd);
+    }
   }
   return out;
 }
@@ -268,8 +301,62 @@ const inSites = (sites, x, z) => {
     const dx = x - s[0], dz = z - s[1];
     if (dx * dx + dz * dz < s[2]) return true;
   }
+  const R = sites.rects;
+  if (R) {
+    for (let i = 0; i < R.length; i += 6) {
+      const dx = x - R[i], dz = z - R[i + 1];
+      // lot frame: local x along (cos, −sin), local z along (sin, cos)
+      if (Math.abs(dx * R[i + 2] - dz * R[i + 3]) < R[i + 4] && Math.abs(dx * R[i + 3] + dz * R[i + 2]) < R[i + 5]) return true;
+    }
+  }
   return false;
 };
+
+// ---- street furniture (read-only replay of the deterministic prop placement) --------------------
+let _roadIndex = null;
+let _roadIndexN = -1;
+const PROP_R = { small: 0.6, medium: 1.0, big: 1.8 };
+/**
+ * *chunkProps(cx, cz) → Float32Array [x, z, r, …] of the street furniture props.js places in the
+ * chunk (prop_place.placeChunk replayed with the chunk's seed): street trees keep clear of them.
+ */
+function* chunkProps(cx, cz) {
+  const R = G.roads;
+  const C = G.chunks && G.chunks.get ? G.chunks.get(cx, cz) : null;
+  if (!R || !R.segments || !C) return null;
+  if (!_roadIndex || _roadIndexN !== R.segments.length) {
+    _roadIndex = buildRoadIndex();
+    _roadIndexN = R.segments.length;
+  }
+  const key = cx * 64 + cz;
+  const env = { cx, cz, seed: C.seed, worldSeed: CONFIG.WORLD_SEED | 0, atlas: null, lampsOnly: false, pieces: _roadIndex.pieces.get(key) || [], nodes: _roadIndex.nodes.get(key) || [] };
+  const out = {};
+  try {
+    yield* placeChunk(out, env);
+  } catch (_) {
+    return null;
+  }
+  const items = out.items || [];
+  const arr = new Float32Array(items.length * 3);
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const def = DEFS[KIND_LIST[it.k]];
+    arr[i * 3] = it.x;
+    arr[i * 3 + 1] = it.z;
+    arr[i * 3 + 2] = (def && PROP_R[def.size]) || 0.8;
+  }
+  return arr;
+}
+
+/** true when a tree trunk at (x, z) (clearance r) would stand in a prop's footprint */
+function nearProp(props, x, z, r) {
+  if (!props) return false;
+  for (let i = 0; i < props.length; i += 3) {
+    const dx = props[i] - x, dz = props[i + 1] - z, rr = props[i + 2] + r;
+    if (dx * dx + dz * dz < rr * rr) return true;
+  }
+  return false;
+}
 
 function wetAt(x, z, h, margin) {
   const lvl = G.world.waterLevelAt(x, z);
@@ -417,6 +504,8 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
   const lots = (W.lotsInChunk && W.lotsInChunk(cx, cz)) || [];
   for (const lot of lots) {
     if (!inChunk(lot.cx, lot.cz, x0, z0)) continue;
+    // landmark lots (ferris wheel park, shrine, station …) are the landmark builder's
+    if (isLandmarkLot(lot)) continue;
     const zone = lot.zone;
     const d = W.districtAt(lot.cx, lot.cz);
     const st = d ? d.style : '';
@@ -435,7 +524,7 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
         if (Math.abs(lx) > w / 2 - 2.2 || Math.abs(lz) > dd / 2 - 2.2) return false;
         return true;
       };
-      const ok = (p, r) => !nearRoad(p.x, p.z, r) && !inBuilding(p.x, p.z, r) && !wetAt(p.x, p.z, lot.y, 0.3);
+      const ok = (p, r) => !nearRoad(p.x, p.z, r) && !inBuilding(p.x, p.z, r) && !wetAt(p.x, p.z, lot.y, 0.3) && !inSites(sites, p.x, p.z);
       // sakura avenue along the long path, broadleaf / pine clusters in the quadrants
       const avenue = st === 'oldtown' || st === 'onsen' || st === 'hills' || (seed & 3) !== 0 ? SP.sakura : SP.broad;
       for (let lz = -dd / 2 + 4; lz < dd / 2 - 3; lz += 7.5) {
@@ -468,7 +557,7 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
         const lx = (rnd(k, 11, seed) - 0.5) * (lot.w - 2.6), lz = (rnd(k, 12, seed) - 0.5) * (lot.d - 2.6);
         if (lz > lot.d / 2 - 3.2) continue; // keep the front (gate, carport) clear
         const p = L(lx, lz);
-        if (inBuilding(p.x, p.z, 1.6) || nearRoad(p.x, p.z, 1.8)) continue;
+        if (inBuilding(p.x, p.z, 1.6) || nearRoad(p.x, p.z, 1.8) || inSites(sites, p.x, p.z)) continue;
         const r = rnd(k, 13, seed);
         const sp = st === 'beach' ? SP.palm : r < 0.4 ? SP.pine : r < 0.65 ? SP.maple : r < 0.85 ? SP.fruit : SP.sakura;
         const sc = sp === SP.pine ? 0.42 + rnd(k, 14, seed) * 0.12 : sp === SP.palm ? 0.6 : 0.55 + rnd(k, 14, seed) * 0.15;
@@ -487,13 +576,16 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
       const x = s[0] + Math.cos(a) * rr, z = s[1] + Math.sin(a) * rr;
       if (!inChunk(x, z, x0, z0)) continue;
       const y = W.approxHeightAt ? W.approxHeightAt(x, z) : W.heightAt(x, z);
-      if (wetAt(x, z, y, 0.3) || nearRoad(x, z, 2.5) || W.lotAt(x, z)) continue;
+      if (wetAt(x, z, y, 0.3) || nearRoad(x, z, 2.5) || W.lotAt(x, z) || inSites(sites, x, z)) continue;
       const sp = rr < 26 && k % 3 === 0 ? SP.sakura : SP.cedar;
       recs.add(x, y, z, rnd(k, 23, 7) * 6.28, sp === SP.cedar ? 1.1 + rnd(k, 24, 7) * 0.25 : 0.9, sp, k & 1, rnd(k, 25, 7), rnd(k, 26, 7));
     }
   }
   // street trees on raised arterial medians; tree lines along rural roads in farmland
   const segs = segmentsNear(x0, z0, 8);
+  // street furniture of the chunk (only computed when a boulevard needs it)
+  let props = null;
+  let propsDone = false;
   for (const seg of segs) {
     if (seg.bridge || !seg.points || seg.points.length < 2) continue;
     const isMedian = seg.type === 'arterial' && seg.divided && seg.median >= 1.4;
@@ -534,10 +626,16 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
             if (!inChunk(px, pz, x0, z0)) continue;
             if (nearRoad(px, pz, 0.9) || G.world.lotAt(px, pz) || inSites(sites, px, pz)) continue;
             if (G.buildings && G.buildings.at && G.buildings.at(px, pz)) continue;
+            if (!propsDone) {
+              propsDone = true;
+              props = yield* chunkProps(cx, cz);
+            }
+            if (nearProp(props, px, pz, 0.9)) continue;
           } else {
             if (!inChunk(x, z, x0, z0)) continue;
             if (G.world.groundAt(x, z) - G.world.heightAt(x, z) < 0.1) continue;
             if (!G.roads.corridorAt(x, z, _corr).kind) continue;
+            if (inSites(sites, x, z)) continue;
           }
           const y = G.world.groundAt(px, pz);
           if (wetAt(px, pz, y, 0.3)) continue;
@@ -574,7 +672,7 @@ function* plantings(recs, cx, cz, x0, z0, g, sites, angle) {
         const farmRegion = cgAt(g, x0, z0, x, z, FARM) + cgAt(g, x0, z0, x, z, DIRT);
         if (simplex2(x / 140, z / 140, 51) < 0.55 || farmRegion < 0.05) continue;
         const y = G.world.approxHeightAt ? G.world.approxHeightAt(x, z) : G.world.heightAt(x, z);
-        if (wetAt(x, z, y, 0.3) || nearRoad(x, z, 2.5) || G.world.lotAt(x, z)) continue;
+        if (wetAt(x, z, y, 0.3) || nearRoad(x, z, 2.5) || G.world.lotAt(x, z) || inSites(sites, x, z)) continue;
         const r = rnd(u | 0, v | 0, 61);
         recs.add(x, y, z, r * 6.28, 0.8 + r * 0.3, SP.fruit, 0, rnd(u | 0, v | 0, 62), rnd(u | 0, v | 0, 63));
       }

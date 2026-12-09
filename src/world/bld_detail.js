@@ -228,6 +228,37 @@ function streetFaces(X, p) {
   return f;
 }
 
+/**
+ * partyFaces(X, b, p) → LEFT / RIGHT faces of a row building's main part that are party walls:
+ * another building of the row within 2.5 m alongside, or the lot edge with a built-up neighbouring
+ * lot (`plan.party`, bld_plan.js) — everything else is open to view and gets windows.
+ */
+function partyFaces(X, b, p) {
+  const plan = X.plan;
+  const lot = X.lot;
+  if (!plan || !lot) return LEFT | RIGHT;
+  let f = 0;
+  for (const face of [LEFT, RIGHT]) {
+    let shared = false;
+    const list = plan.buildings || [];
+    for (let i = 0; i < list.length && !shared; i++) {
+      const o = list[i];
+      if (o === b || !o.parts || !o.parts[0]) continue;
+      const q = o.parts[0];
+      const gap = face === LEFT ? p.x0 - q.x1 : q.x0 - p.x1;
+      const overlap = Math.min(p.z1, q.z1) - Math.max(p.z0, q.z0);
+      if (gap > -0.5 && gap < 2.5 && overlap > (p.z1 - p.z0) * 0.5) shared = true;
+    }
+    if (!shared) {
+      const atEdge = face === LEFT ? p.x0 < -lot.w / 2 + 2.5 : p.x1 > lot.w / 2 - 2.5;
+      const party = plan.party === undefined ? 2 | 4 | 8 : plan.party;
+      if (atEdge && party & (face === LEFT ? 8 : 4)) shared = true;
+    }
+    if (shared) f |= face;
+  }
+  return f;
+}
+
 /** the part expressed in a frame rotated so that `face` becomes the front (+z) */
 function rotPart(p, k) {
   const q = Object.assign({}, p);
@@ -706,11 +737,13 @@ function zakkyo(X, b, rng) {
   const p = b.parts[0];
   const g = b.groundH || 4;
   const sf = streetFaces(X, p);
-  // corner buildings show their facade on the side street, party walls are plain
-  walls(X, p, FRONT | BACK | (sf & (LEFT | RIGHT)), 0x7a756e, { baseFaces: BACK & ~sf });
+  // only true party walls (a row neighbour or a built-up neighbouring lot right against the side)
+  // are plain; a side open to a street, a crossing, a plaza or a gap shows the facade
+  const party = partyFaces(X, b, p) & ~sf;
+  walls(X, p, SIDES & ~party, 0x7a756e, { baseFaces: BACK & ~sf });
   const sideCol = X.col(p.wall);
-  const party = (LEFT | RIGHT) & ~sf;
   if (party) B.box(X.struct, p.x0, p.y0, p.z0, p.x1, p.y1, p.z1, sideCol, party);
+  b.blank = party;
   sideShops(X, p, sf, g, { neon: b.p.neon && rng.chance(0.5), units: 1 });
   const poiSlot = b.poi ? X.atlas.poiSlot.get(b.poi.id) : undefined;
   shopFront(X, p, p.x0, p.x1, g - 0.2, { neon: b.p.neon && rng.chance(0.5), awning: !b.p.neon && rng.chance(0.4), poiSlot, units: p.x1 - p.x0 > 9 ? 2 : 1, fillTo: g });
