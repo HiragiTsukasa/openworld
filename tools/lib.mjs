@@ -17,17 +17,20 @@ export const DIST = path.join(ROOT, 'dist');
 export const SHOTS = path.join(ROOT, 'shots');
 
 /**
- * parseArgs(argv) → {flags: {name: value|true}, rest: [positional]}.
- * `--name value`, `--name=value` and bare `--flag` are supported.
+ * parseArgs(argv, booleans?) → {flags: {name: value|true}, rest: [positional]}.
+ * `--name value`, `--name=value` and bare `--flag` are supported; names listed in `booleans`
+ * never take a value (`--ordered a b` keeps `a` positional).
  */
-export function parseArgs(argv) {
+export function parseArgs(argv, booleans) {
   const flags = {};
   const rest = [];
+  const bool = new Set(booleans || []);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
+      else if (bool.has(a.slice(2))) flags[a.slice(2)] = true;
       else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) flags[a.slice(2)] = argv[++i];
       else flags[a.slice(2)] = true;
     } else rest.push(a);
@@ -171,6 +174,7 @@ const SNAPSHOT_BOOT = (G) => {
   read('police', ['ignorePlayer']);
   read('weather', ['auto']);
   read('missions', ['results']);
+  read('chunks', ['viewScale']);
   const snap = {
     flags,
     hour: G.time.hour,
@@ -275,6 +279,7 @@ const STANDARD_RESET = (G, a) => {
         const v = boot.flags[key];
         if (sys[k] === v) continue;
         if (k === 'density' && typeof sys.setDensity === 'function') sys.setDensity(v);
+        else if (k === 'viewScale' && typeof sys.setViewScale === 'function') sys.setViewScale(v);
         else sys[k] = v;
       }
     });

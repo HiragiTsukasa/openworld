@@ -387,11 +387,16 @@ function retarget(x, z) {
   pump();
 }
 
+/** user view-distance multiplier (settings 描画距離, 0.5..1.5), applied on top of the preset */
+let viewScale = 1;
+
 function readRadii() {
   const q = G.quality;
+  const k = viewScale;
   radii.lod0 = (q && q.get('lod0Radius')) || CONFIG.LOD0_RADIUS;
-  radii.lod1 = Math.max(radii.lod0, (q && q.get('lod1Radius')) || CONFIG.LOD1_RADIUS);
-  radii.lod2 = Math.max(radii.lod1, (q && q.get('lod2Radius')) || CONFIG.LOD2_RADIUS);
+  // the near ring keeps its preset (detail + colliders); mid / far scale with the setting
+  radii.lod1 = Math.max(radii.lod0, Math.round(((q && q.get('lod1Radius')) || CONFIG.LOD1_RADIUS) * Math.min(1.25, k)));
+  radii.lod2 = Math.max(radii.lod1, Math.round(((q && q.get('lod2Radius')) || CONFIG.LOD2_RADIUS) * k));
   radii.physics = Math.min(radii.lod0, (q && q.get('physicsRadius')) || CONFIG.PHYSICS_RADIUS);
   dirty = true;
 }
@@ -476,8 +481,27 @@ export const chunksSystem = registerSystem({
   /** chunk size in meters / chunks per world side */
   size: CHUNK,
   side: SIDE,
-  /** current ring radii in meters: {lod0, lod1, lod2, physics} (from the quality preset) */
+  /** current ring radii in meters: {lod0, lod1, lod2, physics} (quality preset × view scale) */
   radii,
+
+  /**
+   * setViewScale(k) — user view distance (0.5..1.5, default 1): lod1 × min(1.25, k), lod2 × k on
+   * top of the quality preset; lod0 / physics stay. Persists across quality changes (readRadii
+   * re-applies it). The settings UI calls it for 描画距離.
+   * @param {number} k
+   * @returns {number} the applied scale
+   */
+  setViewScale(k) {
+    const v = Number(k);
+    viewScale = Number.isFinite(v) ? Math.max(0.5, Math.min(1.5, v)) : 1;
+    readRadii();
+    return viewScale;
+  },
+
+  /** current view-distance multiplier (see setViewScale) */
+  get viewScale() {
+    return viewScale;
+  },
   /** registered providers, sorted by order */
   providers,
   /** current streaming focus {x, z} */

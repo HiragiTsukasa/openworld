@@ -383,6 +383,9 @@ export default async (page, h) => {
       for (let i = 0; i < 2; i++) ws.push(G.npcs.spawn({ pos: { x: stop.x + 6 + i * 2, y: NaN, z: stop.z + 5 }, preset: 'business_m', behavior: 'busWait', poi: stop }));
       G.debug.advance(12, { render: false });
       bus = { n: G.npcs.waitingAt(stop).length, acts: ws.map((w) => w.act), dist: Math.round(Math.max(...ws.map((w) => Math.hypot(w.pos.x - stop.x, w.pos.z - stop.z))) * 10) / 10, onRoad: ws.filter((w) => G.roads.isOnRoad(w.pos.x, w.pos.z)).length };
+      // leave the queue properly before despawning: npc_brain keeps despawned waiters in its
+      // per-stop queue (max 4), so a repeated run would find this stop full
+      for (const w of ws) if (w.alive && w.setBehavior) w.setBehavior('wander');
       G.npcs.clear();
       bus.after = G.npcs.waitingAt(stop).length;
     }

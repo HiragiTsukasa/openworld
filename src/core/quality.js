@@ -25,6 +25,8 @@ let sinceRaise = 1e9;
  * targets that cadence instead of 60 Hz. 0 = no cap known.
  */
 let capMs = 0;
+/** frame time the player asked for (G.setFpsCap(30) → 33.3 ms; 0 = uncapped) */
+let userCapMs = 0;
 /** {scale, avg} when the current series of reductions started (null when none is running) */
 let probe = null;
 const PROBE_STEPS = 3; // reductions without any gain before the frame time counts as capped
@@ -197,9 +199,10 @@ export const quality = registerSystem({
     const min = QUALITY_PRESETS[this.level].minRenderScale;
     // a known cap is lifted once frames run clearly faster than it
     if (capMs > 0 && avg < capMs * 0.7) capMs = 0;
-    const over = capMs > 0 ? capMs * 1.2 : 21;
-    const under = capMs > 0 ? capMs * 1.06 : 17.6;
-    const severe = capMs > 0 ? capMs * 1.45 : 30;
+    const cap = Math.max(capMs, userCapMs);
+    const over = cap > 0 ? cap * 1.2 : 21;
+    const under = cap > 0 ? cap * 1.06 : 17.6;
+    const severe = cap > 0 ? cap * 1.45 : 30;
     if (probe && avg < probe.avg * 0.92) probe = null; // the reductions helped
     if (avg > over) {
       underCount = 0;
@@ -241,9 +244,24 @@ export const quality = registerSystem({
     void cpuMs;
   },
 
-  /** learned frame-time cap in ms (0 = none): see sampleFrame */
+  /** frame-time cap in ms the controller targets (0 = none): learned (see sampleFrame) or set */
   get frameCapMs() {
-    return capMs;
+    return Math.max(capMs, userCapMs);
+  },
+
+  /**
+   * setFrameCap(ms) — the frame time the loop is capped to on purpose (`G.setFpsCap(30)` →
+   * 33.3; 0 = uncapped). Dynamic resolution then holds that cadence instead of 60 Hz.
+   * @param {number} ms
+   */
+  setFrameCap(ms) {
+    const v = Number(ms);
+    userCapMs = Number.isFinite(v) && v > 0 ? v : 0;
+    winSum = 0;
+    winCount = 0;
+    overCount = 0;
+    underCount = 0;
+    probe = null;
   },
 
   _recompute() {

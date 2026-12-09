@@ -181,108 +181,120 @@ export default async (page, h) => {
 
   // ---- kerb: a car mounts it without being launched ----------------------------------------------
   // Deterministic set-up in separate steps (an earlier scenario may have left the player far
-  // away, and pathClear() passes trivially over a chunk whose colliders are not built yet):
-  // 1) find the spot and teleport there, 2) settle until the sidewalk / kerb colliders answer a
-  // downward raycast, 3) per run: choose a start whose path is clear AND crosses a sidewalk,
-  // clear traffic near it, seed Math.random, spawn and drive.
-  const kspot = await h.evalG((G) => {
-    G.vehicles.clear();
-    if (G.traffic && G.traffic.clear) G.traffic.clear();
-    const sp = G.world.spawnPoint;
-    const spot = G.debug.findDriveSpot(sp.x, sp.z, { length: 60, left: 1.2, right: 1.4 });
-    if (!spot) return null;
-    const mid = G.roads.lanePoint(spot.lane, spot.s + spot.length * 0.5, {});
-    G.debug.teleport(mid.x, mid.z);
-    G.debug.settle(20000);
-    G.debug.advance(0.2, { render: false });
-    return { lane: spot.lane, s: spot.s, length: spot.length, mid: { x: mid.x, z: mid.z } };
-  });
-  h.assert(kspot, 'a drive spot near the spawn for the kerb test');
-  // the sidewalk next to the lane: its colliders must exist before anything is measured
+  // away, and a path check passes trivially over a chunk whose colliders are not built yet):
+  // 1) find a drive spot and teleport there, 2) settle until the sidewalk / kerb colliders answer
+  // a downward raycast, 3) choose, for both runs, a start whose path crosses the sidewalk with no
+  // street furniture on it and no wall / fence right behind it (else try the next spot),
+  // 4) per run: clear traffic near it, seed Math.random, spawn and drive.
+  const KERB_RUNS = [[0.35, 12], [0.25, 18]];
+  let kspot = null;
   let kcol = null;
-  for (let tries = 0; tries < 6; tries++) {
-    kcol = await h.evalG((G, sp) => {
-      const GR = G.physics.GROUPS;
-      let walk = 0;
-      let hits = 0;
-      for (let s = sp.s + 5; s < sp.s + sp.length - 5; s += 4) {
-        const q = G.roads.lanePoint(sp.lane, s, {});
-        const yaw = Math.atan2(q.dx, q.dz);
-        // driver's left (left-hand traffic: the kerb side)
-        for (let d = 1; d < 9; d += 0.5) {
-          const x = q.x + Math.cos(yaw) * d;
-          const z = q.z - Math.sin(yaw) * d;
-          if (G.world.surfaceAt(x, z) !== 'sidewalk') continue;
-          walk++;
-          const hit = G.physics.raycast({ x, y: G.world.groundAt(x, z) + 3, z }, { x: 0, y: -1, z: 0 }, 6, { groups: GR.TERRAIN | GR.STATIC });
-          if (hit && Math.abs(hit.point.y - G.world.groundAt(x, z)) < 0.45) hits++;
-          break;
-        }
-      }
-      if (walk === 0 || hits < walk) {
-        G.debug.settle(20000);
-        G.debug.advance(0.25, { render: false });
-      }
-      return { walk, hits };
-    }, kspot);
-    if (kcol.walk > 0 && kcol.hits === kcol.walk) break;
-  }
-  h.log('kerb colliders ' + JSON.stringify(kcol));
-  h.assert(kcol && kcol.walk > 0 && kcol.hits === kcol.walk, 'sidewalk colliders exist along the kerb test lane (' + JSON.stringify(kcol) + ')');
-  const kb = [];
-  for (const [ang, spd] of [[0.35, 12], [0.25, 18]]) {
-    const run = await h.evalG((G, a) => {
-      const { sp, ang, spd } = a;
-      const GR = G.physics.GROUPS;
+  let starts = null;
+  const tried = [];
+  for (const off of [[0, 0], [140, 0], [-140, 0], [0, 140], [0, -140], [220, 220], [-220, -220]]) {
+    const cand = await h.evalG((G, off) => {
       G.vehicles.clear();
-      // the sidewalk edge may carry street trees / props: start where the car's path is clear …
-      const pathClear = (lp, yaw, dist) => {
-        for (let d = 2; d <= dist; d += 1.5) {
+      if (G.traffic && G.traffic.clear) G.traffic.clear();
+      const sp = G.world.spawnPoint;
+      const spot = G.debug.findDriveSpot(sp.x + off[0], sp.z + off[1], { length: 60, left: 1.2, right: 1.4, maxR: 600 });
+      if (!spot) return null;
+      const mid = G.roads.lanePoint(spot.lane, spot.s + spot.length * 0.5, {});
+      G.debug.teleport(mid.x, mid.z);
+      G.debug.settle(20000);
+      G.debug.advance(0.2, { render: false });
+      return { lane: spot.lane, s: spot.s, length: spot.length, mid: { x: Math.round(mid.x), z: Math.round(mid.z) } };
+    }, off);
+    if (!cand || tried.some((t) => t.lane === cand.lane && Math.abs(t.s - cand.s) < 30)) continue;
+    tried.push(cand);
+    // the sidewalk next to the lane: its colliders must exist before anything is measured
+    for (let i = 0; i < 6; i++) {
+      kcol = await h.evalG((G, sp) => {
+        const GR = G.physics.GROUPS;
+        let walk = 0;
+        let hits = 0;
+        for (let s = sp.s + 5; s < sp.s + sp.length - 5; s += 4) {
+          const q = G.roads.lanePoint(sp.lane, s, {});
+          const yaw = Math.atan2(q.dx, q.dz);
+          // driver's left (left-hand traffic: the kerb side)
+          for (let d = 1; d < 9; d += 0.5) {
+            const x = q.x + Math.cos(yaw) * d;
+            const z = q.z - Math.sin(yaw) * d;
+            if (G.world.surfaceAt(x, z) !== 'sidewalk') continue;
+            walk++;
+            const hit = G.physics.raycast({ x, y: G.world.groundAt(x, z) + 3, z }, { x: 0, y: -1, z: 0 }, 6, { groups: GR.TERRAIN | GR.STATIC });
+            if (hit && Math.abs(hit.point.y - G.world.groundAt(x, z)) < 0.45) hits++;
+            break;
+          }
+        }
+        if (walk === 0 || hits < walk) {
+          G.debug.settle(20000);
+          G.debug.advance(0.25, { render: false });
+        }
+        return { walk, hits };
+      }, cand);
+      if (kcol.walk === 0 || kcol.hits === kcol.walk) break;
+    }
+    if (!(kcol.walk > 0 && kcol.hits === kcol.walk)) continue;
+    starts = await h.evalG((G, a) => {
+      const { sp, runs } = a;
+      const GR = G.physics.GROUPS;
+      // nothing solid along the path (street furniture, knocked-over debris, cars, walls)
+      const pathClear = (lp, yaw, d0, d1) => {
+        for (let d = d0; d <= d1; d += 1) {
           const x = lp.x + Math.sin(yaw) * d, z = lp.z + Math.cos(yaw) * d;
           let hit = false;
-          G.physics.overlapSphere({ x, y: G.world.groundAt(x, z) + 0.9, z }, 1.2, () => {
+          G.physics.overlapSphere({ x, y: G.world.groundAt(x, z) + 0.9, z }, 1.05, () => {
             hit = true;
-          }, { groups: GR.STATIC | GR.PROP | GR.VEHICLE });
+          }, { groups: GR.STATIC | GR.PROP | GR.VEHICLE | GR.DEBRIS });
           if (hit) return false;
         }
         return true;
       };
-      // … and where it really crosses a sidewalk (a gap in the street furniture is often a
-      // driveway or a side street without a kerb): → distance to the far edge of the sidewalk
-      // (the measurement ends there, so only that part of the path has to be clear), or 0
-      const walkEnd = (lp, yaw, dist) => {
-        let on = false;
+      // [first sidewalk distance, distance where the sidewalk ends] along the path, or null
+      const walkSpan = (lp, yaw, dist) => {
+        let a0 = -1;
         for (let d = 1; d <= dist + 12; d += 0.5) {
           const w = G.world.surfaceAt(lp.x + Math.sin(yaw) * d, lp.z + Math.cos(yaw) * d) === 'sidewalk';
-          if (w) on = true;
-          else if (on) return d;
-          if (!on && d > dist) return 0;
+          if (w && a0 < 0) a0 = d;
+          else if (!w && a0 >= 0) return [a0, d];
+          if (a0 < 0 && d > dist) return null;
         }
-        return on ? dist + 12 : 0;
+        return a0 >= 0 ? [a0, dist + 12] : null;
       };
-      let lp = null;
-      let yaw = 0;
-      let chosen = false;
-      for (let s = sp.s + 5; s < sp.s + sp.length - 5; s += 2) {
-        const q = G.roads.lanePoint(sp.lane, s, {});
-        const y = Math.atan2(q.dx, q.dz) + ang; // towards the driver's left = the kerb
-        if (!lp) {
-          lp = { x: q.x, z: q.z };
-          yaw = y;
+      const out = [];
+      for (const [ang, spd] of runs) {
+        let pick = null;
+        for (let s = sp.s + 5; s < sp.s + sp.length - 5 && !pick; s += 1.5) {
+          const q = G.roads.lanePoint(sp.lane, s, {});
+          const y = Math.atan2(q.dx, q.dz) + ang; // towards the driver's left = the kerb
+          const span = walkSpan(q, y, spd * 1.1);
+          // the car (2.3 m from the centre to the bumper) must cross the whole sidewalk and 3 m
+          // beyond it without touching anything
+          if (span && pathClear(q, y, 2, span[1] + 3)) pick = { x: q.x, z: q.z, yaw: y, s, walk: span };
         }
-        const end = walkEnd(q, y, spd * 1.1);
-        if (end > 0 && pathClear(q, y, end + 1)) {
-          lp = { x: q.x, z: q.z };
-          yaw = y;
-          chosen = true;
-          break;
-        }
+        out.push(pick);
       }
-      if (G.traffic && G.traffic.clearNear) G.traffic.clearNear({ x: lp.x, y: 0, z: lp.z }, 80);
-      G.debug.teleport(lp.x, lp.z);
+      return out;
+    }, { sp: cand, runs: KERB_RUNS });
+    if (starts.every(Boolean)) {
+      kspot = cand;
+      break;
+    }
+  }
+  h.log('kerb spot ' + JSON.stringify({ spot: kspot, colliders: kcol, tried: tried.length, starts }));
+  h.assert(kspot, 'a kerb test spot with sidewalk colliders and a clear crossing (' + JSON.stringify({ tried, kcol, starts }) + ')');
+  const kb = [];
+  for (let i = 0; i < KERB_RUNS.length; i++) {
+    const [ang, spd] = KERB_RUNS[i];
+    const run = await h.evalG((G, a) => {
+      const { st, ang, spd } = a;
+      G.vehicles.clear();
+      if (G.traffic && G.traffic.clearNear) G.traffic.clearNear({ x: st.x, y: 0, z: st.z }, 80);
+      G.debug.teleport(st.x, st.z);
       G.debug.advance(0.1, { render: false });
       G.debug.seedRandom(1400 + Math.round(ang * 100));
-      const car = G.vehicles.spawn('sedan', { pos: { x: lp.x, z: lp.z }, yaw });
+      const yaw = st.yaw;
+      const car = G.vehicles.spawn('sedan', { pos: { x: st.x, z: st.z }, yaw });
       // diagnostics: what the car touched besides the ground (a failure names the obstacle)
       const touched = [];
       const offC = G.physics.onContact ? G.physics.onContact(car.body, (other, c) => {
@@ -319,8 +331,8 @@ export default async (page, h) => {
       const up = !car.upsideDown;
       G.player.exitVehicle({ instant: true });
       G.vehicles.clear();
-      return { ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up, touched: touched.join(' '), chosen, start: { x: +lp.x.toFixed(1), z: +lp.z.toFixed(1), yaw: +yaw.toFixed(2) }, end, ticks };
-    }, { sp: kspot, ang, spd });
+      return { ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up, touched: touched.join(' '), start: { x: +st.x.toFixed(1), z: +st.z.toFixed(1), yaw: +yaw.toFixed(2) }, end, ticks };
+    }, { st: starts[i], ang, spd });
     kb.push(run);
   }
   h.log('kerb ' + JSON.stringify(kb));

@@ -27,7 +27,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, DIST, parseArgs, openGame, waitReady, makeHelpers, formatProblem, withTimeout, seedFor } from './lib.mjs';
 
-const { flags, rest } = parseArgs(process.argv.slice(2));
+const { flags, rest } = parseArgs(process.argv.slice(2), ['ordered', 'no-isolate', 'release']);
 const quality = typeof flags.q === 'string' ? flags.q : 'low';
 const readyTimeout = Math.max(180, Number(flags.timeout) || 180) * 1000;
 const SCENARIO_DIR = path.join(ROOT, 'tools', 'smoke.d');

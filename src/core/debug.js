@@ -39,7 +39,55 @@ const showcaseState = {
   ground: null,
   object: null,
   prevParent: null,
+  hemi: null,
+  key: null,
+  rim: null,
+  /** 0 = studio day light, 1 = night (dim moonlit studio, night-lit emissives) */
+  night: 0,
 };
+// studio light presets: [hemi sky, hemi ground, hemi intensity, key colour, key, rim colour, rim, env]
+const STUDIO_DAY = [0xffffff, 0x7c8088, 1.15, 0xfff4e6, 2.8, 0xbfd8ff, 0.9, 1];
+const STUDIO_NIGHT = [0x5b6f9e, 0x1a1c24, 0.16, 0x9fb4e8, 0.32, 0x6f8cff, 0.45, 0.12];
+const _ca = new THREE.Color();
+const _cb = new THREE.Color();
+
+/** night factor for showcase({time}): 'night' → 1, 'day' / undefined → 0, an hour → dusk ramp */
+function showcaseNight(t) {
+  if (t === 'night') return 1;
+  if (t === 'dusk' || t === 'dawn') return 0.6;
+  const h = Number(t);
+  if (t === undefined || t === null || t === 'day' || !Number.isFinite(h)) return 0;
+  const x = ((h % 24) + 24) % 24;
+  // full night 20:00..04:30, ramps 17:30 → 20:00 and 04:30 → 07:00
+  if (x >= 20 || x <= 4.5) return 1;
+  if (x > 17.5) return (x - 17.5) / 2.5;
+  if (x < 7) return 1 - (x - 4.5) / 2.5;
+  return 0;
+}
+
+function applyStudioLight(s) {
+  const k = s.night;
+  const mix = (i) => STUDIO_DAY[i] + (STUDIO_NIGHT[i] - STUDIO_DAY[i]) * k;
+  const col = (i, target) => target.copy(_ca.set(STUDIO_DAY[i])).lerp(_cb.set(STUDIO_NIGHT[i]), k);
+  col(0, s.hemi.color);
+  col(1, s.hemi.groundColor);
+  s.hemi.intensity = mix(2);
+  col(3, s.key.color);
+  s.key.intensity = mix(4);
+  col(5, s.rim.color);
+  s.rim.intensity = mix(6);
+  if ('environmentIntensity' in s.scene) s.scene.environmentIntensity = mix(7);
+}
+
+/** night-lit emissives (facade windows, lamps, signs) follow the showcase's night factor */
+function applyShowcaseNight() {
+  const s = showcaseState;
+  if (!s.object || !(s.night > 0)) return;
+  const M = G.materials;
+  if (M && typeof M.setNight === 'function') M.setNight(s.night);
+  const u = M && M.uniforms;
+  if (u && u.uNight && typeof u.uNight.value === 'number') u.uNight.value = Math.max(u.uNight.value, s.night);
+}
 
 function focusPoint(out) {
   if (camOverride.active) return out.copy(camOverride.target);
@@ -63,13 +111,16 @@ function ensureShowcase() {
   s.scene = new THREE.Scene();
   s.scene.name = 'showcase';
   s.scene.background = new THREE.Color(0x59626e);
-  s.scene.add(new THREE.HemisphereLight(0xffffff, 0x7c8088, 1.15));
+  s.hemi = new THREE.HemisphereLight(0xffffff, 0x7c8088, 1.15);
+  s.scene.add(s.hemi);
   const key = new THREE.DirectionalLight(0xfff4e6, 2.8);
   key.position.set(3.5, 6, 4.5);
   s.scene.add(key);
+  s.key = key;
   const rim = new THREE.DirectionalLight(0xbfd8ff, 0.9);
   rim.position.set(-4, 3, -5);
   s.scene.add(rim);
+  s.rim = rim;
   s.ground = new THREE.Mesh(
     new THREE.CircleGeometry(1, 48).rotateX(-Math.PI / 2),
     new THREE.MeshStandardMaterial({ color: 0x4d5560, roughness: 0.95, metalness: 0 })
@@ -98,19 +149,38 @@ export const debug = registerSystem({
   },
 
   /**
-   * advance(seconds, {render=true}) → number of simulated frames. Runs the full game loop
-   * synchronously at 60 Hz without touching the wall clock (fixed ticks, physics, updates,
-   * jobs); renders one frame at the end unless `render: false`.
+   * advance(seconds, {render=true, renderEach=false}) → number of simulated frames. Runs the full
+   * game loop synchronously at 60 Hz without touching the wall clock (fixed ticks, physics,
+   * updates, jobs); renders one frame at the end unless `render: false`. `renderEach: true`
+   * renders every simulated frame (slow in headless tests: recordings, render-dependent
+   * systems). While frames run without rendering, `simNoRender` is true: systems that skip work
+   * for objects nobody saw (character animation) keep updating what is near the camera.
    * @param {number} seconds
-   * @param {{render?: boolean}} [opts]
+   * @param {{render?: boolean, renderEach?: boolean}} [opts]
    * @returns {number}
    */
   advance(seconds, opts) {
     const n = Math.max(0, Math.round((Number(seconds) || 0) * 60));
-    for (let i = 0; i < n; i++) G.frame(1 / 60, false);
-    if (!opts || opts.render !== false) this.render();
+    const each = !!(opts && opts.renderEach);
+    const prev = this.simNoRender;
+    this.simNoRender = !each;
+    try {
+      for (let i = 0; i < n; i++) {
+        G.frame(1 / 60, each);
+        if (each) this.renderedFrames++;
+      }
+    } finally {
+      this.simNoRender = prev;
+    }
+    if (!each && (!opts || opts.render !== false)) this.render();
     return n;
   },
+
+  /** true while advance() runs frames that are not rendered (see advance) */
+  simNoRender: false,
+
+  /** frames rendered through the debug API (render(), advance with renderEach) — tests */
+  renderedFrames: 0,
 
   /**
    * seedRandom(seed | null) — tests: replaces Math.random with a seeded generator (mulberry32)
@@ -140,6 +210,8 @@ export const debug = registerSystem({
    */
   render() {
     applyCamOverride();
+    applyShowcaseNight();
+    this.renderedFrames++;
     if (G.renderer && G.renderer.render) {
       try {
         G.renderer.render(0);
@@ -312,12 +384,15 @@ export const debug = registerSystem({
   },
 
   /**
-   * showcase(object3d | null, {distance, yaw=0.7, pitch=0.28, bg, ground=true, ui=false}) →
+   * showcase(object3d | null, {distance, yaw=0.7, pitch=0.28, bg, ground=true, ui=false, time}) →
    * {scene, camera}. Isolated model viewer: renders only `object3d` in a neutral studio through
    * the normal pipeline (models face +Z, so yaw 0 looks at the front); the HUD is hidden unless
-   * `ui: true`. `showcase(null)` restores the world view and puts the object back where it was.
+   * `ui: true`. `time: 'night' | 'dusk' | 'day' | hour` gives a night look — dimmed, moonlit
+   * studio lights, darker backdrop, environment turned down and the night-lit emissives
+   * (G.materials night factor: windows, lamps, signs) switched on — to check lamps and
+   * emissives. `showcase(null)` restores the world view and puts the object back where it was.
    * @param {THREE.Object3D|null} object3d
-   * @param {{distance?: number, yaw?: number, pitch?: number, bg?: number|string, ground?: boolean, ui?: boolean}} [opts]
+   * @param {{distance?: number, yaw?: number, pitch?: number, bg?: number|string, ground?: boolean, ui?: boolean, time?: string|number}} [opts]
    * @returns {{scene: THREE.Scene, camera: THREE.PerspectiveCamera}|null}
    */
   showcase(object3d, opts) {
@@ -330,6 +405,8 @@ export const debug = registerSystem({
     }
     const uiRoot = typeof document !== 'undefined' ? document.getElementById('ui') : null;
     if (!object3d) {
+      // the sky sets the world's night factor again on the next update
+      s.night = 0;
       if (G.renderer) G.renderer.setOverride(null, null);
       if (uiRoot) uiRoot.style.visibility = '';
       return null;
@@ -341,7 +418,8 @@ export const debug = registerSystem({
     s.prevParent = object3d.parent || null;
     s.object = object3d;
     s.scene.add(object3d);
-    s.scene.background.set(o.bg !== undefined ? o.bg : 0x59626e);
+    s.night = showcaseNight(o.time);
+    s.scene.background.set(o.bg !== undefined ? o.bg : s.night > 0 ? _ca.set(0x59626e).lerp(_cb.set(0x0b1020), s.night).getHex() : 0x59626e);
     if (G.renderer) {
       try {
         s.scene.environment = G.renderer.getDefaultEnvironment();
@@ -376,7 +454,9 @@ export const debug = registerSystem({
     s.ground.visible = o.ground !== false;
     s.ground.position.set(_sphere.center.x, _box.min.y - 0.002, _sphere.center.z);
     s.ground.scale.setScalar(radius * 6);
-    s.ground.material.color.copy(s.scene.background).multiplyScalar(0.82);
+    s.ground.material.color.copy(s.scene.background).multiplyScalar(s.night > 0 ? 1.6 : 0.82);
+    applyStudioLight(s);
+    applyShowcaseNight();
     if (G.renderer) G.renderer.setOverride(s.scene, cam);
     return { scene: s.scene, camera: cam };
   },
@@ -535,6 +615,7 @@ export const debug = registerSystem({
 
   lateUpdate(dt) {
     if (camOverride.active) applyCamOverride();
+    applyShowcaseNight();
     if (!overlay) return;
     overlayTimer -= G.time.realDt || dt;
     if (overlayTimer > 0) return;

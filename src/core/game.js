@@ -285,6 +285,8 @@ export const G = {
   ready: false,
   /** true while the realtime loop is running */
   running: false,
+  /** realtime frame-rate cap (30 | 60), see setFpsCap */
+  fpsCap: 60,
   /** true when started without an existing save */
   newGame: true,
   /** frame statistics (smoothed) */
@@ -458,7 +460,35 @@ export const G = {
     if (G.running) return;
     G.running = true;
     lastT = -1;
+    // the saved frame-rate cap applies from the first realtime frame (the settings UI calls
+    // setFpsCap again when the player changes it)
+    if (!fpsCapSet) {
+      try {
+        const saved = G.settings && G.settings.get ? Number(G.settings.get('fpsCap', 60)) : 60;
+        if (saved === 30) G.setFpsCap(30);
+      } catch (_) {
+        /* settings unavailable */
+      }
+    }
     rafId = requestAnimationFrame(tick);
+  },
+
+  /**
+   * setFpsCap(30 | 60) — caps the realtime loop: at 30 every other display refresh is skipped
+   * (also on 90 / 120 Hz displays, which then run at ~30). 60 (default) = one frame per refresh.
+   * Only the requestAnimationFrame loop is affected — `G.frame()` / `G.debug.advance()` are not.
+   * The dynamic-resolution controller targets the capped frame time (`G.quality.setFrameCap`).
+   * @param {number} fps
+   * @returns {number} the active cap
+   */
+  setFpsCap(fps) {
+    fpsCapSet = true;
+    const cap = Number(fps) === 30 ? 30 : 60;
+    G.fpsCap = cap;
+    minFrameMs = cap === 30 ? 1000 / 30 : 0;
+    const q = G.quality;
+    if (q && typeof q.setFrameCap === 'function') q.setFrameCap(minFrameMs);
+    return cap;
   },
 
   /**
@@ -508,6 +538,9 @@ export const G = {
 let acc = 0;
 let rafId = 0;
 let lastT = -1;
+let minFrameMs = 0; // realtime frame-rate cap (0 = none), see G.setFpsCap
+let fpsCapSet = false;
+const CAP_SLACK_MS = 4; // a refresh this much early still counts (vsync jitter)
 
 // page visibility (phone locked, app switched, tab hidden): the realtime loop is suspended with
 // the reason 'hidden' and `app:hidden {}` / `app:visible {}` are emitted (audio stops / resumes
@@ -560,6 +593,8 @@ function tick(tMs) {
     lastT = tMs;
     if (G.suspended.size > 0) return;
   }
+  // frame-rate cap: skip refreshes that come too early (the frame after gets the whole dt)
+  if (minFrameMs > 0 && tMs - lastT < minFrameMs - CAP_SLACK_MS && tMs > lastT) return;
   const realDt = (tMs - lastT) / 1000;
   lastT = tMs;
   const t0 = performance.now();

@@ -25,6 +25,9 @@ import { acquireGeometry, releaseGeometry, skeletonBind, geometryCacheStats, pro
 import { acquireAtlas, releaseAtlas, atlasCacheStats } from './char_tex.js';
 import { POSES, ONESHOTS, STATE_FLAGS, LOCO, SEATS, makeGait, updateGait, smoothstep } from './char_anim.js';
 
+/** squared camera distance within which characters keep animating while G.debug.advance renders nothing */
+const HEADLESS_POSE_R2 = 90 * 90;
+
 /** Every animation state name of ARCHITECTURE §9 (+ 'ragdoll', §22). */
 export const CHARACTER_STATES = [
   'idle', 'walk', 'run', 'sprint', 'crouch', 'crouchWalk', 'jump', 'fall', 'land', 'climb', 'vault', 'swim',
@@ -1115,7 +1118,17 @@ export function createCharacter(opts) {
 
       // LOD / visibility / update rate
       if (autoLod && (updates % 8 === 0 || updates < 3)) chooseLod();
-      const offscreen = lastSeen >= 0 && G.time.frame - lastSeen > 3 && !character.alwaysUpdate;
+      let offscreen = lastSeen >= 0 && G.time.frame - lastSeen > 3 && !character.alwaysUpdate;
+      // G.debug.advance(…, {render: false}) draws nothing, so nobody is "seen": characters near
+      // the camera keep animating (riders stay seated, tests read real poses)
+      if (offscreen && G.debug && G.debug.simNoRender && G.camera) {
+        const m = group.matrixWorld.elements;
+        const cp = G.camera.position;
+        const dx = m[12] - cp.x;
+        const dy = m[13] - cp.y;
+        const dz = m[14] - cp.z;
+        if (dx * dx + dy * dy + dz * dz < HEADLESS_POSE_R2) offscreen = false;
+      }
       let level = lod;
       if (!visible || offscreen) {
         frameSkip++;

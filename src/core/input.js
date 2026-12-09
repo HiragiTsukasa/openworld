@@ -541,6 +541,16 @@ export const input = registerSystem({
       steer = clamp1(rx + ta.steer);
       throttle = Math.max(kU ? 1 : 0, ta.throttle, sim.moveY > 0 ? sim.moveY : 0);
       brake = Math.max(kD ? 1 : 0, ta.brake, sim.moveY < 0 ? -sim.moveY : 0);
+      if (ctx === 'bike') {
+        // two-wheelers: the stick's vertical axis leans the rider (pull back = nose up →
+        // wheelie with throttle, push forward = stoppie with hard braking); keyboard: Ctrl / C
+        // lean back. Pedals stay on the throttle / brake buttons (touch) and W / S (keys).
+        // (25 % dead zone: a thumb drifting while steering does not lift the front wheel)
+        const stickY = clamp1(touch.moveY + sim.moveY);
+        const lean = Math.abs(stickY) > 0.25 ? (Math.sign(stickY) * (Math.abs(stickY) - 0.25)) / 0.75 : 0;
+        const back = keyDown('ControlLeft') || keyDown('ControlRight') || keyDown('KeyC') ? 1 : 0;
+        pitch = clamp1(-lean + back + ta.pitch);
+      }
     } else if (group === 'air') {
       const up = Math.max(keyDown('ShiftLeft') || keyDown('ShiftRight') ? 1 : 0, ta.throttle, ta.lift > 0 ? ta.lift : 0);
       const down = Math.max(
