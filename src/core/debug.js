@@ -47,7 +47,7 @@ const showcaseState = {
 };
 // studio light presets: [hemi sky, hemi ground, hemi intensity, key colour, key, rim colour, rim, env]
 const STUDIO_DAY = [0xffffff, 0x7c8088, 1.15, 0xfff4e6, 2.8, 0xbfd8ff, 0.9, 1];
-const STUDIO_NIGHT = [0x5b6f9e, 0x1a1c24, 0.16, 0x9fb4e8, 0.32, 0x6f8cff, 0.45, 0.12];
+const STUDIO_NIGHT = [0x5b6f9e, 0x1a1c24, 0.28, 0x9fb4e8, 0.6, 0x6f8cff, 0.6, 0.18];
 const _ca = new THREE.Color();
 const _cb = new THREE.Color();
 

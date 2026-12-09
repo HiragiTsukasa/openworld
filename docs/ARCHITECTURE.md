@@ -310,8 +310,12 @@ reflections...). `auto` mode adapts render scale (0.55..1 × min(devicePixelRati
 frame time (a display / browser frame cap such as 30 Hz power saving is detected and not
 "fixed" by lowering the resolution); emits `quality:change`.
 
-Mobile budgets at `high`: ≤ 250 draw calls, ≤ 600k triangles, ≤ 160 active dynamic bodies,
-NPC cap ~32, traffic cap ~24, chunk generation ≤ 3 ms per frame, no GC spikes in steady state.
+Mobile budgets (busy downtown street, ambient traffic + pedestrians on): `high` ≤ 250 draw calls
+and ≤ 900k triangles, `low` ≤ 100 draw calls and ≤ 400k triangles; ≤ 160 active dynamic bodies,
+chunk generation ≤ 3 ms per frame, no GC spikes in steady state. `tools/shot.d/stab_budget.mjs`
+measures draws / triangles / heap per view (street day, neon night, helicopter 240 m) and the
+rendered cost per scene group; the shadow pass counts (it is about a third of the triangles at
+`high`). Population caps come from the presets (`npcCap`, `trafficCap`).
 
 ---------------------------------------------------------------------------------------------------
 
@@ -547,8 +551,13 @@ Lane connections (`next`) must be valid at every intersection (left turn, straig
 Chunk = 256 m square, index `cx = floor((x + 8192) / 256)`, 64 × 64 chunks.
 `chunk = {cx, cz, x0, z0, x1, z1, centerX, centerZ, seed, lod, physics, group (THREE.Group), data:{}}`.
 
-LOD rings around the camera target (radii from quality): `0` near (full detail, ≤ ~320 m),
-`1` mid (≤ ~1100 m), `2` far (≤ ~4500 m), `-1` unloaded. Physics radius ~200 m.
+LOD rings around the camera target (radii from quality, `high` values): `0` near (full detail,
+≤ ~280 m), `1` mid (≤ ~900 m), `2` far (≤ ~4500 m), `-1` unloaded. Physics radius ~200 m.
+`G.chunks.setViewScale(k)` (0.5–1.5, settings 描画距離) scales the mid / far rings on top of the
+preset and survives quality changes. Beyond the mid ring the far skyline (one merged mesh per
+4 × 4 chunks, `bld_lod.js`) stands in for buildings: one wall span per side, a shop band on the
+front, flat / pitched roofs and spires; parapets, ground-floor plinths and roof overhangs are
+near-ring detail only.
 
 ```js
 G.chunks.registerProvider({

@@ -137,11 +137,33 @@ export default async (page, h) => {
         radii: Object.assign({}, G.chunks && G.chunks.radii), sys,
       };
     });
+    // rendered cost per scene child: hide it, render, diff (draw calls include shadow passes)
+    m.cost = await h.evalG((G) => {
+      const R = G.renderer;
+      if (!R || typeof R.render !== 'function' || typeof R.info !== 'function') return [];
+      R.render(0);
+      const base = Object.assign({}, R.info());
+      const acc = {};
+      for (const c of G.scene.children.slice()) {
+        if (!c.visible) continue;
+        c.visible = false;
+        R.render(0);
+        const i = R.info();
+        c.visible = true;
+        const k = c.name || c.type;
+        const a = acc[k] || (acc[k] = { k, draws: 0, tris: 0 });
+        a.draws += base.drawCalls - i.drawCalls;
+        a.tris += base.tris - i.tris;
+      }
+      R.render(0);
+      return Object.values(acc).filter((a) => a.draws > 0 || a.tris > 1000).sort((x, y) => y.tris - x.tris).slice(0, 14).map((a) => a.k + ' ' + a.draws + 'd/' + Math.round(a.tris / 1000) + 'k');
+    });
     const b = BUDGET[q] || BUDGET.high;
     const row = Object.assign({ q, view, ok: m.tris <= b.tris && m.draws <= b.draws, file }, m);
     rows.push(row);
     console.log('BUDGET ' + q + ' ' + view + '  draws ' + m.draws + '/' + b.draws + '  tris ' + Math.round(m.tris / 1000) + 'k/' + Math.round(b.tris / 1000) + 'k  heap ' + m.heapMB + ' MB  sceneGeo ' + m.sceneGeoMB + ' MB  tex ' + m.sceneTexMB + ' MB  npcs ' + m.npcs + ' veh ' + m.vehicles + (row.ok ? '  OK' : '  OVER'));
     console.log('   top ' + m.top.join(' '));
+    console.log('   cost ' + m.cost.join(', '));
     await h.evalG((G) => G.debug.camRelease());
   }
   fs.writeFileSync(path.join(out, 'budget-' + q + '.json'), JSON.stringify(rows, null, 1));

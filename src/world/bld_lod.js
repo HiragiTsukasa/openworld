@@ -17,6 +17,9 @@ export const CODE_ROOF = 31;
 export const CODE_BAND = 32;
 export const CODE_SHOP = 33;
 
+// building types whose ground floor shows a shop band (dark glass, warm lights at night)
+const SHOP_TYPES = new Set(['tower', 'office', 'zakkyo', 'shophouse', 'shophouse_flat', 'apartment', 'hotel', 'resort']);
+
 /** shellBuilding(B, bucket, b, far, metrics, col) — B frame must be set to the lot */
 export function shellBuilding(B, bucket, b, far, metrics, col) {
   const parts = b.parts;
@@ -49,18 +52,33 @@ export function shellBuilding(B, bucket, b, far, metrics, col) {
       B.wCode = p.fac;
       const tt = tintOf(p, b.id);
       const uOff = ((b.id * 7) % 512) * M.bay;
-      if (p.y1 > yb + 0.01) B.walls(bucket, p.x0, p.z0, p.x1, p.z1, yb, p.y1, M.bay, M.floor, p.facBase, uOff, tt, 15);
-      if (yb > p.y0 + 0.01) {
-        // ground floor: shop band on the front, plain base elsewhere
-        const shop = b.groundH > 2 && (b.type === 'tower' || b.type === 'office' || b.type === 'zakkyo' || b.type === 'shophouse' || b.type === 'shophouse_flat' || b.type === 'apartment' || b.type === 'hotel' || b.type === 'resort');
+      const hasBase = yb > p.y0 + 0.01;
+      const shop = hasBase && b.groundH > 2 && SHOP_TYPES.has(b.type);
+      if (far) {
+        // far skyline: one wall span per side from the ground (below facBase the window shader
+        // draws plain wall in the facade colour), the shop band only on the front, so a facade
+        // part costs 4–5 quads instead of 8; the street still glows at night
         if (shop) {
+          if (p.y1 > yb + 0.01) B.walls(bucket, p.x0, p.z0, p.x1, p.z1, yb, p.y1, M.bay, M.floor, p.facBase, uOff, tt, 1);
+          B.walls(bucket, p.x0, p.z0, p.x1, p.z1, p.y0, p.y1, M.bay, M.floor, p.facBase, uOff, tt, 2 | 4 | 8);
           B.wCode = CODE_SHOP;
-          B.walls(bucket, p.x0, p.z0, p.x1, p.z1, p.y0, yb, 4, yb - Math.max(0, p.y0), Math.max(0, p.y0) * 0, 0, col(0x3a3d42), 1);
-          B.wCode = CODE_PLAIN;
-          B.box(bucket, p.x0, p.y0, p.z0, p.x1, yb, p.z1, col(0x8f8a82), 2 | 4 | 8);
-        } else {
-          B.wCode = CODE_PLAIN;
-          B.box(bucket, p.x0, p.y0, p.z0, p.x1, yb, p.z1, col(0x8f8a82), 15);
+          B.walls(bucket, p.x0, p.z0, p.x1, p.z1, p.y0, yb, 4, yb - Math.max(0, p.y0), 0, 0, col(0x3a3d42), 1);
+        } else if (p.y1 > p.y0 + 0.01) {
+          B.walls(bucket, p.x0, p.z0, p.x1, p.z1, p.y0, p.y1, M.bay, M.floor, p.facBase, uOff, tt, 15);
+        }
+      } else {
+        if (p.y1 > yb + 0.01) B.walls(bucket, p.x0, p.z0, p.x1, p.z1, yb, p.y1, M.bay, M.floor, p.facBase, uOff, tt, 15);
+        if (hasBase) {
+          // ground floor: shop band on the front, plain base elsewhere
+          if (shop) {
+            B.wCode = CODE_SHOP;
+            B.walls(bucket, p.x0, p.z0, p.x1, p.z1, p.y0, yb, 4, yb - Math.max(0, p.y0), 0, 0, col(0x3a3d42), 1);
+            B.wCode = CODE_PLAIN;
+            B.box(bucket, p.x0, p.y0, p.z0, p.x1, yb, p.z1, col(0x8f8a82), 2 | 4 | 8);
+          } else {
+            B.wCode = CODE_PLAIN;
+            B.box(bucket, p.x0, p.y0, p.z0, p.x1, yb, p.z1, col(0x8f8a82), 15);
+          }
         }
       }
     } else {

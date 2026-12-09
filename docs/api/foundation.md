@@ -252,7 +252,11 @@ Everything in the contract is implemented as written unless listed under **Devia
 * `node tools/shot.mjs --gc …` exposes `window.gc()` and precise `performance.memory`;
   `tools/shot.d/stab_budget.mjs` measures draw calls, triangles, retained heap and the CPU-side
   geometry / texture bytes reachable from the scene at downtown day, neon night and a 240 m
-  helicopter view (`STAB_OUT`, `STAB_VIEWS`), against the budgets in *Performance budgets*. `40_robustness` covers the engine edge cases (world edge,
+  helicopter view (`STAB_OUT`, `STAB_VIEWS`), against the budgets of ARCHITECTURE §3.8, and
+  the rendered cost per scene group (hide it, render, diff `G.renderer.info()`; shadow passes
+  included). `tools/shot.d/stab_shots.mjs` shoots a motorcycle wheelie driven only by
+  `G.input.simulate` (stick pulled back + throttle) and `G.debug.showcase(car, {time})` at night
+  and day. `40_robustness` covers the engine edge cases (world edge,
   saves, settings, jobs, time scale, dynamic resolution); `50_production` boots `index.html`
   without `?test=1` in its own browser context (title → はじめる → real frames → save → reload →
   つづきから) and `artifact.html` inside `<iframe sandbox="allow-scripts">`. All scenarios share one page: the harness calls `h.reset()`
