@@ -5,7 +5,10 @@
 // shader (surface.js), a light district tint in the city / towns, crisp rivers and the lake.
 // Overlays are layers painted in order on every redraw: 'lots' 20, 'roads' 30 (by class:
 // expressways + ramps, arterials, streets, alleys, rural, dashed dirt tracks, runway / taxiways,
-// bridges outlined), 'labels' 90, plus anything other modules add with G.world.addMapLayer.
+// bridges outlined), plus anything other modules add with G.world.addMapLayer. No text is baked
+// into the image: place names are vector labels drawn by the radar / full map (src/ui), which
+// stay crisp at every zoom. `canvas.mgTile(x0, z0, metres, n, data)` renders crisp base-terrain
+// tiles for the full map's street zoom; `canvas.mgLayers()` lists the overlay layer names.
 
 import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
@@ -17,7 +20,6 @@ const HALF = CONFIG.WORLD_HALF;
 const MAP = 2048;
 const BASE = 1024;
 const COLOR_N = 512;
-const FONT = '"Hiragino Sans","Noto Sans JP","Yu Gothic","IPAGothic",system-ui,sans-serif';
 
 /** map palette per terrain layer (sRGB 0..255; a little richer than the texture averages) */
 const PAL = [
@@ -48,6 +50,9 @@ export function createMap(opts) {
   let base = null;
   let built = false;
   let iter = null;
+  let colGrid = null; // 32 m colour grid kept for tiles
+  let tileH = null;
+  const tileWq = { level: -Infinity, dist: Infinity, kind: 0, width: 0 };
   const layers = [];
   const m = {
     size: MAP,
@@ -115,6 +120,7 @@ export function createMap(opts) {
       }
       if ((cz & 15) === 15) yield;
     }
+    colGrid = col;
     // ---- 1024² shading pass
     const ps = SIZE / BASE; // 16 m
     const wq = { level: -Infinity, dist: Infinity, kind: 0, width: 0 };
@@ -222,12 +228,117 @@ export function createMap(opts) {
     redraw();
   }
 
+  /**
+   * tile(x0, z0, metres, n, data, wq) — generator: renders the base terrain only (sea depth, lakes /
+   * rivers, splat colour, hill shade; no roads, lots or text) of the square [x0, x0 + metres]² into
+   * `data` (Uint8ClampedArray n·n·4, RGBA). Yields every 8 rows; returns false when the base layer
+   * is not built yet. Used by the full map for a crisp street-zoom underlay (canvas.mgTile).
+   */
+  function* tile(x0, z0, metres, n, data) {
+    if (!built || !colGrid) return false;
+    const ps = metres / n;
+    const m1 = n + 2;
+    const hs = tileH && tileH.length >= m1 * m1 ? tileH : (tileH = new Float32Array(m1 * m1));
+    for (let j = 0; j < m1; j++) {
+      const z = z0 + (j - 0.5) * ps;
+      for (let i = 0; i < m1; i++) hs[j * m1 + i] = HF.gridHeight(x0 + (i - 0.5) * ps, z);
+      if ((j & 15) === 15) yield;
+    }
+    const cs = SIZE / COLOR_N;
+    const col = colGrid;
+    const lx = -0.54;
+    const ly = 0.64;
+    const lz = -0.54;
+    const wq = tileWq;
+    for (let py = 0; py < n; py++) {
+      const z = z0 + (py + 0.5) * ps;
+      for (let px = 0; px < n; px++) {
+        const x = x0 + (px + 0.5) * ps;
+        const k0 = (py + 1) * m1 + px + 1;
+        const h = hs[k0];
+        const dhx = (hs[k0 + 1] - hs[k0 - 1]) / (2 * ps);
+        const dhz = (hs[k0 + m1] - hs[k0 - m1]) / (2 * ps);
+        const il = 1 / Math.sqrt(dhx * dhx * 2.2 + dhz * dhz * 2.2 + 1);
+        const lit = Math.max(0, -dhx * 1.5 * il * lx + il * ly - dhz * 1.5 * il * lz) / 0.64;
+        let r;
+        let g;
+        let b;
+        let water = h < 0;
+        let level = 0;
+        if (!water && h < 400) {
+          opts.water(x, z, wq);
+          if (wq.kind && wq.dist <= 0 && h < wq.level - 0.2) {
+            water = true;
+            level = wq.level;
+          }
+        }
+        if (water) {
+          const depth = level - h;
+          if (level > 0) {
+            const k = smooth(0, 14, depth);
+            r = 54 - 30 * k;
+            g = 128 - 40 * k;
+            b = 150 - 22 * k;
+          } else {
+            const k1 = smooth(0, 6, depth);
+            const k2 = smooth(4, 30, depth);
+            const k3 = smooth(25, 90, depth);
+            const s = 0.94 + 0.08 * lit;
+            r = (96 - 52 * k1 - 22 * k2 - 10 * k3) * s;
+            g = (214 - 46 * k1 - 68 * k2 - 46 * k3) * s;
+            b = (208 - 6 * k1 - 26 * k2 - 50 * k3) * s;
+          }
+        } else {
+          const fx = Math.min(COLOR_N - 1.001, Math.max(0, (x + HALF) / cs - 0.5));
+          const fz = Math.min(COLOR_N - 1.001, Math.max(0, (z + HALF) / cs - 0.5));
+          const cx0 = fx | 0;
+          const cz0 = fz | 0;
+          const tx = fx - cx0;
+          const tz = fz - cz0;
+          const o00 = (cz0 * COLOR_N + cx0) * 3;
+          const o10 = o00 + 3;
+          const o01 = o00 + COLOR_N * 3;
+          const o11 = o01 + 3;
+          const w00 = (1 - tx) * (1 - tz);
+          const w10 = tx * (1 - tz);
+          const w01 = (1 - tx) * tz;
+          const w11 = tx * tz;
+          r = col[o00] * w00 + col[o10] * w10 + col[o01] * w01 + col[o11] * w11;
+          g = col[o00 + 1] * w00 + col[o10 + 1] * w10 + col[o01 + 1] * w01 + col[o11 + 1] * w11;
+          b = col[o00 + 2] * w00 + col[o10 + 2] * w10 + col[o01 + 2] * w01 + col[o11 + 2] * w11;
+          if (r + g + b < 1) {
+            r = 228;
+            g = 212;
+            b = 168;
+          }
+          const s = (0.62 + 0.5 * lit) * (1 + Math.min(0.12, h / 4000)) * (h < 0.6 ? 0.9 : 1);
+          r *= s;
+          g *= s;
+          b *= s;
+        }
+        const o = (py * n + px) * 4;
+        data[o] = r > 255 ? 255 : r;
+        data[o + 1] = g > 255 ? 255 : g;
+        data[o + 2] = b > 255 ? 255 : b;
+        data[o + 3] = 255;
+      }
+      if ((py & 7) === 7) yield;
+    }
+    return true;
+  }
+
+  function makeCanvas() {
+    canvas = document.createElement('canvas');
+    canvas.width = canvas.height = MAP;
+    // helpers for the UI maps (read through G.world.mapImage at call time)
+    canvas.mgTile = tile;
+    canvas.mgLayers = () => layers.map((l) => l.name);
+    canvas.mgNoText = true;
+  }
+
   function ensure() {
     if (!hasDom) return;
-    if (!canvas) {
-      canvas = document.createElement('canvas');
-      canvas.width = canvas.height = MAP;
-    }
+    if (!canvas) makeCanvas();
     if (!built) {
       if (!iter) iter = build();
       for (let n = 0; n < 100000 && !built; n++) {
@@ -271,10 +382,7 @@ export function createMap(opts) {
 
   function redraw() {
     if (!hasDom) return;
-    if (!canvas) {
-      canvas = document.createElement('canvas');
-      canvas.width = canvas.height = MAP;
-    }
+    if (!canvas) makeCanvas();
     const ctx = canvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -400,44 +508,6 @@ export function createMap(opts) {
     ctx.setLineDash([]);
   }, 30);
 
-  addLayer('labels', (ctx) => {
-    const label = (text, x, z, size, color, weight) => {
-      ctx.font = (weight || 700) + ' ' + size + 'px ' + FONT;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(2, size * 0.22);
-      ctx.strokeStyle = 'rgba(10,14,24,0.72)';
-      ctx.strokeText(text, m.px(x), m.py(z));
-      ctx.fillStyle = color;
-      ctx.fillText(text, m.px(x), m.py(z));
-    };
-    const D = I.DISTRICT_DEFS;
-    for (let i = 0; i < D.length; i++) {
-      const d = D[i];
-      const at = d.label || (d.circle ? [d.circle[0], d.circle[1] - d.circle[2] - 60] : d.seed);
-      if (!at || d.noLabel) continue;
-      if (d.kind === 'city') label(d.name, at[0], at[1], 15, 'rgba(255,255,255,0.92)', 700);
-      else if (d.kind === 'town') label(d.name, at[0], at[1], 16, '#FFD23F', 700);
-      else if (d.kind === 'island') label(d.name, at[0], at[1], 17, 'rgba(225,245,255,0.92)', 600);
-      else label(d.name, at[0], at[1], 18, 'rgba(236,240,226,0.78)', 500);
-    }
-    // 無限岳
-    const P = I.PEAK;
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = 'rgba(10,14,24,0.8)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(m.px(P.x), m.py(P.z) - 7);
-    ctx.lineTo(m.px(P.x) + 6, m.py(P.z) + 4);
-    ctx.lineTo(m.px(P.x) - 6, m.py(P.z) + 4);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.fill();
-    label(P.name + ' ' + Math.round(HF.state.stats.peak || P.y) + 'm', P.x, P.z + 130, 15, '#ffffff', 700);
-    label('ムゲンシティ', 350, 1000, 26, '#2DE2E6', 800);
-    label(I.LAKE.name, -2300, -2200, 14, 'rgba(225,245,255,0.95)', 600);
-  }, 90);
 
   return {
     build,
@@ -453,5 +523,6 @@ export function createMap(opts) {
     },
     addLayer,
     removeLayer,
+    tile,
   };
 }

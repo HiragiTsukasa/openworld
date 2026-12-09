@@ -29,6 +29,9 @@ const CSS = `
 .sbx-hero .used{margin-top:5px;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:10px;
   font:800 10.5px var(--mg-font);color:#FF3D71;background:rgba(255,61,113,.14);box-shadow:inset 0 0 0 1px rgba(255,61,113,.4)}
 .sbx-app>.mg-tabs{flex:none;margin:0 -2px 6px;padding-bottom:6px}
+.sbx-app>.mg-tabs.fr{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
+.sbx-app>.mg-tabs.fl{-webkit-mask-image:linear-gradient(90deg,transparent,#000 34px);mask-image:linear-gradient(90deg,transparent,#000 34px)}
+.sbx-app>.mg-tabs.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent,#000 34px,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,transparent,#000 34px,#000 calc(100% - 44px),transparent)}
 .sbx-body{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 2px 16px;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 .sbx-sec{display:flex;align-items:center;gap:6px;margin:16px 2px 8px;font:800 11.5px var(--mg-font);letter-spacing:.08em;color:var(--mg-dim)}
 .sbx-sec:first-child{margin-top:4px}
@@ -287,6 +290,19 @@ function propGhost(kind) {
 
 // ---- catalogues -----------------------------------------------------------------------------------
 
+/** top speed in km/h (vehicle defs hold maxSpeed in m/s — same figure as the car dealer) */
+export function vehicleKmh(d) {
+  const v = d && Number(d.maxSpeed);
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 3.6) : 0;
+}
+
+/** seat count (defs hold `seats` as an array of seat descriptors) */
+export function vehicleSeats(d) {
+  const s = d && d.seats;
+  if (Array.isArray(s)) return Math.max(1, s.length);
+  return Number.isFinite(s) && s > 0 ? Math.round(s) : 1;
+}
+
 function openVehicles() {
   let shown = null;
   const byClass = {};
@@ -295,16 +311,19 @@ function openVehicles() {
     (byClass[d.class] || (byClass[d.class] = [])).push(d);
   }
   const classes = VEHICLE_CLASSES.filter((k) => byClass[k] && byClass[k].length);
+  // top speed in km/h exactly like the dealer (defs hold m/s), bars normalised to the catalogue max
+  let kmhMax = 1;
+  for (const id of VEHICLE_IDS) kmhMax = Math.max(kmhMax, vehicleKmh(VEHICLE_DEFS[id]));
   const items = (cls) =>
     byClass[cls].map((d) => ({
       id: d.id,
       label: d.name,
-      sub: Math.round(d.maxSpeed || 0) + ' km/h · ' + (d.seats || 1) + '人乗り',
+      sub: vehicleKmh(d) + ' km/h · ' + vehicleSeats(d) + '人乗り',
       icon: CLASS_ICON[d.class] || 'car',
       iconColor: CYAN,
-      desc: (CLASS_LABEL[d.class] || '') + ' · ' + (d.seats || 1) + '人乗り' + (d.class === 'boat' ? ' · 近くの水辺に出現' : ''),
+      desc: (CLASS_LABEL[d.class] || '') + ' · ' + vehicleSeats(d) + '人乗り' + (d.class === 'boat' ? ' · 近くの水辺に出現' : ''),
       stats: [
-        { label: '最高速', value: Math.min(1, (d.maxSpeed || 100) / 420), text: Math.round(d.maxSpeed || 0) + ' km/h' },
+        { label: '最高速', value: Math.max(0.04, Math.min(1, vehicleKmh(d) / kmhMax)), text: vehicleKmh(d) + ' km/h' },
         { label: '加速', value: Math.max(0.05, Math.min(1, 1 - ((d.accel || 8) - 2.5) / 14)) },
         { label: '重量', value: Math.min(1, (d.mass || 1000) / 40000), text: Math.round(d.mass || 0) + ' kg' },
       ],
@@ -1185,6 +1204,16 @@ function render(container) {
   container.appendChild(root);
   const act = t.node.children[tabIndex];
   if (act) t.node.scrollLeft = Math.max(0, act.offsetLeft - 28);
+  // scroll fade cue: the tab row fades at the edge(s) with more tabs behind them
+  const tabsNode = t.node;
+  const tabFade = () => {
+    const max = tabsNode.scrollWidth - tabsNode.clientWidth;
+    tabsNode.classList.toggle('fl', tabsNode.scrollLeft > 4);
+    tabsNode.classList.toggle('fr', max > 4 && tabsNode.scrollLeft < max - 4);
+  };
+  tabsNode.classList.add('fr');
+  tabsNode.addEventListener('scroll', tabFade, { passive: true });
+  requestAnimationFrame(tabFade);
   refresh = () => {
     const y = body.scrollTop;
     draw(tabIndex);

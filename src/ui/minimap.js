@@ -10,7 +10,7 @@
 
 import { G, registerSystem } from '../core/game.js';
 import { ui } from './theme.js';
-import { poiStyle } from './poi.js';
+import { poiStyle, poiFound, RADAR_NEAR_M } from './poi.js';
 import { store, blipApi, blipPos, focusPos, mapExtent, updateRoute, drawRoads, drawLots, drawRoute, drawBadge, drawArrow, copsNear, entityYaw } from './mapcore.js';
 import { mapView } from './mapview.js';
 
@@ -133,6 +133,251 @@ function clampToRim(margin) {
   S.y = c + (S.y - c) * f;
 }
 
+// ------------------------------------------------------------------------------------------------
+// radar icon declutter: category priority by range, screen-space collision culling, icon cap
+// ------------------------------------------------------------------------------------------------
+
+/** at most this many icons (blips + POIs + waypoint) on the radar; essential blips always show */
+const ICON_CAP = 12;
+/** radius (css px) kept clear around the player arrow */
+const ARROW_R = 10;
+const cand = []; // pooled candidates
+let candN = 0;
+const acc = []; // accepted candidates, highest score first
+let accN = 0;
+/** last radar draw: icon counts (tests / debug) */
+const RS = { icons: 0, pois: 0, blips: 0, culled: 0, capped: 0, arrowHits: 0, minPrio: 1, range: 0, indoors: false, interior: '' };
+
+function nextCand() {
+  let o = cand[candN];
+  if (!o) o = cand[candN] = { x: 0, y: 0, size: 0, score: 0, essential: false, isBlip: false, icon: null, color: '', alpha: 1, edge: false, dy: 0, sc: 1 };
+  candN++;
+  return o;
+}
+
+/** minimum POI priority for the current radar range (wide range → only the important places) */
+function minPrioFor(range) {
+  if (range <= 220) return 1;
+  if (range <= 480) return 2;
+  if (range <= 900) return 3;
+  return 4;
+}
+
+function collectIcons(c, dpr, now) {
+  candN = 0;
+  RS.minPrio = minPrioFor(R.range);
+  RS.range = R.range;
+  // blips
+  for (const bl of store.blips.values()) {
+    if (bl.mapOnly || !blipPos(bl, B)) continue;
+    const size = (bl.big ? 20 : 16) * bl.scale * dpr;
+    project(B.x, B.z);
+    clampToRim(size * 0.55);
+    if (S.edge && !bl.edge) continue;
+    const o = nextCand();
+    o.x = S.x;
+    o.y = S.y;
+    o.edge = S.edge;
+    o.sc = S.edge ? 0.82 : 1;
+    o.size = size * o.sc;
+    o.isBlip = true;
+    o.essential = bl.route || bl.big || bl.edge;
+    o.score = (o.essential ? 1000 : 500) + (bl.big ? 50 : 0) - Math.min(49, (S.d / c) * 10);
+    o.icon = bl.icon;
+    o.color = bl.color;
+    o.alpha = bl.blink ? 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now * 7)) : 1;
+    o.dy = B.y - P.y;
+  }
+  // waypoint flag (edge clamped)
+  const wp = store.waypoint;
+  if (wp) {
+    project(wp.x, wp.z);
+    clampToRim(10 * dpr);
+    const o = nextCand();
+    o.x = S.x;
+    o.y = S.y;
+    o.edge = S.edge;
+    o.sc = 1;
+    o.size = 18 * dpr;
+    o.isBlip = true;
+    o.essential = true;
+    o.score = 900;
+    o.icon = 'pin';
+    o.color = '#FF3D71';
+    o.alpha = 1;
+    o.dy = 0;
+  }
+  // POIs in range, by category priority
+  const pois = G.world && G.world.pois;
+  if (pois && pois.length && !RS.indoors) {
+    const sz = 15 * dpr;
+    const lim = c - sz * 0.6;
+    const r2 = R.range * R.range * 1.1;
+    const near2 = RADAR_NEAR_M * RADAR_NEAR_M;
+    for (let i = 0; i < pois.length; i++) {
+      const q = pois[i];
+      const st = poiStyle(q.type);
+      if (st.radar === 0) continue;
+      const dx = q.x - P.x;
+      const dz = q.z - P.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > r2) continue;
+      if (st.radar === 2) {
+        if (d2 > near2 || R.range > 260 || poiFound(q)) continue;
+      } else if (st.prio < RS.minPrio) continue;
+      project(q.x, q.z);
+      if (S.d > lim) continue;
+      const o = nextCand();
+      o.x = S.x;
+      o.y = S.y;
+      o.edge = false;
+      o.sc = 1;
+      o.size = sz;
+      o.isBlip = false;
+      o.essential = false;
+      o.score = (st.radar === 2 ? 3 : st.prio) * 10 + 9 - Math.min(9, (Math.sqrt(d2) / R.range) * 9);
+      o.icon = st.icon;
+      o.color = st.color;
+      o.alpha = 1;
+      o.dy = 0;
+    }
+  }
+  // sort by score (insertion sort on the pooled list: no allocation)
+  for (let i = 1; i < candN; i++) {
+    const o = cand[i];
+    let j = i - 1;
+    while (j >= 0 && cand[j].score < o.score) {
+      cand[j + 1] = cand[j];
+      j--;
+    }
+    cand[j + 1] = o;
+  }
+  // place: arrow zone first, then by score with collision culling and the cap
+  accN = 0;
+  RS.culled = RS.capped = RS.pois = RS.blips = RS.arrowHits = 0;
+  const ar = ARROW_R * dpr;
+  // the north tick on the rim is kept clear too
+  const na = Math.atan2(-R.fx, -R.fz);
+  const nr = c - 8.5 * dpr;
+  const nx = c + Math.sin(na) * nr;
+  const ny = c - Math.cos(na) * nr;
+  const nrr = 6.5 * dpr;
+  for (let i = 0; i < candN; i++) {
+    const o = cand[i];
+    const r = o.size * 0.5;
+    const ax = o.x - c;
+    const ay = o.y - c;
+    const onArrow = ax * ax + ay * ay < (ar + r) * (ar + r) * 0.92;
+    if (!o.essential) {
+      let hit = onArrow;
+      const tx = o.x - nx;
+      const ty = o.y - ny;
+      if (tx * tx + ty * ty < (nrr + r) * (nrr + r) * 0.85) hit = true;
+      for (let j = 0; j < accN && !hit; j++) {
+        const p = acc[j];
+        const dx = p.x - o.x;
+        const dy = p.y - o.y;
+        const rr = (p.size * 0.5 + r) * 0.92;
+        if (dx * dx + dy * dy < rr * rr) hit = true;
+      }
+      if (hit) {
+        RS.culled++;
+        continue;
+      }
+      if (accN >= ICON_CAP) {
+        RS.capped++;
+        continue;
+      }
+    }
+    acc[accN++] = o;
+    if (o.isBlip) RS.blips++;
+    else RS.pois++;
+    if (onArrow) RS.arrowHits++;
+  }
+  RS.icons = accN;
+}
+
+function drawIconCand(ctx, o, dpr) {
+  ctx.globalAlpha = o.alpha;
+  if (o.icon) drawBadge(ctx, o.x, o.y, o.size, o.icon, o.color, null);
+  else {
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.size * 0.32, 0, Math.PI * 2);
+    ctx.fillStyle = o.color;
+    ctx.fill();
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = 'rgba(0,0,0,.65)';
+    ctx.stroke();
+  }
+  // height caret (blips only)
+  if (o.isBlip && !o.edge && Math.abs(o.dy) > 6) {
+    const hx = o.x + o.size * 0.5;
+    const hy = o.y - o.size * 0.42;
+    ctx.beginPath();
+    if (o.dy > 0) {
+      ctx.moveTo(hx - 3 * dpr, hy + 2 * dpr);
+      ctx.lineTo(hx, hy - 2 * dpr);
+      ctx.lineTo(hx + 3 * dpr, hy + 2 * dpr);
+    } else {
+      ctx.moveTo(hx - 3 * dpr, hy - 2 * dpr);
+      ctx.lineTo(hx, hy + 2 * dpr);
+      ctx.lineTo(hx + 3 * dpr, hy - 2 * dpr);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+/** "屋内" caption + pill with the interior's name (lower half of the radar) */
+let pillName = null;
+let pillText = '';
+function drawInteriorPill(ctx, c, px, dpr) {
+  const cur = G.interiors && G.interiors.current;
+  const name = (cur && (cur.name || (cur.poi && cur.poi.name))) || '';
+  RS.interior = name;
+  const fs = Math.round(9.5 * dpr);
+  ctx.font = '800 ' + fs + 'px "Hiragino Sans","Noto Sans JP",system-ui,sans-serif';
+  const maxW = px * 0.72;
+  if (name !== pillName) {
+    pillName = name;
+    let t = name || '屋内';
+    if (ctx.measureText(t).width > maxW) {
+      while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
+      t += '…';
+    }
+    pillText = t;
+  }
+  const tw = ctx.measureText(pillText).width;
+  const h = fs + 8 * dpr;
+  const w = tw + 14 * dpr;
+  const y = c + px * 0.26;
+  const x0 = c - w / 2;
+  const y0 = y - h / 2;
+  const rr = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x0 + rr, y0);
+  ctx.lineTo(x0 + w - rr, y0);
+  ctx.arc(x0 + w - rr, y, rr, -Math.PI / 2, Math.PI / 2);
+  ctx.lineTo(x0 + rr, y0 + h);
+  ctx.arc(x0 + rr, y, rr, Math.PI / 2, Math.PI * 1.5);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(10,12,22,.92)';
+  ctx.fill();
+  ctx.lineWidth = 1.2 * dpr;
+  ctx.strokeStyle = 'rgba(45,226,230,.7)';
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(pillText, c, y + 0.5 * dpr);
+  if (name) {
+    ctx.font = '800 ' + Math.round(8 * dpr) + 'px "Hiragino Sans","Noto Sans JP",system-ui,sans-serif';
+    ctx.fillStyle = 'rgba(45,226,230,.95)';
+    ctx.fillText('屋内', c, c - px * 0.22);
+  }
+}
 function drawRadar() {
   const ctx = R.ctx;
   const px = R.px;
@@ -238,23 +483,10 @@ function drawRadar() {
 
   // ---- screen space ----
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  // POIs (in range only)
-  const pois = G.world && G.world.pois;
-  if (pois && pois.length) {
-    const sz = 15 * dpr;
-    const lim = c - sz * 0.6;
-    for (let i = 0; i < pois.length; i++) {
-      const q = pois[i];
-      const st = poiStyle(q.type);
-      if (st.prio < 1) continue;
-      const dx = q.x - P.x;
-      const dz = q.z - P.z;
-      if (dx * dx + dz * dz > R.range * R.range * 1.1) continue;
-      project(q.x, q.z);
-      if (S.d > lim) continue;
-      drawBadge(ctx, S.x, S.y, sz, st.icon, st.color, null);
-    }
-  }
+  const indoors = !!(G.interiors && G.interiors.isIndoors);
+  RS.indoors = indoors;
+  if (!indoors) RS.interior = '';
+  collectIcons(c, dpr, now);
   // cop dots
   if (cops.length) {
     const flash = Math.floor(now * 4) % 2 === 0;
@@ -271,57 +503,16 @@ function drawRadar() {
       ctx.stroke();
     }
   }
-  // blips
-  for (const bl of store.blips.values()) {
-    if (bl.mapOnly || !blipPos(bl, B)) continue;
-    const size = (bl.big ? 20 : 16) * bl.scale * dpr;
-    project(B.x, B.z);
-    clampToRim(size * 0.55);
-    if (S.edge && !bl.edge) continue;
-    let alpha = 1;
-    if (bl.blink) alpha = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now * 7));
-    ctx.globalAlpha = alpha;
-    const sc = S.edge ? 0.82 : 1;
-    if (bl.icon) drawBadge(ctx, S.x, S.y, size * sc, bl.icon, bl.color, null);
-    else {
-      ctx.beginPath();
-      ctx.arc(S.x, S.y, size * 0.32 * sc, 0, Math.PI * 2);
-      ctx.fillStyle = bl.color;
-      ctx.fill();
-      ctx.lineWidth = 1.5 * dpr;
-      ctx.strokeStyle = 'rgba(0,0,0,.65)';
-      ctx.stroke();
-    }
-    // height caret
-    const dy = B.y - P.y;
-    if (!S.edge && Math.abs(dy) > 6) {
-      const hx = S.x + size * 0.5;
-      const hy = S.y - size * 0.42;
-      ctx.beginPath();
-      if (dy > 0) {
-        ctx.moveTo(hx - 3 * dpr, hy + 2 * dpr);
-        ctx.lineTo(hx, hy - 2 * dpr);
-        ctx.lineTo(hx + 3 * dpr, hy + 2 * dpr);
-      } else {
-        ctx.moveTo(hx - 3 * dpr, hy - 2 * dpr);
-        ctx.lineTo(hx, hy + 2 * dpr);
-        ctx.lineTo(hx + 3 * dpr, hy - 2 * dpr);
-      }
-      ctx.closePath();
-      ctx.fillStyle = '#fff';
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-  // waypoint flag (edge clamped)
-  const wp = store.waypoint;
-  if (wp) {
-    project(wp.x, wp.z);
-    clampToRim(10 * dpr);
-    drawBadge(ctx, S.x, S.y, 18 * dpr, 'pin', '#FF3D71', null);
+  // icons: lowest score first so the most important ones end on top
+  for (let i = accN - 1; i >= 0; i--) drawIconCand(ctx, acc[i], dpr);
+
+  // interior: dim the radar, the name pill is drawn after the arrow
+  if (indoors) {
+    ctx.fillStyle = 'rgba(5,7,14,.62)';
+    ctx.fillRect(0, 0, px, px);
   }
 
-  // player arrow
+  // player arrow — always on top: dark halo + outlined arrow
   const pl = G.player;
   let yaw = 0;
   if (pl) {
@@ -329,8 +520,15 @@ function drawRadar() {
     else if (Number.isFinite(pl.yaw)) yaw = pl.yaw;
   }
   const head = Math.atan2(R.fx, R.fz);
-  drawArrow(ctx, c, c, head - yaw, 7.5 * dpr, '#ffffff', 'rgba(6,8,16,.9)');
-
+  ctx.beginPath();
+  ctx.arc(c, c, ARROW_R * dpr, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(6,8,16,.45)';
+  ctx.fill();
+  ctx.lineWidth = 1.2 * dpr;
+  ctx.strokeStyle = 'rgba(45,226,230,.55)';
+  ctx.stroke();
+  drawArrow(ctx, c, c, head - yaw, 7.5 * dpr, '#ffffff', 'rgba(6,8,16,.95)');
+  if (indoors) drawInteriorPill(ctx, c, px, dpr);
   // vignette + rim
   ctx.fillStyle = R.vignette;
   ctx.fillRect(0, 0, px, px);
@@ -388,6 +586,15 @@ export const minimap = registerSystem({
     return R.range;
   },
 
+  /**
+   * last radar draw (read only): {icons, pois, blips, culled, capped, arrowHits, minPrio, range,
+   * indoors, interior} — icons ≤ 12 except essential blips (route / big / edge), arrowHits counts
+   * drawn icons overlapping the player arrow (only essential ones can).
+   */
+  get radarStats() {
+    return RS;
+  },
+
   addBlip(b) {
     return blipApi.addBlip(b);
   },
@@ -411,6 +618,16 @@ export const minimap = registerSystem({
   get view() {
     const v = mapView.state;
     return { open: v.open, zoom: v.zoom, cx: v.cx, cz: v.cz, filter: v.filter };
+  },
+
+  /** full map street-zoom terrain tiles {ready, pending, built, wanted} (read only) */
+  get mapTiles() {
+    return mapView.tileStats;
+  },
+
+  /** flushMapTiles(maxMs) → tiles still missing: builds the open full map's visible tiles now (tests / shots) */
+  flushMapTiles(maxMs) {
+    return mapView.flushTiles(maxMs);
   },
 
   /** setRange(meters | 0) — fixes the radar range (0 = automatic, speed / altitude based) */
@@ -469,6 +686,11 @@ export const minimap = registerSystem({
       resize();
       R.timer = 0;
     });
+    const redraw = () => {
+      R.timer = 0;
+    };
+    G.events.on('interior:enter', redraw);
+    G.events.on('interior:exit', redraw);
     G.events.on('game:new', () => {
       store.blips.clear();
       blipApi.setWaypoint(null);

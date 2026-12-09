@@ -1,6 +1,8 @@
 // MUGEN CITY — POI presentation table (icon, colour, Japanese label, map category) shared by the
 // radar, the full map and other UI. Pure data + helpers (no system).
 
+import { G } from '../core/game.js';
+
 /** Map filter categories, in chip order. */
 export const POI_CATEGORIES = [
   { id: 'all', label: 'すべて', icon: 'map' },
@@ -12,9 +14,25 @@ export const POI_CATEGORIES = [
   { id: 'activity', label: 'アクティビティ', icon: 'flag', color: '#FF3D71' },
 ];
 
-const T = (icon, color, label, cat, prio) => ({ icon, color, label, cat, prio: prio || 1 });
+/**
+ * radar: 1 = shown (subject to the range / priority / collision rules), 0 = never on the radar,
+ * 2 = only when near the player (RADAR_NEAR_M) and not yet found.
+ * map: false = hidden by the full map's default 'all' filter (its category chip still shows it).
+ */
+const T = (icon, color, label, cat, prio, radar, map) => ({
+  icon,
+  color,
+  label,
+  cat,
+  prio: prio == null ? 1 : prio,
+  radar: radar == null ? 1 : radar,
+  map: map !== false,
+});
 
-/** POI type → {icon, color, label, cat, prio (higher wins when crowded)} */
+/** collectibles (radar: 2) show on the radar inside this distance (metres) */
+export const RADAR_NEAR_M = 60;
+
+/** POI type → {icon, color, label, cat, prio (higher wins when crowded), radar, map} */
 export const POI_TYPES = {
   safehouse: T('home', '#3DDC97', 'セーフハウス', 'base', 5),
   hotel: T('bed', '#3DDC97', 'ホテル', 'base', 2),
@@ -23,8 +41,8 @@ export const POI_TYPES = {
   fire_station: T('hydrant', '#FF7A45', '消防署', 'service', 2),
   gas_station: T('fuel', '#7FB2FF', 'ガソリンスタンド', 'service', 2),
   bank: T('bank', '#7FB2FF', '銀行', 'service', 2),
-  atm: T('card', '#7FB2FF', 'ATM', 'service', 0),
-  parking: T('parking', '#7FB2FF', '駐車場', 'service', 0),
+  atm: T('card', '#7FB2FF', 'ATM', 'service', 0, 0),
+  parking: T('parking', '#7FB2FF', '駐車場', 'service', 0, 0, false),
   gun_shop: T('w_pistol', '#2DE2E6', '銃砲店', 'shop', 4),
   clothing_shop: T('shirt', '#2DE2E6', '洋服店', 'shop', 3),
   convenience_store: T('store', '#2DE2E6', 'コンビニ', 'shop', 2),
@@ -41,14 +59,14 @@ export const POI_TYPES = {
   stunt_jump: T('ramp', '#FF3D71', 'スタントジャンプ', 'activity', 1),
   race_start: T('checkered', '#FF3D71', 'レース', 'activity', 3),
   mission_giver: T('mission', '#FFD23F', '依頼人', 'activity', 5),
-  collectible: T('gem', '#FFD23F', 'お宝', 'activity', 0),
+  collectible: T('gem', '#FFD23F', 'お宝', 'activity', 0, 2, false),
   airport_terminal: T('plane', '#B48CFF', '空港', 'transport', 4),
   hangar: T('hangar', '#B48CFF', '格納庫', 'transport', 2),
   helipad: T('helipad', '#B48CFF', 'ヘリポート', 'transport', 2),
   marina: T('anchor', '#B48CFF', 'マリーナ', 'transport', 3),
   boat_dock: T('boat', '#B48CFF', '船着き場', 'transport', 2),
-  bus_stop: T('bus', '#B48CFF', 'バス停', 'transport', 0),
-  taxi_stand: T('taxi', '#B48CFF', 'タクシー乗り場', 'transport', 0),
+  bus_stop: T('bus', '#B48CFF', 'バス停', 'transport', 0, 0, false),
+  taxi_stand: T('taxi', '#B48CFF', 'タクシー乗り場', 'transport', 0, 0),
   train_station: T('train', '#B48CFF', '駅', 'transport', 3),
   stadium: T('stadium', '#FFB547', 'スタジアム', 'sight', 3),
   shrine: T('torii', '#FFB547', '神社', 'sight', 3),
@@ -67,9 +85,28 @@ export const POI_TYPES = {
   viewpoint: T('binoculars', '#FFB547', '展望スポット', 'sight', 1),
 };
 
-const FALLBACK = T('pin', '#A3ABBF', '地点', 'sight', 0);
+const FALLBACK = T('pin', '#A3ABBF', '地点', 'sight', 0, 0);
 
-/** poiStyle(type) → {icon, color, label, cat, prio} (never null). */
+/** poiStyle(type) → {icon, color, label, cat, prio, radar, map} (never null). */
 export function poiStyle(type) {
   return POI_TYPES[type] || FALLBACK;
+}
+
+/** blip kind → map filter category (blips without a listed kind are shown by every filter only when they are the GPS target) */
+export function blipCategory(kind) {
+  if (!kind) return null;
+  for (let i = 1; i < POI_CATEGORIES.length; i++) if (POI_CATEGORIES[i].id === kind) return kind;
+  return null;
+}
+
+/** true when the POI is a collectible the player already found (G.activities collect part) */
+export function poiFound(q) {
+  try {
+    const A = G.activities;
+    const c = A && A.parts && A.parts.collect;
+    const idx = q && q.data ? q.data.index : undefined;
+    return !!(c && c.found && idx !== undefined && typeof c.found.has === 'function' && c.found.has(idx));
+  } catch (_) {
+    return false;
+  }
 }
