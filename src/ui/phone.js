@@ -20,6 +20,7 @@ import { G, registerSystem, reportError } from '../core/game.js';
 import { ui, el, icon, esc, onTap, injectCSS, iconButton } from './theme.js';
 import { skylineSVG, emblemSVG } from './art.js';
 import { initPhoneApps, contacts, views, createApp, addContact, removeContact, CATEGORY_LABEL } from './phoneapps.js';
+import { fitText, fitAll } from './listpanel.js';
 
 const CSS = `
 .mg-phone-host{display:flex;align-items:flex-end;justify-content:center;padding:calc(var(--sat,0px) + 12px) 10px calc(var(--sab,0px) + 8px);
@@ -71,7 +72,12 @@ const CSS = `
   box-shadow:0 8px 18px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.35),inset 0 -2px 0 rgba(0,0,0,.15);transition:transform .1s}
 .mg-ph-app .ic svg{filter:drop-shadow(0 1px 1px rgba(0,0,0,.25))}
 .mg-ph-app:active .ic{transform:scale(.9)}
-.mg-ph-app .nm{max-width:72px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-ph-app{min-width:0}
+.mg-tabs.mg-more-r{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),rgba(0,0,0,.08));mask-image:linear-gradient(90deg,#000 calc(100% - 44px),rgba(0,0,0,.08))}
+.mg-tabs.mg-more-l{-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px);mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px)}
+.mg-tabs.mg-more-l.mg-more-r{-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px,#000 calc(100% - 44px),rgba(0,0,0,.08));mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px,#000 calc(100% - 44px),rgba(0,0,0,.08))}
+
+.mg-ph-app .nm{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em}
 .mg-ph-app .mg-badge{position:absolute;top:-5px;right:calc(50% - 36px)}
 .mg-ph-page{flex:1;min-height:0;display:flex;flex-direction:column;animation:mg-ph-in .22s cubic-bezier(.2,.9,.3,1) both}
 .mg-ph-page.back{animation-name:mg-ph-back}
@@ -317,6 +323,8 @@ function showHome(backAnim) {
   });
   home.appendChild(grid);
   v.appendChild(home);
+  // long app names (アクティビティ, クリエイティブ …) shrink to fit their tile instead of "…"
+  fitAll(grid, '.nm', 9);
 }
 
 function navFor(app) {
@@ -329,7 +337,10 @@ function navFor(app) {
     refresh: () => phone.refresh(),
     setTitle: (t) => {
       const tt = P.view && P.view.querySelector('.mg-ph-hd .tt');
-      if (tt) tt.textContent = t;
+      if (tt) {
+        tt.textContent = t;
+        fitText(tt, 13);
+      }
     },
   };
 }
@@ -352,6 +363,7 @@ function renderPage(backAnim) {
   const bd = el('div', { class: 'mg-ph-bd' + (pg.fill ? ' fill' : ' mg-scroll') });
   page.appendChild(bd);
   v.appendChild(page);
+  fitAll(hd, '.tt', 13);
   try {
     pg.render(bd, navFor(app));
   } catch (err) {
@@ -450,6 +462,28 @@ function record(entry) {
 // ------------------------------------------------------------------------------------------------
 // system
 // ------------------------------------------------------------------------------------------------
+
+// ------------------------------------------------------------------------------------------------
+// scroll cue for horizontal tab rows (.mg-tabs from theme.tabs, used by list panels and apps):
+// overflowing rows fade out at the clipped edge(s). Updated on scroll and at 4 Hz
+// while a panel / the phone is open (layout reads only then).
+// ------------------------------------------------------------------------------------------------
+
+function cueTabs(t) {
+  const over = t.scrollWidth - t.clientWidth;
+  const r = over > 2 && t.scrollLeft < over - 2;
+  const l = over > 2 && t.scrollLeft > 2;
+  if (t.classList.contains('mg-more-r') !== r) t.classList.toggle('mg-more-r', r);
+  if (t.classList.contains('mg-more-l') !== l) t.classList.toggle('mg-more-l', l);
+}
+
+let cueT = 0;
+function cueAllTabs() {
+  const root = ui.root;
+  if (!root) return;
+  const list = root.querySelectorAll('.mg-tabs');
+  for (let i = 0; i < list.length; i++) cueTabs(list[i]);
+}
 
 export const phone = registerSystem({
   name: 'phone',
@@ -609,9 +643,28 @@ export const phone = registerSystem({
       if (this.isOpen && !P.app && !this.shadeOpen) showHome(false);
     });
     G.events.on('game:new', () => this.clearNotifications());
+    // scroll events do not bubble: capture them for the tab-row cue
+    document.addEventListener(
+      'scroll',
+      (e) => {
+        const t = e.target;
+        if (t && t.classList && t.classList.contains('mg-tabs')) cueTabs(t);
+      },
+      true
+    );
+    G.events.on('ui:open', () => {
+      cueT = 0.05;
+    });
   },
 
-  update() {
+  update(dt) {
+    if (ui.panelOpen) {
+      cueT -= (G.time && G.time.realDt) || dt || 0.016;
+      if (cueT <= 0) {
+        cueT = 0.25;
+        cueAllTabs();
+      }
+    }
     if (ui.panelOpen === 'phone' && P.sbClock) {
       const c = clockText(G.time.hour);
       if (c !== P.clock) {

@@ -72,6 +72,9 @@ const CSS = `
 `;
 
 const H = { root: null, ic: null, name: null, bar: null, val: null, shown: 0, key: '', meterKey: '' };
+// holding the gadget button opens the wheel on foot and while riding / flying a gadget (not in
+// the drone, whose button flies it back, nor mid-swing on the grapple)
+const WHEEL_STATES = { foot: 1, jetpack: 1, glide: 1, skate: 1, hoverboard: 1, parachute: 1 };
 const btnState = { press: false, wheel: false, fired: false };
 
 function notify(text, ic, type) {
@@ -424,6 +427,9 @@ export const gadgets = registerSystem({
     }
   },
 
+  /** player states in which holding the gadget button (0.4 s) opens the gadget wheel */
+  wheelStates: WHEEL_STATES,
+
   _button(p) {
     const input = G.input;
     const b = input.btn('gadget');
@@ -439,7 +445,7 @@ export const gadgets = registerSystem({
       if (this.current === 'grapple' && p.state !== 'grapple' && p.state !== 'drone' && p.state !== 'vehicle') btnState.fired = this.use() || false;
     }
     if (!btnState.press) return;
-    if (b.down && !btnState.wheel && !btnState.fired && b.heldTime > 0.4 && p.state === 'foot') {
+    if (b.down && !btnState.wheel && !btnState.fired && b.heldTime > 0.4 && WHEEL_STATES[p.state]) {
       btnState.wheel = true;
       btnState.press = false;
       this.openWheel();

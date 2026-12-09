@@ -7,6 +7,8 @@
 //   G.menus.openSettings(tab?)                            panel 'settings' (tabs graphics audio controls game data)
 //   G.menus.openCredits()                                 panel 'credits'
 //   G.menus.saveNow() → bool                              G.save.now() + feedback
+//   G.menus.addPauseRow({id, icon, label, sub, order, when, closePause, action}) → remove()
+//                                                         extra pause-menu rows (photo mode …)
 //   G.menus.pressStart()                                  title: reveal the menu buttons + unlock audio
 //
 // Also installs G.ui.preview3D, G.ui.result, the 'wardrobe' / 'result' / 'credits' panels and
@@ -68,6 +70,8 @@ const CSS = `
   font-size:12.5px;color:#cfe9ee;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .mg-ts-save .k{color:var(--mg-cyan);font-weight:800;letter-spacing:.1em}
 .mg-ts-save .m{margin-left:auto;color:var(--mg-money);font:800 13px var(--mg-num)}
+.mg-ts-save{flex-wrap:wrap;row-gap:6px}
+.mg-ts-save .mg-sbx-badge{flex-basis:auto}
 .mg-ts-foot{margin-top:16px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;width:min(330px,88%);font-size:10px;color:rgba(255,255,255,.45);letter-spacing:.06em}
 @media (max-height:720px){
   .mg-ts{padding-top:calc(var(--sat,0px) + 5vh)}
@@ -158,6 +162,18 @@ let loadPct = null;
 let loadText = null;
 let loadTimer = null;
 let pauseNode = null;
+/** extra pause rows registered by other systems: {id, icon, label, sub, order, when, closePause, action} */
+const pauseRows = [];
+// built-in rows keep these orders; extra rows default to 25 (after マップ)
+const PAUSE_ORDER = { resume: 10, map: 20, settings: 30, save: 40, title: 50 };
+
+/** 「サンドボックス使用」 mark for a save that used sandbox tools (G.sandbox.used) */
+export const SANDBOX_BADGE_CSS = `.mg-sbx-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px 2px 6px;border-radius:999px;white-space:nowrap;
+  font:800 10.5px/1.5 var(--mg-font);letter-spacing:.04em;color:#ffb8c9;background:rgba(255,61,113,.14);border:1px solid rgba(255,61,113,.5)}
+.mg-sbx-badge .mg-icon{color:#FF3D71}`;
+export function sandboxBadgeHTML() {
+  return '<span class="mg-sbx-badge" data-badge="sandbox">' + icon('bolt', 12) + 'サンドボックス使用</span>';
+}
 let titleRestore = null;
 let pauseRestore = null;
 let prevCamMode = 'follow';
@@ -287,7 +303,8 @@ export const menus = registerSystem({
     if (has) {
       const card = el('div', { class: 'mg-ts-save' });
       card.innerHTML = icon('save', 16) + '<span class="k">前回のつづき</span><span>' + esc(G.time.day + '日目 ' + clockText(G.time.hour)) + '</span>' +
-        (G.economy && Number.isFinite(G.economy.money) ? '<span class="m">' + esc(yen(G.economy.money)) + '</span>' : '');
+        (G.economy && Number.isFinite(G.economy.money) ? '<span class="m">' + esc(yen(G.economy.money)) + '</span>' : '') +
+        (G.sandbox && G.sandbox.used ? sandboxBadgeHTML() : '');
       add(card);
       add(button('つづきから', { icon: 'play', variant: 'primary', size: 'lg', onTap: () => this.continueGame() })).dataset.act = 'continue';
       add(button('はじめから', { icon: 'plus', variant: 'glass', size: 'lg', onTap: () => this.startNewGame({ confirm: true }) })).dataset.act = 'new';
@@ -489,6 +506,49 @@ export const menus = registerSystem({
     }
   },
 
+  /**
+   * addPauseRow({id, icon, label, sub, order = 25, when, closePause = true, action}) → remove()
+   * Adds a row to the pause menu (built-in orders: 再開 10, マップ 20, 設定 30, セーブ 40,
+   * タイトルへ 50). `sub` may be a function → string; `when()` → false hides the row for this
+   * opening; with `closePause` (default) the pause menu closes before `action({node})` runs.
+   * Re-registering an id replaces the row; the open pause menu is rebuilt.
+   * @param {{id:string, icon?:string, label:string, sub?:string|Function, order?:number, when?:Function, closePause?:boolean, action:Function}} row
+   * @returns {() => void}
+   */
+  addPauseRow(row) {
+    if (!row || !row.id || typeof row.action !== 'function') return () => {};
+    this.removePauseRow(row.id);
+    const r = Object.assign({ icon: 'chevron_right', sub: '', order: 25, closePause: true }, row);
+    pauseRows.push(r);
+    this._rebuildPause();
+    return () => {
+      const i = pauseRows.indexOf(r);
+      if (i < 0) return;
+      pauseRows.splice(i, 1);
+      this._rebuildPause();
+    };
+  },
+
+  /** removePauseRow(id) — removes a row added with addPauseRow */
+  removePauseRow(id) {
+    for (let i = pauseRows.length - 1; i >= 0; i--) if (pauseRows[i].id === id) pauseRows.splice(i, 1);
+    this._rebuildPause();
+  },
+
+  /** pauseRows → ids of the extra rows, in menu order */
+  get pauseRows() {
+    return pauseRows
+      .slice()
+      .sort((a, b) => a.order - b.order)
+      .map((r) => r.id);
+  },
+
+  _rebuildPause() {
+    if (!pauseNode) return;
+    this._showPause(false, true);
+    this._showPause(true, true);
+  },
+
   /** openPause() — pauses the game and shows the pause screen. */
   openPause() {
     if (this.titleShown || this.loading) return;
@@ -539,11 +599,11 @@ export const menus = registerSystem({
     }, G.flags.test ? 0 : 250);
   },
 
-  _showPause(show) {
+  _showPause(show, rebuild) {
     if (show) {
       if (pauseNode || this.titleShown) return;
       this.pauseShown = true;
-      unlockAudio();
+      if (!rebuild) unlockAudio();
       pauseNode = el('div', { class: 'mg-ps', attrs: { role: 'dialog', 'aria-label': '一時停止' } });
       const inner = el('div', { class: 'mg-ps-in' });
       inner.appendChild(el('div', { class: 'k', text: 'PAUSE' }));
@@ -555,26 +615,25 @@ export const menus = registerSystem({
       if (G.economy && Number.isFinite(G.economy.money)) info.appendChild(el('span', { class: 'mg-chip money', html: icon('wallet', 15) + '<span>' + esc(yen(G.economy.money)) + '</span>' }));
       inner.appendChild(info);
       const menu = el('div', { class: 'mg-ps-menu' });
-      let i = 0;
-      const item = (ic, label, sub, cls, fn) => {
+      const rows = [];
+      const item = (ic, label, sub, cls, fn, order) => {
         const n = el('div', { class: 'mg-ps-it' + (cls ? ' ' + cls : ''), attrs: { role: 'button', tabindex: '0' } });
-        n.style.setProperty('--i', String(i++));
         n.innerHTML = '<div class="ic">' + icon(ic, 22) + '</div><div class="tx"><b>' + esc(label) + '</b><span>' + esc(sub) + '</span></div><div class="ch">' + icon('chevron_right', 18) + '</div>';
         onTap(n, () => fn(n));
-        menu.appendChild(n);
+        rows.push({ n, order: Number.isFinite(order) ? order : 25, k: rows.length });
         return n;
       };
-      item('play', '再開', 'ゲームに戻る', 'primary', () => this.closePause()).dataset.act = 'resume';
+      item('play', '再開', 'ゲームに戻る', 'primary', () => this.closePause(), PAUSE_ORDER.resume).dataset.act = 'resume';
       item('map', 'マップ', '目的地・ファストトラベル', '', () => {
         if (G.minimap && G.minimap.open) G.minimap.open();
-      }).dataset.act = 'map';
-      item('gear', '設定', 'グラフィック・サウンド・操作', '', () => this.openSettings()).dataset.act = 'settings';
+      }, PAUSE_ORDER.map).dataset.act = 'map';
+      item('gear', '設定', 'グラフィック・サウンド・操作', '', () => this.openSettings(), PAUSE_ORDER.settings).dataset.act = 'settings';
       const save = item('save', 'セーブ', G.save && G.save.available === false ? 'この環境ではセーブできません' : 'いまの状態を保存', '', (n) => {
         const ok = this.saveNow();
         n.classList.toggle('done', ok);
         n.querySelector('.tx span').textContent = ok ? 'セーブしました' : 'セーブできませんでした';
         n.querySelector('.ic').innerHTML = icon(ok ? 'check' : 'warning', 22);
-      });
+      }, PAUSE_ORDER.save);
       save.dataset.act = 'save';
       item('home', 'タイトルへ', '進行状況はセーブされます', '', async () => {
         const ok = await ui.confirm({ title: 'タイトルへ戻る', text: 'セーブしてタイトル画面に戻りますか?', ok: '戻る', cancel: 'キャンセル', icon: 'home' });
@@ -582,7 +641,36 @@ export const menus = registerSystem({
         this.saveNow();
         this.closePause();
         this.showTitle();
-      }).dataset.act = 'title';
+      }, PAUSE_ORDER.title).dataset.act = 'title';
+      for (const r of pauseRows) {
+        let ok = true;
+        try {
+          ok = typeof r.when !== 'function' || r.when() !== false;
+        } catch (err) {
+          reportError(err, 'menus', 'pauseRow:' + r.id);
+          ok = false;
+        }
+        if (!ok) continue;
+        let sub = r.sub;
+        try {
+          if (typeof sub === 'function') sub = sub();
+        } catch (_) {
+          sub = '';
+        }
+        item(r.icon || 'chevron_right', String(r.label || r.id), String(sub || ''), r.cls || '', (n) => {
+          if (r.closePause !== false) this.closePause();
+          try {
+            r.action({ node: n, id: r.id });
+          } catch (err) {
+            reportError(err, 'menus', 'pauseRow:' + r.id);
+          }
+        }, r.order).dataset.act = r.id;
+      }
+      rows.sort((a, b) => a.order - b.order || a.k - b.k);
+      for (let k = 0; k < rows.length; k++) {
+        rows[k].n.style.setProperty('--i', String(k));
+        menu.appendChild(rows[k].n);
+      }
       inner.appendChild(menu);
       inner.appendChild(el('div', { class: 'mg-ps-keys', text: 'Esc で再開  ・  M でマップ' }));
       pauseNode.appendChild(inner);
@@ -600,6 +688,7 @@ export const menus = registerSystem({
 
   init() {
     injectCSS('menus', CSS);
+    injectCSS('sbx-badge', SANDBOX_BADGE_CSS);
     initSettings();
     registerSettingsPanel();
     initPreview();

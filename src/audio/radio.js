@@ -769,7 +769,8 @@ const APP_CSS = `
 .mg-mu{display:flex;flex-direction:column;gap:12px;padding:4px 2px 16px;font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;color:#fff}
 .mg-mu-now{position:relative;overflow:hidden;border-radius:18px;padding:16px;background:linear-gradient(135deg,rgba(255,61,113,.28),rgba(45,226,230,.18));border:1px solid rgba(255,255,255,.12)}
 .mg-mu-now .lbl{font-size:11px;letter-spacing:.12em;color:rgba(255,255,255,.7)}
-.mg-mu-now .st{font-size:22px;font-weight:800;margin-top:4px}
+.mg-mu-now .st{font-size:21px;font-weight:800;margin-top:4px;padding-right:44px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mg-mu-now .lbl,.mg-mu-now .tr{padding-right:44px}
 .mg-mu-now .tr{font-size:13px;margin-top:6px;color:rgba(255,255,255,.88);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mg-mu-eq{position:absolute;right:14px;top:16px;display:flex;gap:3px;align-items:flex-end;height:26px}
 .mg-mu-eq i{display:block;width:4px;border-radius:2px;background:#2DE2E6;animation:mgmueq 0.9s ease-in-out infinite alternate}
@@ -810,7 +811,7 @@ function renderMusicApp(container, R) {
   const np = R.nowPlaying();
   const now = el('div', 'mg-mu-now');
   now.appendChild(el('div', 'lbl', R.current ? 'ON AIR' : 'ラジオ オフ'));
-  now.appendChild(el('div', 'st', R.current ? R.current.name : 'ステーションを選んでください'));
+  now.appendChild(el('div', 'st', R.current ? R.current.name : '局を選んでください'));
   now.appendChild(el('div', 'tr', np ? '「' + np.title + '」 ' + np.artist : R.current ? '' : '車でもスマホでも聴けます'));
   const eq = el('div', 'mg-mu-eq' + (R.current ? '' : ' off'));
   for (let i = 0; i < 4; i++) eq.appendChild(el('i'));
