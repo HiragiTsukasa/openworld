@@ -1356,10 +1356,12 @@ export const cameraRig = registerSystem({
         lag = 3;
         break;
       case 'boat':
-        dist = d.length * 0.75 + 5;
-        height = d.height + 1.3;
+        // plain dims fallback; boats normally carry cameraHints (vehicles/boat.js: further back,
+        // higher, a lazier lag) which win below
+        dist = d.length * 0.6 + 4.2;
+        height = d.height + 1.0;
         pitch0 = 0.2;
-        lag = 2.4;
+        lag = 3;
         out.lagY = 2.2;
         break;
       case 'heli':

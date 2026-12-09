@@ -877,5 +877,220 @@ export default async (page, h) => {
   h.assert(misc.first.mode === 'first' && misc.first.d < 0.4 && misc.first.headScale < 0.1 && misc.headBack > 0.5, 'first person from the head (head hidden) ' + JSON.stringify(misc.first));
   h.assert(misc.free.d < 0.05 && Math.abs(misc.free.fov - 50) < 0.5, 'free camera follows cameraRig.free ' + JSON.stringify(misc.free));
   h.assert(misc.follow.d > 2.5 && misc.follow.d < 7 && misc.follow.above > 0.5 && misc.follow.far >= 9000, 'follow camera behind / above the player ' + JSON.stringify(misc.follow));
+  // ---- camera settings, aim zoom, vehicle hints, indoor framing, interaction suspend ---------------
+  const cam = await h.evalG((G) => {
+    const p = G.player;
+    const S = G.settings;
+    const out = {};
+    const keep = { shake: S.get('cameraShake', 1), auto: S.get('autoAim', 0.5), assist: S.get('aimAssist', null) };
+    // on the ground at the spawn (the sky test floor is gone by now)
+    const sp = G.world.spawnPoint;
+    const home = () => {
+      if (p.vehicle) p.exitVehicle({ instant: true });
+      if (p.state !== 'foot') p.setState('foot');
+      p.health = 100;
+      p.teleport(sp.x, NaN, sp.z, sp.yaw);
+      G.cameraRig.setMode('follow', { blend: 0 });
+      G.cameraRig.yaw = sp.yaw;
+      G.input.simulate(null);
+      G.debug.advance(0.5, { render: false });
+    };
+    home();
+    // camera shake × 画面の揺れ: applied amplitude / raw trauma offset = the setting
+    out.shake = {};
+    for (const v of [1, 0.5, 0]) {
+      S.set('cameraShake', v);
+      G.cameraRig.shake(0.8, 1);
+      let a = 0;
+      let r = 0;
+      for (let i = 0; i < 12; i++) {
+        G.debug.advance(1 / 60, { render: false });
+        const o = G.fx && G.fx.shakeOffset;
+        if (G.cameraRig.consumesFxShake && o) r += Math.hypot(o.x, o.y, o.z);
+        a += G.cameraRig.shakeApplied;
+      }
+      out.shake[v] = { a: +a.toFixed(5), r: +r.toFixed(5), scale: G.cameraRig.shakeScale };
+    }
+    S.set('cameraShake', keep.shake);
+    G.debug.advance(1, { render: false });
+    // aim pull reads 自動照準 'autoAim' (not 'aimAssist')
+    const THREE = G.renderer.THREE;
+    const off = 0.28;
+    const npc = G.npcs.spawn({ pos: new THREE.Vector3(p.pos.x + Math.sin(p.yaw + off) * 9, p.pos.y, p.pos.z + Math.cos(p.yaw + off) * 9), yaw: Math.PI });
+    const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    out.pull = {};
+    for (const [auto, assist] of [[0, 1], [1, 0]]) {
+      S.set('autoAim', auto);
+      S.set('aimAssist', assist);
+      G.cameraRig.yaw = p.yaw;
+      G.input.simulate({ buttons: { aim: true } });
+      G.debug.advance(0.1, { render: false });
+      p.setLockTarget(npc);
+      G.cameraRig.yaw = p.yaw;
+      let pull = 0;
+      for (let i = 0; i < 20; i++) {
+        G.debug.advance(1 / 60, { render: false });
+        pull = Math.max(pull, G.cameraRig.aimPull);
+      }
+      const ty = Math.atan2(npc.pos.x - p.pos.x, npc.pos.z - p.pos.z);
+      out.pull[auto] = { pull, err: +Math.abs(wrap(ty - G.cameraRig.yaw)).toFixed(3), mode: G.cameraRig.mode };
+      p.setLockTarget(null);
+      G.input.simulate(null);
+      G.debug.advance(0.3, { render: false });
+    }
+    S.set('autoAim', keep.auto);
+    S.set('aimAssist', keep.assist === null ? 0 : keep.assist);
+    G.npcs.despawn(npc);
+    // scoped zoom = G.weapons.aimFov: the sniper (26°) and a rifle patched with a scope (40°)
+    const inv = G.inventory;
+    const prevW = inv.current;
+    const rdef = G.weapons.defs && G.weapons.defs.rifle;
+    const prevZoom = rdef ? rdef.zoomFov : undefined;
+    if (rdef) rdef.zoomFov = 40;
+    out.scope = {};
+    for (const id of ['sniper', 'rifle']) {
+      inv.give(id, 1);
+      inv.equip(id);
+      G.input.simulate({ buttons: { aim: true } });
+      G.debug.advance(0.6, { render: false });
+      out.scope[id] = { aimFov: G.weapons.aimFov, fov: +G.camera.fov.toFixed(1), scoped: G.cameraRig.scoped, mode: G.cameraRig.mode };
+      G.input.simulate(null);
+      G.debug.advance(0.4, { render: false });
+    }
+    out.scope.after = { scoped: G.cameraRig.scoped, fov: +G.camera.fov.toFixed(1) };
+    // portrait over-the-shoulder pistol aim: the character takes ≤ 25 % of the frame width
+    inv.give('pistol', 1);
+    inv.equip('pistol');
+    G.input.simulate({ buttons: { aim: true } });
+    G.debug.advance(0.8, { render: false });
+    {
+      const ch = p.character;
+      const v3 = new THREE.Vector3();
+      G.camera.updateMatrixWorld();
+      let x0 = 1;
+      let x1 = -1;
+      for (const b of ['head', 'chest', 'hips', 'handL', 'handR', 'footL', 'footR', 'back', 'spine']) {
+        const bn = ch.bone(b);
+        if (!bn) continue;
+        bn.getWorldPosition(v3);
+        v3.project(G.camera);
+        x0 = Math.min(x0, v3.x);
+        x1 = Math.max(x1, v3.x);
+      }
+      out.aimWidth = { frac: +((x1 - x0) / 2).toFixed(3), x0: +x0.toFixed(2), x1: +x1.toFixed(2), aspect: +G.camera.aspect.toFixed(2), mode: G.cameraRig.mode };
+    }
+    G.input.simulate(null);
+    G.debug.advance(0.4, { render: false });
+    if (rdef) {
+      if (prevZoom === undefined) delete rdef.zoomFov;
+      else rdef.zoomFov = prevZoom;
+    }
+    inv.equip(prevW || 'fist');
+    // vehicle.cameraHints drive the chase rig (heli, plane, boat); without them def.dims decide
+    out.hints = {};
+    home();
+    const vs = (G.debug.findClearSpot && G.debug.findClearSpot(sp.x + 25, sp.z + 25, { radius: 9 })) || { x: sp.x + 25, z: sp.z + 25 };
+    for (const id of ['helicopter', 'prop_plane', 'speedboat']) {
+      const gy = G.world.groundAt ? G.world.groundAt(vs.x, vs.z) : G.world.heightAt(vs.x, vs.z);
+      const v = G.debug.spawnVehicle(id, { pos: { x: vs.x, y: gy + 1.2, z: vs.z }, yaw: 0 });
+      if (!v) continue;
+      G.debug.enterVehicle(v);
+      G.debug.advance(0.4, { render: false });
+      const hint = v.cameraHints ? Object.assign({}, v.cameraHints) : null;
+      const rig = G.cameraRig.rig || {};
+      const a = { veh: p.vehicle === v, hinted: !!rig.hinted, dist: +(rig.dist || 0).toFixed(2), fov: +(rig.fov || 0).toFixed(1), pitch: +(rig.pitch || 0).toFixed(3), height: +(rig.height || 0).toFixed(2), lag: rig.lag };
+      const saved = v.cameraHints;
+      v.cameraHints = null;
+      G.debug.advance(0.1, { render: false });
+      const b = { hinted: !!rig.hinted, dist: +(rig.dist || 0).toFixed(2), fov: +(rig.fov || 0).toFixed(1), pitch: +(rig.pitch || 0).toFixed(3), height: +(rig.height || 0).toFixed(2), lag: rig.lag };
+      v.cameraHints = saved;
+      p.exitVehicle({ instant: true });
+      G.vehicles.despawn(v);
+      G.debug.advance(0.1, { render: false });
+      out.hints[id] = { hint, a, b };
+    }
+    home();
+    // interaction: reentrant suspend / resume tokens on top of the plain enabled flag
+    const I = G.interaction;
+    const e0 = I.enabled;
+    I.suspend('t1');
+    I.suspend('t1');
+    I.suspend('t2');
+    const s1 = I.enabled;
+    I.resume('t1');
+    const s2 = I.enabled;
+    I.resume('t2');
+    const s3 = I.enabled;
+    I.resume('t1');
+    const s4 = I.enabled;
+    I.resume('t1'); // extra resume: ignored
+    I.enabled = false;
+    I.suspend('t3');
+    I.resume('t3');
+    const s5 = I.enabled;
+    I.enabled = true;
+    out.inter = { e0, s1, s2, s3, s4, s5, end: I.enabled, by: I.suspendedBy.length };
+    // indoor framing in the nearest konbini: shorter boom, lens inside the room
+    const poi = G.world.poisOfType('convenience_store').slice().sort((q, r) => Math.hypot(q.x - sp.x, q.z - sp.z) - Math.hypot(r.x - sp.x, r.z - sp.z))[0];
+    out.indoor = null;
+    if (poi && G.interiors) {
+      const door = G.interiors.doorSpot(poi.id);
+      if (door) {
+        G.debug.teleport(door.x, door.z);
+        G.debug.settle(20000);
+        const c = G.interiors.counterSpot(poi.id) || door;
+        const x = c.x + (door.x - c.x) * 0.4;
+        const z = c.z + (door.z - c.z) * 0.4;
+        p.teleport(x, NaN, z, Math.atan2(c.x - door.x, c.z - door.z));
+        G.cameraRig.yaw = p.yaw;
+        G.cameraRig.snap();
+        G.debug.advance(1.5, { render: false });
+        const cp = G.camera.position;
+        const room = G.interiors.at(cp.x, cp.z, cp.y);
+        out.indoor = { isIn: G.interiors.isIndoors, rig: G.cameraRig.indoors, dist: +G.cameraRig.distance.toFixed(2), camRoom: room ? room.poi.id : null, poi: poi.id, camAbove: +(cp.y - p.pos.y).toFixed(2) };
+        G.debug.teleport(door.x + (door.x - c.x) * 2, door.z + (door.z - c.z) * 2);
+        G.debug.advance(0.5, { render: false });
+        out.outdoor = { rig: G.cameraRig.indoors, dist: +G.cameraRig.distance.toFixed(2) };
+      }
+    }
+    return out;
+  });
+  h.log('camera: ' + JSON.stringify(cam));
+  {
+    const sh = cam.shake;
+    h.assert(sh[1].a > 0 && sh[0].a === 0, 'camera shake on at 1, off at 0 (' + JSON.stringify(sh) + ')');
+    const half = sh[0.5].r > 0 ? sh[0.5].a / sh[0.5].r : sh[0.5].a / Math.max(1e-6, sh[1].a);
+    h.assert(Math.abs(half - 0.5) < 0.12 && sh[0.5].scale === 0.5, 'shake amplitude scales with cameraShake 0.5 (ratio ' + half.toFixed(3) + ')');
+    h.assert(cam.pull[0].pull === 0 && cam.pull[1].pull > 0.9, 'aim pull follows autoAim (0 → none even with aimAssist 1, 1 → full) ' + JSON.stringify(cam.pull));
+    h.assert(cam.pull[1].err < cam.pull[0].err - 0.05, 'autoAim 1 turns the aim camera onto the target (err ' + cam.pull[1].err + ' vs ' + cam.pull[0].err + ')');
+    const sc = cam.scope;
+    h.assert(sc.sniper.scoped && sc.sniper.aimFov === 26 && Math.abs(sc.sniper.fov - 26) < 1.5, 'sniper scope zooms to G.weapons.aimFov 26° ' + JSON.stringify(sc.sniper));
+    h.assert(sc.rifle.scoped && sc.rifle.aimFov === 40 && Math.abs(sc.rifle.fov - 40) < 1.5, 'a scoped rifle (zoomFov 40) zooms to 40° ' + JSON.stringify(sc.rifle));
+    h.assert(!sc.after.scoped && sc.after.fov > 45, 'scope released after aiming ' + JSON.stringify(sc.after));
+    const aw = cam.aimWidth;
+    h.assert(aw && aw.mode === 'aim' && (aw.aspect > 1 || aw.frac <= 0.25), 'portrait aim: the character spans ≤ 25 % of the frame width ' + JSON.stringify(aw));
+    for (const id of ['helicopter', 'prop_plane', 'speedboat']) {
+      const r = cam.hints[id];
+      h.assert(r && r.hint && r.a.veh && r.a.hinted && !r.b.hinted, id + ': cameraHints applied, def.dims fallback without them ' + JSON.stringify(r));
+      if (r && r.hint && r.hint.dist) h.assert(Math.abs(r.a.dist - r.hint.dist) < 0.6, id + ': rig distance = hint ' + r.hint.dist + ' (' + r.a.dist + ')');
+      if (r && r.hint) {
+        const hh = r.hint;
+        // every field the hint sets is what the rig uses (the boat's hinted distance happens to sit
+        // close to its dims default, so its height / lag show the difference)
+        const used = (hh.height === undefined || Math.abs(r.a.height - hh.height) < 0.05) && (hh.pitch === undefined || Math.abs(r.a.pitch - hh.pitch) < 0.01) && (hh.fov === undefined || Math.abs(r.a.fov - hh.fov) < 0.5) && (hh.lag === undefined || Math.abs(r.a.lag - hh.lag) < 0.01);
+        h.assert(used, id + ': the rig takes the hinted height / pitch / fov / lag ' + JSON.stringify([hh, r.a]));
+        const diff = Math.abs(r.a.dist - r.b.dist) > 0.5 || Math.abs(r.a.fov - r.b.fov) > 1 || Math.abs(r.a.height - r.b.height) > 0.2 || Math.abs(r.a.lag - r.b.lag) > 0.2;
+        h.assert(diff, id + ': hinted rig differs from the dims default (' + JSON.stringify([r.a, r.b]) + ')');
+      }
+    }
+    const it = cam.inter;
+    h.assert(it.e0 && !it.s1 && !it.s2 && !it.s3 && it.s4 && !it.s5 && it.end && it.by === 0, 'interaction suspend/resume tokens nest and enabled stays the base switch ' + JSON.stringify(it));
+    if (cam.indoor) {
+      const d = cam.indoor;
+      h.assert(d.isIn && d.rig && d.dist <= 3.1 && d.camRoom === d.poi && d.camAbove < 2.2, 'indoor framing: short, low boom with the lens inside the room ' + JSON.stringify(d));
+      h.assert(!cam.outdoor.rig, 'indoor framing ends outside ' + JSON.stringify(cam.outdoor));
+    } else h.log('indoor framing: no konbini reachable');
+  }
+
   await h.evalG((G) => G.debug.seedRandom(null));
 };
