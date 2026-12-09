@@ -353,7 +353,8 @@ function nightFor(key) {
   if (/^vending_\d+$/.test(key)) return [1.3, 0.3];
   if (key === 'sign_atlas') return [1.5, 0.08];
   if (key === 'shoji') return [0.9, 0];
-  if (/^facade_/.test(key)) return [1.9, 0];
+  // lit windows stay below the clip point at night exposure (interior detail, not white quads)
+  if (/^facade_/.test(key)) return [1.3, 0];
   return null;
 }
 

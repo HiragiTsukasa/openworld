@@ -30,6 +30,7 @@ const HALF = CONFIG.WORLD_HALF || 8192;
 const NCH = Math.round((HALF * 2) / CHUNK);
 const REGION = 4; // far skyline region = 4 x 4 chunks
 const MAX_FACADES = 3;
+const WIN_SHELL_K = 0.62; // night window level of LOD1 shells / far skyline
 const SMALL_BUCKET = 1800; // indices (600 triangles)
 const FAC_FAMILY = { office: 0, glass: 3, shop: 0, apartment: 1, house: 1, old: 1, industrial: 2 };
 
@@ -266,6 +267,9 @@ function makeMaterials() {
   m.sign.customProgramCacheKey = () => 'buildings-sign-v2';
   m.glass = m.sign;
   shellU = createShellUniforms();
+  // shells / skyline: lit windows below the night clip point (LOD0 facades divide by WIN_TINT)
+  shellU.uWinWarm.value.multiplyScalar(WIN_SHELL_K);
+  shellU.uWinCool.value.multiplyScalar(WIN_SHELL_K);
   m.shell = createShellMaterial(shellU);
   return m;
 }
@@ -554,12 +558,27 @@ float bOcc(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
   float sect = bOcc(vec2(floor(cell.x / 5.0), cell.y) + 17.3);
   float h = mix(bOcc(cell + 0.37), sect, 0.55);
   float tone = bOcc(vec2(floor(cell.x / 5.0), cell.y) + 3.1);
-  vec3 tint = mix(uWinWarm, uWinCool, step(0.6, tone)) / 1.6;
-  totalEmissiveRadiance *= step(h, 0.52) * (0.55 + 0.6 * bOcc(cell + 9.7)) * tint;
+  vec3 tint = mix(uWinWarm, uWinCool, step(0.6, tone)) / ${(1.6 * WIN_SHELL_K).toFixed(3)};
+  // interior hint instead of a flat quad: ceiling-light gradient, darker frame / reveal, some
+  // blinds, curtains and furniture silhouettes (faded out where a cell is only a few pixels)
+  vec2 cg = vEmissiveMapUv * uCells;
+  vec2 cf = fract(cg);
+  vec2 cw = fwidth(cg);
+  float detail = 1.0 - smoothstep(0.07, 0.22, max(cw.x, cw.y));
+  float r1 = bOcc(cell + 2.9);
+  float r2 = bOcc(cell + 5.3);
+  float vg = mix(0.5, 1.18, smoothstep(0.08, 0.92, cf.y));
+  float fr = smoothstep(0.5, 0.33, max(abs(cf.x - 0.5), abs(cf.y - 0.5) * 0.92));
+  float blinds = r1 > 0.72 ? 0.7 + 0.3 * smoothstep(0.3, 0.7, abs(fract(cf.y * 9.0) - 0.5) * 2.0) : 1.0;
+  float side = r2 > 0.88 ? 0.0 : 1.0;
+  float curtain = r2 > 0.76 ? mix(0.3, 1.0, smoothstep(0.26, 0.4, abs(cf.x - side))) : 1.0;
+  float furn = 1.0 - 0.45 * step(0.5, r2) * step(r2, 0.76) * (1.0 - smoothstep(0.16, 0.3, cf.y)) * step(0.2, abs(cf.x - 0.35 - 0.3 * r1));
+  float hint = vg * mix(0.4, 1.0, fr) * blinds * curtain * furn;
+  totalEmissiveRadiance *= step(h, 0.52) * (0.55 + 0.6 * bOcc(cell + 9.7)) * tint * mix(0.82, hint, detail);
 }
 #endif`);
   };
-  mat.customProgramCacheKey = () => 'buildings-facade-v1';
+  mat.customProgramCacheKey = () => 'buildings-facade-v2';
   e = { mat, src };
   facMats.set(fac, e);
   return mat;

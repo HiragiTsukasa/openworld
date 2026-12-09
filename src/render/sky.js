@@ -25,6 +25,15 @@ import { G, registerSystem } from '../core/game.js';
 import { SKY_UNIFORMS, SKY_GLSL, FOG_UNIFORMS, skyColorAt, noiseTexture } from './atmosphere.js';
 
 const DOME_RADIUS = 7600;
+/**
+ * Night lighting levels (streets must stay readable: asphalt ≈ 35-55 / 255 at 22:00 between the
+ * lamp pools). key: moon / sky-glow directional intensity (keyBase share without a moon), amb:
+ * hemisphere sky ambient, bounce: warm city bounce (hemisphere ground), env: extra environment
+ * intensity, exposure: extra exposure at full night, toe: pre-tone-map shadow gain (renderer
+ * grade.toe), flash: lightning hemisphere boost at night.
+ */
+const NIGHT = { key: 1.5, keyBase: 0.55, keyOvercast: 0.45, amb: 0.3, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
+
 /** the sun direction moves in steps of this many game hours (keeps shadow texels stable) */
 const HOUR_STEP = 1 / 90;
 const DEG = Math.PI / 180;
@@ -222,6 +231,8 @@ export const sky = registerSystem({
   sunLight: null,
   /** @type {THREE.HemisphereLight} */
   hemiLight: null,
+  /** night lighting levels (tuning; see NIGHT above) */
+  nightLevels: NIGHT,
   /** @type {THREE.Mesh} sky dome (follows the camera) */
   dome: null,
   isNight: false,
@@ -366,9 +377,24 @@ export const sky = registerSystem({
     this._envForce = true;
   },
 
+  /**
+   * setShadowsEnabled(on) — user shadow switch (settings). Survives quality changes: the shadow
+   * map is only allocated while both the quality preset and this switch allow it.
+   * @param {boolean} on
+   */
+  setShadowsEnabled(on) {
+    const v = on !== false;
+    if (v === this.shadowsEnabled) return;
+    this.shadowsEnabled = v;
+    this._shadowSize = -1;
+    if (this.sunLight) this._applyQuality();
+  },
+
+  shadowsEnabled: true,
+
   _applyQuality() {
     const q = G.quality;
-    const size = q.get('shadowMapSize') || 0;
+    const size = this.shadowsEnabled === false ? 0 : q.get('shadowMapSize') || 0;
     const sun = this.sunLight;
     this.shadowDistance = q.get('shadowDistance') || 0;
     this._cloudQ = Math.max(0, Math.min(3, q.get('cloudQuality') | 0));
@@ -381,6 +407,11 @@ export const sky = registerSystem({
     if (size === this._shadowSize) return;
     this._shadowSize = size;
     sun.castShadow = size > 0 && this.shadowDistance > 0;
+    if (!sun.castShadow && sun.shadow.map) {
+      // free the depth target while shadows are off
+      sun.shadow.map.dispose();
+      sun.shadow.map = null;
+    }
     if (sun.castShadow) {
       sun.shadow.mapSize.set(size, size);
       if (sun.shadow.map) {
@@ -515,7 +546,10 @@ export const sky = registerSystem({
     const tMax = Math.max(T.r, T.g, T.b, 1e-4);
     const sunLightK = smooth(-1.5, 8, elev) * Math.max(0.3, Math.min(1, lum(T) * 1.25));
     const sunI = 4.2 * sunLightK * (1 - 0.82 * oc) * (1 - 0.3 * fogMilk);
-    const moonI = 0.42 * smooth(-2, 12, moonElev) * (0.45 + 0.55 * this.moonPhase) * this.night * (1 - 0.75 * oc);
+    // night key: moonlight plus the city's sky glow (a lit cloud deck / light pollution keeps a
+    // soft key from above even without a moon), so streets stay readable on every night
+    const moonVis = smooth(-2, 12, moonElev) * (0.45 + 0.55 * this.moonPhase);
+    const moonI = NIGHT.key * this.night * (NIGHT.keyBase + (1 - NIGHT.keyBase) * moonVis) * (1 - NIGHT.keyOvercast * oc);
     const sun = this.sunLight;
     if (sunI >= moonI || elev > -1) {
       this.lightDir.copy(sunDir);
@@ -529,11 +563,12 @@ export const sky = registerSystem({
       sun.intensity = sunI;
     } else {
       this.lightDir.copy(moonDir);
-      if (this.lightDir.y < 0.3) {
-        this.lightDir.y = 0.3;
+      // a low / set moon: the key comes from high up (sky glow), never along the street level
+      if (this.lightDir.y < 0.55) {
+        this.lightDir.y = 0.55;
         this.lightDir.normalize();
       }
-      this.sunColor.setRGB(0.62, 0.72, 1.0);
+      this.sunColor.setRGB(0.66, 0.76, 1.0);
       sun.intensity = moonI;
     }
     sun.color.copy(this.sunColor);
@@ -544,23 +579,28 @@ export const sky = registerSystem({
     _c2.copy(zen).multiplyScalar(0.55).add(_c3.copy(horA).lerp(horS, 0.5).multiplyScalar(0.45));
     const skyL = Math.max(lum(_c2), 1e-5);
     // nights keep a readable moonlit-blue ambient (the city is lit by neon, not physics)
-    const nightAmb = 0.12 * this.night * (0.75 + 0.25 * moonUp);
-    hemi.color.copy(_c2).multiplyScalar(1 / skyL).multiplyScalar(skyL + nightAmb);
+    const nightAmb = NIGHT.amb * this.night * (0.75 + 0.25 * moonUp);
+    hemi.color.copy(_c2).multiplyScalar(1 / skyL).multiplyScalar(skyL);
+    // moonlit blue from above, warm sodium / neon bounce from the streets below
+    hemi.color.r += nightAmb * 0.62;
+    hemi.color.g += nightAmb * 0.74;
+    hemi.color.b += nightAmb * 1.0;
     hemi.groundColor.copy(this.sunColor).multiplyScalar(0.05 * sunI * 0.3).add(_c3.copy(_c2).multiplyScalar(0.25));
-    hemi.groundColor.r += 0.01 * city;
-    hemi.groundColor.g += 0.007 * city;
-    hemi.groundColor.b += 0.005 * city;
+    hemi.groundColor.r += (0.01 + NIGHT.bounce * 1.0) * city;
+    hemi.groundColor.g += (0.007 + NIGHT.bounce * 0.74) * city;
+    hemi.groundColor.b += (0.005 + NIGHT.bounce * 0.55) * city;
     hemi.intensity = 0.6;
-    // lightning: absolute cold light added on top (barely noticeable at noon, dramatic at night)
+    // lightning: absolute cold light added on top. At night it is capped relative to the night
+    // ambient (the exposure / toe lift would otherwise turn a strike into a white frame)
     if (flash > 0) {
-      const fl = flash * 0.36 * (1 - 0.75 * dayK);
+      const fl = flash * (0.36 * (1 - 0.75 * dayK) * dayK + NIGHT.flash * (1 - dayK));
       hemi.color.r += fl * 0.62;
       hemi.color.g += fl * 0.68;
       hemi.color.b += fl * 0.85;
     }
     this.ambient = clamp01(0.12 + 0.88 * dayK) * (1 - 0.35 * oc);
     this.ambientColor.copy(hemi.color).multiplyScalar(hemi.intensity);
-    G.scene.environmentIntensity = 0.85 + flash * 0.9 * (1 - 0.75 * dayK);
+    G.scene.environmentIntensity = 0.85 + NIGHT.env * this.night + flash * 0.9 * (1 - 0.75 * dayK) * dayK;
     // ground colour of the environment map (lower hemisphere)
     U.uGround.value.copy(this.sunColor).multiplyScalar(sunI * 0.03).add(_c3.copy(_c2).multiplyScalar(0.3));
 
@@ -633,10 +673,17 @@ export const sky = registerSystem({
 
     // ---- grading / exposure -----------------------------------------------------------------------
     const grade = G.renderer.grade;
-    if (grade) {
+    if (grade && G.renderer.overrideActive && G.renderer.resetGrade) {
+      // preview3d / showcase / studio scenes are graded neutrally (debug.showcase applies its own
+      // night grade on top in lateUpdate)
+      G.renderer.resetGrade();
+    } else if (grade) {
       const golden = smooth(-4, 3, elev) * smooth(16, 5, elev) * (1 - oc);
       const blue = smooth(-12, -4, elev) * smooth(2, -3, elev);
-      grade.exposure = (1.0 + 1.25 * this.night + 0.12 * golden + 0.35 * blue) * (1 + 0.28 * oc * dayK) * (1 + 0.15 * fogMilk);
+      grade.exposure = (1.0 + NIGHT.exposure * this.night + 0.12 * golden + 0.35 * blue) * (1 + 0.28 * oc * dayK) * (1 + 0.15 * fogMilk);
+      // night: lift the darks before the ACES toe (dim streets would crush to black)
+      grade.toe = NIGHT.toe * smooth(0.05, 0.85, this.night);
+      grade.toeK = NIGHT.toeK;
       grade.saturation = (1.04 + 0.1 * golden + 0.04 * blue - 0.05 * this.night) * (1 - 0.16 * oc - 0.08 * fogMilk) * (1 - 0.05 * snow);
       grade.contrast = 1.04 + 0.04 * golden - 0.06 * fogMilk - 0.03 * oc;
       grade.gain.setRGB(1 + 0.06 * golden - 0.05 * this.night, 1 + 0.01 * golden - 0.01 * this.night, 1 - 0.08 * golden + 0.07 * this.night + 0.03 * oc);

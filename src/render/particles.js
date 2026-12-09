@@ -901,6 +901,8 @@ function followTarget(e) {
   if (!f) return true;
   if (f.isObject3D) {
     if (!f.parent) return false;
+    // not necessarily rendered this frame: refresh the world matrix before following
+    f.updateWorldMatrix(true, false);
     _pos.copy(e.offset).applyMatrix4(f.matrixWorld);
     e.pos.copy(_pos);
     return true;

@@ -45,9 +45,11 @@ function makeGlowTexture() {
   cv.height = 64;
   const g = cv.getContext('2d');
   const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  r.addColorStop(0, 'rgba(255,255,255,0.34)');
-  r.addColorStop(0.3, 'rgba(255,255,255,0.19)');
-  r.addColorStop(0.65, 'rgba(255,255,255,0.07)');
+  // wide, soft pool: bright core under the lamp, long falloff (reads as light, not a disc)
+  r.addColorStop(0, 'rgba(255,255,255,0.46)');
+  r.addColorStop(0.2, 'rgba(255,255,255,0.36)');
+  r.addColorStop(0.45, 'rgba(255,255,255,0.18)');
+  r.addColorStop(0.72, 'rgba(255,255,255,0.06)');
   r.addColorStop(1, 'rgba(255,255,255,0)');
   g.fillStyle = r;
   g.fillRect(0, 0, 64, 64);

@@ -136,6 +136,7 @@ uniform float uSaturation;
 uniform float uContrast;
 uniform vec3 uTint;
 uniform vec3 uLift;
+uniform vec2 uToe;
 uniform vec3 uGamma;
 uniform vec3 uGain;
 uniform vec3 uRays;
@@ -247,6 +248,9 @@ void main() {
   col += texture(tRays, uv).rgb * uRays;
   col *= uExposure;
   col *= mix(vec3(1.0), vec3(0.45, 0.8, 0.95), uUnderwater);
+  // night toe: multiplicative shadow gain before the ACES toe (which crushes dim but lit
+  // surfaces to black): x * (1 + a * k / (x + k)) — darks x(1 + a), highlights almost unchanged
+  if (uToe.x > 0.001) col *= 1.0 + uToe.x * uToe.y / (col + uToe.y);
 
   col = acesFilmic(col);
 
@@ -381,9 +385,25 @@ const grade = {
   tint: new THREE.Color(1, 1, 1),
   rays: 0,
   sunColor: new THREE.Color(1, 0.9, 0.75),
+  /** night shadow gain before tone mapping: darks × (1 + toe), knee `toeK` (HDR units) */
+  toe: 0,
+  toeK: 0.06,
 };
 const _sunNdc = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
+
+/** neutral scene grade (no time-of-day / weather tint): used while an override scene renders */
+function neutralGrade() {
+  grade.exposure = 1;
+  grade.saturation = 1;
+  grade.contrast = 1;
+  grade.lift.setRGB(0, 0, 0);
+  grade.gamma.setRGB(1, 1, 1);
+  grade.gain.setRGB(1, 1, 1);
+  grade.tint.setRGB(1, 1, 1);
+  grade.rays = 0;
+  grade.toe = 0;
+}
 
 function smooth01(x) {
   const t = x < 0 ? 0 : x > 1 ? 1 : x;
@@ -609,6 +629,19 @@ export const renderer = registerSystem({
   /** Scene grading set by the sky every frame (see `grade` above); multiplied with `post`. */
   grade,
 
+  /**
+   * overrideActive → true while `setOverride` renders another scene (preview3d, showcase, studio).
+   * The sky then writes a neutral grade (`resetGrade()`) instead of the time-of-day one.
+   */
+  get overrideActive() {
+    return !!overrideScene;
+  },
+
+  /** resetGrade() — puts the scene grade back to neutral (exposure 1, no lift / gain / tint). */
+  resetGrade() {
+    neutralGrade();
+  },
+
   /** Post-processing controls. */
   post: {
     /** current parameter values (read-only snapshot object, updated by set) */
@@ -741,6 +774,7 @@ export const renderer = registerSystem({
       uTexel: { value: new THREE.Vector2() },
       uTime: { value: 0 },
       uLift: { value: new THREE.Vector3(0, 0, 0) },
+      uToe: { value: new THREE.Vector2(0, 0.06) },
       uGamma: { value: new THREE.Vector3(1, 1, 1) },
       uGain: { value: new THREE.Vector3(1, 1, 1) },
       uRays: { value: new THREE.Vector3(0, 0, 0) },
@@ -915,10 +949,12 @@ export const renderer = registerSystem({
     if (on) {
       uni.uTint.value.multiply(grade.tint);
       uni.uLift.value.set(grade.lift.r, grade.lift.g, grade.lift.b);
+      uni.uToe.value.set(grade.toe > 0 ? grade.toe : 0, grade.toeK > 0 ? grade.toeK : 0.06);
       uni.uGamma.value.set(grade.gamma.r, grade.gamma.g, grade.gamma.b);
       uni.uGain.value.set(grade.gain.r, grade.gain.g, grade.gain.b);
     } else {
       uni.uLift.value.set(0, 0, 0);
+      uni.uToe.value.set(0, 0.06);
       uni.uGamma.value.set(1, 1, 1);
       uni.uGain.value.set(1, 1, 1);
     }
@@ -1017,8 +1053,12 @@ export const renderer = registerSystem({
    * @param {THREE.Camera|null} cameraOverride
    */
   setOverride(sceneOverride, cameraOverride) {
+    const had = !!overrideScene;
     overrideScene = sceneOverride || null;
     overrideCamera = cameraOverride || null;
+    // previews are graded neutrally (the sky keeps it neutral while the override is active and
+    // restores the world grade on its next refresh)
+    if (overrideScene && !had) neutralGrade();
     if (overrideCamera && overrideCamera.isPerspectiveCamera) {
       overrideCamera.aspect = this.width / this.height;
       overrideCamera.updateProjectionMatrix();

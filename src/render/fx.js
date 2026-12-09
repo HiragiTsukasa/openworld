@@ -160,6 +160,9 @@ function targetPos(h, out) {
   if (!f) return null;
   if (f.isObject3D) {
     if (!f.parent) return null;
+    // the target may not have been rendered this frame (culled, hidden, sim without render):
+    // bring its world matrix (and its parents') up to date before following it
+    f.updateWorldMatrix(true, false);
     return out.copy(h.offset).applyMatrix4(f.matrixWorld);
   }
   if (f.alive === false) return null;
@@ -606,7 +609,10 @@ export const fx = registerSystem({
     if (o.offset) t.offset.set(o.offset.x || 0, o.offset.y || 0, o.offset.z || 0);
     const p0 = o.pos || (follow && (follow.isObject3D ? null : follow.pos));
     if (p0) t.pos.set(p0.x, p0.y, p0.z);
-    if (follow && follow.isObject3D) t.pos.copy(t.offset).applyMatrix4(follow.matrixWorld);
+    if (follow && follow.isObject3D) {
+      follow.updateWorldMatrix(true, false);
+      t.pos.copy(t.offset).applyMatrix4(follow.matrixWorld);
+    }
     if (preset && G.particles && G.particles.emitter) {
       t.emitter = G.particles.emitter(preset, { pos: t.pos, rate: o.rate, scale: o.scale, color: o.color, follow: follow || undefined, offset: t.offset });
     }
@@ -907,6 +913,7 @@ export const fx = registerSystem({
             t.stop();
             continue;
           }
+          f.updateWorldMatrix(true, false);
           t.pos.copy(t.offset).applyMatrix4(f.matrixWorld);
         } else if (f.alive === false) {
           t.stop();

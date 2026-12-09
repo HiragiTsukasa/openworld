@@ -86,7 +86,7 @@ const pct = (v) => Math.round(v * 100) + '%';
 // live apply
 // ------------------------------------------------------------------------------------------------
 
-const applied = { bloomBase: null, shadowsOff: false, reapply: false };
+const applied = { bloomBase: null, reapply: false };
 
 function applyQuality(v) {
   const q = G.quality;
@@ -112,23 +112,9 @@ function applyRenderScale() {
 }
 
 function applyShadows() {
+  // the sky keeps the user switch across quality changes (G.sky.setShadowsEnabled)
   const sky = G.sky;
-  if (sky && typeof sky.setShadowsEnabled === 'function') {
-    sky.setShadowsEnabled(get('shadows') !== false);
-    return;
-  }
-  const sun = sky && sky.sunLight;
-  if (!sun) return;
-  if (get('shadows') === false) {
-    if (sun.castShadow) {
-      sun.castShadow = false;
-      applied.shadowsOff = true;
-    }
-  } else if (applied.shadowsOff) {
-    applied.shadowsOff = false;
-    const size = G.quality ? G.quality.get('shadowMapSize') : 0;
-    sun.castShadow = size > 0;
-  }
+  if (sky && typeof sky.setShadowsEnabled === 'function') sky.setShadowsEnabled(get('shadows') !== false);
 }
 
 function applyBloom() {
@@ -206,7 +192,8 @@ export function initSettings() {
     if (k === '*') applySetting('*');
     else if (k && k !== 'quality') applySetting(k);
   });
-  // quality changes (manual, auto detect) rebuild shadows / radii: re-apply our overrides next frame
+  // quality changes (manual, auto detect) rebuild the streaming radii: re-apply the view distance
+  // next frame (shadows: the sky keeps the user switch itself)
   G.events.on('quality:change', (e) => {
     if (e && (e.reason === 'level' || e.reason === 'detect')) applied.reapply = true;
   });
@@ -225,7 +212,6 @@ export function startSettings() {
 export function tickSettings() {
   if (!applied.reapply) return;
   applied.reapply = false;
-  applyShadows();
   applyViewDistance();
 }
 

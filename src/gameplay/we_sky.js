@@ -18,6 +18,11 @@ import { memory } from './we_memory.js';
 
 const P = () => G.player;
 const dist2 = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+/** power cut: switch a district's street / building lights (props + buildings own them) */
+function districtLights(id, on) {
+  safe(() => G.props && typeof G.props.setDistrictLights === 'function' && G.props.setDistrictLights(id, on), 'propLights');
+  safe(() => G.buildings && typeof G.buildings.setDistrictLights === 'function' && G.buildings.setDistrictLights(id, on), 'bldLights');
+}
 
 function openSpot(minR, maxR, flatOk) {
   const p = P().pos;
@@ -260,7 +265,11 @@ export const SKY_EVENTS = [
       const farms = G.world.pois.filter((f) => f.type === 'farm');
       // the landed secret UFO (vspecial) waits in a field by the first farm (by id): lead the player
       // there when it is within reach, else to the nearest farm
-      let farm = farms.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))[0] || null;
+      // (the vehicles module names the site itself when it can: G.vehicles.ufoSecretSite())
+      let farm = null;
+      const site = safe(() => (G.vehicles && typeof G.vehicles.ufoSecretSite === 'function' ? G.vehicles.ufoSecretSite() : null), 'ufoSite');
+      if (site && Number.isFinite(site.x) && Number.isFinite(site.z)) farm = { x: site.x, z: site.z, id: site.id || 'ufo_site' };
+      if (!farm) farm = farms.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))[0] || null;
       if (farm && dist2(farm, p) > 2600) farm = null;
       if (!farm) for (const f of farms) if (!farm || dist2(f, p) < dist2(farm, p)) farm = f;
       ev.pos = { x: p.x, y: 0, z: p.z };
@@ -547,6 +556,14 @@ export const SKY_EVENTS = [
       ev.pos = { x: P().pos.x, y: 0, z: P().pos.z };
       ev.data = { post, prev: Number.isFinite(prev) ? prev : 1, k: 0, dist: G.world.districtAt ? G.world.districtAt(ev.pos.x, ev.pos.z) : null };
       ev.s.defer(() => post && post.set && safe(() => post.set('exposure', ev.data.prev), 'expBack'));
+      // the district's street lights, signs and windows really go out (restored at the end, on
+      // abort and on debug:resetState by the props / buildings modules themselves)
+      const did = ev.data.dist && ev.data.dist.id !== undefined ? ev.data.dist.id : null;
+      if (did !== null) {
+        districtLights(did, false);
+        ev.data.lightsOff = did;
+        ev.s.defer(() => districtLights(did, true));
+      }
       sfx('ui_error', { volume: 0.5, pitch: 0.5 });
       toast('停電だ! 地区一帯の明かりが消えた', 'bad', 'warning');
       news('blackout', (ev.data.dist ? ev.data.dist.name : '市内') + 'で大規模停電、復旧作業中', 'general');
@@ -556,7 +573,11 @@ export const SKY_EVENTS = [
       const d = ev.data;
       const here = G.world.districtAt ? G.world.districtAt(P().pos.x, P().pos.z) : null;
       const inside = !d.dist || (here && here.id === d.dist.id);
-      const want = inside ? (ev.t < 85 ? 0.42 : 1) : 1;
+      const want = inside ? (ev.t < 85 ? 0.72 : 1) : 1;
+      if (ev.t >= 85 && d.lightsOff !== undefined && d.lightsOff !== null) {
+        districtLights(d.lightsOff, true);
+        d.lightsOff = null;
+      }
       d.k += (want - d.k - (1 - 1)) * Math.min(1, dt * 1.5);
       const v = d.prev * (want < 1 ? 1 - (1 - want) * Math.min(1, ev.t / 1.5) : 1);
       if (d.post && d.post.set) safe(() => d.post.set('exposure', v), 'exp');

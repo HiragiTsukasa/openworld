@@ -39,6 +39,13 @@ const MAX_BODIES = 90;
 const MAX_FREE = 60;
 const REPAIR_HOURS = 10;
 const SIG_ON = 2.6;
+const POOL_SCALE = 2.2; // ground light pool radius × the lamp anchor radius
+const POOL_MAX = 10;
+
+/** lamp colour → warmer, slightly richer pool colour (sRGB 0..255 triple) */
+function warmPool(c) {
+  return [Math.min(255, c[0] * 0.55 + 255 * 0.45), Math.min(255, c[1] * 0.55 + 206 * 0.45), Math.min(255, c[2] * 0.55 + 150 * 0.45)];
+}
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -563,7 +570,8 @@ export const props = registerSystem({
       if (rec.state !== 0 || rec.dark || !rec.def.lamp) continue;
       this._lampAnchors(rec, (x, y, z, r, c) => {
         L.push(x, y, z, c[0] / 255, c[1] / 255, c[2] / 255);
-        if (r > 0.5) pools.push({ x, y: W.groundAt(x, z) + 0.07, z, r, col: c, rec });
+        // night readability: wide, warm pools (a lamp at h metres lights ≈ 1.2 h around it)
+        if (r > 0.5) pools.push({ x, y: W.groundAt(x, z) + 0.07, z, r: Math.min(POOL_MAX, r * POOL_SCALE), col: warmPool(c), rec });
       });
     }
     cd.pools = pools;
