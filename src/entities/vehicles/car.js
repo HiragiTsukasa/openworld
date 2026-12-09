@@ -418,7 +418,7 @@ export class CarController {
     const coast = drive <= 0.02 && drive >= -0.02 && brake === 0; // engine braking only off-throttle
     // hill hold at a standstill; nobody at the wheel = parking brake (also catches a slow roll)
     const hold = coast && drive === 0 && !pushing && (abs < 0.6 || (abs < 3 && !v.driver && !v.ai));
-    const coastImp = ((hold ? 8.5 : pushing ? 0.12 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
+    const coastImp = ((hold ? (v.ai ? 7 : 8.5) : pushing ? 0.12 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
     const handImp = (T.braking * (this._vt > 0 ? 0.8 : 0.5) * T.mass * dt) / this.nRear;
     for (let i = 0; i < n; i++) {
       const w = L[i];
