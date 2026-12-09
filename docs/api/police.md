@@ -186,7 +186,11 @@ near the impact point or in the line of fire.
   officer was hit: bursts with skill by kind, flanking / strafing / backing off, cover behind the
   unit's car once per engagement, gives up after 16 s of no progress on an unreachable target.
 - Crews dismount near a player on foot or stopped (the driver stays in from level 3 when the
-  player is in a car), remount and follow when the player drives off.
+  player is in a car), remount and follow when the player drives off. Dismounts respect the
+  on-foot cap: a crew steps out only while the officers on foot (and those still in the door)
+  are below `caps.foot + 2`; the rest stay aboard and follow, once a second, as room frees up
+  (three vehicles unloading at once used to field 11 on the low tier). A wrecked vehicle's
+  crew always bails out.
 - Crew in a car fire from the windows at level ≥ 3.
 - A downed officer: radio line, colleagues provoked, `police:officerDown {npc, byPlayer, killer}`.
 - NPC crimes: nearby officers deal with the offender; for serious ones (murder, gunfire,

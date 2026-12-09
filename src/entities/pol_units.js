@@ -710,22 +710,45 @@ function vehicleDead(v) {
   return !v || v.alive === false || v.wrecked || (v.controller && v.controller.rotorBroken);
 }
 
-function exitCrew(u, keepDriver) {
+/** officers told to get out who are still in the door (not yet counted by countOnFoot) */
+const exiting = new Set();
+
+/**
+ * How many more officers may step out of their vehicles under the quality cap (CAPS.foot, with
+ * two of slack so a crew is not split for one seat). Three vehicles unloading at once used to
+ * put 11 officers on foot at 5 stars on the low tier (cap 6).
+ */
+function footRoom() {
+  let n = countOnFoot();
+  for (const o of exiting) {
+    if (!o.alive || !o.npc.vehicle || !o.unit || o.unit.state !== 'dismount') exiting.delete(o);
+    else n++;
+  }
+  return caps().foot + 2 - n;
+}
+
+/** crew out of the vehicle; `room` limits how many (the rest stay aboard) → number told to get out */
+function exitCrew(u, keepDriver, room = Infinity) {
   const v = u.v;
+  let out = 0;
   for (let i = 0; i < u.crew.length; i++) {
     const o = u.crew[i];
     if (!o.alive || o.npc.vehicle !== v) continue;
     if (keepDriver && o.seat === 0) continue;
+    if (out >= room) break;
+    out++;
     try {
       o.npc.exitVehicle({ instant: false });
     } catch (err) {
       reportError(err, 'police', 'exit');
     }
+    if (room !== Infinity && o.npc.vehicle === v) exiting.add(o);
     o.mode = 'approach';
     o.coverDone = false;
     o.stopShout = false;
     o.thinkT = 0.15 + i * 0.1;
   }
+  return out;
 }
 
 function carThink(u, dt) {
@@ -796,11 +819,18 @@ function carThink(u, dt) {
     u.state = 'dismount';
     u.recall = false;
     if (dr) dr.setMode('stop');
-    exitCrew(u, (level >= 3 && !pOnFoot && u.def !== 'swat_van') || heavy);
+    u.keepDriver = (level >= 3 && !pOnFoot && u.def !== 'swat_van') || heavy;
+    u.outT = 1;
+    exitCrew(u, u.keepDriver, footRoom());
     if (level <= 2 && !pOnFoot) megaphone('パトカー', MEGA_CAR);
     return;
   }
   if (u.state === 'dismount') {
+    // crew held back by the on-foot cap follow as room frees up
+    if (!u.recall && (u.outT -= dt) <= 0) {
+      u.outT = 1;
+      exitCrew(u, u.keepDriver, footRoom());
+    }
     if (heavy) {
       armedVehicleFire(u, dt, dist, target);
       if (!dr) armourDrive(u, dt, 0, 0, true);
