@@ -59,8 +59,16 @@ G.buildings.doors(chunk | cx, cz) → [{x, y, z, yaw, poi, building}]   LOD0 chu
 G.buildings.glassPanes(chunk | cx, cz) → [{x, y, z, w, h, nx, nz, broken, building, key}]  LOD0 only
 G.buildings.breakGlass(paneOrPoint, info?) → boolean  (a point breaks the nearest pane within 1.5 m)
 G.buildings.parkingSpots(chunk | cx, cz) → [{x, y, z, yaw, kind: 'lot', segment: null, lot}]  open parking lots, LOD0 only
+G.buildings.setDistrictLights(id, on) → boolean   power cut (we_sky 停電): `on === false` turns the
+                                     windows, shop interiors, signs and neon of every LOD0 / LOD1 chunk
+                                     whose centre lies in district `id` dark (unlit twin materials, now
+                                     and for chunks loaded later) and drops their street spill; `true`
+                                     restores. debug:resetState restores every district. The far
+                                     skyline (other regions) stays lit.
+G.buildings.districtLightsOn(id) → false while the district's lights are cut
 G.buildings.stats()               → {plans, built, chunks0, chunks1, meshes, colliders, farMeshes, farReady,
-                                     lights, atlasReady, broken}   (also G.debug.register('buildings'))
+                                     lights, atlasReady, broken, spill, darkChunks, darkDistricts}
+                                     (also G.debug.register('buildings'))
 G.buildings.farReady, .atlas (SignAtlas), .count, .brokenCount, .LANDMARK_POI_TYPES
 ```
 
@@ -97,6 +105,16 @@ building offsets its u by whole bays so neighbours never share a window pattern.
 codes (`aWin.z`): 0–23 facade ids (`FACADE_KEYS` order), 30 plain wall, 31 roof, 32 lit band,
 33 shop band. Night: lit-window fraction and warm / cool tint per floor section, HDR neon
 (bloom), lit shop interiors, sign back-lighting; driven by `G.materials` night factor.
+Lit LOD0 windows are not flat panels: an interior hint per window (ceiling-light gradient, darker
+frame / mullion edge, some blinds / curtains, a furniture silhouette near the sill; faded out
+where a window is under a few pixels) and a moderate emissive level so they stay below white
+after tonemapping; LOD1 shell windows use the same tints × 0.62.
+
+**Street spill** (night): one global additive ground mesh (1 draw call, ≤ 1400 quads) laid on the
+pavement / road in front of lit glass, shop fronts, neon and back-lit signs of every loaded LOD0
+chunk (≤ 110 sources per chunk; warm for windows, the sign atlas colour for neon), rebuilt when chunks swap; its
+opacity follows the night factor. This is what tints night pavements in the shopping / neon
+streets; it is dropped for districts with their lights cut.
 
 Generation is time-sliced (≈ 0.6 ms slices inside the chunk generator, deterministic: same
 `lot.seed` → same plan, geometry, colliders, doors, panes); everything is disposed on unload or

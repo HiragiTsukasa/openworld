@@ -33,7 +33,7 @@ const DOME_RADIUS = 7600;
  * extra exposure at full night, toe: pre-tone-map shadow gain (renderer
  * grade.toe), flash: lightning hemisphere boost at night.
  */
-const NIGHT = { key: 1.05, keyBase: 0.55, keyOvercast: 0.45, shadowFill: 0.55, amb: 0.36, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
+const NIGHT = { key: 1.05, keyBase: 0.55, keyOvercast: 0.45, shadowFill: 0.75, amb: 0.42, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
 
 /** the sun direction moves in steps of this many game hours (keeps shadow texels stable) */
 const HOUR_STEP = 1 / 90;

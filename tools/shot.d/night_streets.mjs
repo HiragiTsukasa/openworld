@@ -4,13 +4,14 @@
 //     node tools/shot.mjs --q low --out /abs/dir/x.png --script tools/shot.d/night_streets.mjs
 //
 // Views: street (downtown findDriveSpot(-20,120), chase cam), neon (774,236), level (-76,79),
-// close (player close-up), aerial (downtown from 70 m). For each view prints the mean luma of
+// close (player close-up), facade (lit windows from street level), aerial (downtown from 70 m). For each view prints the mean luma of
 // the canvas (0..255) and of the lower-left street crop (x 2-32 %, y 62-84 %).
 const OUT = process.env.NIGHT_OUT || '/tmp';
 const TAG = process.env.NIGHT_TAG || 'q';
 const HOUR = Number(process.env.NIGHT_HOUR || 22);
-const ONLY = (process.env.NIGHT_ONLY || 'street,neon,level,close,aerial').split(',');
+const ONLY = (process.env.NIGHT_ONLY || 'street,neon,level,close,facade,aerial').split(',');
 const WEATHER = process.env.NIGHT_WEATHER || 'clear';
+const LEVELS = process.env.NIGHT_LEVELS ? JSON.parse(process.env.NIGHT_LEVELS) : null; // tuning: overrides for G.sky.nightLevels
 
 const measure = (G) => {
   G.debug.render();
@@ -67,6 +68,7 @@ export default async (page, h) => {
     return s;
   };
   await h.evalG('window.__place = ' + place.toString());
+  if (LEVELS) await h.evalG((G, L) => Object.assign(G.sky.nightLevels, L), LEVELS);
   await go('street', (G, a) => window.__place(G, -20, 120, a));
   await go('neon', (G, a) => window.__place(G, 774, 236, a));
   await go('level', (G, a) => window.__place(G, -76, 79, a));
@@ -76,6 +78,14 @@ export default async (page, h) => {
     const fx = Math.sin(s.yaw || 0);
     const fz = Math.cos(s.yaw || 0);
     G.debug.cam(G.player.pos.x + fx * 3.2 + fz * 0.8, y + 1.7, G.player.pos.z + fz * 3.2 - fx * 0.8, G.player.pos.x, y + 1.1, G.player.pos.z);
+  });
+  await go('facade', (G, a) => {
+    // lit windows up close: look sideways and up at the street's facades
+    const s = window.__place(G, -20, 120, a);
+    const p = G.player.pos;
+    const fx = Math.sin(s.yaw || 0);
+    const fz = Math.cos(s.yaw || 0);
+    G.debug.cam(p.x + fz * 2 - fx * 4, p.y + 2, p.z - fx * 2 - fz * 4, p.x - fz * 24 + fx * 10, p.y + 9, p.z + fx * 24 + fz * 10);
   });
   await go('aerial', (G, a) => {
     window.__place(G, -20, 120, a);
