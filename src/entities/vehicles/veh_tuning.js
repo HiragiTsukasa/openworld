@@ -175,6 +175,10 @@ export function deriveTuning(def, model, nRay) {
     wheelie: !!flags.wheelie,
     // share of the slope's pull the engine gets back in low gears (arcade: hills never stop a car)
     gradeAssist: kindKey === 'offroad' || kindKey === 'monster' || kindKey === 'buggy' || kindKey === 'suv' || flags.offroad ? 0.92 : kindKey === 'truck' || kindKey === 'bus' || kindKey === 'van' ? 0.72 : 0.62,
+    // crawl gear: share of the slope's pull given back below crawlSpeed (m/s; fades out by
+    // 1.6×) — 1 = a slope costs no acceleration when pulling away (bicycles pedal for real)
+    gradeCrawl: kindKey === 'bicycle' ? 0 : 1,
+    crawlSpeed: Math.max(3.5, Math.min(6, vmax * 0.16)),
   };
   return tune;
 }
