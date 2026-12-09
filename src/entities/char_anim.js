@@ -727,8 +727,12 @@ const POSES = {
   handsUp(p, t, a) {
     idleBody(p, t, a, 0);
     const tr = 0.03 * sin(t * 13);
-    // upper arms out at shoulder height, forearms straight up, palms forward
-    for (const s of SIDES) arm(p, s, -0.12, 1.5 + tr, 1.5, 1.45, 0.05, 0, -0.2);
+    // surrender: upper arms raised ~50° above the shoulders, elbows bent ~55°, open hands above
+    // the head (hands ≈ 0.1 m over the crown, 0.27 m out), shoulders shrugged, a nervous tremble
+    for (const s of SIDES) {
+      arm(p, s, -0.25, 2.45 + tr, 1.3, 0.9 + 0.6 * tr, 0.08, -0.15, 0);
+      clav(p, s, 0.1, 0);
+    }
     head(p, 0.1, 0.25 * noise1(t), 0);
   },
   cower(p, t, a) {

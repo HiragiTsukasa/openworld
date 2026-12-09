@@ -58,6 +58,7 @@ const _sd = new THREE.Vector3();
 const _sp = new THREE.Vector3();
 const _sq = new THREE.Vector3();
 const _sc = new THREE.Vector3();
+const _tc = new THREE.Vector3();
 const castOpts = { groups: 0, excludeBody: null };
 const losOpts = { groups: 0, excludeBody: null };
 const treeBuf = [];
@@ -116,7 +117,36 @@ const R = {
   indoor: false,
   ceilY: NaN,
   ceilT: 0,
+  whiskT: 0,
+  whiskOff: 0,
 };
+const WHISK = [0.6, -0.6, 1.2, -1.2, 1.8, -1.8];
+
+/**
+ * distance along (dir.x, dir.z) from `from` until the lens would leave the current interior's
+ * floor rectangle (shrunk by 0.3 m); Infinity without an interior. Interior defs: frame {cx, cz,
+ * c, s} + bounds {x0, x1, z0, z1} in the lot frame (src/world/interiors.js header).
+ */
+function roomExit(from, dir) {
+  const I = G.interiors;
+  const d = I && I.current;
+  const f = d && d.frame;
+  const b = d && d.bounds;
+  if (!f || !b || !Number.isFinite(f.c)) return Infinity;
+  const dx = from.x - f.cx;
+  const dz = from.z - f.cz;
+  const lx = dx * f.c - dz * f.s;
+  const lz = dx * f.s + dz * f.c;
+  const ux = dir.x * f.c - dir.z * f.s;
+  const uz = dir.x * f.s + dir.z * f.c;
+  const m = 0.3;
+  let t = Infinity;
+  if (ux > 1e-6) t = Math.min(t, (b.x1 - m - lx) / ux);
+  else if (ux < -1e-6) t = Math.min(t, (b.x0 + m - lx) / ux);
+  if (uz > 1e-6) t = Math.min(t, (b.z1 - m - lz) / uz);
+  else if (uz < -1e-6) t = Math.min(t, (b.z0 + m - lz) / uz);
+  return t < 0 ? 0 : t;
+}
 
 function damp(cur, target, lambda, dt) {
   return cur + (target - cur) * (1 - Math.exp(-lambda * dt));
@@ -364,6 +394,24 @@ function farBlocked(from, tx, ty, tz) {
   return false;
 }
 
+/** the current title shot still works (colliders stream in after the first pick) */
+function titleValid(t, sc) {
+  if (!TITLE.ok) return false;
+  const px = t.pos.x;
+  const py = t.pos.y;
+  const pz = t.pos.z;
+  titleCam(px, py, pz, TITLE.want, sc, _tc);
+  _sp.set(px, py + 1.45 * sc, pz);
+  if (shotBlock(_tc, _sp, { margin: 0.9, skipEnd: 0.5, excludeBody: t.body })) return false;
+  if (Number.isFinite(TITLE.tx)) return !farBlocked(_tc, TITLE.tx, TITLE.ty, TITLE.tz);
+  const P = G.physics;
+  if (!P || !P.raycast) return true;
+  losOpts.groups = P.GROUPS.STATIC | P.GROUPS.PROP;
+  losOpts.excludeBody = null;
+  _sb.set(Math.sin(TITLE.want), 0.03, Math.cos(TITLE.want));
+  return !P.raycast(_sp, _sb, 25, losOpts);
+}
+
 /** chooses the title heading: a visible landmark, else the skyline, else the clearest street view */
 function pickTitleShot(t, sc) {
   const px = t.pos.x;
@@ -383,48 +431,50 @@ function pickTitleShot(t, sc) {
       const d = Math.hypot(p.x - px, p.z - pz);
       if (d < 200 || d > 2600) continue;
       const gy = Number.isFinite(p.y) ? p.y : W.heightAt ? W.heightAt(p.x, p.z) : 0;
-      cands.push({ yaw: Math.atan2(p.x - px, p.z - pz), x: p.x, y: gy + (LM_HEIGHT[p.type] || 30) * 0.55, z: p.z, score: r * 0.15 + d / 2600, name: p.type });
+      cands.push({ yaw: Math.atan2(p.x - px, p.z - pz), x: p.x, y: gy + (LM_HEIGHT[p.type] || 30) * 0.85, z: p.z, score: r * 0.15 + d / 2600, name: p.type });
     }
   }
   cands.sort((a, b) => a.score - b.score);
   if (cands.length > 6) cands.length = 6;
   // the downtown skyline (セントラル at the origin)
   const dd = Math.hypot(px, pz);
-  if (dd > 450) cands.push({ yaw: Math.atan2(-px, -pz), x: 0, y: (W && W.heightAt ? W.heightAt(0, 0) : 0) + 60, z: 0, score: 9, name: 'skyline' });
+  const skyYaw = Math.atan2(-px, -pz);
+  if (dd > 450) cands.push({ yaw: skyYaw, x: 0, y: (W && W.heightAt ? W.heightAt(0, 0) : 0) + 110, z: 0, score: 9, name: 'skyline' });
+  // street views: every 30°, scored by how far the view runs open (down the street) and how
+  // close it turns towards the skyline
   const y0 = t.yaw || 0;
-  const street = [0, 0.45, -0.45, 0.9, -0.9, Math.PI, 1.6, -1.6];
-  for (let i = 0; i < street.length; i++) cands.push({ yaw: y0 + street[i], x: NaN, y: 0, z: 0, score: 10 + i, name: 'street' });
+  for (let i = 0; i < 12; i++) cands.push({ yaw: y0 + (i * Math.PI) / 6, x: NaN, y: 0, z: 0, score: 10 + i, name: 'street' });
   let best = null;
-  let fallback = null;
+  let bestOpen = -1;
   _sp.set(px, py + 1.45 * sc, pz);
+  const P = G.physics;
   for (let i = 0; i < cands.length; i++) {
     const c = cands[i];
-    titleCam(px, py, pz, c.yaw, sc, _sa);
-    const why = shotBlock(_sa, _sp, { margin: 0.9, skipEnd: 0.5, excludeBody: body });
+    titleCam(px, py, pz, c.yaw, sc, _tc);
+    const why = shotBlock(_tc, _sp, { margin: 0.9, skipEnd: 0.5, excludeBody: body });
     if (why) continue;
     if (c.name === 'street') {
-      // an open street view: nothing solid for 25 m ahead at eye height
-      const P = G.physics;
-      let open = true;
+      let open = 300;
       if (P && P.raycast) {
-        losOpts.groups = P.GROUPS.STATIC;
+        losOpts.groups = P.GROUPS.STATIC | P.GROUPS.PROP;
         losOpts.excludeBody = null;
-        _sb.set(Math.sin(c.yaw), 0, Math.cos(c.yaw));
-        open = !P.raycast(_sp, _sb, 25, losOpts);
+        _sb.set(Math.sin(c.yaw), 0.03, Math.cos(c.yaw));
+        const h = P.raycast(_sp, _sb, 300, losOpts);
+        if (h) open = h.distance;
       }
-      if (open) {
+      const toward = dd > 450 ? Math.cos(wrap(c.yaw - skyYaw)) : 0;
+      const sOpen = open * (1 + 0.6 * toward) * (i === cands.length - 12 ? 1.15 : 1);
+      if (open > 25 && sOpen > bestOpen) {
+        bestOpen = sOpen;
         best = c;
-        break;
       }
-      if (!fallback) fallback = c;
       continue;
     }
-    if (!farBlocked(_sa, c.x, c.y, c.z)) {
+    if (!farBlocked(_tc, c.x, c.y, c.z)) {
       best = c;
       break;
     }
   }
-  best = best || fallback;
   TITLE.ok = !!best;
   const c = best || { yaw: y0, x: NaN, y: 0, z: 0, name: 'street' };
   if (!Number.isFinite(TITLE.yaw) || TITLE.tries <= 1) TITLE.yaw = c.yaw;
@@ -1133,6 +1183,32 @@ export const cameraRig = registerSystem({
     const indoorNow = this.indoors && !v && mode !== 'cinematic';
     const hit = G.physics.spherecast(_shoulder, _back, indoorNow ? 0.26 : 0.2, dist, castOpts);
     if (hit) allowed = Math.max(minDist, hit.distance - 0.05);
+    // indoors the lens stays inside the room (windows / open doors are not walls to the sweep)
+    if (indoorNow) allowed = Math.max(minDist, Math.min(allowed, roomExit(_shoulder, _back)));
+    // indoors, boxed in (back to a wall / window): whisker probes swing the camera round to the
+    // side of the room with space, unless the player is steering the view
+    if (indoorNow && dt > 0 && mode === 'follow' && R.idleLook > 0.6 && allowed < dist * 0.7) {
+      R.whiskT -= dt;
+      if (R.whiskT <= 0) {
+        R.whiskT = 0.2;
+        let best = allowed;
+        R.whiskOff = 0;
+        for (let i = 0; i < WHISK.length; i++) {
+          const yo = this.yaw + WHISK[i];
+          _v.set(-Math.sin(yo) * cp, Math.sin(pitch), -Math.cos(yo) * cp);
+          const wh = G.physics.spherecast(_shoulder, _v, 0.26, dist, castOpts);
+          const free = Math.min(wh ? wh.distance - 0.05 : dist, roomExit(_shoulder, _v));
+          if (free > best + 0.6) {
+            best = free;
+            R.whiskOff = WHISK[i];
+          }
+        }
+      }
+      if (R.whiskOff !== 0) this.yaw = dampAngle(this.yaw, this.yaw + R.whiskOff, 1.2, dt);
+    } else {
+      R.whiskOff = 0;
+      R.whiskT = 0;
+    }
     if (R.curDist < 0 || dt <= 0) R.curDist = allowed;
     else if (allowed < R.curDist) R.curDist = damp(R.curDist, allowed, 28, dt);
     else R.curDist = damp(R.curDist, allowed, 2.6, dt);
@@ -1182,10 +1258,11 @@ export const cameraRig = registerSystem({
     const pz = t.pos.z;
     TITLE.scanT -= dt;
     const moved = !(Math.abs(px - TITLE.px) < 1.5 && Math.abs(pz - TITLE.pz) < 1.5);
-    if (moved || (TITLE.scanT <= 0 && (!TITLE.ok || TITLE.tries < 4))) {
-      TITLE.scanT = TITLE.ok ? 2.5 : 1;
+    if (moved || TITLE.scanT <= 0) {
+      TITLE.scanT = TITLE.ok ? 2 : 1;
       if (moved) TITLE.tries = 0;
-      pickTitleShot(t, sc);
+      // re-validated all along (building / tree colliders stream in after the first pick)
+      if (moved || !titleValid(t, sc)) pickTitleShot(t, sc);
       if (moved) TITLE.yaw = TITLE.want;
     }
     if (!Number.isFinite(TITLE.yaw)) TITLE.yaw = TITLE.want;
