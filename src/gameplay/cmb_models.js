@@ -39,6 +39,7 @@ const MAT_DEFS = {
   glowOrange: { color: 0x2a1204, emissive: 0xff8a1a, emissiveIntensity: 2.8, roughness: 0.3 },
   glowRed: { color: 0x2a0606, emissive: 0xff2020, emissiveIntensity: 2.2, roughness: 0.3 },
   glowYellow: { color: 0x2a2206, emissive: 0xffd23f, emissiveIntensity: 1.6, roughness: 0.3 },
+  fuseRed: { color: 0x2a0606, emissive: 0xff2a18, emissiveIntensity: 9, roughness: 0.3 }, // grenade fuse light: blooms
 };
 const MATS = {};
 
@@ -567,7 +568,7 @@ export function createProjectileModel(kind) {
       K.add('gunmetal', cylY(0.027, 0.03, 0.05), 0, 0.094, 0);
       K.add('gunmetal', box(0.012, 0.12, 0.034), 0.055, 0.052, 0, 0, 0, -0.3);
       K.add('silver', torusZ(0.022, 0.004, 14), -0.045, 0.1, 0);
-      K.add('glowRed', sphere(0.021, 10), 0, 0.13, 0);
+      K.add('fuseRed', sphere(0.03, 10), 0, 0.135, 0);
     } else if (kind === 'molotov') {
       K.add('glass', cylY(0.034, 0.031, 0.17), 0, 0.0, 0);
       K.add('glass', cylY(0.031, 0.013, 0.06), 0, 0.115, 0);

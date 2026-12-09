@@ -140,7 +140,7 @@ export const projectiles = {
       } else if (p.kind === 'grenade' && G.fx && G.fx.trail) {
         // a thin smoke ribbon draws the arc; the fuse light (update) says where it is now
         try {
-          p.trail = G.fx.trail({ entity: p, pos: p.pos, style: 'smoke', color: 0xe4e2dc, width: 0.11, grow: 0.5, life: 1.1, alpha: 0.5 });
+          p.trail = G.fx.trail({ entity: p, pos: p.pos, style: 'smoke', color: 0xe8e6e0, width: 0.15, grow: 0.5, life: 1.4, alpha: 0.7 });
         } catch (_) {
           p.trail = null;
         }
@@ -148,7 +148,7 @@ export const projectiles = {
       p.light = null;
       p.blink = false;
       if (p.kind === 'grenade' && p.mesh) {
-        for (let i = 0; i < p.mesh.children.length; i++) if (p.mesh.children[i].name === 'glowRed') p.light = p.mesh.children[i];
+        for (let i = 0; i < p.mesh.children.length; i++) if (p.mesh.children[i].name === 'fuseRed') p.light = p.mesh.children[i];
       }
     }
     try {

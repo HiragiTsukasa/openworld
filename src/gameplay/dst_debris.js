@@ -116,9 +116,13 @@ vec3 dstEmber = vec3(0.0);
     c = mix(c, vec3(0.47, 0.45, 0.43), clamp(ash, 0.0, 0.75));
     float age = max(0.0, uDstTime - vDstC);
     float heat = exp(-age / 55.0);
+    // thin glowing cracks along the grain (iso-lines of a stretched noise), in patches that
+    // breathe; most of the piece stays black so it reads as charcoal, not as a hot plate
     float vein = dstNoise(g * vec2(5.0, 16.0) + seed * 5.3);
-    float crack = smoothstep(0.5 - 0.3 * heat, 0.74, vein) * (0.55 + 0.45 * dstNoise(fp * 3.0 + vec2(uDstTime * 0.7, seed)));
-    dstEmber = vec3(1.0, 0.24, 0.035) * (crack * heat * 3.4 + rim * heat * 0.5);
+    float line = 1.0 - smoothstep(0.0, 0.035 + 0.05 * heat, abs(vein - 0.5));
+    float glowAt = smoothstep(0.42, 0.7, dstNoise(fp * 2.6 + seed * 1.9));
+    float breathe = 0.6 + 0.4 * dstNoise(fp * 3.0 + vec2(uDstTime * 0.7, seed));
+    dstEmber = vec3(1.0, 0.27, 0.04) * heat * (line * glowAt * breathe * 2.6 + rim * 0.3 * breathe);
     dstRough = 0.12;
   }
   diffuseColor.rgb = c;

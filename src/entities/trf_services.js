@@ -155,6 +155,7 @@ export function dispatch(kind, pos, opts) {
     aim: null, // fire: {x, y, z} the crew hoses now (the burning cell nearest to the truck)
     aimT: 0,
     burning: true,
+    stand: null, // fire: the road point the truck works from when the flames are off the tarmac
     moves: 0, // fire: times the truck followed the front
     work: 0, // seconds on the scene, all stops together
     still: 0,
@@ -167,9 +168,10 @@ export function dispatch(kind, pos, opts) {
     onDone: typeof o.onDone === 'function' ? o.onDone : null,
   };
   v.service = job;
+  if (k === 'fire') job.stand = fireStand(job.pos);
   job.driver = G.aiDrivers.attach(v, {
     mode: 'goto',
-    dest: job.pos,
+    dest: job.stand || job.pos,
     siren: true,
     persona: 'pro',
     lane: sp.lane,
@@ -346,7 +348,8 @@ function jobTick(job, dt) {
   const distP = pp ? Math.hypot(v.pos.x - pp.x, v.pos.z - pp.z) : 0;
   switch (job.phase) {
     case 'enroute': {
-      const d = Math.hypot(v.pos.x - job.pos.x, v.pos.z - job.pos.z);
+      const to = job.stand || job.pos;
+      const d = Math.hypot(v.pos.x - to.x, v.pos.z - to.z);
       // following a fire: the road may not lead any closer — where it stops is where it works
       job.still = job.moves > 0 && Math.abs(v.speed) < 0.6 ? job.still + dt : 0;
       if (d < 16 + v.halfLength && Math.abs(v.speed) < 1.2 && job.t > 2) arrive(job);
@@ -438,6 +441,23 @@ function retargetFire(job) {
   return false;
 }
 
+/**
+ * fire: where the truck stands to fight a fire at `pos` — the road next to it when the flames are
+ * off the tarmac (the monitor throws 45 m), so the truck never ploughs through a verge or a
+ * guard rail to park in the grass; null = drive right up to it (on the road, or no road near).
+ */
+function fireStand(pos) {
+  const R = G.roads;
+  if (!R || !R.nearestLane) return null;
+  try {
+    const r = R.nearestLane(pos.x, pos.z, 60);
+    if (r && r.lane && r.lane.traffic !== false && r.dist > 3 && r.dist < FIRE_REACH - 6) return { x: r.x, y: r.y, z: r.z };
+  } catch (_) {
+    /* no road data */
+  }
+  return null;
+}
+
 /** fire: drive on to the new front (job.pos) */
 function redeploy(job) {
   const v = job.vehicle;
@@ -452,8 +472,10 @@ function redeploy(job) {
   } catch (_) {
     /* no siren */
   }
+  job.stand = fireStand(job.pos);
+  const to = job.stand || job.pos;
   if (d && d.active) {
-    d.setMode('goto', { x: job.pos.x, y: job.pos.y, z: job.pos.z });
+    d.setMode('goto', { x: to.x, y: to.y, z: to.z });
   }
 }
 

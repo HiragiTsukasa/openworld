@@ -618,6 +618,9 @@ function heatEntity(e, c, source) {
   const type = e.type;
   if (type === 'vehicle') {
     if (e.wrecked) return;
+    // a fire engine works at the edge of the flames: radiant heat does not cook it (a leaking
+    // tank, bullets and blasts still do)
+    if (!leaks.has(e) && e.def && e.def.id === 'fire_truck') return;
     const lk = leaks.get(e);
     if (lk) {
       // fire has reached a leaking tank
@@ -660,7 +663,7 @@ function truckMonitors(f) {
   G.entities.query(f.pos, f.radius + MONITOR_REACH, isFireTruck, _trucks);
   for (let k = 0; k < _trucks.length; k++) {
     const v = _trucks[k];
-    if (v.velocity && v.velocity.x * v.velocity.x + v.velocity.z * v.velocity.z > 16) continue;
+    if (v.velocity && v.velocity.x * v.velocity.x + v.velocity.z * v.velocity.z > 4) continue; // standing (≤ 2 m/s)
     let best = null;
     let bd = MONITOR_REACH * MONITOR_REACH;
     for (let i = 0; i < cells.length; i++) {
