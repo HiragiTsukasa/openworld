@@ -35,7 +35,7 @@ import {
   recordContact, processContacts, applyDamage, tickCondition, tickRunOver, updateConditionFx, disposeConditionFx, startFire, putOutFire,
   explodeVehicle, lastVehicleHit, addZoneDamage,
 } from './veh_damage.js';
-import { classes, registerVehicleClass, factoryFor, colliderDescs } from './veh_registry.js';
+import { classes, registerVehicleClass, factoryFor, colliderDescs, applyColliderGroups } from './veh_registry.js';
 import { makeInteractions, hasPopped } from './veh_interact.js';
 import { env, updateDoors, updateLights, doorsOpen, updateAudio, updateTelemetry } from './veh_lamps.js';
 
@@ -60,6 +60,14 @@ let nextSeed = 1;
 const NO_INTERACTIONS = Object.freeze([]);
 const probeOpts = { excludeBody: null, groups: GB.TERRAIN | GB.STATIC | GB.VEHICLE | GB.PROP };
 const spawnEvent = { vehicle: null };
+const repairEvent = { vehicle: null };
+/** aircraft in flight stay simulated over collider-less chunks above this analytic height (m) */
+const NO_HOLD_AGL = 8;
+/** siren loop per emergency service (G.audio falls back to the generic 'siren') */
+const SIREN_SOUNDS = { police: 'siren_police', medic: 'siren_ambulance', ambulance: 'siren_ambulance', fire: 'siren_fire' };
+function sirenName(def) {
+  return SIREN_SOUNDS[def.flags.emergency] || 'siren';
+}
 const despawnEvent = { vehicle: null };
 
 const NULL_CONTROLLER = Object.freeze({});
@@ -157,6 +165,9 @@ export class Vehicle {
     this.seed = 0;
     /** AI driver handle (set by G.aiDrivers.attach) */
     this.ai = null;
+    /** performance multipliers over stock (1 = stock) — change them with setTuning() only */
+    this.tuning = { power: 1, vmax: 1, braking: 1, grip: 1, armor: 1 };
+    this._stockMaxHealth = this.maxHealth;
 
     // ---- internal ----
     this._proxy = new THREE.Object3D();
@@ -726,6 +737,39 @@ export class Vehicle {
     }
     const ctl = this.controller;
     if (ctl.repairTires) ctl.repairTires();
+    if (this.alive) {
+      repairEvent.vehicle = this;
+      G.events.emit('vehicle:repair', repairEvent);
+    }
+  }
+
+  /**
+   * setTuning({power, vmax, braking, grip, armor}) → this.tuning. Performance multipliers over
+   * the stock values (1 = stock; absolute, not cumulative; omitted keys keep their value;
+   * clamped to 0.25..4). `power` scales engine force, `vmax` the top speed, `braking` the brake
+   * force, `grip` the tyre grip — applied by the class controller (`controller.setTuning(t)`;
+   * wheeled vehicles) — `armor` scales maxHealth (the health fraction is kept).
+   */
+  setTuning(t) {
+    const T = this.tuning;
+    if (t && typeof t === 'object') {
+      for (const k in T) {
+        const x = t[k];
+        if (typeof x === 'number' && Number.isFinite(x)) T[k] = clamp(x, 0.25, 4);
+      }
+    }
+    const want = Math.max(1, Math.round(this._stockMaxHealth * T.armor));
+    if (want !== this.maxHealth) {
+      const frac = this.maxHealth > 0 ? this.health / this.maxHealth : 1;
+      this.maxHealth = want;
+      this.health = this.wrecked ? Math.min(this.health, want) : Math.max(1, Math.round(want * frac));
+    }
+    try {
+      if (this.controller.setTuning) this.controller.setTuning(T);
+    } catch (err) {
+      reportError(err, 'vehicles', 'setTuning');
+    }
+    return T;
   }
 
   /** ignite(info?) — sets the engine on fire; it explodes a few seconds later. */
@@ -831,7 +875,10 @@ export class Vehicle {
     if (on === this.sirenOn) return;
     this.sirenOn = on;
     if (on) {
-      this._sirenSound = playSound('siren', this.pos, 0.85, 1, true);
+      const name = sirenName(this.def);
+      this._sirenSound = playSound(name, this.pos, 0.85, 1, true) || (name !== 'siren' ? playSound('siren', this.pos, 0.85, 1, true) : null);
+      /** name of the siren loop requested from G.audio (per service: siren_police / _ambulance / _fire) */
+      this.sirenSound = name;
       this._sirenPulse = 0;
     } else {
       this._sirenSound = stopSound(this._sirenSound, 0.3);
@@ -1081,6 +1128,7 @@ function evictOne() {
   for (let i = 0; i < list.length; i++) {
     const v = list[i];
     if (v.persistent || v.driver || v.passengers.length || (G.player && G.player.vehicle === v)) continue;
+    if (v.autopilot && v.autopilot.active) continue; // flown by its autopilot = in use
     const d = pp ? v.pos.distanceToSquared(pp) : 0;
     if (d < 40 * 40) continue;
     if (d > bestD) {
@@ -1158,9 +1206,29 @@ export const vehicles = registerSystem({
   },
 
   /**
+   * ufoSecretSite() → {x, y, z, id: 'ufo_site', poi} | null — the field where the hidden UFO
+   * lands on clear nights (near the first farm by id; `poi` = that POI's id). One rule for the
+   * UFO controller, sky events and missions. null when the world has no suitable site.
+   */
+  ufoSecretSite() {
+    const f = classes.get('ufo');
+    const C = f && f.Controller;
+    try {
+      const s = C && typeof C.secretSite === 'function' ? C.secretSite() : null;
+      return s ? { x: s.x, y: s.y, z: s.z, id: s.id || 'ufo_site', poi: s.poi !== undefined ? s.poi : null } : null;
+    } catch (err) {
+      reportError(err, 'vehicles', 'ufoSecretSite');
+      return null;
+    }
+  },
+
+  /**
    * spawn(id, {pos, yaw, color, seed, locked, alarm, damaged, parked, mode, lod, persistent,
-   * engineOn}) → Vehicle. `pos.y` defaults to the ground height. Unknown ids spawn a sedan
-   * (one warning). Beyond the cap the farthest unoccupied, non-persistent vehicle is despawned.
+   * engineOn, airborne, alt, speed}) → Vehicle. `pos.y` defaults to the ground height. Unknown ids
+   * spawn a sedan (one warning). Beyond the cap the farthest unoccupied, non-persistent vehicle
+   * is despawned. `airborne: true` (helicopters, planes, hover car, UFO) spawns in flight `alt` m
+   * above the ground / sea (default 70, planes 160; `pos.y` when given without `alt`): engine
+   * running, rotor at speed / gear up and flying along `yaw` at `speed` m/s (planes: cruise).
    */
   spawn(id, opts) {
     const o = opts || {};
@@ -1180,15 +1248,22 @@ export const vehicles = registerSystem({
     const p = o.pos || { x: 0, z: 0 };
     const x = Number.isFinite(p.x) ? p.x : 0;
     const z = Number.isFinite(p.z) ? p.z : 0;
-    const y = Number.isFinite(p.y) ? p.y : groundHeight(x, z, 0) + 0.12;
+    let y = Number.isFinite(p.y) ? p.y : groundHeight(x, z, 0) + 0.12;
+    // airborne: `alt` m above the ground / sea (default per class), or pos.y when given without alt
+    const airborne = !!o.airborne && (def.class === 'heli' || def.class === 'plane' || !!def.flags.flies || def.flags.controller === 'heli' || def.id === 'ufo');
+    if (airborne && (Number.isFinite(o.alt) || !Number.isFinite(p.y))) {
+      const alt = Number.isFinite(o.alt) ? Math.max(5, o.alt) : def.class === 'plane' ? 160 : 70;
+      y = Math.max(groundHeight(x, z, 0), 0) + alt;
+    }
     const yaw = Number.isFinite(o.yaw) ? o.yaw : 0;
+    const descs = colliderDescs(def, model);
     v.pos.set(x, y, z);
     v.yaw = yaw;
     v.body = G.physics.addBody({
       type: 'dynamic',
       pos: v.pos,
       rot: yaw,
-      colliders: colliderDescs(def, model),
+      colliders: descs,
       groups: 'VEHICLE',
       entity: v,
       linearDamping: v._baseLinDamp,
@@ -1196,6 +1271,7 @@ export const vehicles = registerSystem({
       canSleep: true,
       ccd: def.maxSpeed > 40,
     });
+    applyColliderGroups(v.body, descs);
     G.scene.add(model.group);
     G.physics.bind(v.body, v._proxy);
     v._readBack();
@@ -1229,6 +1305,14 @@ export const vehicles = registerSystem({
     G.entities.add(v);
     list.push(v);
     if (o.mode && o.mode !== 'physics') v.setMode(o.mode);
+    if (airborne && v.mode === 'physics') {
+      try {
+        v.engineOn = v.canRunEngine();
+        if (v.controller.spawnAirborne) v.controller.spawnAirborne(o);
+      } catch (err) {
+        reportError(err, 'vehicles', 'spawnAirborne:' + def.id);
+      }
+    }
     spawnEvent.vehicle = v;
     G.events.emit('vehicle:spawn', spawnEvent);
     return v;
@@ -1373,7 +1457,10 @@ export const vehicles = registerSystem({
           // only hold vehicles whose chunk exists but has no colliders yet; outside the chunk
           // grid there is nothing to wait for (keepInWorld brings them back)
           const chunk = chunks.at(v.pos.x, v.pos.z);
-          const hold = chunk ? !chunk.physics : G.world.inBounds ? G.world.inBounds(v.pos.x, v.pos.z) : false;
+          let hold = chunk ? !chunk.physics : G.world.inBounds ? G.world.inBounds(v.pos.x, v.pos.z) : false;
+          // aircraft in flight (controller.noHold) have nothing to fall through: they keep
+          // flying over chunks without colliders until they come down near the (analytic) ground
+          if (hold && v.controller.noHold && v.pos.y - groundHeight(v.pos.x, v.pos.z, v.pos.y) > NO_HOLD_AGL) hold = false;
           if (hold !== v.suspended) v._setSuspended(hold);
           if (hold) continue;
         } else if (v.suspended) v._setSuspended(false);
@@ -1464,7 +1551,7 @@ export const vehicles = registerSystem({
         // engine idles off a while after the last input without a driver
         if (v.engineOn) {
           const k = v.controls;
-          if (!v.driver && !v.ai && k.throttle === 0 && k.steer === 0 && k.lift === 0) {
+          if (!v.driver && !v.ai && !(v.autopilot && v.autopilot.active) && k.throttle === 0 && k.steer === 0 && k.lift === 0) {
             v._engineIdle += dt;
             if (v._engineIdle > 25) v.engineOn = false;
           }

@@ -173,6 +173,64 @@ export function ejectOccupants(v, speed) {
   if (two && sp > 4 && v.controller && 'fallen' in v.controller) v.controller.fallen = true;
 }
 
+// ---- parts that break off ------------------------------------------------------------------------
+
+const detachEvent = { vehicle: null, part: null, impulse: 0, dir: new THREE.Vector3(), life: 25, name: '', zone: '', onRemove: disposeLoose };
+const LOOSE_RANGE2 = 140 * 140;
+
+function disposeLoose(obj) {
+  if (obj && obj.geometry && obj.geometry.dispose) obj.geometry.dispose();
+}
+
+/**
+ * dropLooseParts(v, impulse?) — hands the parts the model has just dropped (bumpers, bonnet,
+ * doors; `model.takeLoose()`) to the world as `vehicle:detach {vehicle, part, impulse, dir,
+ * name, zone, life, onRemove}`: G.destruction turns each into a tumbling debris body. Parts
+ * nobody would see (far from the view, spawned already wrecked) or nobody adopted are disposed.
+ */
+export function dropLooseParts(v, impulse) {
+  const m = v.model;
+  if (!m || typeof m.takeLoose !== 'function') return 0;
+  let list = null;
+  try {
+    list = m.takeLoose();
+  } catch (_) {
+    list = null;
+  }
+  if (!list) return 0;
+  const show = G.time.game - v._spawnT > 0.25 && v.pos.distanceToSquared(viewPos()) < LOOSE_RANGE2 && m.group.visible !== false;
+  let n = 0;
+  for (let i = 0; i < list.length; i++) {
+    const part = list[i];
+    if (!show) {
+      disposeLoose(part);
+      continue;
+    }
+    const info = part.userData.loose || {};
+    // thrown away from the middle of the vehicle, a little upwards
+    const d = detachEvent.dir.copy(part.position).sub(v.pos);
+    d.y = 0;
+    if (d.lengthSq() < 1e-4) d.set(0, 0, 1).applyQuaternion(v.quat);
+    d.normalize();
+    d.y = 0.45;
+    detachEvent.vehicle = v;
+    detachEvent.part = part;
+    detachEvent.impulse = impulse > 0 ? impulse : 420;
+    detachEvent.name = info.name || '';
+    detachEvent.zone = info.zone || '';
+    try {
+      G.events.emit('vehicle:detach', detachEvent);
+    } catch (_) {
+      /* listener problem */
+    }
+    if (part.parent) n++;
+    else disposeLoose(part); // nobody adopted it
+  }
+  detachEvent.vehicle = null;
+  detachEvent.part = null;
+  return n;
+}
+
 /** addZoneDamage(v, zone, amount) — accumulates absolute 0..1 deformation per zone. */
 export function addZoneDamage(v, zone, amount) {
   const z = v.zoneDamage;
@@ -188,6 +246,7 @@ export function addZoneDamage(v, zone, amount) {
   }
   if (next > 0.45 && prev <= 0.45 && v.model.breakGlass) v.model.breakGlass(zone);
   else if (next > 0.8 && prev <= 0.8 && v.model.breakGlass) v.model.breakGlass(zone);
+  if (next > 0.84) dropLooseParts(v, 300 + amount * 900);
 }
 
 // ---- damage core -------------------------------------------------------------------------------
@@ -379,6 +438,7 @@ export function explodeVehicle(v, info) {
   try {
     v.model.setLights({ head: false, tail: false, brake: false, reverse: false, siren: false, indL: false, indR: false, interior: false });
     v.model.setDamage('all', 1);
+    dropLooseParts(v, 2600);
     if (v.model.breakGlass) v.model.breakGlass('all', 2);
     for (let i = 0; i < v.model.wheels.length; i++) if (!v.model.wheels[i].popped) v.popTire(i);
   } catch (_) {

@@ -50,7 +50,7 @@ damaged) deformed geometry copies. Cached create ≈ 0.1 ms (desktop).
   seats:[{pos: Vector3, role}], exhausts, headlightPos, taillightPos, sirenPos, enginePos,
   colliders:[{shape:'box', half:[x,y,z], offset:[x,y,z]}], panes, paneNames,
   setLights(state), setDamage(zone, amount), setColor(hex, hex2?, hex3?), setDirt(v),
-  breakGlass(which?, stage?), popTire(i), repairTires(), setJoint(name, v), dispose() }
+  breakGlass(which?, stage?), popTire(i), repairTires(), setJoint(name, v), takeLoose(), dispose() }
 ```
 
 - Model space: +Z forward, +X = vehicle LEFT, origin on the ground at the footprint centre. RHD:
@@ -58,10 +58,22 @@ damaged) deformed geometry copies. Cached create ≈ 0.1 ms (desktop).
   when popped.
 - `setLights({head, tail, brake, reverse, indL, indR, siren, interior, high})` merges; `indL`,
   `indR`, `siren` take `true` or a phase number (blink pattern). Head lamps add fake cones / road
-  pools (one extra additive draw only while lit).
+  pools (one extra additive draw only while lit). The road pool is a beam footprint ~13–15 m long
+  that starts just ahead of the nose, widens and fades with distance (`HEAD_POOL` 0.42 in
+  `models_road.js`, tuned to the night levels: visible on asphalt at 22:00 at q=low and q=high);
+  the glow mesh is polygon-offset so the pool does not z-fight the road.
 - `setDamage(zone, a)` — `'front'|'rear'|'left'|'right'|'roof'|'all'`, absolute 0..1: crumples the
   body (LOD0), scratches / darkens paint, cracks then removes glass, hangs then drops bumpers, pops
   the bonnet. `'all'` ≥ 0.95 = burnt wreck (`model.burnt`); `'all'` 0 repairs (not tyres).
+- Parts that break off (LOD0): a bumper past 0.85 of its zone, the bonnet past 0.96 front, one
+  front door per side past 0.96 left / right. The skinned copy collapses into its pivot and
+  `takeLoose()` → `THREE.Mesh[] | null` hands out a standalone twin once: world transform of the
+  part as it sat on the car, geometry centred on the part (own geometry — the taker disposes
+  `mesh.geometry`; shared `vmodel:loose` vertex-colour material + the detail atlas material),
+  `userData.loose = {name, zone}`. A part drops once until its zone falls below half the
+  threshold or the model is repaired (`setDamage('all', 0)` puts everything back). The vehicle
+  runtime forwards the meshes as `vehicle:detach` (vphys.md); a model nobody asks just keeps the
+  part hidden, so previews and line-ups need nothing.
 - `breakGlass(which, stage)` — `'all'` | pane index | pane name (`windscreen`, `rear`, `sideFL` …) |
   zone; stage 0 intact, 1 cracked, 2 gone (default: advance one stage).
 - Bikes: anchors `handlebarL/R`, `footPegL/R` (on the steering `fork` bone / body); bones `fork`,
@@ -69,10 +81,17 @@ damaged) deformed geometry copies. Cached create ≈ 0.1 ms (desktop).
 - Bones / anchors usable by other modules: `steer` (steering wheel), `fork`, `bumperFront`,
   `bumperRear`, `bonnet`, `boot`, `hatch`, door bones `door{F|R|S|B}{L|R}`.
 
+- Underbody (LOD0, every `carBody` vehicle: cars, vans, buses, truck / pickup cabs): a floor pan
+  (swatch `chassis`) with a centre tunnel, sill rails, axle beams, engine sump + gearbox (front,
+  or rear for buses / mid-engined cars), drive shaft + differential (rwd / awd), exhaust line with
+  silencer, fuel tank — or a battery pack for electric drives. All `minor` detail-slot boxes just
+  under the sill plane, so a vehicle on its side or roof shows a chassis instead of the inside of
+  the shell. `st.underbody: false` skips it.
+
 ## Budgets (checked by the smoke scenario)
 
 LOD0: 3–4 draw calls (paint, detail, glass, lights; +1 glow at night), ≤ 5.6k tris for cars,
-≤ 7k for buses / trucks (actual 4.4–5.7k, bus 6.3k). LOD1: one draw call, ≤ 950 tris, ~600 average.
+≤ 7k for buses / trucks (actual 4.3–5.4k with the underbody, limo 5.8k, bus 6.5k). LOD1: one draw call, ≤ 950 tris, ~600 average.
 Paint, glass and lamps are skinned (one skeleton); LOD1 is a single static mesh with tones and
 lamp channels in vertex attributes.
 
@@ -82,7 +101,10 @@ lamp channels in vertex attributes.
 door, seat})` (kinds `hinge slide lift scissor raise extend yaw roll`), `anchor`, `link`,
 `collider`, primitives `box rbox cyl tube quad prism lathe torus` on slots `paint | detail | glass |
 light | glow` with `{at, rot, scale, mirror, bone, tone | sw | rect, lid, col, pane, minor, only0}`,
-`loft(spec)` (cross-section body shell with rules), `wheel(o)`, `glowCone`, `glowPool`, `finish()`;
+`loft(spec)` (cross-section body shell with rules), `wheel(o)`, `glowCone(at, len, r0, r1, col,
+alpha, lid, pitch)` (`pitch` > 0 dips the beam towards the road — it used to tilt it up),
+`glowPool(at, w, l, col, alpha, lid, beam?)` (flat ground disc; with `beam` a head-lamp footprint
+whose far end is raised by `beam` m to follow a crowned road), `finish()`;
 `instantiateKit(blueprint, opts)`. Atlas: `atlas()` (1024×2048 canvas, swatches `SW`, lenses,
 rims, treads, plates, grilles, decals). `wheel({…, parent})` hangs a wheel from another bone
 (retracting gear). At LOD1 primitive segment counts are capped. Blueprint hooks used by the

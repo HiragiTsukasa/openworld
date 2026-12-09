@@ -39,7 +39,11 @@ import { JetArms, wantsArmed, noWeapons } from './vs_armed.js';
 const KINDS = {
   prop: { tf: 0.7, fall: 0.4, ab: 1, roll: 2.2, pitch: 0.9, bank: 1.05, yaw: 0.35, vcap: Infinity, gearFixed: true },
   sea: { tf: 0.72, fall: 0.4, ab: 1, roll: 1.9, pitch: 0.8, bank: 0.95, yaw: 0.35, vcap: Infinity, gearFixed: true },
-  jet: { tf: 0.5, fall: 0, ab: 1.45, roll: 2.8, pitch: 0.75, bank: 1.15, yaw: 0.25, vcap: 125, gearFixed: false },
+  // vcap: dry top speed (m/s; the def's 780 km/h is reached with the afterburner). vref: the
+  // airframe drag is sized for this speed (take-off, approach, flare and roll-out behave as they
+  // always did) and the engine gains thrust with speed (ram) so the balance point is vcap.
+  // gLim: the pitch rate is limited to this load factor so the stick stays usable at 700 km/h
+  jet: { tf: 0.5, fall: 0, ab: 1.3, roll: 2.8, pitch: 0.75, bank: 1.15, yaw: 0.25, vcap: 190, vref: 125, gearFixed: false, gLim: 5.5 },
 };
 
 const CL0 = 0.2;
@@ -116,9 +120,17 @@ export class PlaneController {
     this.kL = (m * GRAV) / (this.Vs * this.Vs * CLMAX);
     this.T0 = m * Math.max(2, def.accel || 5) * K.tf;
     const Tv = this.T0 * (1 - K.fall);
-    const q = this.kL * this.Vmax * this.Vmax;
+    const Vref = K.vref > 0 ? Math.min(this.Vmax, K.vref) : this.Vmax;
+    const q = this.kL * Vref * Vref;
     const clc = (m * GRAV) / q;
     this.CD0 = Math.max(0.008, Tv / q - K_IND * clc * clc);
+    // ram gain: extra thrust ∝ (u / Vmax)² that balances the drag at Vmax (0 without vref)
+    this.ram = 0;
+    if (Vref < this.Vmax) {
+      const qm = this.kL * this.Vmax * this.Vmax;
+      const clm = (m * GRAV) / qm;
+      this.ram = Math.max(0, (qm * (this.CD0 + K_IND * clm * clm)) / this.T0 - (1 - K.fall));
+    }
     let com = null;
     try {
       com = v.body.localCom();
@@ -187,6 +199,7 @@ export class PlaneController {
     this.propAngle = 0;
     this.crashed = false;
     this.noHold = false;
+    this.cruise = 0; // > 0: unattended level flight at this speed (airborne spawn)
     this.takeoffStart = null;
     this.ownsSpecial1 = !K.gearFixed;
     // AI / autopilot
@@ -496,10 +509,23 @@ export class PlaneController {
       gammaT = A.gammaT;
     }
     if (!v.driver && !useAp) {
-      // unattended: engine to idle, parking brake on the ground
-      throttleIn = 0;
-      brakeIn = 1;
-    }
+      if (this.cruise > 0 && running && !this.onGround && !this.crashed) {
+        // spawned in flight with nobody aboard yet: straight and level at the spawn speed
+        const V = this.cruise;
+        const qS = this.kL * V * V;
+        const cl = (m * GRAV) / qS;
+        throttleIn = clamp01((qS * (this.CD0 + K_IND * cl * cl)) / this._thrustAt(V) + 0.04 * (V - f.u));
+        brakeIn = 0;
+        bankT = 0;
+        gammaT = 0;
+        v._engineIdle = 0;
+      } else {
+        // unattended: engine to idle, parking brake on the ground
+        this.cruise = 0;
+        throttleIn = 0;
+        brakeIn = 1;
+      }
+    } else this.cruise = 0;
     const boostOn = running && K.ab > 1 && !!c.boost && throttleIn > 0.5;
     this.boosting = boostOn;
     this.boost = boostOn ? 1 : 0;
@@ -596,7 +622,8 @@ export class PlaneController {
     let T = 0;
     if (running) {
       const fall = K.fall > 0 ? 1 - K.fall * clamp01(u / this.Vmax) : 1;
-      T = this.T0 * this.thr * fall * (boostOn ? K.ab : 1);
+      const x = this.ram > 0 ? clamp(u / this.Vmax, 0, 1.5) : 0;
+      T = this.T0 * this.thr * (fall * (boostOn ? K.ab : 1) + this.ram * x * x);
       if (brakeIn > 0.05 && this.onGround && this.thr < 0.05 && this.kind === 'jet') T = -this.T0 * 0.35 * brakeIn * clamp01(u / 10); // reversers
     }
     this.thrust = T;
@@ -633,6 +660,8 @@ export class PlaneController {
         this.gHoldOn = false;
       } else if (Math.abs(pitchIn) > 0.05) {
         q = pitchIn * K.pitch;
+        // load-factor limit: the same stick gives a wider loop at speed instead of a snap
+        if (K.gLim) q = clamp(q, -(K.gLim * GRAV) / V, (K.gLim * GRAV) / V);
         this.gHoldOn = false;
       } else {
         if (!this.gHoldOn) {
@@ -879,6 +908,45 @@ export class PlaneController {
 
   onEnter(entity, seat) {
     if (seat === 0 && entity === G.player) this.autopilot.stop();
+  }
+
+  /** full dry thrust (N) available at airspeed V */
+  _thrustAt(V) {
+    const x = clamp(V / this.Vmax, 0, 1.5);
+    return this.T0 * (1 - this.K.fall * Math.min(1, x) + this.ram * x * x);
+  }
+
+  /**
+   * spawnAirborne({speed}) — G.vehicles.spawn(id, {airborne: true}): in flight along the spawn
+   * yaw at `speed` m/s (default: cruise ≈ 0.62 Vmax), engine spooled, retractable gear up. Flies
+   * straight and level until a pilot / autopilot / AI takes over.
+   */
+  spawnAirborne(o) {
+    const v = this.v;
+    const body = v.body;
+    if (!body) return;
+    const V = clamp(o && Number.isFinite(o.speed) ? o.speed : this.Vmax * 0.62, this.Vs * 1.45, this.Vmax);
+    const yaw = v.yaw;
+    const vx = Math.sin(yaw) * V;
+    const vz = Math.cos(yaw) * V;
+    body.setLinvel({ x: vx, y: 0, z: vz }, true);
+    v.velocity.set(vx, 0, vz);
+    v.speed = V;
+    const qS = this.kL * V * V;
+    const cl = (v.def.mass * GRAV) / qS;
+    this.thr = clamp01((qS * (this.CD0 + K_IND * cl * cl)) / this._thrustAt(V));
+    this.cruise = V;
+    this.gearDown = !!this.K.gearFixed;
+    this.gearPos = this.gearDown ? 1 : 0;
+    this.flaps = 0;
+    this.onGround = false;
+    this.airborne = true;
+    this.airT = 1;
+    this.agl = Math.max(0, v.pos.y - surfaceAt(v.pos.x, v.pos.z));
+    this.noHold = this.agl > 20;
+    this.gHoldOn = false;
+    this.hasLast = false;
+    v.grounded = false;
   }
 
   onExit() {

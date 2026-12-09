@@ -242,7 +242,7 @@ export function buildHeli(k, def) {
     k.disc('light', 0.12, { at: [-0.58, 0.6, 1.905], lid: CH.SEARCH, col: COL.white, bone: 'searchlight', seg: 12 });
     k.box('detail', 0.06, 0.12, 0.06, { at: [-0.58, 0.68, 1.72], sw: 'darkAlloy', bone: 'searchlight', minor: true });
     k.halo([-0.58, 0.6, 1.95], 1.2, COL.white, 0.9, CH.SEARCH, 0);
-    k.glowCone([-0.58, 0.6, 1.95], 26, 0.12, 4.5, 0xf2f6ff, 0.05, CH.SEARCH, 0.55);
+    // (no fixed model cone here: the aimed beam + ground pool are drawn by vs_air.js Searchlight)
     k.anchor('searchlightLens', 'searchlight', [-0.58, 0.6, 1.92]);
     sx.searchHead = true;
     k.box('detail', 0.22, 0.16, 0.3, { at: [0.6, 0.66, 1.4], sw: 'grey', minor: true });

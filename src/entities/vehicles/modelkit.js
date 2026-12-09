@@ -62,6 +62,7 @@ export const SW = {
   white: [0xeeeeea, 0.45, 0, 1, L1.FLAT],
   grey: [0x6a6e74, 0.6, 0, 1, L1.FLAT],
   under: [0x1b1b1c, 0.9, 0, 1, L1.FLAT],
+  chassis: [0x50545b, 0.82, 0.1, 1, L1.FLAT],
   engine: [0x9a9ea5, 0.42, 0.85, 1, L1.METAL],
   exhaust: [0xb7ada0, 0.3, 1, 1, L1.METAL],
   red: [0xc41a1a, 0.4, 0, 1, L1.FLAT],
@@ -1109,7 +1110,16 @@ function paintFinish(hex, out) {
 }
 const _finish = { metal: 0, rough: 0 };
 
-const SHARED = { detail: null, detailBurnt: null, glass: null };
+const SHARED = { detail: null, detailBurnt: null, glass: null, loose: null };
+
+/** material of parts that broke off a car (colour baked per vertex; shared by all loose parts) */
+function looseMaterial() {
+  if (SHARED.loose) return SHARED.loose;
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, metalness: 0.22, side: THREE.DoubleSide });
+  m.name = 'vmodel:loose';
+  SHARED.loose = m;
+  return m;
+}
 
 function detailMaterial(burnt) {
   const key = burnt ? 'detailBurnt' : 'detail';
@@ -1223,7 +1233,15 @@ varying float vF;
 varying vec2 vU;
 void main() {
   float k;
-  if (vU.x > 1.5) k = vF * vF;
+  if (vU.x > 3.5) {
+    // beam footprint on the road (u across, v: 1 at the lamp end → 0 far): a hot spot a little
+    // ahead of the bumper that widens and fades with distance
+    float s = 1.0 - vU.y;
+    float c = abs((vU.x - 4.0) * 2.0 - 1.0) / mix(0.42, 1.0, s);
+    float along = smoothstep(0.0, 0.16, s) * pow(1.0 - smoothstep(0.12, 1.0, s), 1.6);
+    float across = 1.0 - smoothstep(0.0, 1.0, c);
+    k = along * across * (0.55 + 0.45 * across);
+  } else if (vU.x > 1.5) k = vF * vF;
   else { float r = length(vU * 2.0 - 1.0); k = 1.0 - smoothstep(0.0, 1.0, r); k *= k; }
   gl_FragColor = vec4(vC.rgb * vC.a * k, 1.0);
 }
@@ -1239,6 +1257,10 @@ function makeGlowMaterial(uL) {
     blending: THREE.AdditiveBlending,
     toneMapped: false,
     fog: false,
+    // road pools lie a few cm over the asphalt: keep them in front of it at grazing angles
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -6,
   });
   m.name = 'vmodel:glow';
   return m;
@@ -1515,6 +1537,7 @@ export class Kit {
         const a = o.alphaFn ? o.alphaFn(lx, ly, lz) : o.alpha !== undefined ? o.alpha : 0.3;
         s.x2.push(col[0], col[1], col[2], a);
         if (o.cone) s.uv[s.uv.length - 2] = 2;
+        else if (o.pool) s.uv[s.uv.length - 2] += 4;
       } else if (t.slot === 'lod1') {
         s.x1.push(t.tone);
         s.x2.push(t.col[0], t.col[1], t.col[2]);
@@ -1637,7 +1660,10 @@ export class Kit {
 
   // ---- glow helpers (LOD0 only) -----------------------------------------------------------------
 
-  /** cone of light from `at` along yaw/pitch (len, r0 at the lamp, r1 at the far end) */
+  /**
+   * cone of light from `at` along +z, dipped by `pitch` rad (+ = down towards the road / ground;
+   * default 0.06), len, r0 at the lamp, r1 at the far end
+   */
   glowCone(at, len, r0, r1, col, alpha, lid, pitch) {
     if (this.lod === 1) return this;
     const g = new THREE.CylinderGeometry(r0, r1, len, 10, 3, true);
@@ -1645,7 +1671,7 @@ export class Kit {
     g.rotateX(Math.PI / 2); // +y → +z
     return this.add('glow', g, {
       at,
-      rot: [-(pitch || 0.06), 0, 0],
+      rot: [pitch || 0.06, 0, 0], // Rx(+p) turns +z towards −y: the beam dips
       col,
       lid,
       cone: true,
@@ -1653,12 +1679,20 @@ export class Kit {
     });
   }
 
-  /** ground pool (ellipse w × l) centred at `at` (y ≈ 0.03) */
-  glowPool(at, w, l, col, alpha, lid) {
+  /**
+   * ground pool (ellipse w × l) centred at `at` (y ≈ 0.03). `beam` (headlights): a beam
+   * footprint instead — hot spot near the lamp end (−z), widening and fading towards +z, and the
+   * far end raised by `beam` m so it stays over a road that rises ahead.
+   */
+  glowPool(at, w, l, col, alpha, lid, beam) {
     if (this.lod === 1) return this;
-    const g = new THREE.PlaneGeometry(w, l);
+    const g = new THREE.PlaneGeometry(w, l, 1, beam ? 4 : 1);
     g.rotateX(-Math.PI / 2);
-    return this.add('glow', g, { at, col, lid, alpha });
+    if (beam) {
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) p.setY(i, (p.getZ(i) / l + 0.5) * beam);
+    }
+    return this.add('glow', g, { at, col, lid, alpha, pool: !!beam });
   }
 
   /** halo sprite (flat quad of size s facing `dir` yaw) around a lamp */
@@ -2777,18 +2811,178 @@ export function instantiateKit(bp, opts) {
     for (const k in applied) applied[k] = damage[k];
   }
 
+  // ---- parts that break off: bumpers, the bonnet, one front door per side -----------------------
+  // The skinned copy collapses into its pivot (bone scale ≈ 0); `takeLoose()` hands out a
+  // standalone twin of the part that the vehicle passes on as `vehicle:detach` (G.destruction
+  // turns it into a tumbling debris body). One drop per part until it is repaired.
+  const dropped = {}; // bone name → true while the part is off the car
+  const pendingLoose = []; // {bone, zone} waiting for takeLoose()
+  let dropList = null;
+  function dropParts() {
+    if (dropList) return dropList;
+    dropList = [];
+    if (boneByName('bumperFront')) dropList.push({ bone: 'bumperFront', zone: 'front', at: 0.85 });
+    if (boneByName('bumperRear')) dropList.push({ bone: 'bumperRear', zone: 'rear', at: 0.85 });
+    if (joints.bonnet && joints.bonnet.kind === 'lift') dropList.push({ bone: joints.bonnet.pivot.name, zone: 'front', at: 0.96 });
+    for (const side of ['left', 'right']) {
+      for (let i = 0; i < doors.length; i++) {
+        const d = doors[i];
+        if (d.side !== side || (d.kind !== 'hinge' && d.kind !== 'scissor')) continue;
+        dropList.push({ bone: d.pivot.name, zone: side, at: 0.96 });
+        break;
+      }
+    }
+    return dropList;
+  }
+  function restoreDropped() {
+    for (const n in dropped) {
+      if (!dropped[n]) continue;
+      dropped[n] = false;
+      const b = boneByName(n);
+      if (b) b.scale.setScalar(1);
+    }
+    pendingLoose.length = 0;
+  }
+
+  /** standalone mesh of everything skinned to `name` (and bones below it), at its current pose */
+  function buildLoose(name, zone) {
+    const bone = boneByName(name);
+    if (!bone || lod !== 0) return null;
+    const bi = bones.indexOf(bone);
+    const inSet = new Uint8Array(bones.length);
+    for (let i = 0; i < bones.length; i++) {
+      let q = i;
+      while (q >= 0 && q !== bi) q = bp.bones[q].parent;
+      if (q === bi) inSet[i] = 1;
+    }
+    const inv = bp.inverses[bi];
+    const P = [];
+    const N = [];
+    const UV = [];
+    const C = [];
+    const I = [];
+    const groups = [];
+    const burnt = model.burnt;
+    const srcs = [paintMesh, detailMesh];
+    for (let si = 0; si < 2; si++) {
+      const mesh = srcs[si];
+      const g = mesh && mesh.geometry;
+      if (!g || !g.index || !g.attributes.skinIndex) continue;
+      const pa = g.attributes.position;
+      const na = g.attributes.normal;
+      const ua = g.attributes.uv;
+      const sa = g.attributes.skinIndex;
+      const ta = g.attributes.tone;
+      const idx = g.index.array;
+      const remap = new Map();
+      const start = I.length;
+      for (let t = 0; t < idx.length; t += 3) {
+        if (!inSet[sa.getX(idx[t])]) continue;
+        for (let k = 0; k < 3; k++) {
+          const vi = idx[t + k];
+          let ni = remap.get(vi);
+          if (ni === undefined) {
+            ni = P.length / 3;
+            remap.set(vi, ni);
+            _v.fromBufferAttribute(pa, vi).applyMatrix4(inv);
+            P.push(_v.x, _v.y, _v.z);
+            _v.fromBufferAttribute(na, vi).transformDirection(inv);
+            N.push(_v.x, _v.y, _v.z);
+            UV.push(ua.getX(vi), ua.getY(vi));
+            // paint tones baked to vertex colours (see the paint shader)
+            const tone = ta ? ta.getX(vi) : 9;
+            if (burnt) C.push(0.022, 0.019, 0.017);
+            else if (tone < 0.5) C.push(paintMat.color.r * 0.82, paintMat.color.g * 0.82, paintMat.color.b * 0.82);
+            else if (tone < 1.5) C.push(U.uC2.value.r, U.uC2.value.g, U.uC2.value.b);
+            else if (tone < 2.5) C.push(U.uC3.value.r, U.uC3.value.g, U.uC3.value.b);
+            else if (tone < 3.5) C.push(0.006, 0.006, 0.006);
+            else if (tone < 4.5) C.push(0.018, 0.018, 0.018);
+            else if (tone < 5.5) C.push(0.62, 0.62, 0.64);
+            else if (tone < 6.5) C.push(0.005, 0.005, 0.005);
+            else C.push(1, 1, 1);
+          }
+          I.push(ni);
+        }
+      }
+      if (I.length > start) groups.push([start, I.length - start, si]);
+    }
+    if (!I.length) return null;
+    // centre the geometry on the part so the debris body tumbles about its middle
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let z0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    let z1 = -Infinity;
+    for (let i = 0; i < P.length; i += 3) {
+      if (P[i] < x0) x0 = P[i];
+      if (P[i] > x1) x1 = P[i];
+      if (P[i + 1] < y0) y0 = P[i + 1];
+      if (P[i + 1] > y1) y1 = P[i + 1];
+      if (P[i + 2] < z0) z0 = P[i + 2];
+      if (P[i + 2] > z1) z1 = P[i + 2];
+    }
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const cz = (z0 + z1) / 2;
+    for (let i = 0; i < P.length; i += 3) {
+      P[i] -= cx;
+      P[i + 1] -= cy;
+      P[i + 2] -= cz;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(N), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(UV), 2));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(C), 3));
+    g.setIndex(P.length / 3 > 65535 ? new THREE.BufferAttribute(new Uint32Array(I), 1) : new THREE.BufferAttribute(new Uint16Array(I), 1));
+    for (let i = 0; i < groups.length; i++) g.addGroup(groups[i][0], groups[i][1], groups[i][2]);
+    g.name = 'vmodel:loose';
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    const mesh = new THREE.Mesh(g, [looseMaterial(), detailMaterial(burnt)]);
+    mesh.name = 'loose:' + name;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    // world pose of the part as it sat on the car (the bone itself is collapsed by now)
+    const sc = bone.scale.x;
+    bone.scale.setScalar(1);
+    bone.updateWorldMatrix(true, false);
+    _m.copy(bone.matrixWorld);
+    bone.scale.setScalar(sc);
+    bone.updateWorldMatrix(false, true);
+    _m.decompose(mesh.position, mesh.quaternion, mesh.scale);
+    mesh.position.set(cx, cy, cz).applyMatrix4(_m);
+    mesh.userData.loose = { name, zone };
+    return mesh;
+  }
+
   function updateDetachables() {
+    const list = dropParts();
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      const amt = damage[d.zone];
+      const b = boneByName(d.bone);
+      if (!b) continue;
+      if (dropped[d.bone]) {
+        if (amt >= d.at * 0.5) continue;
+        // panel beaten back into shape: the part is on the car again
+        dropped[d.bone] = false;
+        b.scale.setScalar(1);
+        for (let k = pendingLoose.length - 1; k >= 0; k--) if (pendingLoose[k].bone === d.bone) pendingLoose.splice(k, 1);
+      } else if (amt > d.at) {
+        dropped[d.bone] = true;
+        pendingLoose.push({ bone: d.bone, zone: d.zone });
+        b.scale.setScalar(0.0001);
+      }
+    }
     const bf = boneByName('bumperFront');
     const br = boneByName('bumperRear');
     const hang = (b, amt, sgnZ) => {
-      if (!b) return;
-      if (amt > 0.85) b.scale.setScalar(0.0001);
-      else {
-        b.scale.setScalar(1);
-        const k = smooth(0.5, 0.85, amt);
-        b.rotation.set(k * 0.35 * sgnZ, 0, k * 0.22 * (D.seed % 2 ? 1 : -1));
-        b.position.y = b.userData.baseY - k * 0.08;
-      }
+      if (!b || dropped[b.name]) return;
+      const k = smooth(0.5, 0.85, amt);
+      b.rotation.set(k * 0.35 * sgnZ, 0, k * 0.22 * (D.seed % 2 ? 1 : -1));
+      b.position.y = b.userData.baseY - k * 0.08;
     };
     for (const b of [bf, br]) if (b && b.userData.baseY === undefined) b.userData.baseY = b.position.y;
     hang(bf, damage.front, 1);
@@ -2953,6 +3147,7 @@ export function instantiateKit(bp, opts) {
         if (glassUV) {
           setPaneAll0();
         }
+        restoreDropped();
         for (const b of ['bumperFront', 'bumperRear']) {
           const bn = boneByName(b);
           if (bn) {
@@ -2972,6 +3167,25 @@ export function instantiateKit(bp, opts) {
         for (const k in damage) change = Math.max(change, Math.abs(damage[k] - applied[k]));
         if (change >= 0.06 || (a >= 0.95 && change > 0)) deform();
       }
+    },
+
+    /**
+     * takeLoose() → THREE.Mesh[] | null — parts that have just broken off through setDamage
+     * (bumpers past 0.85 of their zone, the bonnet and one front door per side past 0.96), as
+     * standalone world-space meshes (`userData.loose = {name, zone}`; shared materials, own
+     * geometry — the taker disposes `mesh.geometry`). The skinned copy is already hidden. The
+     * vehicle forwards them as `vehicle:detach {vehicle, part, impulse, dir}`; a model nobody
+     * asks simply keeps the part hidden. LOD0 only.
+     */
+    takeLoose() {
+      if (disposed || !pendingLoose.length) return null;
+      const out = [];
+      for (let i = 0; i < pendingLoose.length; i++) {
+        const m = buildLoose(pendingLoose[i].bone, pendingLoose[i].zone);
+        if (m) out.push(m);
+      }
+      pendingLoose.length = 0;
+      return out.length ? out : null;
     },
 
     /** setColor(hex, hex2?, hex3?) — main paint (and optional livery tones) */

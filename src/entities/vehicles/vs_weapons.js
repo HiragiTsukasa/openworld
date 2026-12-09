@@ -201,6 +201,24 @@ function endProjectile(p) {
   activeCount--;
 }
 
+/**
+ * clearOwner(vehicle) → removed count. Removes the in-flight projectiles fired by `vehicle`
+ * (no detonation) and drops it as a homing target — called when a vehicle despawns.
+ */
+export function clearOwner(vehicle) {
+  if (!vehicle || activeCount <= 0) return 0;
+  let n = 0;
+  for (let i = 0; i < MAX_PROJ; i++) {
+    const p = pool[i];
+    if (!p.active) continue;
+    if (p.owner === vehicle) {
+      endProjectile(p);
+      n++;
+    } else if (p.target === vehicle) p.target = null;
+  }
+  return n;
+}
+
 const _dmgInfo = { type: 'explosion', source: null, instigator: null, point: null, dir: null, impulse: 0, weapon: '' };
 const _exOpts = { radius: 1, damage: 0, force: 0, instigator: null, source: null, size: 1, fire: false };
 
@@ -744,6 +762,13 @@ export const vehicleWeapons = registerSystem({
   castShot,
   ballisticDir,
   sets,
+  clearOwner,
+  init() {
+    // a despawned vehicle takes its in-flight projectiles with it
+    G.events.on('vehicle:despawn', (e) => {
+      if (e && e.vehicle) clearOwner(e.vehicle);
+    });
+  },
   /** active projectile count (tests) */
   get count() {
     return activeCount;

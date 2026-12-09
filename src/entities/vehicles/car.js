@@ -333,6 +333,7 @@ export class CarController {
 
     // ---- engine force ---------------------------------------------------------------------------------
     let force = 0;
+    let gradePush = 0; // m/s² along the forward axis (crawl gear, see below)
     this.boosting = false;
     if (drive > 0 && this.shiftT <= 0) {
       const vv = abs > 1 ? abs : 1;
@@ -348,7 +349,15 @@ export class CarController {
       force = drive * fb * tq * (0.3 + 0.7 * (v.engineHealth / 100));
       // uphill: low gears give back most of the slope's pull
       const fy = 2 * (q.y * q.z - q.w * q.x);
-      if (fy > 0.03 && this.contacts >= 2) force += drive * T.mass * T.g * fy * T.gradeAssist * clamp01(1.4 - abs / T.vmax);
+      if (fy > 0.03 && this.contacts >= 2) {
+        const share = T.gradeAssist * clamp01(1.4 - abs / T.vmax);
+        force += drive * T.mass * T.g * fy * share;
+        // crawl gear: below ~20 km/h the rest of the slope's pull is given back at the body
+        // (not through the tyres, which are traction-limited), so the heaviest bus pulls away
+        // from standstill on any ramp it can stand on
+        const crawl = T.gradeCrawl * clamp01(1.6 - abs / T.crawlSpeed);
+        if (crawl > share && this.burnout <= 0.3) gradePush = drive * T.g * Math.min(fy, 0.6) * (crawl - share) * (0.3 + 0.7 * (v.engineHealth / 100));
+      }
       if (abs > lim) force = 0;
       if (this.burnout > 0.3) force *= 0.15; // held by the brake: wheels spin, car creeps
     } else if (drive < 0) {
@@ -399,12 +408,17 @@ export class CarController {
     // ---- per wheel ----------------------------------------------------------------------------------------
     const nDriven = this.nDriven;
     const perWheel = force / nDriven;
-    const brakeTotal = brake * T.braking * T.mass * dt;
+    // rolling down a slope: the brakes get the slope's pull on top (a bus brakes at 6 m/s², a
+    // 45 % ramp pulls with 6 m/s²: it could never stop on one)
+    const fwdY = 2 * (q.y * q.z - q.w * q.x);
+    const slopePull = grounded && fwdY * speed < 0 ? T.g * Math.min(0.6, Math.abs(fwdY)) : 0;
+    const brakeTotal = brake * (T.braking + slopePull) * T.mass * dt;
     const frontBrake = (brakeTotal * 0.6) / this.nFront;
     const rearBrake = (brakeTotal * 0.4) / this.nRear;
     const coast = drive <= 0.02 && drive >= -0.02 && brake === 0; // engine braking only off-throttle
-    const hold = coast && abs < 0.6 && drive === 0 && !pushing;
-    const coastImp = ((hold ? 7 : pushing ? 0.12 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
+    // hill hold at a standstill; nobody at the wheel = parking brake (also catches a slow roll)
+    const hold = coast && drive === 0 && !pushing && (abs < 0.6 || (abs < 3 && !v.driver && !v.ai));
+    const coastImp = ((hold ? (v.ai ? 7 : 8.5) : pushing ? 0.12 : 0.35 + 0.8 * this.rpmN * (dead ? 0 : 1)) * T.mass * dt) / n;
     const handImp = (T.braking * (this._vt > 0 ? 0.8 : 0.5) * T.mass * dt) / this.nRear;
     for (let i = 0; i < n; i++) {
       const w = L[i];
@@ -465,6 +479,13 @@ export class CarController {
     } else if (this.contacts === 0) {
       this._airControl(dt, c, av, q);
     }
+    if (gradePush > 0 && this.contacts >= 2) {
+      const k = gradePush * T.mass * dt;
+      _imp.x = 2 * (q.x * q.z + q.w * q.y) * k;
+      _imp.y = 2 * (q.y * q.z - q.w * q.x) * k;
+      _imp.z = (1 - 2 * (q.x * q.x + q.y * q.y)) * k;
+      body.applyImpulse(_imp, true);
+    }
     if (this.boosting) {
       // a little extra shove so nitro also works when traction-limited
       const fx = 2 * (q.x * q.z + q.w * q.y);
@@ -475,6 +496,27 @@ export class CarController {
       body.applyImpulse(_imp, true);
     }
     this._stimuli(dt, abs, drive, brk, thr);
+  }
+
+  /**
+   * setTuning({power, vmax, braking, grip}) — multipliers over the stock tuning (Vehicle.setTuning).
+   * Drag is re-balanced so the net force reaches zero at the new top speed.
+   */
+  setTuning(t) {
+    const T = this.tune;
+    if (!T || !t) return;
+    if (!T.stock) T.stock = { power: T.power, accel: T.accel, vmax: T.vmax, braking: T.braking, mu: T.mu, downforce: T.downforce, gearTop: Float32Array.from(T.gearTop) };
+    const S = T.stock;
+    const pw = t.power > 0 ? t.power : 1;
+    const top = t.vmax > 0 ? t.vmax : 1;
+    T.power = S.power * pw;
+    T.accel = S.accel * (1 + (pw - 1) * 0.7);
+    T.vmax = S.vmax * top;
+    for (let i = 0; i < S.gearTop.length; i++) T.gearTop[i] = S.gearTop[i] * top;
+    T.drag = Math.max(0, (T.power / T.vmax - T.rollRes) / (T.vmax * T.vmax));
+    T.downforce = S.downforce / (top * top);
+    T.braking = S.braking * (t.braking > 0 ? t.braking : 1);
+    T.mu = S.mu * (t.grip > 0 ? t.grip : 1);
   }
 
   _gearbox(dt, drive, abs, speed) {

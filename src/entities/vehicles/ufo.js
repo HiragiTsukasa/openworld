@@ -137,6 +137,34 @@ function discMesh() {
   return m;
 }
 
+const POOL_FS = `
+uniform vec3 uColor; uniform float uAlpha;
+varying vec2 vUv;
+void main(){
+  float d = length(vUv * 2.0 - 1.0);
+  float a = 1.0 - smoothstep(0.0, 1.0, d);
+  a = uAlpha * a * (0.35 + 0.65 * a);
+  gl_FragColor = vec4(uColor * a, a);
+}`;
+
+/** soft pool of light on the ground under the hovering saucer */
+function poolMesh() {
+  if (!discGeo) {
+    discGeo = new THREE.CircleGeometry(1, 40);
+    discGeo.rotateX(-Math.PI / 2);
+  }
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: UFO_COL.clone() }, uAlpha: { value: 0 } },
+    vertexShader: DISC_VS, fragmentShader: POOL_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+  });
+  const m = new THREE.Mesh(discGeo, mat);
+  m.frustumCulled = false;
+  m.renderOrder = 19;
+  m.name = 'ufo.pool';
+  return m;
+}
+
 function rayMesh() {
   if (!rayGeo) {
     rayGeo = new THREE.CylinderGeometry(1, 1, 1, 12, 1, true);
@@ -650,6 +678,7 @@ export class UfoController {
     this.rayTo = new THREE.Vector3();
     this.rayHitN = new THREE.Vector3(0, 1, 0);
     this.rayMesh = null;
+    this.poolMesh = null;
     this.rayDmgT = 0;
     this.rayFireP = new THREE.Vector3(1e9, 0, 0);
     this.rayFireT = 0;
@@ -705,6 +734,8 @@ export class UfoController {
     const f = this.f.read(body);
     const m = this.mass;
     this._probe(f);
+    // (update() only runs near the camera: never leave the ground pool behind)
+    if (this.poolMesh && this.poolMesh.visible && camDist2(v.pos) > 300 * 300) this.poolMesh.visible = false;
     waterEntry(this, f, 1.8);
     const vx = f.vel.x;
     const vy = f.vel.y;
@@ -730,6 +761,10 @@ export class UfoController {
     const stick = Math.abs(c.pitch || 0) + Math.abs(c.roll || 0) + Math.abs(c.lift || 0) + Math.abs(c.yaw || 0);
     if (ap.active && player && stick > 0.25) ap.stop();
     if (ap.active) v._engineIdle = 0;
+    else if (this.airSpawn) {
+      if (this.landed || v.driver) this.airSpawn = false;
+      else v._engineIdle = 0; // hovering where it was spawned
+    }
     let vxT = 0;
     let vzT = 0;
     let vyT = 0;
@@ -1032,6 +1067,25 @@ export class UfoController {
     }
     this.beam.update(dt);
     this._cloakUpdate(dt);
+    // glow pool on the ground under the hull (engine on, below ~55 m, fades with height / cloak)
+    let poolA = 0;
+    if (v.engineOn && !v.wrecked && !model.burnt && G.scene && this.agl < 55 && camDist2(v.pos) < 300 * 300) {
+      const sky = G.sky;
+      const night = sky && Number.isFinite(sky.night) ? clamp01(sky.night) : 0;
+      poolA = (0.1 + 0.34 * night) * (1 - this.agl / 55) * (1 - this.cloak) * clamp01(this.rpm * 2);
+    }
+    if (poolA > 0.01) {
+      if (!this.poolMesh) {
+        this.poolMesh = poolMesh();
+        G.scene.add(this.poolMesh);
+      }
+      const m = this.poolMesh;
+      const r = 4.2 + this.agl * 0.3;
+      m.visible = true;
+      m.position.set(v.pos.x, v.pos.y - this.agl + 0.07, v.pos.z);
+      m.scale.set(r, 1, r);
+      m.material.uniforms.uAlpha.value = poolA * (0.92 + 0.08 * Math.sin(G.time.now * 5));
+    } else if (this.poolMesh) this.poolMesh.visible = false;
     // death ray visual
     const w = this.ws.list[0];
     if (!this.rayLive || (w && !w.firing)) this.rayK = approach(this.rayK, 0, dt * 8);
@@ -1087,6 +1141,21 @@ export class UfoController {
     }
   }
 
+  /** spawnAirborne() — G.vehicles.spawn('ufo', {airborne: true}): hovering at the spawn height. */
+  spawnAirborne() {
+    const v = this.v;
+    this.rpm = 1;
+    this.landed = false;
+    this.airborne = true;
+    this.airSpawn = true;
+    this.altHold = true;
+    this.altY = v.pos.y;
+    this.posHold = false;
+    this.agl = 250;
+    this.noHold = true;
+    v.grounded = false;
+  }
+
   onExit() {
     this.label.clear();
     this.label2.clear();
@@ -1114,6 +1183,11 @@ export class UfoController {
       this.rayMesh.removeFromParent();
       this.rayMesh.material.dispose();
       this.rayMesh = null;
+    }
+    if (this.poolMesh) {
+      this.poolMesh.removeFromParent();
+      this.poolMesh.material.dispose();
+      this.poolMesh = null;
     }
     this.label.clear();
     this.label2.clear();
@@ -1156,7 +1230,7 @@ function secretSite() {
     const h1 = w.heightAt(x + 6, z);
     const h2 = w.heightAt(x, z + 6);
     if (Math.abs(h1 - h0) > 0.8 || Math.abs(h2 - h0) > 0.8) continue;
-    best = { x, z, y: h0 };
+    best = { x, z, y: h0, id: 'ufo_site', poi: poi.id !== undefined ? poi.id : null };
   }
   secret.site = best || false;
   return secret.site;

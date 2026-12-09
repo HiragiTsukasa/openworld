@@ -384,12 +384,18 @@ export function vehicleTick(p, dt) {
       controls.lift = input.lift;
       v.setControls(controls);
       const horn = input.btn('horn');
-      if (horn.pressed) {
+      const hasSiren = !!(v.def.flags && v.def.flags.siren && v.siren);
+      // special1 belongs to the class controller on some vehicles (police helicopter: searchlight,
+      // jet: landing gear …) — there the horn button works the siren instead
+      const ownsS1 = !!(v.controller && v.controller.ownsSpecial1);
+      if (hasSiren && ownsS1) {
+        if (horn.pressed) v.siren(!v.sirenOn);
+      } else if (horn.pressed) {
         v.horn(true);
         emitStimulus('honk', v.pos, 25, 0.5);
       } else if (horn.released) v.horn(false);
       if (input.btn('lights').pressed && v.setLights) v.setLights(v.lightsMode === 'on' ? 'off' : 'on');
-      if (v.def.flags && v.def.flags.siren && input.btn('special1').pressed && v.siren) v.siren(!v.sirenOn);
+      if (hasSiren && !ownsS1 && input.btn('special1').pressed) v.siren(!v.sirenOn);
       if (p.character && v.inputContext !== 'bike') p.character.setParams({ turn: input.steer });
     }
   }
