@@ -113,6 +113,26 @@ export default async (page, h) => {
   h.assert(Math.abs(a.fov - b.fov) < 0.5, 'exit restores the camera FOV');
   h.assert(photo.errors.length === 0, 'no photo errors (' + photo.errors + ')');
 
+  // ---- entry from the pause menu: a row registered through G.menus.addPauseRow ------------------------------------
+  const prow = await h.evalG((G) => {
+    const out = { registered: !!(G.menus.pauseRows && G.menus.pauseRows.includes('photo')) };
+    G.menus.openPause();
+    const acts = [...document.querySelectorAll('.mg-ps [data-act]')].map((n) => n.dataset.act);
+    out.order = acts.indexOf('photo') > acts.indexOf('map') && acts.indexOf('photo') < acts.indexOf('settings');
+    out.injected = document.querySelectorAll('.mg-ps [data-act="photo"]').length;
+    const row = document.querySelector('.mg-ps [data-act="photo"]');
+    if (row) row.click();
+    out.active = G.photo.active && !G.menus.pauseShown && !!document.querySelector('.pho');
+    out.touchHidden = !G.touch.hiddenBy || G.touch.hiddenBy.includes('photo');
+    G.photo.exit();
+    out.exited = !G.photo.active && !G.time.paused && (!G.touch.hiddenBy || !G.touch.hiddenBy.includes('photo'));
+    // while photo mode is on, the row is not offered (re-opened pause from inside)
+    return out;
+  });
+  h.log('pause row: ' + JSON.stringify(prow));
+  h.assert(prow.registered && prow.injected === 1 && prow.order, 'photo mode row registered via addPauseRow, between マップ and 設定 (' + JSON.stringify(prow) + ')');
+  h.assert(prow.active && prow.touchHidden && prow.exited, 'the pause row enters photo mode (touch hidden by token) and exit restores (' + JSON.stringify(prow) + ')');
+
   // ---- ropes + balloons + paint ---------------------------------------------------------------------------------
   const rope = await h.evalG((G) => {
     const { at, yaw } = window.__pt;

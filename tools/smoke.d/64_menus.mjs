@@ -295,4 +295,131 @@ export default async (page, h) => {
   });
   h.assert(panels.length === 0, 'panels open / close cleanly: ' + panels.join(','));
   await step(0.2);
+
+  // ---- pause-row API (G.menus.addPauseRow) ---------------------------------------------------------------
+  const rows = await h.evalG((G) => {
+    const out = {};
+    let hits = 0;
+    let show = true;
+    const remove = G.menus.addPauseRow({ id: 'smoke_row', icon: 'star', label: 'スモーク行', sub: () => 'サブ' + hits, order: 35, when: () => show, action: () => hits++ });
+    out.listed = G.menus.pauseRows.includes('smoke_row') && G.menus.pauseRows.includes('photo');
+    G.menus.openPause();
+    const acts = [...document.querySelectorAll('.mg-ps [data-act]')].map((n) => n.dataset.act);
+    out.order = acts.indexOf('smoke_row') > acts.indexOf('settings') && acts.indexOf('smoke_row') < acts.indexOf('save');
+    out.sub = /サブ0/.test((document.querySelector('.mg-ps [data-act="smoke_row"]') || {}).textContent || '');
+    document.querySelector('.mg-ps [data-act="smoke_row"]').click();
+    out.action = hits === 1 && !G.menus.pauseShown && !G.time.paused;
+    show = false;
+    G.menus.openPause();
+    out.when = !document.querySelector('.mg-ps [data-act="smoke_row"]');
+    G.menus.closePause();
+    remove();
+    remove();
+    out.removed = !G.menus.pauseRows.includes('smoke_row');
+    G.menus.openPause();
+    out.gone = !document.querySelector('.mg-ps [data-act="smoke_row"]') && document.querySelectorAll('.mg-ps [data-act="photo"]').length === 1;
+    G.menus.closePause();
+    return out;
+  });
+  h.assert(Object.values(rows).every(Boolean), 'addPauseRow: listed / ordered / sub / action closes pause / when / remove (' + JSON.stringify(rows) + ')');
+
+  // ---- サンドボックス使用 badge on save slots ------------------------------------------------------------------
+  const sbx = await h.evalG((G) => {
+    const S = G.sandbox;
+    const was = S.used;
+    const out = {};
+    S.used = false;
+    G.phone.open('save');
+    out.clean = !document.querySelector('.mg-pa-save [data-badge="sandbox"]');
+    G.phone.close();
+    S.markUsed();
+    G.phone.open('save');
+    const b = document.querySelector('.mg-pa-save [data-badge="sandbox"]');
+    out.badge = !!b && /サンドボックス使用/.test(b.textContent) && b.scrollWidth <= b.clientWidth + 1;
+    G.phone.close();
+    S.used = was;
+    return out;
+  });
+  h.assert(sbx.clean && sbx.badge, 'save slot shows サンドボックス使用 only when sandbox.used (' + JSON.stringify(sbx) + ')');
+
+  // ---- touch controls: reentrant hide tokens, down screen, UFO special2, no photo layout ---------------------
+  const tc = await h.evalG((G) => {
+    const T = G.touch;
+    const out = {};
+    G.events.emit('ui:controlsmode', { touch: true });
+    G.debug.advance(1 / 30, { render: false });
+    out.on = T.shown;
+    out.noPhoto = !T.layouts || T.layouts.photo === undefined;
+    const a = T.hide('smoke_a');
+    const b = T.hide('smoke_b');
+    out.two = !T.shown && T.hiddenBy.length === 2;
+    a();
+    a();
+    out.stillHidden = !T.shown && T.hiddenBy.join() === 'smoke_b';
+    // legacy save / restore channel nested inside a token
+    const was = T.visible;
+    T.setVisible(false);
+    b();
+    out.legacy = !T.shown;
+    T.setVisible(was);
+    out.back = T.shown && T.hiddenBy.length === 0;
+    // the ダウン screen hides the controls until respawn
+    G.player.setInvincible && G.player.setInvincible(false);
+    G.player.kill({ type: 'bullet' });
+    G.debug.advance(0.5, { render: false });
+    out.down = G.player.state === 'dead' && !T.shown && T.hiddenBy.includes('down');
+    const c = T.hide('smoke_c');
+    G.player.respawn();
+    G.debug.advance(0.5, { render: false });
+    out.afterRespawn = !T.shown && T.hiddenBy.join() === 'smoke_c';
+    c();
+    out.respawned = T.shown;
+    // UFO: special2 labelled by the controller → visible button
+    const P = G.player;
+    const x = P.pos.x + 8;
+    const z = P.pos.z + 8;
+    const v = G.debug.spawnVehicle('ufo', { pos: { x, y: G.world.heightAt(x, z) + 12, z }, yaw: 0 });
+    G.debug.enterVehicle(v);
+    G.debug.advance(0.5, { render: false });
+    const s2 = T.button('special2');
+    const lab = G.input.getActionLabel('special2');
+    out.ufo = !!(lab && lab.visible !== false && s2 && !s2.classList.contains('mg-hidden') && s2.textContent.indexOf(lab.label) >= 0);
+    P.exitVehicle({ instant: true });
+    G.debug.advance(0.3, { render: false });
+    if (G.vehicles && G.vehicles.despawn) G.vehicles.despawn(v);
+    out.footNoS2 = !T.button('special2') || T.button('special2').classList.contains('mg-hidden') || G.input.context !== 'foot';
+    G.events.emit('ui:controlsmode', { touch: !!G.input.isTouch });
+    return out;
+  });
+  h.assert(Object.values(tc).every(Boolean), 'touch: hide tokens are reentrant, down screen hides until respawn, UFO special2, no photo layout (' + JSON.stringify(tc) + ')');
+
+  // ---- text fit at 390 px: phone home names, list panel title / labels -----------------------------------------
+  const fit = await h.evalG(async (G) => {
+    const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
+    const over = (n) => n.scrollWidth > n.clientWidth + 1;
+    const out = { w: innerWidth };
+    G.phone.open();
+    await raf();
+    await raf();
+    const names = [...document.querySelectorAll('.mg-ph-app .nm')];
+    out.names = names.length;
+    out.badNames = names.filter(over).map((n) => n.textContent);
+    G.phone.close();
+    const items = [];
+    for (let i = 0; i < 6; i++) items.push({ id: 'f' + i, label: i % 2 ? 'ロングネーム・アサルトライフル改二型カスタム' : 'ハンドガン', sub: '弾薬 48 発付き', icon: 'gun', price: 13400 + i, locked: i === 5 ? 'Lv.3 または ミッション' : undefined });
+    const hd = G.ui.listPanel({ title: 'コンビニ ミナトマート24 南住宅街店 駅前通り', sub: '解禁ランク 1 / 4', items, tabs: [{ id: 'a', label: '食品' }, { id: 'b', label: '日用品' }, { id: 'c', label: '買取' }, { id: 'd', label: '万引き' }] });
+    G.economy.set(1234567, 'test');
+    await raf();
+    await raf();
+    const title = document.querySelector('.mg-lp .mg-title');
+    out.title = !!title && !over(title);
+    const labels = [...document.querySelectorAll('.mg-lp .mg-row-label')];
+    out.labels = labels.length;
+    out.badLabels = labels.filter(over).map((n) => n.textContent);
+    hd.close();
+    return out;
+  });
+  h.log('fit', JSON.stringify(fit));
+  h.assert(fit.names > 10 && fit.badNames.length === 0, 'phone home app names fit (' + JSON.stringify(fit.badNames) + ')');
+  h.assert(fit.title && fit.labels === 6 && fit.badLabels.length === 0, 'list panel title / labels fit at ' + fit.w + ' px (' + JSON.stringify(fit) + ')');
 };
