@@ -152,6 +152,7 @@ function compilePresets() {
       debris,
       cull: d.cull,
       lifeMax: d.life[1] + (d.delay ? d.delay[1] : 0),
+      ramps: { albedo: d.albedo, emissive: d.emissive || null },
     };
     list.push(c);
     map[name] = c;
@@ -901,6 +902,8 @@ function followTarget(e) {
   if (!f) return true;
   if (f.isObject3D) {
     if (!f.parent) return false;
+    // not necessarily rendered this frame: refresh the world matrix before following
+    f.updateWorldMatrix(true, false);
     _pos.copy(e.offset).applyMatrix4(f.matrixWorld);
     e.pos.copy(_pos);
     return true;
@@ -1196,6 +1199,23 @@ export const particles = registerSystem({
   /** preset(name) → compiled preset (read-only diagnostics) or null */
   preset(name) {
     return compiled.map[name] || null;
+  },
+
+  /**
+   * rampAt(name, t, kind = 'emissive') → [r, g, b, a] | null: the colour curve of a preset at
+   * life fraction t (0..1) as the GPU sees it (8 samples, linear in between; emissive × its HDR
+   * intensity, a = additivity; albedo a = opacity). Diagnostics / tests.
+   */
+  rampAt(name, t, kind) {
+    const c = compiled.map[name];
+    const keys = c && c.ramps ? c.ramps[kind === 'albedo' ? 'albedo' : 'emissive'] : null;
+    if (!keys || !keys.length) return null;
+    const x = Math.max(0, Math.min(1, Number(t) || 0)) * 7;
+    const i0 = Math.min(6, Math.floor(x));
+    const f = x - i0;
+    const a = rampSample(keys, i0 / 7, [0, 0, 0, 0], kind !== 'albedo');
+    const b = rampSample(keys, (i0 + 1) / 7, [0, 0, 0, 0], kind !== 'albedo');
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f];
   },
 
   init() {

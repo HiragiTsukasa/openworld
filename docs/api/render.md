@@ -39,6 +39,8 @@ Everything is procedural and allocation-free per frame. All three systems run wh
 | `underwater` | 0..1 camera submersion used for fog |
 | `fogReach` | current far range of the distance fog (m): the weather / quality base range at ground level, stretched up to ×4.2 with the camera altitude (from 60 m up), so aircraft see the whole island; the perspective camera's `far` follows it (≥ `CONFIG.CAMERA_FAR`) |
 | `skyUniforms`, `fogUniforms` | the shared uniform objects (read-only diagnostics) |
+| `setShadowsEnabled(on)` / `shadowsEnabled` | the settings switch for the sun / moon shadow map (`false` = no shadow map at any tier). Survives `quality:change` (the map size comes from `G.quality` only while enabled) |
+| `nightLevels` | the night lighting constants (live object, tuning / tests): `key` moon + city-glow key light, `keyBase` share without the moon, `keyOvercast` cut under full cloud, `shadowFill` share of the key still reaching shadowed ground (`LightShadow.intensity`), `amb` blue-sky / `bounce` warm city hemisphere light, `env` extra env-map intensity, `exposure` extra exposure, `toe` / `toeK` night shadow lift (see grade), `flash` lightning hemi boost at night |
 
 **Environment map**: a low-res cube capture of the dome (no clouds' lighting baked from flashes)
 prefiltered with PMREM, **time-sliced over two frames** (capture, then prefilter into a reused
@@ -48,7 +50,19 @@ captured during a lightning flash or while the camera is underwater. Size from `
 
 **Exposure / grade**: the sky writes `G.renderer.grade` every frame (exposure curve brighter at
 night / blue hour and under overcast, warm golden-hour gain, cool night lift, desaturated rain,
-milky fog). Gameplay keeps using `G.renderer.post.set(...)` — both are multiplied.
+milky fog). Gameplay keeps using `G.renderer.post.set(...)` — both are multiplied. While
+`G.renderer.setOverride(scene, cam)` is active (shop / wardrobe preview studio, character
+previews) the sky writes the **neutral** grade instead, so previews look the same at noon and
+midnight.
+
+**Night streets** (22:00 targets: asphalt / pavement around 35–55 / 255 on screen, windows not
+clipped): a soft cool moon / city-sky-glow key light (intensity < 0.6, soft shadows: `shadowFill`), a strong blue sky /
+warm city-bounce hemisphere, a pre-tonemap shadow lift (`grade.toe`, keeps the ACES toe from
+crushing dim lit ground to black), a moderate night exposure, and on the ground the props'
+wider warm lamp pools plus the buildings' window / neon / shop spill (see props.md,
+buildings.md). Lightning lifts the hemisphere / env much less at night than by day (a night
+flash frame stays within ≈ 1.3× the frame mean; by day it stays visible). Everything is gated by
+`nightFactor`, so day frames are unchanged.
 
 **Fog** (global, every built-in and `fog: true` ShaderMaterial): exponential height fog
 (density from weather haze / `fogDensity`, falloff with altitude) whose colour follows the sky
@@ -78,7 +92,9 @@ Debug: `G.debug.skyInfo()`.
 | `windSpeed`, `windBase`, `gust` | m/s with gusts / without; gust 0..1 |
 | `lightning`, `lightningDir` | 0..1 flash brightness; unit `Vector3` towards the last strike |
 | `strike({distance, dir}?)` | forced strike: flash, bolt, thunder `G.audio.play('thunder')` after distance / 343 s. Emits `weather:lightning {dir, distance}` |
-| `strikes`, `instantCount` | counters (diagnostics / followers) |
+| `strikes`, `instantCount` | counters (diagnostics / followers); `G.materials` snaps the snow cover to its target when `instantCount` changes (instant snow ↔ clear shows at once) |
+| `indoors` | true while the player is inside an interior (`G.interiors.isIndoors`, `interior:enter` / `interior:exit`): rain streaks, snow flakes and splashes are hidden, the rain loop is muffled (×0.35) |
+| `visibleRain`, `visibleSnow` | streaks / flakes drawn this frame (0 indoors; diagnostics) |
 | aliases | `overcast` (= cloudCover), `fogAmount` (= fogDensity), `flash` (= lightning), `isRaining`, `isSnowing` |
 
 * Simulation runs in **fixedUpdate**, i.e. before every `update` — `G.materials` (order 16)
@@ -87,7 +103,8 @@ Debug: `G.debug.skyInfo()`.
 * Visuals: GPU-instanced rain streaks / snow flakes in a camera-centred wrapped volume (one draw
   each; counts by `cloudQuality`), streaks stretched along the fall velocity **relative to the
   camera** (correct while driving), wind drift, ≥ 1 px width with alpha compensation; splash
-  ripples on the ground near the camera; lightning bolt ribbon in the sky.
+  ripples on the ground near the camera; lightning bolt ribbon in the sky. Snow flake caps per
+  tier: 3600 / 5000 / 6400 / 7600 (low → ultra).
 * Audio: looped `'rain'` / `'wind'` on the ambient bus, volume by intensity / wind (re-created
   after the audio unlock and `app:visible`), thunder one-shots.
 * Saved with the game (`current`, `wetness`, hold).
@@ -144,7 +161,12 @@ automatic render-scale sharpening), **`radialBlur` 0** (0..1 zoom blur; `speedLi
 little), `bloomStrength` 0.5, `bloomThreshold` 1.0, `bloomKnee` 0.5, `bloomRadius` 0.7.
 
 `G.renderer.grade` (written by the sky, multiplied with post): `exposure`, `saturation`,
-`contrast`, `lift`, `gamma`, `gain`, `tint` (THREE.Color), `rays` (0..1), `sunColor`.
+`contrast`, `lift`, `gamma`, `gain`, `tint` (THREE.Color), `rays` (0..1), `sunColor`, **`toe`**
+/ **`toeK`** (pre-tonemap shadow lift `col *= 1 + toe·k / (col + k)`: strong on dim values,
+≈ none on bright ones; 0 by day, `nightLevels.toe` at night).
+`G.renderer.overrideActive` (true while `setOverride` renders another scene), `resetGrade()`
+(neutral grade: exposure / saturation / contrast 1, no lift / tint / rays / toe); starting an
+override resets the grade too.
 
 Quality changes resize the targets immediately (no one-frame canvas / pixel-ratio race).
 

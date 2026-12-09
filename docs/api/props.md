@@ -14,7 +14,7 @@ far lamps), `prop_place.js` (deterministic placement). Smoke: `tools/smoke.d/52_
 | call | result |
 | --- | --- |
 | `kinds` | array of kind names (60, incl. spawn-only `can`, `cash`) |
-| `defs` | `{kind: def}` — `jp` name, `mode`, `mass`, `hp`, `mat`, `brk`, `variants`, `interact`, `carryable`, `flammable`, `explode`, `lamp`, `col(v)` |
+| `defs` | `{kind: def}` — `jp` name, `mode`, `mass`, `hp`, `mat`, `brk`, `breakAs`, `glass`, `variants`, `interact`, `carryable`, `flammable`, `explode`, `lamp`, `col(v)` |
 | `spawn(kind, pos, yaw = 0, {dynamic, velocity, variant, amount})` | free prop entity (dynamic body when `dynamic` or a light kind, else a fixed collider that breaks away). `pos.y = NaN` → ground. Max 60 free props (oldest spawn-only ones recycled). |
 | `nearest(pos, r = 10, kind?)` | prop entity (made on demand) or `null` |
 | `query(pos, r, kind?)` | `[prop entity]` within `r` |
@@ -22,6 +22,10 @@ far lamps), `prop_place.js` (deterministic placement). Smoke: `tools/smoke.d/52_
 | `breakAll(pos, r, info?)` | count; anchored props break away, light ones scatter (`info` like a damage info) |
 | `inspect(pos, r, kind?)` | plain records for tests: `{kind, key, state, moved, dark, x, y, z, yaw, sig, signal:{node, seg, xseg}, free}` |
 | `refreshSignals()` | re-evaluate all visible traffic lights now (normally 4 Hz) |
+| `remove(entity \| id \| key)` | → boolean. Takes a prop away quietly (no debris / events / stimulus): a spawned prop is released, a placed one is gone for the session (like a destroyed one; repaired by `clearArea` / `reset` / the 10-hour repair). Accepts the prop entity, its `G.entities` id or its placement key. `false` for unknown / already gone / carried. Used by the sandbox eraser. |
+| `clearArea(pos, r = 30)` | → count. Clean-up / test isolation: spawned props within `r` are removed, hydrant jets end, moved / broken / removed placed props within `r` go back on their spots intact (glass too; the chunk rebakes them ≈ 1.5 s later), and their saved state is forgotten. |
+| `reset()` | → count. Everything back to a fresh session: all spawned props removed, every placed prop repaired, broken glass restored, saved state cleared, district lights on. |
+| `setDistrictLights(id, on)` / `districtLightsOn(id)` | power cut (`we_sky` 停電): with `on === false` every loaded and later-loaded chunk whose centre lies in district `id` (`G.world.districtAt(...).id`) turns its street-light heads, cones, ground pools, far lamp points and sign / vending / phone panels off; `true` brings them back. `debug:resetState` and `reset()` restore all districts. |
 | `showcaseGroup(kinds?, {variants, spacing, perRow})` | `THREE.Group` of the models for screenshots; `group.userData.dispose()` |
 | `stats()` | `{chunks0, chunks1, records, visible, meshes, tris, colliders, lamps, entities, bodies, awake, dyn, free, jets, saved, signals}` (also `G.debug.register('props')`) |
 
@@ -52,7 +56,17 @@ vehicle can touch, i.e. below 3.2 m — a street light's or signal's overhead ar
 the reachable parts only, so traffic passing under an arm never topples the pole.
 Hooks: `takeDamage(amount, info)`, `onBreak(info)`, `ignite / extinguish`,
 `getInteractions(player)`, `getSeat(player)` (bench, bus shelter → 「座る」 via `G.interaction`),
-`onCarry / onDrop / onThrow`.
+`onCarry / onDrop / onThrow`, `glassBroken` (shelter / booth glass gone).
+
+**Breakables / glass** (`G.destruction`): kinds with `breakAs` (static `brk: 'none'` furniture that
+should still give way: bicycle rack, swing, slide, small torii, billboard → `'topple'`; drinking
+fountain, fence → `'shatter'`) or `glass` panes are registered with
+`G.destruction.registerBreakable(entity, {material, hp})` while their entity exists, so bullets /
+blasts / `G.destruction.break` work on them. `glass: [[x, y, z, w, h, nx, nz], …]` (prop frame)
+panes — bus shelter back wall, phone booth's four sides — are registered with
+`G.destruction.registerGlass` while the entity is near; breaking one (bullet, blast,
+`breakGlassAt`) removes the prop's whole glass bucket (tempered glass), remembered for the session
+like other damage.
 
 Interactions: vending 「買う ¥120」 (drops a can, 「飲む」 heals), kick / break → cans spill;
 bin / bags 「あさる」 (yen, a can or nothing; 'rummage' stimulus); bicycle 「乗る」 (spawns a
@@ -85,7 +99,10 @@ Per LOD0 chunk ≤ 6 merged bucket meshes (paint, small, sign atlas, glass, clot
 chunks keep only far lamp points. Detail buckets cull per chunk beyond 140 / 220 m. Moved props
 are drawn by a global dynamic `BatchedMesh` pool and rebaked into their chunk when they come to
 rest. Night: lamp heads, sign / vending / phone panels and lanterns glow (`G.sky` night factor),
-soft light cones and ground pools; far lamps as points. Measured: ~12 draw calls and
+soft light cones and warm ground pools (radius × 2.2 of the lamp's reach, ≤ 10 m, sodium-warm
+tint, soft wide falloff — the main light on night pavements); far lamps as points. A chunk in a
+district with its lights cut (`setDistrictLights`) swaps to unlit paint / sign materials and hides
+its glow bucket. Measured: ~12 draw calls and
 ~100–160 k triangles added in dense downtown.
 
 ## Placement rules
