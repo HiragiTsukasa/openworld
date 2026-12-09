@@ -29,6 +29,7 @@ const CSS = `
 .mg-marker.edge .mk-lbl{display:none}
 .mg-marker.edge .mk-pin::after{display:none}
 .mg-marker.near{opacity:.35}
+.mg-marker.near .mk-lbl,.mg-marker.near .mk-dst{display:none}
 .mg-bubble{position:absolute;left:0;top:0;max-width:200px;padding:7px 11px;border-radius:14px;background:#fbfcff;color:#141722;
   font:700 13px/1.4 var(--mg-font);box-shadow:0 4px 14px rgba(0,0,0,.35);text-align:center;white-space:normal;word-break:break-word;
   will-change:transform,opacity;transform-origin:50% 100%}
@@ -44,12 +45,14 @@ const CSS = `
 .mg-float.crit{color:#ffd23f;font-size:24px}
 .mg-float.damage{color:#fff}
 .mg-lock{position:absolute;left:0;top:0;width:0;height:0;will-change:transform;display:none}
-.mg-lock i{position:absolute;width:14px;height:14px;border:2.5px solid var(--mg-coral);filter:drop-shadow(0 0 4px rgba(255,61,113,.7))}
+.mg-lock{filter:drop-shadow(0 0 1px rgba(0,0,0,.95)) drop-shadow(0 1px 2px rgba(0,0,0,.6))}
+.mg-lock i{position:absolute;width:10px;height:10px;border:3px solid var(--mg-coral);box-sizing:border-box}
+.mg-lock::before{content:"";position:absolute;left:-2.5px;top:-2.5px;width:5px;height:5px;border-radius:50%;background:#fff;box-shadow:0 0 0 1.5px var(--mg-coral)}
 .mg-lock i.a{left:calc(var(--s) / -2);top:calc(var(--s) / -2);border-right:0;border-bottom:0}
 .mg-lock i.b{right:calc(var(--s) / -2);top:calc(var(--s) / -2);border-left:0;border-bottom:0}
 .mg-lock i.c{left:calc(var(--s) / -2);bottom:calc(var(--s) / -2);border-right:0;border-top:0}
 .mg-lock i.d{right:calc(var(--s) / -2);bottom:calc(var(--s) / -2);border-left:0;border-top:0}
-.mg-lock .hb{position:absolute;left:-22px;width:44px;top:calc(var(--s) / 2 + 6px);height:4px;border-radius:2px;background:rgba(0,0,0,.5);overflow:hidden}
+.mg-lock .hb{position:absolute;left:-20px;width:40px;top:calc(var(--s) / 2 + 5px);height:4px;border-radius:2px;background:rgba(0,0,0,.6);overflow:hidden}
 .mg-lock .hb b{display:block;height:100%;background:var(--mg-coral);transform-origin:left center}
 `;
 
@@ -66,6 +69,14 @@ let lockNode = null;
 let lockBar = null;
 const lock = { manual: null, target: null, size: -1, x: -1e4, y: -1e4, hp: -1 };
 const view = { w: 390, h: 844, top: 120, bottom: 220 };
+/** local PRNG (cosmetic jitter never consumes the seeded gameplay Math.random) */
+let prng = 0x2545f491;
+function rand() {
+  prng ^= prng << 13;
+  prng ^= prng >>> 17;
+  prng ^= prng << 5;
+  return (prng >>> 0) / 4294967296;
+}
 
 const BEAM_VS = `
 varying float vY;
@@ -103,7 +114,7 @@ function colorStr(c, fallback) {
   return typeof c === 'string' && c ? c : fallback;
 }
 
-function makeFx(rec, color, radius) {
+function makeFx(rec, color, radius, wantBeam) {
   if (!G.scene) return;
   if (!beamGeo) {
     beamGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1, true);
@@ -115,12 +126,14 @@ function makeFx(rec, color, radius) {
   const common = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false };
   const beamMat = new THREE.ShaderMaterial(Object.assign({ vertexShader: BEAM_VS, fragmentShader: BEAM_FS, side: THREE.DoubleSide, uniforms: { uColor: { value: col }, uOpacity: { value: 0.5 }, uTime: { value: 0 } } }, common));
   const ringMat = new THREE.ShaderMaterial(Object.assign({ vertexShader: RING_VS, fragmentShader: RING_FS, uniforms: { uColor: { value: col }, uOpacity: { value: 0.9 }, uTime: { value: 0 } } }, common));
-  const beam = new THREE.Mesh(beamGeo, beamMat);
+  const beam = wantBeam ? new THREE.Mesh(beamGeo, beamMat) : null;
+  if (!beam) beamMat.dispose();
   const ring = new THREE.Mesh(ringGeo, ringMat);
   const r = radius > 0 ? radius : 1.6;
-  beam.scale.set(r * 0.55, 70, r * 0.55);
+  if (beam) beam.scale.set(r * 0.55, 70, r * 0.55);
   ring.scale.set(r, 1, r);
   for (const m of [beam, ring]) {
+    if (!m) continue;
     m.layers.set(CONFIG.LAYER_UI3D);
     m.renderOrder = 20;
     m.frustumCulled = false;
@@ -198,6 +211,9 @@ function clampEdge() {
   const s = Math.min(mx / Math.max(1e-3, Math.abs(dx)), Math.max(20, my) / Math.max(1e-3, Math.abs(dy)));
   scr.x = view.w / 2 + dx * s;
   scr.y = view.h / 2 + dy * s;
+  // never above the objective card / below the bottom stack (small screens: the band is narrow)
+  if (scr.y < view.top) scr.y = view.top;
+  if (scr.y > view.h - view.bottom) scr.y = view.h - view.bottom;
   return (Math.atan2(dx, -dy) * 180) / Math.PI;
 }
 
@@ -229,7 +245,7 @@ function bubblePool() {
     const node = el('div', { class: 'mg-bubble' });
     node.style.display = 'none';
     layer.appendChild(node);
-    bubbles.push({ node, entity: null, expire: 0, t0: 0, vis: false, sx: -1e4, sy: -1e4, smode: '', op: -1, style: '' });
+    bubbles.push({ node, entity: null, expire: 0, t0: 0, vis: false, sx: -1e4, sy: -1e4, smode: '', op: -1, style: '', bw: 0, bh: 0, d: 0, x: 0, y: 0, s: 1, on: false });
   }
   for (let i = 0; i < 24; i++) {
     const node = el('div', { class: 'mg-float' });
@@ -260,6 +276,7 @@ function speechBubble(entity, text, duration = 3, opts) {
   }
   b.entity = entity;
   b.node.textContent = String(text);
+  b.bw = 0; // re-measured on the next frame it shows
   const style = opts && opts.style ? opts.style : /[!！]{1,}$/.test(String(text)) && String(text).length < 10 ? 'shout' : '';
   if (style !== b.style) {
     b.style = style;
@@ -292,7 +309,7 @@ function floatText(pos, text, opts) {
   f.z = pos.z;
   f.t0 = G.time.now;
   f.dur = o.duration > 0 ? o.duration : 1.2;
-  f.jx = (Math.random() - 0.5) * 30;
+  f.jx = (rand() - 0.5) * 30;
   f.op = -1;
   const t = String(text);
   const kind = o.kind || (t[0] === '+' && t.indexOf('¥') >= 0 ? 'money' : t[0] === '+' ? 'heal' : 'damage');
@@ -317,8 +334,14 @@ function frame() {
   }
   view.w = renderer.width || view.w;
   view.h = renderer.height || view.h;
-  view.top = Math.min(view.h * 0.3, 150);
-  view.bottom = Math.min(view.h * 0.42, (G.touch && G.touch.clusterHeight ? G.touch.clusterHeight : 120) + 40);
+  // pins stay inside the free middle of the HUD layout: below the top clusters and the objective
+  // card, above the bottom stack (controls, prompt, subtitle)
+  const st = G.hud && G.hud.stage;
+  const stTop = st ? Math.max(st.top || 0, st.objBottom ? st.objBottom + 6 : 0) : 0;
+  view.top = stTop > 40 && stTop < view.h * 0.6 ? stTop + 22 : Math.min(view.h * 0.3, 150);
+  const stBot = st && st.stackTop > view.h * 0.4 && st.stackTop <= view.h ? view.h - st.stackTop + 10 : 0;
+  view.bottom = stBot > 0 ? Math.min(view.h * 0.5, stBot) : Math.min(view.h * 0.42, (G.touch && G.touch.clusterHeight ? G.touch.clusterHeight : 120) + 40);
+  const bannerUp = !!ui.bannerShown;
   cam.updateMatrixWorld();
   _cam.setFromMatrixPosition(cam.matrixWorld);
   const now = G.time.now;
@@ -327,23 +350,33 @@ function frame() {
   markers.forEach((m) => {
     if (!targetPos(m, _p)) {
       show(m, false);
-      if (m.beam) m.beam.visible = m.ring.visible = false;
+      if (m.beam) m.beam.visible = false;
+      if (m.ring) m.ring.visible = false;
       return;
     }
     const dx = _p.x - _cam.x;
     const dz = _p.z - _cam.z;
     const dist = Math.sqrt(dx * dx + (_p.y - _cam.y) * (_p.y - _cam.y) + dz * dz);
-    if (m.beam) {
+    if (m.ring) {
       const fxOn = !hidden && dist < m.fxRange;
-      m.beam.visible = m.ring.visible = fxOn;
+      m.ring.visible = fxOn;
+      const gy = m.entity ? _p.y : _p.y + 0.05;
       if (fxOn) {
-        const gy = m.entity ? _p.y : _p.y + 0.05;
-        m.beam.position.set(_p.x, gy, _p.z);
         m.ring.position.set(_p.x, gy + 0.06, _p.z);
-        const near = Math.max(0.12, Math.min(1, (Math.hypot(dx, dz) - m.radius) / (m.radius * 6 + 10)));
-        m.beam.material.uniforms.uOpacity.value = 0.55 * near;
-        m.beam.material.uniforms.uTime.value = now;
         m.ring.material.uniforms.uTime.value = now;
+      }
+      if (m.beam) {
+        // the beam fades in with camera distance: never drawn with the camera inside / at it
+        // (a screen-filling slab), full strength from ~18 m out
+        const k = (Math.hypot(dx, dz) - m.radius * 0.55 - 0.8) / 16;
+        const op = k <= 0 ? 0 : k >= 1 ? 1 : k * k * (3 - 2 * k);
+        const on = fxOn && op > 0.02;
+        m.beam.visible = on;
+        if (on) {
+          m.beam.position.set(_p.x, gy, _p.z);
+          m.beam.material.uniforms.uOpacity.value = 0.55 * op;
+          m.beam.material.uniforms.uTime.value = now;
+        }
       }
     }
     if (hidden || dist > m.maxDist) {
@@ -353,7 +386,7 @@ function frame() {
     project(cam, _p.x, _p.y + m.height, _p.z);
     let edge = false;
     let ang = 0;
-    if (!scr.onScreen || scr.y < view.top * 0.6 || scr.y > view.h - view.bottom * 0.8) {
+    if (!scr.onScreen || scr.y < view.top || scr.y > view.h - view.bottom * 0.8) {
       if (!m.edge) {
         show(m, false);
         return;
@@ -374,7 +407,9 @@ function frame() {
       }
       place(m.node, m, scr.x, scr.y, 'translate(-50%,-50%)');
     } else place(m.node, m, scr.x, scr.y, 'translate(-50%,-100%)');
-    const near = dist < m.minDist;
+    // near = the player stands at it (its contextual button names it): pin only, faded
+    const pl = G.player && G.player.pos;
+    const near = (pl ? Math.hypot(_p.x - pl.x, _p.z - pl.z) : dist) < m.minDist;
     if (near !== m.isNear) {
       m.isNear = near;
       m.node.classList.toggle('near', near);
@@ -388,10 +423,14 @@ function frame() {
     }
   });
 
-  // ---- bubbles
+  // ---- bubbles: only the nearest two on screen (the farther one stacks above the nearer when they
+  // would overlap); all fade out while a banner holds the stage
+  let n1 = null;
+  let n2 = null;
   for (let i = 0; i < bubbles.length; i++) {
     const b = bubbles[i];
     const e = b.entity;
+    b.on = false;
     if (!e) continue;
     if (now >= b.expire || !e.pos || e.alive === false || (e.id !== undefined && G.entities && !G.entities.has(e))) {
       b.entity = null;
@@ -404,13 +443,47 @@ function frame() {
     const dz = e.pos.z - _cam.z;
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     project(cam, e.pos.x, top, e.pos.z);
-    if (hidden || !scr.onScreen || dist > 42) {
+    if (hidden || bannerUp || !scr.onScreen || dist > 42) {
+      show(b, false);
+      continue;
+    }
+    b.on = true;
+    b.d = dist;
+    b.x = scr.x;
+    b.y = scr.y;
+    b.s = Math.max(0.62, Math.min(1, 11 / Math.max(1, dist)));
+    if (!n1 || dist < n1.d) {
+      n2 = n1;
+      n1 = b;
+    } else if (!n2 || dist < n2.d) n2 = b;
+  }
+  for (let i = 0; i < bubbles.length; i++) {
+    const b = bubbles[i];
+    if (!b.on) continue;
+    if (b !== n1 && b !== n2) {
       show(b, false);
       continue;
     }
     show(b, true);
-    const s = Math.max(0.62, Math.min(1, 11 / Math.max(1, dist)));
-    place(b.node, b, scr.x, scr.y, 'translate(-50%,-100%) scale(' + s.toFixed(2) + ')');
+    if (!b.bw) {
+      // one layout read per text change
+      b.bw = b.node.offsetWidth || 120;
+      b.bh = (b.node.offsetHeight || 34) + 8;
+    }
+  }
+  if (n1 && n2) {
+    const w1 = n1.bw * n1.s;
+    const h1 = n1.bh * n1.s;
+    const w2 = n2.bw * n2.s;
+    const h2 = n2.bh * n2.s;
+    const overlapX = Math.abs(n1.x - n2.x) < (w1 + w2) / 2 + 4;
+    const overlapY = n2.y > n1.y - h1 - 4 && n2.y - h2 < n1.y + 4;
+    if (overlapX && overlapY) n2.y = n1.y - h1 - 4;
+  }
+  for (let i = 0; i < bubbles.length; i++) {
+    const b = bubbles[i];
+    if (!b.on || (b !== n1 && b !== n2)) continue;
+    place(b.node, b, b.x, b.y, 'translate(-50%,-100%) scale(' + b.s.toFixed(2) + ')');
     const left = b.expire - now;
     const op = left < 0.35 ? Math.round((left / 0.35) * 10) / 10 : 1;
     if (op !== b.op) {
@@ -462,7 +535,7 @@ function lockFrame(cam, hidden) {
     return;
   }
   const h = t.height || (t.type === 'vehicle' ? 1.6 : 1.8);
-  project(cam, t.pos.x, t.pos.y + h * 0.55, t.pos.z);
+  project(cam, t.pos.x, t.pos.y + h * (t.type === 'vehicle' ? 0.5 : 0.62), t.pos.z);
   if (!scr.onScreen) {
     lockNode.style.display = 'none';
     lock.target = null;
@@ -472,7 +545,8 @@ function lockFrame(cam, hidden) {
   const cy = scr.y;
   const dist = Math.max(1, Math.hypot(t.pos.x - _cam.x, t.pos.z - _cam.z));
   const fovK = view.h / (2 * Math.tan(((cam.fov || 70) * Math.PI) / 360));
-  const size = Math.round(Math.max(34, Math.min(170, ((Math.max(h, (t.radius || 0.5) * 2) * fovK) / dist) * 1.05)) / 2) * 2;
+  // a clear, constant-size bracket (28–36 px, larger when close) instead of a body-sized frame
+  const size = Math.round(Math.max(28, Math.min(36, 28 + (((h * fovK) / dist) - 60) * 0.08)) / 2) * 2;
   if (lock.target !== t) {
     lock.target = t;
     lockNode.style.display = '';
@@ -536,7 +610,7 @@ const markerApi = {
       edge: marker.edge !== false, minDist: marker.minDist > 0 ? marker.minDist : 6, maxDist: marker.maxDist > 0 ? marker.maxDist : 6000,
       keepDead: marker.keepDead !== false, beam: null, ring: null, radius: 0, fxRange: marker.fxRange > 0 ? marker.fxRange : 1400,
     };
-    if (marker.beam || marker.ring) makeFx(rec, color, marker.radius);
+    if (marker.beam || marker.ring) makeFx(rec, color, marker.radius, marker.beam !== undefined ? !!marker.beam : true);
     markers.set(marker.id, rec);
     return marker.id;
   },

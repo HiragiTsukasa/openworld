@@ -312,7 +312,7 @@ export const activities = registerSystem({
         return false;
       }
     } else {
-      if (G.ui && a.name) G.ui.banner(a.name, a.description || a.desc || '', { style: 'mission', duration: 3 });
+      if (G.ui && a.name) G.ui.banner(a.name, a.description || a.desc || '', { style: 'activity', kicker: a.typeLabel || 'アクティビティ', duration: 3 });
       call(a, 'onStart', a);
     }
     const r = records[id] || (records[id] = { best: null, medal: 0, count: 0, wins: 0 });

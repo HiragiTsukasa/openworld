@@ -10,11 +10,14 @@
 
 import { G, registerSystem, reportError } from '../core/game.js';
 import { formatYen } from '../core/mathx.js';
-import { ICONS, ICON_GROUPS, icon, iconPath, drawIcon, weaponIcon } from './icons.js';
+import { ICONS, ICON_GROUPS, icon, iconPath, drawIcon, weaponIcon, registerIcon, onIconRegistered } from './icons.js';
 
-export { ICONS, ICON_GROUPS, icon, iconPath, drawIcon, weaponIcon };
+export { ICONS, ICON_GROUPS, icon, iconPath, drawIcon, weaponIcon, registerIcon };
 
 const ICON_NAMES = Object.keys(ICONS);
+onIconRegistered((name, isNew) => {
+  if (isNew) ICON_NAMES.push(name);
+});
 
 // ------------------------------------------------------------------------------------------------
 // DOM helpers
@@ -719,6 +722,12 @@ export const ui = registerSystem({
   panelOpen: null,
 
   icon,
+  /**
+   * registerIcon(name, svg, {override}) → bool — adds an inline SVG icon (24×24 stroke markup, or a
+   * whole `<svg>` string) usable everywhere (`icon()`, toasts, blips, canvas `drawIcon`). Existing
+   * names are kept unless `override: true`.
+   */
+  registerIcon,
   el,
   esc,
   injectCSS,

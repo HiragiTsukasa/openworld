@@ -484,12 +484,16 @@ function rankOf(id) {
 
 // ---- offer chip (get into a job vehicle) ------------------------------------------------------------
 const CSS = `
-.mis-jobchip{position:absolute;left:50%;bottom:calc(var(--sab,0px) + 228px);transform:translateX(-50%) translateY(12px);opacity:0;
+.mis-jobchip{position:absolute;left:50%;bottom:var(--mg-stack-b,calc(var(--sab,0px) + 228px));transform:translateX(-50%) translateY(12px);opacity:0;max-width:calc(100% - 24px);
   display:flex;align-items:center;gap:10px;padding:10px 16px 10px 12px;border-radius:999px;pointer-events:auto;cursor:pointer;
   background:rgba(14,10,28,.78);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.14);
   box-shadow:0 10px 30px rgba(0,0,0,.45),0 0 0 1px rgba(255,61,113,.25) inset;color:#fff;font:800 14px/1.2 var(--mg-font,sans-serif);
   transition:opacity .25s ease,transform .25s ease;white-space:nowrap}
 .mis-jobchip.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.mis-jobchip.free{left:0;bottom:auto;transform:translateY(12px)}
+.mis-jobchip.free.on{transform:none}
+.mis-jobchip>span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mis-jobchip .s{overflow:hidden;text-overflow:ellipsis}
 .mis-jobchip .ic{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--c,#FF3D71);color:#0b0716}
 .mis-jobchip .s{display:block;font-size:11px;font-weight:700;color:rgba(255,255,255,.62);margin-top:2px}
 .mis-jobchip kbd{margin-left:4px;padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.12);font:700 11px/1 var(--mg-num,monospace)}
@@ -514,10 +518,87 @@ function showChip(sys, jobId) {
   }
   chipJob = jobId;
   chip.style.setProperty('--c', def.color);
-  chip.innerHTML = '<span class="ic">' + icon(def.icon, 20) + '</span><span>仕事を始める: ' + def.name + '<span class="s">' + def.desc.split('。')[0] + '</span></span><kbd>J</kbd>';
+  const touch = isTouchUi();
+  // the J key only exists on a keyboard
+  chip.innerHTML = '<span class="ic">' + icon(def.icon, 20) + '</span><span>仕事を始める: ' + def.name + '<span class="s">' + def.desc.split('。')[0] + '</span></span>' + (touch ? '' : '<kbd>J</kbd>');
   chip.classList.add('on');
   chipT = 9;
+  chipPlaceT = 0;
+  placeChip();
 }
+
+function isTouchUi() {
+  const r = G.ui && G.ui.root;
+  return !!(r && r.classList && r.classList.contains('mg-touch')) || !!(G.input && G.input.isTouch);
+}
+
+/** viewport rects of the visible on-screen controls (touch.js owns them; read-only) */
+function controlRects(out) {
+  out.length = 0;
+  const layer = G.ui && G.ui.layer ? G.ui.layer('controls') : null;
+  if (!layer || (G.touch && G.touch.visible === false)) return out;
+  const nodes = layer.querySelectorAll('.mg-tb, .mg-sld');
+  for (let i = 0; i < nodes.length; i++) {
+    const r = nodes[i].getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) out.push(r);
+  }
+  return out;
+}
+const _rects = [];
+
+/**
+ * placeChip() — touch: the lowest free slot (centre, left or right) above the bottom of the screen
+ * that intersects no visible touch control (heli lift slider, 降りる …) and stays under the HUD's
+ * objective / banner stage; desktop: centred on top of the HUD's bottom stack (CSS).
+ */
+function placeChip() {
+  if (!chip) return;
+  if (!isTouchUi()) {
+    chip.classList.remove('free');
+    chip.style.left = '';
+    chip.style.top = '';
+    return;
+  }
+  safe(() => {
+    const host = chip.parentNode;
+    if (!host) return;
+    const fr = host.getBoundingClientRect();
+    if (fr.height < 1) return;
+    chip.classList.add('free');
+    const cw = chip.offsetWidth;
+    const ch = chip.offsetHeight;
+    const obs = controlRects(_rects);
+    const M = 8;
+    const freeAt = (x, y) => {
+      for (let i = 0; i < obs.length; i++) {
+        const r = obs[i];
+        if (x < r.right - fr.left + M && x + cw > r.left - fr.left - M && y < r.bottom - fr.top + M && y + ch > r.top - fr.top - M) return false;
+      }
+      return true;
+    };
+    const st = G.hud && G.hud.stage;
+    const minY = st && st.free > 0 && st.free < fr.height * 0.7 ? st.free : fr.height * 0.3;
+    const sab = G.ui.safeInsets ? G.ui.safeInsets().bottom || 0 : 0;
+    const xc = Math.round((fr.width - cw) / 2);
+    const xs = [xc, 12, Math.round(fr.width - cw - 12)];
+    let px = xc;
+    let py = Math.round(minY);
+    let found = false;
+    for (let y = Math.round(fr.height - sab - ch - 12); y >= minY && !found; y -= 6) {
+      for (let k = 0; k < xs.length; k++) {
+        const x = xs[k];
+        if (x < 0 || !freeAt(x, y)) continue;
+        px = x;
+        py = y;
+        found = true;
+        break;
+      }
+    }
+    chip.style.left = Math.max(0, px) + 'px';
+    chip.style.top = py + 'px';
+  }, 'placeChip');
+}
+let chipPlaceT = 0;
 
 function hideChip() {
   chipJob = null;
@@ -538,6 +619,13 @@ function depotPlace(def, from) {
   const p = poiNear(def.depot, from.x, from.z, { max: 70, fallback: false });
   if (!p) return null;
   const s = poiFront(p, 3);
+  if (def.depot === 'hospital' || def.depot === 'police_station') {
+    // the player respawns at these doors: the depot ring sits beside the entrance, not on it
+    const yaw = Number(p.yaw) || 0;
+    s.x += Math.cos(yaw) * 6;
+    s.z -= Math.sin(yaw) * 6;
+    s.y = groundY(s.x, s.z);
+  }
   s.name = p.name;
   return s;
 }
@@ -568,7 +656,7 @@ function scanDepots(sys) {
         },
       };
       if (G.entities) G.entities.add(ent);
-      if (G.ui && G.ui.marker) G.ui.marker.add({ id: 'misjob_' + def.id, pos: { x: place.x, y: groundY(place.x, place.z), z: place.z }, icon: def.icon, color: def.color, label: '仕事: ' + def.name, beam: false, ring: true, radius: 1.6, maxDist: 70 });
+      if (G.ui && G.ui.marker) G.ui.marker.add({ id: 'misjob_' + def.id, pos: { x: place.x, y: groundY(place.x, place.z), z: place.z }, icon: def.icon, color: def.color, label: '仕事: ' + def.name, beam: false, ring: true, radius: 1.6, maxDist: 70, minDist: 5 });
       depots.set(def.id, { ent, pos: { x: place.x, z: place.z } });
     }
   }
@@ -848,6 +936,14 @@ export const jobs = {
     if (chipT > 0) {
       chipT -= dt;
       if (chipT <= 0 || sys.run || !G.player || !G.player.vehicle) hideChip();
+      else {
+        // controls change with the vehicle context (heli slider …): keep the chip in a free slot
+        chipPlaceT -= dt;
+        if (chipPlaceT <= 0) {
+          chipPlaceT = 0.5;
+          placeChip();
+        }
+      }
     }
     depotScan -= dt;
     if (depotScan <= 0) {

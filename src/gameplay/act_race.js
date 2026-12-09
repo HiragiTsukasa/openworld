@@ -646,7 +646,7 @@ const raceActivity = {
     });
     raceHud.show(def.name);
     raceHud.set({ place: mode === 'race' ? d.rivals.length + 1 : 1, total: d.rivals.length + 1, lap: 1, laps: course.laps, time: 0, best: activitiesRec(def.id), gap: null, progress: 0, cps: course.pts.length });
-    if (G.ui && G.ui.banner) G.ui.banner(def.name, (mode === 'race' ? 'レース ・ ' + tier.label : 'タイムアタック') + ' ・ ' + fmtDist(course.length) + (d.bet ? ' ・ 賭け ' + yen(d.bet) : ''), { style: 'mission', duration: 2.6 });
+    if (G.ui && G.ui.banner) G.ui.banner(def.name, fmtDist(course.length) + (course.laps > 1 ? ' ・ ' + course.laps + '周' : '') + (d.bet ? ' ・ 賭け ' + yen(d.bet) : ''), { style: 'activity', kicker: mode === 'race' ? 'レース ・ ' + tier.label : 'タイムアタック', duration: 2.6 });
     showCp(s);
     return true;
   },
@@ -863,7 +863,8 @@ function finishRace(s) {
   const rows = [{ name: 'あなた', t: time, me: true }];
   for (const r of d.rivals) rows.push({ name: r.name, t: r.finished ? r.finishT : null, prog: r.prog });
   rows.sort((a, b) => (a.t !== null && b.t !== null ? a.t - b.t : a.t !== null ? -1 : b.t !== null ? 1 : (b.prog || 0) - (a.prog || 0)));
-  const standings = rows.map((r, k) => k + 1 + '. ' + r.name + (r.t !== null ? ' ' + fmtMs(r.t) : ' —')).join('  ');
+  // segments (G.ui.result renders each unbroken): never a lone dash on its own line
+  const standings = rows.map((r, k) => k + 1 + '. ' + r.name + (r.t !== null ? ' ' + fmtMs(r.t) : ' 走行中'));
   // medal: by time (gold = vRef pace) or by place
   const goldT = d.course.length / T.vRef;
   const th = [goldT, goldT / 0.82, goldT / 0.66];

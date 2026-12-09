@@ -68,6 +68,8 @@ const CSS = `
 .mg-alt b{font:800 16px var(--mg-num);color:#fff;font-variant-numeric:tabular-nums}
 .mg-stall{display:none;margin-left:auto;padding:3px 7px;border-radius:6px;background:var(--mg-coral);color:#fff;font:800 11px var(--mg-font);animation:mg-blink .5s infinite}
 .mg-stall.on{display:inline-block}
+.mg-flaps{display:none;padding:1px 6px;border-radius:5px;background:rgba(45,226,230,.18);color:var(--mg-cyan);font:800 10px var(--mg-num);letter-spacing:.04em}
+.mg-flaps.on{display:inline-block}
 /* ---- top-right ---- */
 .mg-tr{position:absolute;right:calc(var(--sar,0px) + 12px);top:calc(var(--sat,0px) + 10px);display:flex;flex-direction:column;align-items:flex-end;gap:5px;
   transform:scale(var(--mg-hud-scale,1));transform-origin:100% 0}
@@ -106,7 +108,7 @@ const CSS = `
 .mg-hud[data-mode=vehicle] .mg-weapon,.mg-hud[data-mode=aircraft] .mg-weapon,.mg-hud[data-mode=boat] .mg-weapon{display:none}
 /* ---- flow: objective + feed ---- */
 .mg-flow{position:absolute;left:calc(var(--sal,0px) + 10px);right:calc(var(--sar,0px) + 10px);top:var(--mg-flow-top);display:flex;flex-direction:column;align-items:center;gap:6px}
-.mg-objective{display:flex;align-items:flex-start;gap:9px;width:min(100%,400px);padding:8px 12px 9px 10px;border-radius:13px;
+.mg-objective{display:flex;align-items:flex-start;gap:9px;width:min(100%,400px);padding:8px 12px 9px 10px;border-radius:13px;transition:opacity .2s,visibility .2s;
   background:linear-gradient(90deg,rgba(255,61,113,.22),rgba(12,14,26,.68) 38%);border:1px solid rgba(255,61,113,.35);
   box-shadow:0 6px 18px rgba(0,0,0,.35);animation:mg-slide-down .3s}
 .mg-objective .oi{flex:none;width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--mg-coral);color:#fff;margin-top:1px}
@@ -121,6 +123,8 @@ const CSS = `
 .mg-objective.mini .ot{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mg-objective.mini .os{flex:none;font:700 11.5px var(--mg-num);font-variant-numeric:tabular-nums;color:var(--mg-yellow)}
 .mg-objective.flash{animation:mg-obj-flash .9s}
+/* a big banner that cannot fit under the objective fades it for its duration */
+.mg-hud.mg-obj-yield .mg-objective{opacity:0;visibility:hidden}
 @keyframes mg-obj-flash{0%{box-shadow:0 0 0 0 rgba(255,61,113,.8)}100%{box-shadow:0 0 0 14px rgba(255,61,113,0)}}
 .mg-feed{display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:min(100%,400px)}
 @container mghud (max-width: 560px){#ui.mg-touch .mg-feed{width:calc(100% - 62px);align-self:flex-start}}
@@ -137,11 +141,17 @@ const CSS = `
 .mg-toast.money .tt{color:#ffe79a}
 .mg-toast.hint{border-color:rgba(45,226,230,.45);background:linear-gradient(180deg,rgba(14,40,48,.88),rgba(8,16,24,.86))}
 .mg-toast.out{animation:mg-toast-out .3s forwards}
+.mg-toast .tn{flex:none;margin-left:2px;padding:1px 7px;border-radius:9px;background:rgba(255,255,255,.14);font:800 11.5px var(--mg-num);color:#fff}
+.mg-toast .tn:empty{display:none}
 @keyframes mg-toast-in{from{transform:translateY(-12px) scale(.96);opacity:0}to{transform:none;opacity:1}}
 @keyframes mg-toast-out{to{transform:translateY(-8px);opacity:0}}
-.mg-radio{display:none;align-items:center;gap:10px;padding:7px 16px 7px 7px;max-width:100%;
+/* radio popup: own slot on top of the bottom stack (never in the objective flow), hidden during big banners */
+.mg-radio{position:absolute;left:0;right:0;margin:0 auto;width:max-content;max-width:calc(100% - 32px);
+  bottom:var(--mg-radio-b,calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 14px));display:none;align-items:center;gap:10px;padding:7px 16px 7px 7px;
   border-radius:16px;background:linear-gradient(120deg,rgba(122,92,255,.62),rgba(255,61,113,.5));border:1px solid rgba(255,255,255,.2);
-  box-shadow:0 10px 26px rgba(0,0,0,.4);white-space:nowrap;animation:mg-slide-down .3s}
+  box-shadow:0 10px 26px rgba(0,0,0,.4);white-space:nowrap;animation:mg-slide-up .3s;transition:opacity .2s,visibility .2s}
+.mg-hud.mg-big .mg-radio{opacity:0;visibility:hidden}
+.mg-radio .rn,.mg-radio .rg{overflow:hidden;text-overflow:ellipsis}
 .mg-radio.on{display:flex}
 .mg-radio .ri{width:34px;height:34px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.3)}
 .mg-radio .rn{font-weight:800;font-size:15px}
@@ -162,8 +172,11 @@ const CSS = `
   animation:mg-ban-line .7s .1s cubic-bezier(.2,.9,.3,1) both}
 .mg-banner.area .bs{margin-top:0;color:var(--mg-cyan);font-size:13px}
 .mg-banner.mission .bk{background:var(--mg-coral);color:#fff}
-.mg-banner.mission .bt{font-size:32px;color:#fff}
-.mg-banner.mission .band,.mg-banner.fail .band,.mg-banner.pass .band,.mg-banner.down .band,.mg-banner.busted .band{position:absolute;left:0;right:0;top:50%;height:120px;margin-top:-60px;z-index:-1;
+.mg-banner.mission .bt,.mg-banner.activity .bt{font-size:32px;color:#fff}
+.mg-banner.activity .bk{background:var(--mg-cyan);color:#04181b}
+.mg-banner.activity .bs{color:#bff7f8}
+.mg-banner .bt{max-width:calc(100% - 28px);overflow-wrap:anywhere;line-break:strict;word-break:auto-phrase}
+.mg-banner.activity .band,.mg-banner.mission .band,.mg-banner.fail .band,.mg-banner.pass .band,.mg-banner.down .band,.mg-banner.busted .band{position:absolute;left:0;right:0;top:50%;height:120px;margin-top:-60px;z-index:-1;
   transform:skewY(-4deg);background:linear-gradient(90deg,transparent,rgba(10,12,22,.78) 18%,rgba(10,12,22,.78) 82%,transparent)}
 .mg-banner.pass .bk{background:var(--mg-yellow);color:#241900}
 .mg-banner.pass .bt{font-size:34px;background:linear-gradient(180deg,#fff6cf,#ffd23f 60%,#f0a400);-webkit-background-clip:text;background-clip:text;color:transparent;
@@ -185,7 +198,7 @@ const CSS = `
 .mg-xhair i{position:absolute;left:-1px;top:-1px;width:2px;height:2px;background:#fff;border-radius:1px;box-shadow:0 0 0 1px rgba(0,0,0,.45)}
 .mg-xhair i.u,.mg-xhair i.d{height:8px;left:-1px}.mg-xhair i.l,.mg-xhair i.r{width:8px;top:-1px}
 .mg-xhair i.u{top:auto;bottom:var(--g)}.mg-xhair i.d{top:var(--g)}.mg-xhair i.l{left:auto;right:var(--g)}.mg-xhair i.r{left:var(--g)}
-.mg-xhair.lock i{background:var(--mg-coral)}
+.mg-xhair.lock i{background:var(--mg-coral);box-shadow:0 0 0 1.5px rgba(0,0,0,.7)}
 .mg-xhair.melee i.u,.mg-xhair.melee i.d,.mg-xhair.melee i.l,.mg-xhair.melee i.r{display:none}
 .mg-hitm{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;opacity:0;color:#fff}
 .mg-hitm.kill{color:var(--mg-coral)}
@@ -197,9 +210,9 @@ const CSS = `
 @keyframes mg-pulse{0%,100%{filter:brightness(1)}40%{filter:brightness(1.6)}}
 /* ---- bottom: prompt, subtitles, keys ---- */
 #ui.mg-touch.mg-act-on .mg-prompt{display:none}
-.mg-prompt:not(.mg-hidden) ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 62px)}
-#ui.mg-touch.mg-act-on .mg-prompt ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 14px)}
-.mg-prompt{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 10px);transform:translateX(-50%);
+.mg-prompt:not(.mg-hidden) ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + var(--mg-bot-x,0px) + 62px)}
+#ui.mg-touch.mg-act-on .mg-prompt ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + var(--mg-bot-x,0px) + 14px)}
+.mg-prompt{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + var(--mg-bot-x,0px) + 10px);transform:translateX(-50%);
   display:flex;align-items:center;gap:9px;max-width:calc(100% - 32px);padding:6px 16px 6px 6px;border-radius:22px;font-weight:700;font-size:14.5px;
   background:linear-gradient(180deg,rgba(22,26,44,.88),rgba(10,12,22,.86));border:1px solid rgba(45,226,230,.5);box-shadow:var(--mg-glow);
   white-space:nowrap;animation:mg-pop .2s}
@@ -207,7 +220,7 @@ const CSS = `
 .mg-prompt .pk{flex:none;min-width:28px;height:28px;padding:0 6px;border-radius:8px;display:flex;align-items:center;justify-content:center;
   background:#fff;color:#0b0d16;font:800 13px var(--mg-num);box-shadow:0 2px 0 #9aa3b8}
 .mg-prompt span{overflow:hidden;text-overflow:ellipsis}
-.mg-sub-line{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + 14px);transform:translateX(-50%);
+.mg-sub-line{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + var(--mg-bot-x,0px) + 14px);transform:translateX(-50%);
   width:max-content;max-width:calc(100% - 40px);text-align:center;padding:6px 14px;border-radius:10px;background:rgba(0,0,0,.55);
   font-size:15px;line-height:1.5;font-weight:600;animation:mg-fade-in .2s}
 .mg-sub-line b{color:var(--mg-yellow);margin-right:6px}
@@ -218,9 +231,9 @@ const CSS = `
 .mg-keys kbd{display:inline-block;min-width:18px;padding:0 4px;margin-right:4px;border-radius:4px;background:rgba(255,255,255,.88);color:#0b0d16;
   font:800 10.5px/16px var(--mg-num);text-align:center}
 #ui.mg-touch .mg-keys{display:none}
-#ui:not(.mg-touch) .mg-prompt{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 10px);transition:bottom .4s}
-#ui:not(.mg-touch) .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 14px);transition:bottom .4s}
-#ui:not(.mg-touch) .mg-prompt:not(.mg-hidden) ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + 62px)}
+#ui:not(.mg-touch) .mg-prompt{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + var(--mg-bot-x,0px) + 10px);transition:bottom .4s}
+#ui:not(.mg-touch) .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + var(--mg-bot-x,0px) + 14px);transition:bottom .4s}
+#ui:not(.mg-touch) .mg-prompt:not(.mg-hidden) ~ .mg-sub-line{bottom:calc(var(--sab,0px) + var(--mg-keys-h,16px) + var(--mg-bot-x,0px) + 62px)}
 /* ---- overlays ---- */
 .mg-fade{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .5s linear}
 .mg-fade.on{pointer-events:auto}
@@ -253,13 +266,45 @@ const S = {
   moneyTarget: NaN, moneyShown: NaN, moneyText: '', moneyTick: false,
   wanted: -1, wantedState: '', clock: '', weather: '', mode: 'foot', prompt: '', subtitle: '',
   weapon: '', ammo: '', weaponOn: null, weaponUntil: 0,
-  spd: '', gear: '', vh: -1, vhLow: null, nz: -1, nzOn: null, alt: '', vs: '', hz: '', stall: null,
+  spd: '', gear: '', vh: -1, vhLow: null, nz: -1, nzOn: null, alt: '', vs: '', hz: '', stall: null, flaps: null, maxToasts: 2,
   xOn: null, xGap: -1, xLock: null, xMelee: null, vig: -1, vigOn: null, bloom: 0,
 };
 const toasts = [];
 const toastQueue = [];
+/** at most this many toasts on screen; new ones are staggered by TOAST_GAP s */
+const TOAST_MAX = 2;
+const TOAST_GAP = 0.6;
+let lastToastAt = -10;
 let bannerExpire = 0;
 let bannerOutAt = 0;
+let bannerStyle = '';
+/** an area banner that arrived while a mission / race intro held the stage: {title, sub, opts, t} */
+let pendingArea = null;
+/** keys holding area banners back (race countdown, intros …) */
+const areaHolds = new Set();
+/**
+ * Docked panels laid out by the HUD: 'right' = stacked under the top-right cluster (taxi meter,
+ * activity panels), 'top' = first in the top-centre stage (pushes the objective flow down),
+ * 'bottom' = on top of the touch controls (pushes prompt / subtitle / hints / radio up).
+ * {node, slot, order, visible(), y}
+ */
+const docks = [];
+/**
+ * Measured layout of the HUD stage (css px from the frame top; updated on layout changes only):
+ * top = first free y under the top clusters + docks (objective flow starts here); objBottom =
+ * objective card bottom (0 when none); free = first free y of the middle stage; trBottom = y
+ * under the top-right cluster; stackTop = top edge of the bottom stack (controls, bottom docks,
+ * prompt, subtitle); bannerTop / bannerBottom while a banner shows (else 0).
+ */
+const stage = { w: 390, h: 844, top: 190, objTop: 0, objBottom: 0, free: 200, trBottom: 120, stackTop: 640, bannerTop: 0, bannerBottom: 0 };
+/** local PRNG (never consumes the seeded gameplay Math.random) */
+let prng = 0x9e3779b9;
+function rand() {
+  prng ^= prng << 13;
+  prng ^= prng >>> 17;
+  prng ^= prng << 5;
+  return (prng >>> 0) / 4294967296;
+}
 const OBJECTIVE_FULL_S = 9;
 const OBJECTIVE_PEEK_S = 5;
 let objectiveText = null;
@@ -395,12 +440,15 @@ function buildHud() {
   const altNum = el('b', { text: '0 m' });
   const vsNum = el('div', { text: '' });
   const stall = el('span', { class: 'mg-stall', text: '失速' });
+  const flaps = el('span', { class: 'mg-flaps' });
   altBox.appendChild(el('div', { text: '高度' }));
   altBox.appendChild(altNum);
   altBox.appendChild(vsNum);
   air.appendChild(hz);
   air.appendChild(altBox);
   spd.appendChild(stall);
+  altBox.firstChild.appendChild(document.createTextNode(' '));
+  altBox.firstChild.appendChild(flaps);
   veh.appendChild(air);
   const vh = bar('vh', 'wrench');
   const nz = bar('nz', 'nitro');
@@ -458,9 +506,10 @@ function buildHud() {
   flow.appendChild(objective);
   flow.appendChild(feed);
   root.appendChild(flow);
-  // radio popup: first in the flow, pushes the objective down while it shows
-  const radio = el('div', { class: 'mg-radio mg-hide-cine', html: '<div class="ri">' + icon('radio', 20) + '</div><div><div class="rn"></div><div class="rg"></div></div>' });
-  flow.insertBefore(radio, flow.firstChild);
+  // radio popup: its own slot on top of the bottom stack (never pushes the objective), hidden
+  // while a big banner holds the stage
+  const radio = el('div', { class: 'mg-radio mg-hide-cine mg-hide-panel', html: '<div class="ri">' + icon('radio', 20) + '</div><div style="min-width:0"><div class="rn"></div><div class="rg"></div></div>' });
+  root.appendChild(radio);
 
   // centre
   const vig = el('div', { class: 'mg-vig mg-hide-cine' });
@@ -501,7 +550,7 @@ function buildHud() {
 
   N = {
     tl, tr, radarSlot, stArc, oxArc, arcLen, arcC: C,
-    hp, ar, veh, spdNum, gear, air, hzI: hz.querySelector('i'), altNum, vsNum, stall, vh, nz,
+    hp, ar, veh, spdNum, gear, air, hzI: hz.querySelector('i'), altNum, vsNum, stall, flaps, vh, nz,
     clock, clockIcon: clock, clockText: clock.querySelector('span'), money, wanted, weapon,
     weaponName: weapon.querySelector('.wn'), weaponAmmo: weapon.querySelector('.wa'),
     flow, objective, feed, radio, radioName: radio.querySelector('.rn'), radioGenre: radio.querySelector('.rg'),
@@ -513,7 +562,39 @@ function buildHud() {
 // Layout
 // ------------------------------------------------------------------------------------------------
 
-/** recomputes --mg-flow-top below the taller top cluster (on resize / mode change only) */
+/** a docked panel counts while its owner shows it */
+function dockOn(d) {
+  try {
+    if (!d.node.isConnected) return false;
+    if (d.visible) return !!d.visible();
+    return d.node.style.display !== 'none' && !d.node.classList.contains('mg-hidden');
+  } catch (_) {
+    return false;
+  }
+}
+
+function placeDock(d, prop, v) {
+  if (d.y === v && d.prop === prop) return;
+  d.y = v;
+  d.prop = prop;
+  d.node.style[prop] = v + 'px';
+}
+
+let ro = null;
+
+/**
+ * layoutFlow() — the HUD layout model. Runs on resize, HUD mode / controls changes, docked panels
+ * showing / hiding and size changes of the measured blocks (never per frame):
+ *  - top-left column: radar, vitals, vehicle block;
+ *  - top-right column: clock + buttons, money, wanted stars, weapon chip, then the 'right' docks
+ *    stacked under its measured bottom (taxi meter, activity race panel / score panel);
+ *  - top-centre stage, below the taller column: 'top' docks (stunt combo, result card), then the
+ *    flow = objective card + toasts (max TOAST_MAX);
+ *  - middle: banners sit under the objective (the objective fades while one cannot fit), then the
+ *    activity countdown / splash (`--mg-stage-top`);
+ *  - bottom stack, from the controls up: 'bottom' docks (fishing panel), prompt, subtitle, radio
+ *    popup, hint card (`--mg-stack-b`).
+ */
 function layoutFlow() {
   if (!root || !N) return;
   try {
@@ -521,18 +602,192 @@ function layoutFlow() {
     const a = N.tl.getBoundingClientRect();
     const b = N.tr.getBoundingClientRect();
     if (r.height < 1 || (a.height < 1 && b.height < 1)) return; // HUD hidden: keep the last layout
-    const bottom = Math.max(a.bottom, b.bottom) - r.top;
-    if (bottom > 0 && Number.isFinite(bottom)) setVar(root, '--mg-flow-top', Math.round(bottom + 10) + 'px');
-    // as many stacked toasts as fit between the objective and the on-screen controls
-    const obj = N.objective.classList.contains('mg-hidden') ? 0 : N.objective.getBoundingClientRect().height + 6;
-    const radio = N.radio.classList.contains('on') ? N.radio.getBoundingClientRect().height + 6 : 0;
+    stage.w = Math.round(r.width);
+    stage.h = Math.round(r.height);
+    stage.sab = ui.safeInsets ? ui.safeInsets().bottom || 0 : 0;
+    const vars = ui.root || root;
+    // right column: docks stack under the measured bottom of the top-right cluster
+    let y = Math.round(b.bottom - r.top + 8);
+    if (y !== stage.trBottom) {
+      stage.trBottom = y;
+      setVar(vars, '--mg-tr-b', y + 'px');
+    }
+    let colBottom = b.bottom - r.top;
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      if (d.slot !== 'right' || !dockOn(d)) continue;
+      placeDock(d, 'top', y);
+      const hh = d.node.offsetHeight;
+      if (hh > 0) {
+        colBottom = y + hh;
+        y += hh + 6;
+      }
+    }
+    // top-centre stage starts below the taller column
+    let top = Math.round(Math.max(a.bottom - r.top, colBottom) + 10);
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      if (d.slot !== 'top' || !dockOn(d)) continue;
+      placeDock(d, 'top', top);
+      const hh = d.node.offsetHeight;
+      if (hh > 0) top += hh + 8;
+    }
+    if (top !== stage.top || !S.flowSet) {
+      S.flowSet = true;
+      stage.top = top;
+      setVar(root, '--mg-flow-top', top + 'px');
+    }
+    // as many toasts as fit between the objective and the on-screen controls (≤ TOAST_MAX)
+    const obj = N.objective.classList.contains('mg-hidden') ? 0 : N.objective.offsetHeight + 6;
     const ctl = G.touch && G.touch.clusterHeight > 0 ? G.touch.clusterHeight : 90;
-    const avail = r.height - (bottom + 10) - obj - radio - ctl - 12;
-    // at least one toast always fits, except while the (short-lived) radio popup takes the room
-    S.maxToasts = Math.max(radio ? 0 : 1, Math.min(4, Math.floor(avail / 50)));
+    const avail = r.height - top - obj - ctl - 12;
+    S.maxToasts = Math.max(1, Math.min(TOAST_MAX, Math.floor(avail / 50)));
   } catch (_) {
     /* ignore */
   }
+  layoutStage();
+}
+
+/**
+ * layoutStage() — middle + bottom of the layout model (see layoutFlow): objective bottom, bottom
+ * stack (bottom docks → prompt → subtitle → radio → hint), banner slot and objective yield.
+ * Cheap enough for show / hide events (a handful of rect reads), never called per frame.
+ */
+function layoutStage() {
+  if (!root || !N) return;
+  try {
+    const r = root.getBoundingClientRect();
+    if (r.height < 1) return;
+    const H = r.height;
+    const vars = ui.root || root;
+    const objOn = !N.objective.classList.contains('mg-hidden');
+    let objB = stage.top - 6;
+    if (objOn) {
+      const o = N.objective.getBoundingClientRect();
+      if (o.height > 0) {
+        stage.objTop = Math.round(o.top - r.top);
+        objB = o.bottom - r.top;
+      }
+    }
+    stage.objBottom = objOn ? Math.round(objB) : 0;
+    const free = Math.round(objB + 12);
+    // ---- bottom stack
+    const ch = G.touch && G.touch.clusterHeight > 0 ? G.touch.clusterHeight : 0;
+    const base = ch > 0 ? ch : (stage.sab || 0) + (S.keysH > 0 ? S.keysH : 16);
+    let bx = 0;
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      if (d.slot !== 'bottom' || !dockOn(d)) continue;
+      placeDock(d, 'bottom', Math.round(base + 8 + bx));
+      const hh = d.node.offsetHeight;
+      if (hh > 0) bx += hh + 8;
+    }
+    if (bx !== S.botX) {
+      S.botX = bx;
+      setVar(vars, '--mg-bot-x', bx + 'px');
+    }
+    let stackTop = H - base - bx;
+    if (!N.prompt.classList.contains('mg-hidden')) {
+      const pr = N.prompt.getBoundingClientRect();
+      if (pr.height > 0) stackTop = Math.min(stackTop, pr.top - r.top);
+    }
+    if (!N.subtitle.classList.contains('mg-hidden')) {
+      const sr = N.subtitle.getBoundingClientRect();
+      if (sr.height > 0) stackTop = Math.min(stackTop, sr.top - r.top);
+    }
+    stackTop = Math.round(stackTop);
+    stage.stackTop = stackTop;
+    const radioB = Math.round(H - stackTop + 8);
+    if (radioB !== S.radioB) {
+      S.radioB = radioB;
+      setVar(root, '--mg-radio-b', radioB + 'px');
+    }
+    // hint cards sit on top of the stack (above the radio popup while it shows)
+    let hintB = radioB + 2;
+    if (N.radio.classList.contains('on') && !root.classList.contains('mg-big')) hintB += N.radio.offsetHeight + 8;
+    if (hintB !== S.hintB) {
+      S.hintB = hintB;
+      setVar(vars, '--mg-stack-b', hintB + 'px');
+    }
+    // ---- banner: under the objective, above the bottom stack; the objective yields when both
+    // cannot fit
+    let yieldObj = false;
+    stage.bannerTop = 0;
+    stage.bannerBottom = 0;
+    if (N.banner.style.display !== 'none') {
+      const bh = N.banner.offsetHeight;
+      const st = bannerStyle;
+      const pad = st === 'area' ? 6 : 22; // the skewed band reaches ~20 px beyond the text
+      const pref = Math.round(H * (st === 'area' ? 0.39 : st === 'down' || st === 'busted' ? 0.4 : 0.34));
+      const lim = stackTop - pad - 4;
+      let top = Math.max(pref, free + pad);
+      if (top + bh > lim) {
+        yieldObj = objOn;
+        top = Math.max((objOn ? stage.top : free) + pad, Math.min(pref, lim - bh));
+      }
+      top = Math.round(top);
+      if (top !== S.banTop) {
+        S.banTop = top;
+        N.banner.style.top = top + 'px';
+      }
+      stage.bannerTop = top;
+      stage.bannerBottom = top + bh;
+    }
+    if (yieldObj !== S.objYield) {
+      S.objYield = yieldObj;
+      root.classList.toggle('mg-obj-yield', yieldObj);
+    }
+    // first free y of the middle stage (activity countdown / splash): under the objective and banner
+    const mid = Math.max(yieldObj ? stage.top : free, stage.bannerBottom ? stage.bannerBottom + (bannerStyle === 'area' ? 8 : 24) : 0);
+    stage.free = mid;
+    if (mid !== S.midTop) {
+      S.midTop = mid;
+      setVar(vars, '--mg-stage-top', mid + 'px');
+    }
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+/**
+ * dock(node, {slot = 'right' | 'top' | 'bottom', order = 0, visible()}) → undock function. Lets the
+ * HUD lay out a panel owned by another module (it keeps its own horizontal placement; the HUD
+ * writes `top` — or `bottom` for the bottom slot — in css px of the full-frame layers). Call
+ * `G.hud.relayout()` after showing / hiding it unless it toggles `display` (size changes are
+ * observed). `visible()` overrides the default test (`display != none` and no `mg-hidden`).
+ */
+function dock(node, opts) {
+  if (!node || !node.style) return () => {};
+  undock(node, true);
+  const o = opts || {};
+  const slot = o.slot === 'top' || o.slot === 'bottom' ? o.slot : 'right';
+  docks.push({ node, slot, order: Number(o.order) || 0, visible: typeof o.visible === 'function' ? o.visible : null, y: NaN, prop: '' });
+  docks.sort((p, q) => p.order - q.order);
+  if (ro) {
+    try {
+      ro.observe(node);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  layoutFlow();
+  return () => undock(node);
+}
+
+/** undock(node) — stops laying out a docked panel (its last position stays). */
+function undock(node, quiet) {
+  for (let i = docks.length - 1; i >= 0; i--) {
+    if (docks[i].node !== node) continue;
+    docks.splice(i, 1);
+    if (ro) {
+      try {
+        ro.unobserve(node);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+  }
+  if (!quiet) layoutFlow();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -672,10 +927,12 @@ function refreshHud() {
   if (radioExpire > 0 && now >= radioExpire) {
     radioExpire = 0;
     N.radio.classList.remove('on');
+    layoutStage();
   }
   if (objectiveMiniAt > 0 && now >= objectiveMiniAt && !ui.panelOpen) {
     objectiveMiniAt = 0;
     N.objective.classList.add('mini');
+    layoutFlow();
   }
   if (subtitleExpire > 0 && now >= subtitleExpire) {
     subtitleExpire = 0;
@@ -685,6 +942,8 @@ function refreshHud() {
     keysTimer = 0;
     N.keys.classList.add('dim');
     root.style.setProperty('--mg-keys-h', '6px');
+    S.keysH = 6;
+    layoutStage();
   }
 }
 
@@ -743,7 +1002,8 @@ function vehicleHud() {
     S.vhLow = vlow;
     N.vh.row.classList.toggle('low', vlow);
   }
-  const boost = t && Number.isFinite(t.boost) ? t.boost : 0;
+  const vhud = v.hud && typeof v.hud === 'object' ? v.hud : null;
+  const boost = vhud && Number.isFinite(vhud.boost) ? vhud.boost : t && Number.isFinite(t.boost) ? t.boost : 0;
   setBar(N.nz, boost, 'nz');
   const bOn = !!(t && t.boosting);
   if (bOn !== S.nzOn) {
@@ -751,13 +1011,13 @@ function vehicleHud() {
     N.nz.row.classList.toggle('on', bOn);
   }
   if (S.mode === 'aircraft') {
-    const alt = t && Number.isFinite(t.altitude) ? t.altitude : v.pos ? v.pos.y : 0;
+    const alt = vhud && Number.isFinite(vhud.altitude) ? vhud.altitude : t && Number.isFinite(t.altitude) ? t.altitude : v.pos ? v.pos.y : 0;
     const altS = Math.round(alt) + ' m';
     if (altS !== S.alt) {
       S.alt = altS;
       N.altNum.textContent = altS;
     }
-    const vy = v.velocity ? v.velocity.y : 0;
+    const vy = vhud && Number.isFinite(vhud.vspeed) ? vhud.vspeed : v.velocity ? v.velocity.y : 0;
     const vs = (vy >= 0 ? '↑ ' : '↓ ') + Math.abs(vy).toFixed(1) + ' m/s';
     if (vs !== S.vs) {
       S.vs = vs;
@@ -774,10 +1034,17 @@ function vehicleHud() {
     }
     const airborne = t ? t.airborne !== false && !(t.agl < 1) : !v.grounded;
     const stallKmh = v.def && v.def.stallSpeed > 0 ? v.def.stallSpeed * 3.6 : 110;
-    const stall = v.inputContext === 'plane' && airborne && kmh < stallKmh && kmh > 3;
+    const stall = vhud && typeof vhud.stall === 'boolean' ? vhud.stall : v.inputContext === 'plane' && airborne && kmh < stallKmh && kmh > 3;
     if (stall !== S.stall) {
       S.stall = stall;
       N.stall.classList.toggle('on', stall);
+    }
+    // flaps (planes): 0..1 or a notch count
+    const fl = vhud && Number.isFinite(vhud.flaps) && vhud.flaps > 0.01 ? (vhud.flaps <= 1 ? 'FLAP ' + Math.round(vhud.flaps * 100) + '%' : 'FLAP ' + Math.round(vhud.flaps)) : '';
+    if (fl !== S.flaps) {
+      S.flaps = fl;
+      N.flaps.textContent = fl;
+      N.flaps.classList.toggle('on', !!fl);
     }
   }
 }
@@ -844,9 +1111,12 @@ function tickMoney(rdt) {
 
 function showToast(t) {
   const node = el('div', { class: 'mg-toast ' + t.type });
-  node.innerHTML = '<div class="ti">' + icon(t.icon, 18) + '</div><div class="tt">' + esc(t.text) + (t.sub ? '<div class="ts">' + esc(t.sub) + '</div>' : '') + '</div>';
+  node.innerHTML = '<div class="ti">' + icon(t.icon, 18) + '</div><div class="tt">' + esc(t.text) + (t.sub ? '<div class="ts">' + esc(t.sub) + '</div>' : '') + '</div><b class="tn"></b>';
   N.feed.appendChild(node);
-  toasts.push({ node, expire: G.time.now + t.duration, out: 0, text: t.text, spec: t });
+  const rec = { node, expire: G.time.now + t.duration, out: 0, text: t.text, spec: t, countNode: node.querySelector('.tn') };
+  toasts.push(rec);
+  if (t.count > 1) rec.countNode.textContent = '×' + t.count;
+  lastToastAt = G.time.now;
 }
 
 function pumpToasts() {
@@ -872,7 +1142,7 @@ function pumpToasts() {
   }
   let live = 0;
   for (let i = 0; i < toasts.length; i++) if (!toasts[i].out) live++;
-  const max = S.maxToasts === undefined ? 3 : S.maxToasts;
+  const max = Math.min(TOAST_MAX, S.maxToasts === undefined ? TOAST_MAX : S.maxToasts);
   // the room shrank (vehicle HUD / controls grew): hand the newest extras back to the queue
   for (let i = toasts.length - 1; i >= 0 && live > max; i--) {
     const t = toasts[i];
@@ -883,7 +1153,8 @@ function pumpToasts() {
     toastQueue.unshift(t.spec);
     live--;
   }
-  while (!held && toastQueue.length && live < max) {
+  // staggered: one new toast per TOAST_GAP s so a burst (death, respawn) reads one by one
+  if (!held && toastQueue.length && live < max && (now - lastToastAt >= TOAST_GAP || now < lastToastAt)) {
     showToast(toastQueue.shift());
     live++;
   }
@@ -972,12 +1243,15 @@ function keyHints(ctx) {
   if (!N) return;
   if (G.input.isTouch) {
     root.style.removeProperty('--mg-keys-h');
+    S.keysH = 0;
     return;
   }
   const set = ctx === 'heli' || ctx === 'plane' ? KEYS.air : ctx === 'car' || ctx === 'bike' || ctx === 'boat' || ctx === 'tank' ? KEYS.ground : ctx === 'passenger' ? KEYS.passenger : ctx === 'foot' ? KEYS.foot : null;
   if (!set) {
     N.keys.classList.add('mg-hidden');
     root.style.setProperty('--mg-keys-h', '6px');
+    S.keysH = 6;
+    layoutStage();
     return;
   }
   N.keys.classList.remove('mg-hidden');
@@ -985,7 +1259,9 @@ function keyHints(ctx) {
   N.keys.classList.remove('dim');
   keysTimer = G.time.now + 14;
   // one measurement per context change (never per frame): lift prompt / subtitles above the strip
-  root.style.setProperty('--mg-keys-h', N.keys.offsetHeight + 14 + 'px');
+  S.keysH = N.keys.offsetHeight + 14;
+  root.style.setProperty('--mg-keys-h', S.keysH + 'px');
+  layoutStage();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1016,9 +1292,20 @@ const api = {
       icon: o.icon && ICONS[o.icon] ? o.icon : type === 'good' ? 'check' : type === 'bad' ? 'warning' : type === 'money' ? 'yen' : type === 'hint' ? 'help' : 'info',
       duration: o.duration > 0 ? o.duration : type === 'hint' ? 6 : 3.5,
     };
-    // drop exact duplicates that are still on screen
-    for (let i = 0; i < toasts.length; i++) if (!toasts[i].out && toasts[i].text === t.text) {
-      toasts[i].expire = G.time.now + t.duration;
+    // duplicates merge: on screen → refresh + ×n, queued → counted once
+    for (let i = 0; i < toasts.length; i++) {
+      const v = toasts[i];
+      if (v.out || v.text !== t.text) continue;
+      v.expire = G.time.now + t.duration;
+      v.spec.count = (v.spec.count || 1) + 1;
+      v.countNode.textContent = '×' + v.spec.count;
+      return;
+    }
+    for (let i = 0; i < toastQueue.length; i++) {
+      const q = toastQueue[i];
+      if (q.text !== t.text) continue;
+      q.count = (q.count || 1) + 1;
+      q.duration = Math.max(q.duration, t.duration);
       return;
     }
     notifyEvent.text = t.text;
@@ -1033,19 +1320,33 @@ const api = {
   },
 
   /**
-   * banner(title, subtitle?, {style='area', duration=3, kicker}) — big animated announcement.
-   * style: 'area' (district entry) | 'mission' | 'pass' | 'fail' | 'down' | 'busted'. `kicker` is
-   * the small label above the title (defaults: ミッション開始 / ミッション完了 / ミッション失敗).
+   * banner(title | null, subtitle?, {style='area', duration=3, kicker}) — big animated announcement.
+   * style: 'area' (district entry) | 'mission' | 'activity' (races, minigames) | 'pass' | 'fail' |
+   * 'down' | 'busted'. `kicker` is the small label above the title (defaults: ミッション開始 /
+   * アクティビティ / クリア / 失敗). The banner takes the slot under the objective card (the card
+   * fades while both cannot fit); toasts, the radio popup and speech bubbles step aside while it
+   * shows. Area banners wait while another banner, a hold (`holdAreaBanners`, e.g. a race
+   * countdown) or a panel is up, then show if still fresh (latest wins). `banner(null)` dismisses
+   * the current banner early.
    */
   banner(title, subtitle, opts) {
     if (!N) return;
+    if (title === null || title === undefined || title === false) {
+      if (bannerExpire > 0) bannerExpire = Math.min(bannerExpire, G.time.now);
+      return;
+    }
     const o = opts || {};
     const style = o.style || 'area';
+    if (style === 'area' && areaHeld()) {
+      pendingArea = { title, sub: subtitle, opts: o, t: G.time.now };
+      return;
+    }
+    if (style === 'area') pendingArea = null;
     const b = N.banner;
-    let kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'pass' ? 'ミッション完了' : style === 'fail' ? 'ミッション失敗' : '';
-    if (kick === title) kick = style === 'pass' ? 'クリア' : style === 'fail' ? '失敗' : '';
+    let kick = o.kicker !== undefined ? o.kicker : style === 'mission' ? 'ミッション開始' : style === 'activity' ? 'アクティビティ' : style === 'pass' ? 'クリア' : style === 'fail' ? '失敗' : '';
+    if (kick === title) kick = '';
     let html = '';
-    if (style === 'mission' || style === 'pass' || style === 'fail' || style === 'down' || style === 'busted') html += '<div class="band"></div>';
+    if (style !== 'area') html += '<div class="band"></div>';
     if (kick) html += '<div class="bk">' + esc(kick) + '</div>';
     html += '<div class="bt">' + esc(title) + '</div>';
     if (style === 'area') html += '<div class="bl"></div>';
@@ -1060,8 +1361,21 @@ const api = {
     const dur = o.duration > 0 ? o.duration : 3;
     bannerExpire = G.time.now + dur;
     bannerOutAt = 0;
-    // big moments clear the stage: the notification feed steps aside while the banner shows
+    bannerStyle = style;
+    S.banTop = -1;
+    // big moments clear the stage: the notification feed and radio popup step aside
     root.classList.add('mg-big');
+    layoutStage();
+  },
+
+  /**
+   * holdAreaBanners(key, on) — while any key is held, area banners wait (latest one shown when
+   * released, if still fresh). Activity countdowns / intros use it.
+   */
+  holdAreaBanners(key, on) {
+    if (!key) return;
+    if (on) areaHolds.add(key);
+    else areaHolds.delete(key);
   },
 
   /**
@@ -1074,6 +1388,7 @@ const api = {
       objectiveMain = null;
       objectiveMiniAt = 0;
       N.objective.classList.add('mg-hidden');
+      layoutFlow();
       return;
     }
     const sub = opts && opts.sub ? String(opts.sub) : '';
@@ -1110,6 +1425,7 @@ const api = {
       if (S.prompt) {
         S.prompt = '';
         N.prompt.classList.add('mg-hidden');
+        layoutStage();
       }
       return;
     }
@@ -1120,6 +1436,7 @@ const api = {
     const cap = G.input.isTouch ? '<div class="pi">' + icon(ic, 17) + '</div>' : '<div class="pk">' + esc((opts && opts.key) || 'E') + '</div>';
     N.prompt.innerHTML = cap + '<span>' + esc(text) + '</span>';
     N.prompt.classList.remove('mg-hidden');
+    layoutStage();
   },
 
   /**
@@ -1128,29 +1445,44 @@ const api = {
   subtitle(text, opts) {
     if (!N) return;
     if (!text) {
+      const was = !N.subtitle.classList.contains('mg-hidden');
       S.subtitle = '';
       subtitleExpire = 0;
       N.subtitle.classList.add('mg-hidden');
+      if (was) layoutStage();
       return;
     }
     const o = opts || {};
     const html = (o.speaker ? '<b>' + esc(o.speaker) + '</b>' : '') + esc(text);
+    const changed = html !== S.subtitle || N.subtitle.classList.contains('mg-hidden');
     if (html !== S.subtitle) {
       S.subtitle = html;
       N.subtitle.innerHTML = html;
     }
     N.subtitle.classList.remove('mg-hidden');
+    if (changed) layoutStage();
     subtitleExpire = G.time.now + (o.duration > 0 ? o.duration : Math.max(2.5, String(text).length * 0.12));
   },
 
   /**
-   * hint(id, text, opts) → true when shown. One-time tutorial hint (remembered in the save).
+   * hint(id, text, {title, icon, duration, context, while}) → true when queued. One-time tutorial
+   * hint (remembered in the save). `context` (string id, or `{id, while}`) ties it to a situation:
+   * `G.ui.clearHints(id)` drops it, and a `while()` returning false drops it (queued or visible);
+   * a hint dropped before it was shown is not marked as seen.
    */
   hint(id, text, opts) {
     if (!id || hintsSeen.has(id)) return false;
     hintsSeen.add(id);
-    if (typeof ui.hintCard === 'function') ui.hintCard(text, opts);
-    else ui.notify(text, Object.assign({ type: 'hint', icon: 'help', duration: 6 }, opts || {}));
+    if (typeof ui.hintCard === 'function') {
+      const o = Object.assign({}, opts || {});
+      const userDrop = o.onDrop;
+      // dropped before it was ever shown (its context ended): it may show next time
+      o.onDrop = (shown) => {
+        if (!shown) hintsSeen.delete(id);
+        if (typeof userDrop === 'function') userDrop(shown);
+      };
+      ui.hintCard(text, o);
+    } else ui.notify(text, Object.assign({ type: 'hint', icon: 'help', duration: 6 }, opts || {}));
     return true;
   },
 
@@ -1171,7 +1503,8 @@ const api = {
       ui.layer('overlay').appendChild(loadingNode);
       const tipNode = loadingNode.querySelector('.tip');
       const tx = loadingNode.querySelector('.tip .tx');
-      let ti = Math.floor(Math.random() * TIPS.length);
+      if (!G.flags.test) prng = (prng ^ (Date.now() & 0x7fffffff)) || 1;
+      let ti = Math.floor(rand() * TIPS.length);
       tx.textContent = TIPS[ti % TIPS.length];
       if (!G.flags.test) {
         loadingTimer = setInterval(() => {
@@ -1244,8 +1577,10 @@ function showRadio(name, genre) {
   if (!N) return;
   N.radioName.textContent = name || 'ラジオ オフ';
   N.radioGenre.textContent = genre || '';
+  const was = N.radio.classList.contains('on');
   N.radio.classList.add('on');
   radioExpire = G.time.now + 2.6;
+  if (!was) layoutStage();
 }
 
 function hideLoading() {
@@ -1263,7 +1598,17 @@ function hideLoading() {
   }
 }
 
+/** area banners wait while another banner, a hold (race countdown …) or a panel holds the stage */
+function areaHeld() {
+  if (areaHolds.size > 0 || ui.panelOpen) return true;
+  return (bannerExpire > 0 || bannerOutAt > 0) && bannerStyle !== 'area';
+}
+
 Object.assign(ui, api);
+/** true while a banner is on screen (markers fade speech bubbles, toasts wait) */
+Object.defineProperty(ui, 'bannerShown', { get: () => bannerExpire > 0 || bannerOutAt > 0, configurable: true });
+/** style of the banner on screen ('' when none) */
+Object.defineProperty(ui, 'bannerStyle', { get: () => (bannerExpire > 0 || bannerOutAt > 0 ? bannerStyle : ''), configurable: true });
 initPanels();
 
 function showBasicPause(show) {
@@ -1324,10 +1669,21 @@ export const hud = registerSystem({
     if (G.minimap && typeof G.minimap.draw === 'function') G.minimap.draw();
   },
 
-  /** relayout() — re-measures the top clusters (call after changing HUD content height). */
+  /** relayout() — re-measures the layout model (call after showing / hiding a docked panel). */
   relayout() {
     layoutFlow();
   },
+
+  /**
+   * dock(node, {slot: 'right' | 'top' | 'bottom', order, visible()}) → undock(). The HUD places a
+   * panel owned by another module in its layout model: 'right' under the top-right cluster (money /
+   * wanted), 'top' first in the top-centre stage, 'bottom' on top of the touch controls.
+   */
+  dock,
+  /** undock(node) */
+  undock,
+  /** measured layout (css px from the frame top): {w, h, top, objTop, objBottom, free, trBottom, stackTop, bannerTop, bannerBottom} */
+  stage,
 
   init() {
     injectCSS('hud', CSS);
@@ -1395,7 +1751,9 @@ export const hud = registerSystem({
     G.events.on('game:new', () => {
       hintsSeen.clear();
       ui.objective(null);
+      pendingArea = null;
     });
+    G.events.on('ui:close', () => layoutFlow());
     if (G.save && G.save.register) {
       G.save.register('uiHints', {
         save: () => ({ seen: Array.from(hintsSeen) }),
@@ -1410,11 +1768,14 @@ export const hud = registerSystem({
     // their size changes (vehicle block appearing, wanted stars, ...) without polling layout
     if (typeof ResizeObserver === 'function') {
       try {
-        const ro = new ResizeObserver(() => layoutFlow());
+        ro = new ResizeObserver(() => layoutFlow());
         ro.observe(N.tl);
         ro.observe(N.tr);
         ro.observe(N.objective);
         ro.observe(N.radio);
+        ro.observe(N.subtitle);
+        ro.observe(N.banner);
+        for (const d of docks) ro.observe(d.node);
       } catch (_) {
         /* layoutFlow on mode changes / resize still runs */
       }
@@ -1446,8 +1807,16 @@ export const hud = registerSystem({
     }
     if (bannerOutAt > 0 && (now >= bannerOutAt || G.flags.test)) {
       bannerOutAt = 0;
+      bannerStyle = '';
       N.banner.style.display = 'none';
       root.classList.remove('mg-big');
+      layoutStage();
+    }
+    // an area banner that waited for an intro: show it once the stage is free (if still fresh)
+    if (pendingArea && bannerExpire === 0 && bannerOutAt === 0 && !areaHeld()) {
+      const pa = pendingArea;
+      pendingArea = null;
+      if (now - pa.t < 12 && now >= pa.t) ui.banner(pa.title, pa.sub, pa.opts);
     }
     if (S.bloom > 0) S.bloom = Math.max(0, S.bloom - rdt * 3);
     if (!this.visible) return;

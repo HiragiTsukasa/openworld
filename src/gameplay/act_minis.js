@@ -828,7 +828,7 @@ function onPhoto(e) {
     toast('フォトサファリ: ' + row[1] + ' を撮影 (' + n + '/' + SAFARI.length + ')', 'good', 'camera', '+' + yen(money));
     if (n === SAFARI.length) {
       const big = pay(reward(8, 0.2), 'safari_complete');
-      if (G.ui && G.ui.banner) safe(() => G.ui.banner('フォトサファリ コンプリート!', '全ての動物を撮影した +' + yen(big), { style: 'mission', duration: 4 }), 'banner');
+      if (G.ui && G.ui.banner) safe(() => G.ui.banner('コンプリート!', '全ての動物を撮影した +' + yen(big), { style: 'pass', kicker: 'フォトサファリ', duration: 4 }), 'banner');
       news('safari', '無限の動物を撮り尽くした写真家が話題に。「次は空を撮りたい」', 'gossip');
     }
   }

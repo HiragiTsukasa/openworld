@@ -26,7 +26,9 @@ const CSS = `
 .mg-res .kick{font:900 13px/1 var(--mg-font);letter-spacing:.42em;text-indent:.42em;color:var(--rc);text-shadow:0 0 14px color-mix(in srgb,var(--rc) 60%,transparent)}
 .mg-res .ttl{margin-top:10px;font:900 clamp(26px,8.4vw,36px)/1.15 var(--mg-font);letter-spacing:.06em;text-shadow:0 4px 20px rgba(0,0,0,.6);
   animation:mg-res-pop .45s .1s cubic-bezier(.2,1.3,.4,1) both}
-.mg-res .sub{margin-top:8px;font-size:14px;color:#cfd5e4;line-height:1.6}
+.mg-res .sub{margin-top:8px;font-size:14px;color:#cfd5e4;line-height:1.6;line-break:strict;word-break:auto-phrase}
+.mg-res .sub.segs{display:flex;flex-wrap:wrap;justify-content:center;gap:2px 14px}
+.mg-res .sub .seg{white-space:nowrap;font-variant-numeric:tabular-nums}
 .mg-res .rank{position:relative;margin:18px 0 4px;width:92px;height:92px;border-radius:50%;display:flex;align-items:center;justify-content:center;
   font:900 54px/1 var(--mg-num);color:#fff;background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--rc) 70%,#fff),color-mix(in srgb,var(--rc) 45%,#1a0b2a));
   box-shadow:0 0 0 4px rgba(255,255,255,.08),0 0 40px color-mix(in srgb,var(--rc) 55%,transparent);animation:mg-res-stamp .55s .35s cubic-bezier(.2,1.5,.4,1) both}
@@ -76,7 +78,7 @@ const CSS = `
 .mg-wd-foot .tot.no{color:var(--mg-bad)}
 .mg-wd-foot .tot small{display:block;font:700 11px var(--mg-font);color:var(--mg-dim)}
 /* ---- hint cards ---- */
-.mg-hintcard{position:absolute;left:50%;width:min(calc(100% - 24px),400px);bottom:calc(var(--sab,0px) + var(--mg-ctl-h,190px) + 14px);
+.mg-hintcard{position:absolute;left:50%;width:min(calc(100% - 24px),400px);bottom:var(--mg-stack-b,calc(var(--sab,0px) + var(--mg-ctl-h,190px) + 14px));transition:bottom .25s;
   transform:translateX(-50%);display:flex;gap:12px;align-items:flex-start;padding:13px 12px 14px 14px;border-radius:18px;pointer-events:auto;overflow:hidden;
   background:linear-gradient(160deg,rgba(24,30,52,.92),rgba(10,12,24,.92));border:1px solid rgba(45,226,230,.35);
   box-shadow:0 14px 34px rgba(0,0,0,.5),0 0 22px rgba(45,226,230,.12);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
@@ -86,7 +88,7 @@ const CSS = `
   background:linear-gradient(160deg,#7af7f9,#2DE2E6);box-shadow:0 4px 14px rgba(45,226,230,.35)}
 .mg-hintcard .bd{flex:1;min-width:0}
 .mg-hintcard .tt{font:900 11.5px/1 var(--mg-font);letter-spacing:.28em;color:var(--mg-cyan);margin:3px 0 6px}
-.mg-hintcard .tx{font-size:14px;line-height:1.6;color:#eef1f8}
+.mg-hintcard .tx{font-size:14px;line-height:1.6;color:#eef1f8;line-break:strict;word-break:auto-phrase;text-wrap:pretty}
 .mg-hintcard .ok{flex:none;align-self:center}
 .mg-hintcard .tm{position:absolute;left:0;bottom:0;height:3px;width:100%;transform-origin:left center;background:linear-gradient(90deg,var(--mg-cyan),var(--mg-coral))}
 @keyframes mg-hint-in{from{transform:translate(-50%,26px) scale(.96);opacity:0}to{transform:translate(-50%,0) scale(1);opacity:1}}
@@ -142,7 +144,12 @@ function registerResult() {
       const kick = o.kicker !== undefined ? o.kicker : style === 'fail' ? 'ミッション失敗' : style === 'pass' ? 'ミッション完了' : '';
       if (kick) box.appendChild(el('div', { class: 'kick', text: kick }));
       box.appendChild(el('div', { class: 'ttl', text: o.title || '' }));
-      if (o.sub) box.appendChild(el('div', { class: 'sub', text: o.sub }));
+      // sub: text, or an array of segments that never break inside (standings, chips)
+      if (Array.isArray(o.sub)) {
+        const sb = el('div', { class: 'sub segs' });
+        for (const t of o.sub) if (t !== undefined && t !== null && t !== '') sb.appendChild(el('span', { class: 'seg', text: String(t) }));
+        box.appendChild(sb);
+      } else if (o.sub) box.appendChild(el('div', { class: 'sub', text: o.sub }));
       if (o.rank) box.appendChild(el('div', { class: 'rank', html: esc(String(o.rank).slice(0, 2)) + '<small>RANK</small>' }));
       if (Array.isArray(o.stats) && o.stats.length) {
         const st = el('div', { class: 'stats' });
@@ -372,17 +379,34 @@ function cloneValue(v) {
 // ------------------------------------------------------------------------------------------------
 
 const hintQ = [];
-const hint = { node: null, left: 0, dur: 0, bar: null };
+const hint = { node: null, left: 0, dur: 0, bar: null, spec: null };
 
 /**
- * showHintCard(text, {title='ヒント', icon='help', duration=8}) — queued tutorial card above the
- * controls (one at a time; held while a panel / the title / a cinematic covers the HUD).
+ * showHintCard(text, {title='ヒント', icon='help', duration=8, context, while, onDrop}) — queued
+ * tutorial card above the bottom stack (controls, docked bottom panels, prompt, subtitle); one at
+ * a time, held while a panel / the title / a cinematic covers the HUD.
+ * Context: `context` (string id, or `{id, while}`) tags the card so `clearHints(id)` drops it;
+ * `while()` is polled and the card (queued or visible) is dropped as soon as it returns false
+ * (e.g. the activity that asked for it ended). `onDrop(shown)` runs when a card is dropped that way
+ * (shown: it had been on screen). Returns the queued spec.
  */
 export function showHintCard(text, opts) {
-  if (!text) return;
+  if (!text) return null;
   const o = opts || {};
-  hintQ.push({ text: String(text), title: o.title || 'ヒント', icon: o.icon && ui.icons[o.icon] ? o.icon : 'help', duration: o.duration > 0 ? o.duration : 8 });
+  const ctx = o.context && typeof o.context === 'object' ? o.context : null;
+  const spec = {
+    text: String(text),
+    title: o.title || 'ヒント',
+    icon: o.icon && ui.icons[o.icon] ? o.icon : 'help',
+    duration: o.duration > 0 ? o.duration : 8,
+    context: ctx ? ctx.id || null : o.context || null,
+    alive: typeof o.while === 'function' ? o.while : ctx && typeof ctx.while === 'function' ? ctx.while : null,
+    onDrop: typeof o.onDrop === 'function' ? o.onDrop : null,
+    shown: false,
+  };
+  hintQ.push(spec);
   while (hintQ.length > 6) hintQ.shift();
+  return spec;
 }
 
 function dismissHint() {
@@ -390,6 +414,7 @@ function dismissHint() {
   if (!n) return;
   hint.node = null;
   hint.bar = null;
+  hint.spec = null;
   if (G.flags.test) n.remove();
   else {
     n.classList.add('out');
@@ -406,14 +431,45 @@ function hintBlocked() {
   return mode === 'cinematic' || mode === 'hidden' || mode === 'photo';
 }
 
+/** false when the spec's context has ended (its while() says so, or throws) */
+function hintAlive(h) {
+  if (!h || !h.alive) return true;
+  try {
+    return !!h.alive();
+  } catch (_) {
+    return false;
+  }
+}
+
+function dropSpec(h) {
+  if (!h || !h.onDrop) return;
+  try {
+    h.onDrop(!!h.shown);
+  } catch (err) {
+    reportError(err, 'ui', 'hint:onDrop');
+  }
+}
+
+/** clause chunks (split after 。、!?) so lines break at clause ends first (CSS keeps phrases whole) */
+function hintMarkup(text) {
+  const parts = String(text).split(/(?<=[。、!?！？])/);
+  let html = '';
+  for (let i = 0; i < parts.length; i++) if (parts[i]) html += '<span class="cl">' + esc(parts[i]) + '</span>';
+  return html;
+}
+
 function showNextHint() {
-  const h = hintQ.shift();
+  let h = hintQ.shift();
+  while (h && !hintAlive(h)) {
+    dropSpec(h);
+    h = hintQ.shift();
+  }
   if (!h) return;
-  const n = el('div', { class: 'mg-hintcard', attrs: { role: 'status' } });
+  const n = el('div', { class: 'mg-hintcard', attrs: { role: 'status', lang: 'ja' } });
   n.appendChild(el('div', { class: 'ic', html: icon(h.icon, 22) }));
   const bd = el('div', { class: 'bd' });
   bd.appendChild(el('div', { class: 'tt', text: h.title }));
-  bd.appendChild(el('div', { class: 'tx', text: h.text }));
+  bd.appendChild(el('div', { class: 'tx', html: hintMarkup(h.text) }));
   n.appendChild(bd);
   const ok = button('OK', { variant: 'glass', size: 'sm' });
   ok.classList.add('ok');
@@ -422,15 +478,22 @@ function showNextHint() {
   const bar = el('i', { class: 'tm' });
   n.appendChild(bar);
   ui.layer('hint', 34).appendChild(n);
+  h.shown = true;
   hint.node = n;
   hint.bar = bar;
+  hint.spec = h;
   hint.left = hint.dur = h.duration;
   if (G.audio) G.audio.play('ui_notify', { volume: 0.45 });
 }
 
-/** the hint card on screen (tests): {text} | null */
+/** the hint card on screen (tests): {text, title, context} | null */
 export function currentHint() {
-  return hint.node ? { text: hint.node.querySelector('.tx').textContent } : null;
+  return hint.node && hint.spec ? { text: hint.spec.text, title: hint.spec.title, context: hint.spec.context } : null;
+}
+
+/** queued (not yet shown) hint cards (tests): [{text, context}] */
+export function queuedHints() {
+  return hintQ.map((h) => ({ text: h.text, context: h.context }));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -446,14 +509,29 @@ export function tickScreens(rdt) {
     c.node.textContent = yen(c.to * e);
     if (k >= 1) counters.splice(i, 1);
   }
+  // queued cards whose context ended never show
+  for (let i = hintQ.length - 1; i >= 0; i--) {
+    if (hintAlive(hintQ[i])) continue;
+    const h = hintQ[i];
+    hintQ.splice(i, 1);
+    dropSpec(h);
+  }
   if (hint.node) {
+    const h = hint.spec;
+    if (!hintAlive(h)) {
+      dismissHint();
+      dropSpec(h);
+      return;
+    }
     if (hintBlocked()) {
-      // put it back for later
-      const tx = hint.node.querySelector('.tx').textContent;
-      const tt = hint.node.querySelector('.tt').textContent;
-      hintQ.unshift({ text: tx, title: tt, icon: 'help', duration: Math.max(4, hint.left) });
+      // put it back for later (keeps its context and callbacks)
+      if (h) {
+        h.duration = Math.max(4, hint.left);
+        hintQ.unshift(h);
+      }
       const n = hint.node;
       hint.node = null;
+      hint.spec = null;
       n.remove();
       return;
     }
@@ -463,10 +541,27 @@ export function tickScreens(rdt) {
   } else if (hintQ.length && !hintBlocked()) showNextHint();
 }
 
-/** dismisses the hint card on screen (tests / new game) */
-export function clearHints() {
-  hintQ.length = 0;
-  dismissHint();
+/**
+ * clearHints(context?) → number dropped. Drops queued and visible hint cards: all of them, or only
+ * those tagged with `context` (the string id given to showHintCard / G.ui.hint).
+ */
+export function clearHints(context) {
+  const all = context === undefined || context === null;
+  let n = 0;
+  for (let i = hintQ.length - 1; i >= 0; i--) {
+    if (!all && hintQ[i].context !== context) continue;
+    const h = hintQ[i];
+    hintQ.splice(i, 1);
+    dropSpec(h);
+    n++;
+  }
+  if (hint.node && (all || (hint.spec && hint.spec.context === context))) {
+    const h = hint.spec;
+    dismissHint();
+    dropSpec(h);
+    n++;
+  }
+  return n;
 }
 
 export function initScreens() {
@@ -477,4 +572,6 @@ export function initScreens() {
   ui.hintCard = showHintCard;
   ui.dismissHint = dismissHint;
   ui.currentHint = currentHint;
+  ui.queuedHints = queuedHints;
+  ui.clearHints = clearHints;
 }
