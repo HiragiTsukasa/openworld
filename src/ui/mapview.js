@@ -92,6 +92,8 @@ const V = {
   dirty: true,
   timer: 0,
   filter: 'all',
+  blipKinds: [], // kinds of the blips drawn last frame (tests)
+  poiTypes: [], // types of the POIs drawn last frame (tests)
   selected: null, // {kind:'poi'|'blip'|'waypoint', ref}
   pointers: new Map(),
   gesture: null,
@@ -448,27 +450,35 @@ function cityCentre() {
 
 /** true when the label box (centre x, y, half extents) covers a drawn icon */
 function boxOnIcon(x, y, hw, hh) {
+  let n = 0;
   for (let i = 0; i < V.placedN; i++) {
     const b = V.placed[i];
-    if (Math.abs(b.x - x) < hw + b.r * 0.8 && Math.abs(b.y - y) < hh + b.r * 0.8) return true;
+    if (Math.abs(b.x - x) < hw + b.r * 0.8 && Math.abs(b.y - y) < hh + b.r * 0.8) n++;
   }
-  return false;
+  return n;
 }
 
-const LABEL_DY = [0, -22, 22, -40];
+// label nudges (css px) tried in order; the first clear one wins, else the least covered
+const LABEL_NUDGE = [0, 0, 0, -22, 0, 22, 0, -40, 0, 40, -70, 0, 70, 0, 0, -62, 0, 62, -70, -30, 70, -30, -70, 30, 70, 30];
 function placeLabel(ctx, text, wx, wz, dy, size, weight, color, force) {
-  const x = sxOf(wx);
+  let x = sxOf(wx);
   let y = syOf(wz) + dy;
   if (x < -80 || x > V.w + 80 || y < -30 || y > V.h + 30) return false;
   ctx.font = weight + ' ' + size + 'px ' + FONT;
   const tw = ctx.measureText(text).width / 2 + 5;
   const th = size * 0.65;
-  for (let i = 0; i < LABEL_DY.length; i++) {
-    if (!boxOnIcon(x, y + LABEL_DY[i], tw, th)) {
-      y += LABEL_DY[i];
-      break;
+  let best = 0;
+  let bestN = 1e9;
+  for (let i = 0; i < LABEL_NUDGE.length; i += 2) {
+    const n = boxOnIcon(x + LABEL_NUDGE[i], y + LABEL_NUDGE[i + 1], tw, th);
+    if (n < bestN) {
+      bestN = n;
+      best = i;
+      if (!n) break;
     }
   }
+  x += LABEL_NUDGE[best];
+  y += LABEL_NUDGE[best + 1];
   if (labelHit(x, y, tw, th) && !force) return false;
   ctx.lineWidth = Math.max(3, size * 0.24);
   ctx.strokeStyle = 'rgba(5,7,14,.82)';
@@ -637,6 +647,7 @@ function draw() {
   const wp = store.waypoint;
   if (wp) placeBox(sxOf(wp.x), syOf(wp.z) - 16, 14, 'waypoint', wp);
   // blips (filtered by kind)
+  V.blipKinds.length = 0;
   for (const bl of store.blips.values()) {
     if (bl.radarOnly || !blipVisible(bl) || !blipPos(bl, B)) continue;
     let x = sxOf(B.x);
@@ -662,10 +673,12 @@ function draw() {
     }
     ctx.globalAlpha = 1;
     placeBox(x, y, s / 2, 'blip', bl);
+    V.blipKinds.push(bl.kind || '');
   }
   // POIs: place by priority; a POI landing on another POI joins it as a cluster (+n badge, tap =
   // zoom in), one landing on the player / a blip / the waypoint is dropped
   const firstPoi = V.placedN;
+  V.poiTypes.length = 0;
   const pois = G.world && G.world.pois;
   let shown = 0;
   if (pois) {
@@ -693,6 +706,7 @@ function draw() {
           }
         }
         placeBox(x, y, s / 2, 'poi', q);
+        V.poiTypes.push(q.type);
         const b = V.placed[V.placedN - 1];
         b.n = 1;
         b.s = s;
@@ -1123,7 +1137,7 @@ function buildChips(node) {
   const chips = [];
   for (const cat of POI_CATEGORIES) {
     if (cat.id !== 'all' && !counts[cat.id]) continue;
-    const ch = el('button', { class: 'mg-mv-chip' + (V.filter === cat.id ? ' on' : ''), attrs: { type: 'button' } });
+    const ch = el('button', { class: 'mg-mv-chip' + (V.filter === cat.id ? ' on' : ''), attrs: { type: 'button', 'data-cat': cat.id } });
     ch.innerHTML =
       (cat.id === 'all' ? icon(cat.icon, 16) : '<span class="dot" style="color:' + cat.color + '"></span>') + '<span>' + esc(cat.label) + '</span>' + (cat.id !== 'all' ? '<i>' + counts[cat.id] + '</i>' : '');
     onTap(ch, () => {
@@ -1295,6 +1309,13 @@ export const mapView = {
     G.events.on('ui:waypoint', () => {
       V.dirty = true;
     });
+  },
+
+  /** setFilter(categoryId) — the category chip filter ('all' or a POI_CATEGORIES id, e.g. 'base') */
+  setFilter(id) {
+    V.filter = typeof id === 'string' && id ? id : 'all';
+    if (V.root) for (const n of V.root.querySelectorAll('.mg-mv-chip')) n.classList.toggle('on', n.dataset.cat === V.filter);
+    V.dirty = true;
   },
 
   /** setZoom(level): 0 = whole island, 1 = district, 2 = street, or css px per meter */

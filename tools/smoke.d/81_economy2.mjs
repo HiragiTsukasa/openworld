@@ -357,4 +357,164 @@ export default async (page, h) => {
   });
   h.log('migration ' + JSON.stringify(mig));
   h.assert(mig.ok, 'save migration ignores unknown / malformed data');
+
+  // ---- respawn / busted: the economy's fair, capped penalty, one toast, no refund round trip ---------------------
+  const pen = await h.evalG((G) => {
+    const p = G.player;
+    const E = G.economy;
+    const o = {};
+    const sp = G.world.spawnPoint;
+    p.teleport(sp.x, NaN, sp.z, sp.yaw);
+    G.debug.advance(0.3, { render: false });
+    const toasts = [];
+    let refunds = 0;
+    const orig = G.ui.notify;
+    G.ui.notify = function (t, opt) {
+      if (opt && opt.type === 'money') toasts.push(String(t));
+      return orig.apply(this, arguments);
+    };
+    const off = G.events.on('money:change', (e) => {
+      if (e && e.reason === 'refund') refunds++;
+    });
+    try {
+      // death → hospital
+      E.set(250000, 'test');
+      G.police.clear();
+      o.hospWant = E.penaltyFor('hospital', 0);
+      p.kill({ type: 'test' });
+      for (let i = 0; i < 24 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
+      o.hospPaid = 250000 - E.money;
+      o.hospToasts = toasts.length;
+      // arrest at wanted 2 → the fine uses the level at the arrest
+      E.set(250000, 'test');
+      toasts.length = 0;
+      G.police.setLevel(2);
+      const lvl = G.police.level | 0;
+      o.fineWant = E.penaltyFor('arrest', lvl);
+      p.arrest();
+      for (let i = 0; i < 24 && p.state !== 'foot'; i++) G.debug.advance(0.5, { render: false });
+      o.finePaid = 250000 - E.money;
+      o.fineToasts = toasts.length;
+      o.lvl = lvl;
+      o.refunds = refunds;
+      // the fallback amounts: chargePenalty matches penaltyFor and never touches the bank
+      E.set(500, 'test');
+      o.small = E.penaltyFor('hospital', 0);
+      o.smallPaid = E.chargePenalty('hospital', 0);
+      o.left = E.money;
+    } finally {
+      G.ui.notify = orig;
+      off();
+      G.police.clear();
+    }
+    E.set(E.startMoney, 'test');
+    p.health = p.maxHealth;
+    return o;
+  });
+  h.log('penalty ' + JSON.stringify(pen));
+  h.assert(pen.hospWant > 0 && pen.hospPaid === pen.hospWant && pen.hospToasts === 1, 'death charges the fair hospital fee once with one toast (' + pen.hospPaid + '/' + pen.hospWant + ', ' + pen.hospToasts + ')');
+  h.assert(pen.lvl === 2 && pen.fineWant > 0 && pen.finePaid === pen.fineWant && pen.fineToasts === 1, 'arrest charges the fair fine for the level at the arrest with one toast (' + pen.finePaid + '/' + pen.fineWant + ', ' + pen.fineToasts + ')');
+  h.assert(pen.refunds === 0 && pen.smallPaid === pen.small && pen.left === 500 - pen.small, 'no insurance refund round trip; chargePenalty pays penaltyFor');
+
+  // ---- appearance: saved with the player, survives save/load, migrates from the old 'shops' copy -----------------
+  const look = await h.evalG((G) => {
+    const o = {};
+    const ch = G.player.character;
+    const snap0 = G.save.collect();
+    const a0 = ch.getAppearance();
+    const styles = ['spiky', 'bob', 'buzz', 'ponytail', 'slick'].filter((x) => x !== a0.hair.style);
+    ch.setAppearance({ hair: { style: styles[0], color: 0xd04060 }, face: { beard: 'none' } });
+    const snap = G.save.collect();
+    o.saved = !!(snap.data.player && snap.data.player.look && snap.data.player.look.hair && snap.data.player.look.hair.style === styles[0]);
+    // change the look, then load: the saved look comes back
+    ch.setAppearance({ hair: { style: styles[1], color: 0x101010 } });
+    G.save.apply(snap);
+    o.restored = ch.getAppearance().hair.style === styles[0] && ch.getAppearance().hair.color === 0xd04060;
+    // an old save: no player look, the look only under shops.style → applied (migration)
+    const old = JSON.parse(JSON.stringify(snap));
+    delete old.data.player.look;
+    if (old.data.shops) {
+      old.data.shops.style = old.data.shops.style || { owned: [] };
+      old.data.shops.style.look = { hair: { style: styles[2], color: 0x2050c0 }, face: { beard: 'none' }, outfit: null };
+    }
+    G.save.apply(old);
+    o.migrated = ch.getAppearance().hair.style === styles[2];
+    // ... and the next save carries it in the player save
+    const again = G.save.collect();
+    o.carried = !!(again.data.player.look && again.data.player.look.hair.style === styles[2]);
+    // respawn keeps the look
+    G.player.respawn();
+    o.respawn = ch.getAppearance().hair.style === styles[2];
+    G.save.apply(snap0);
+    o.back = ch.getAppearance().hair.style === a0.hair.style;
+    return o;
+  });
+  h.log('look ' + JSON.stringify(look));
+  for (const k of ['saved', 'restored', 'migrated', 'carried', 'respawn', 'back']) h.assert(look[k] === true, 'appearance persists: ' + k);
+
+  // ---- shoplifting: grab-and-run reports the lighter 'shoplifting' crime, never 'robbery' -----------------------
+  const lift = await h.evalG((G) => {
+    const o = {};
+    const p = G.player;
+    G.police.clear();
+    const poi = { id: 'test_lift_konbini', type: 'convenience_store', name: 'テスト店', x: p.pos.x + 2, y: p.pos.y, z: p.pos.z };
+    const npc = G.npcs.spawn({ pos: { x: p.pos.x + 3, y: NaN, z: p.pos.z }, preset: 'clerk', behavior: 'idle', persistent: true });
+    npc.isClerk = true;
+    npc.workplace = poi;
+    G.debug.advance(0.3, { render: false });
+    o.clerkNear = Math.round(Math.hypot(npc.pos.x - poi.x, npc.pos.z - poi.z));
+    const types = [];
+    const off = G.events.on('crime', (e) => types.push(e.type));
+    const rnd = Math.random;
+    Math.random = () => 0.999;
+    let res;
+    try {
+      res = G.shops.steal('convenience_store', 'onigiri', poi);
+    } finally {
+      Math.random = rnd;
+      off();
+    }
+    o.caught = res === false;
+    o.types = types;
+    o.level = G.police.level;
+    if (G.ui.panelOpen) G.ui.closePanel();
+    G.police.clear();
+    G.npcs.despawn(npc);
+    return o;
+  });
+  h.log('shoplift ' + JSON.stringify(lift));
+  h.assert(lift.caught && lift.types.includes('shoplifting') && !lift.types.includes('robbery'), 'caught shoplifting reports shoplifting, not robbery (' + lift.types.join(',') + ')');
+  h.assert(lift.level <= 1, 'shoplifting is a light crime (wanted ' + lift.level + ')');
+
+  // ---- property grant: missions hand over a property without a credit-and-buy round trip ------------------------
+  const grant = await h.evalG((G) => {
+    const o = {};
+    const E = G.economy;
+    const P = E.properties;
+    const all = P.list || [];
+    const free = all.find((x) => x && !P.isOwned(x.id));
+    if (!free) return { skip: true };
+    E.set(12345, 'test');
+    const ev = [];
+    let spent = 0;
+    const off = G.events.on('property:grant', (e) => ev.push(e && e.prop ? e.prop.id || e.prop : null));
+    const off2 = G.events.on('money:change', (e) => {
+      if (e && e.delta < 0) spent -= e.delta;
+    });
+    const r = P.grant(free.id, { source: 'mission', quiet: true });
+    off();
+    off2();
+    o.ok = r && r.ok === true;
+    o.owned = P.isOwned(free.id);
+    o.money = spent === 0 && E.money >= 12345;
+    o.event = ev.length === 1;
+    o.again = P.grant(free.id, { quiet: true }).ok === false;
+    o.bad = P.grant('safe:does_not_exist', { quiet: true }).ok === false;
+    free.owned = false;
+    if (P._countOwned) P._countOwned();
+    E.set(E.startMoney, 'test');
+    return o;
+  });
+  h.log('grant ' + JSON.stringify(grant));
+  if (!grant.skip) for (const k of ['ok', 'owned', 'money', 'event', 'again', 'bad']) h.assert(grant[k] === true, 'property grant: ' + k);
 };

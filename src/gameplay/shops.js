@@ -34,7 +34,7 @@ const types = new Map();
 // class tab fits the panel width (the showroom itself is eco_vehicle.openDealer)
 // ------------------------------------------------------------------------------------------------
 
-const DEALER_TAB_LABEL = { car: '車', bike: '二輪', truck: 'トラック', bus: 'バス', bicycle: '自転車' };
+const DEALER_TAB_LABEL = { car: '車', bike: '二輪', truck: '大型', bus: '大型', bicycle: '二輪' };
 const isKartId = (id) => {
   const d = id && VEHICLE_DEFS[id];
   return !!d && (d.engine === 'kart' || /kart/.test(String(id)));
@@ -43,13 +43,17 @@ const isKartId = (id) => {
 /** arrangeDealerTabs(spec) — in place: kart rows after the cars, short tab labels */
 export function arrangeDealerTabs(spec, poi) {
   if (!spec || !Array.isArray(spec.tabs)) return spec;
-  // bicycles join the motorbikes (二輪) so every tab fits the panel width
-  const bike = spec.tabs.find((t) => t.id === 'bike');
-  const cyc = spec.tabs.find((t) => t.id === 'bicycle');
-  if (bike && cyc && Array.isArray(bike.items) && Array.isArray(cyc.items)) {
-    bike.items = bike.items.concat(cyc.items);
-    spec.tabs.splice(spec.tabs.indexOf(cyc), 1);
-  } else if (cyc && !bike) cyc.label = '二輪';
+  // bicycles join the motorbikes (二輪), buses the trucks (大型), so every tab fits the panel width
+  const merge = (into, from) => {
+    const a = spec.tabs.find((t) => t.id === into);
+    const b = spec.tabs.find((t) => t.id === from);
+    if (a && b && Array.isArray(a.items) && Array.isArray(b.items)) {
+      a.items = a.items.concat(b.items);
+      spec.tabs.splice(spec.tabs.indexOf(b), 1);
+    }
+  };
+  merge('bike', 'bicycle');
+  merge('truck', 'bus');
   const disc = discountBadge(poi);
   for (const t of spec.tabs) {
     if (disc && Array.isArray(t.items)) for (const it of t.items) if (it && !it.badge && it.price > 0) it.badge = disc;
@@ -58,6 +62,7 @@ export function arrangeDealerTabs(spec, poi) {
     const cars = [];
     const karts = [];
     for (const it of t.items) (isKartId(it && it.id) ? karts : cars).push(it);
+    for (const it of karts) if (typeof it.sub === 'string') it.sub = it.sub.replace('乗用車', 'カート');
     if (karts.length && cars.length) t.items = cars.concat(karts);
   }
   return spec;
@@ -150,8 +155,27 @@ function clerkOf(poi) {
       /* ignore */
     }
   }
-  return greeters.get(poi.id) || null;
+  const gr = greeters.get(poi.id);
+  if (gr) return gr;
+  // any other live NPC working this counter (scripted clerks: isClerk + workplace)
+  const E = G.entities;
+  if (E && typeof E.query === 'function' && Number.isFinite(poi.x)) {
+    clerkHits.length = 0;
+    clerkAt.x = poi.x;
+    clerkAt.y = poi.y || 0;
+    clerkAt.z = poi.z;
+    try {
+      E.query(clerkAt, 40, isClerkFor, clerkHits);
+    } catch (_) {
+      clerkHits.length = 0;
+    }
+    for (const n of clerkHits) if (n.workplace && n.workplace.id === poi.id) return n;
+  }
+  return null;
 }
+const clerkHits = [];
+const clerkAt = { x: 0, y: 0, z: 0 };
+const isClerkFor = (e) => !!(e && e.isClerk && e.alive !== false && e.workplace);
 
 function poiPrice(base, poi, kind) {
   const E = G.economy;

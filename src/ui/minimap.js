@@ -614,10 +614,18 @@ export const minimap = registerSystem({
     return store.route;
   },
 
-  /** full map view state {open, zoom (css px per meter), cx, cz, filter} (read only) */
+  /**
+   * full map view state {open, zoom (css px per meter), cx, cz, filter, pois (POIs drawn),
+   * poiTypes (their types), blipKinds (kinds of the blips drawn)} of the last drawn frame (read only)
+   */
   get view() {
     const v = mapView.state;
-    return { open: v.open, zoom: v.zoom, cx: v.cx, cz: v.cz, filter: v.filter };
+    return { open: v.open, zoom: v.zoom, cx: v.cx, cz: v.cz, filter: v.filter, pois: v.drawnPois | 0, poiTypes: v.poiTypes.slice(), blipKinds: v.blipKinds.slice() };
+  },
+
+  /** setMapFilter(categoryId) — the full map's category chip ('all', 'base', 'shop', …) */
+  setMapFilter(id) {
+    mapView.setFilter(id);
   },
 
   /** full map street-zoom terrain tiles {ready, pending, built, wanted} (read only) */

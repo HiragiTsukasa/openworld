@@ -38,7 +38,7 @@ export default async (page, h) => {
     if (G.ui.panelOpen) G.ui.closePanel();
     if (G.phone && G.phone.close) G.phone.close();
   });
-  for (const type of ['car_dealer', 'gun_shop']) {
+  const openShop = async (type) => {
     await h.evalG((G, t) => {
       if (G.ui.panelOpen) G.ui.closePanel();
       const p = G.world.pois.find((q) => q.type === t);
@@ -49,13 +49,42 @@ export default async (page, h) => {
       G.debug.advance(0.3);
     }, type);
     await h.wait(900);
-    await shot(type);
-  }
-  // the kart row selected in the dealer: preview framing
-  await tapText(/ゴーカート/);
+  };
+  const tabs = () =>
+    h.evalG(() => {
+      const row = document.querySelector('.mg-lp .mg-tabs') || document.querySelector('.mg-tabs');
+      const rr = row ? row.getBoundingClientRect() : null;
+      return {
+        row: rr ? [Math.round(rr.left), Math.round(rr.right), row.scrollWidth, row.clientWidth] : null,
+        tabs: [...document.querySelectorAll('.mg-lp .mg-tab')].map((n) => {
+          const b = n.getBoundingClientRect();
+          return [n.textContent.trim(), Math.round(b.left), Math.round(b.right), n.scrollWidth > n.clientWidth + 1 ? 'CLIP' : ''];
+        }),
+      };
+    });
+  await openShop('car_dealer');
+  await shot('car_dealer');
+  console.log('dealer tabs', JSON.stringify(await tabs()));
+  // the kart row (sorted after the cars) selected: preview framing
+  const kart = await h.evalG((G) => {
+    const rows = [...document.querySelectorAll('.mg-lp .mg-row')];
+    const r = rows.find((n) => /カート/.test(n.textContent));
+    if (!r) return { rows: rows.length, idx: -1 };
+    r.scrollIntoView({ block: 'center' });
+    return { rows: rows.length, idx: rows.indexOf(r), last: rows.slice(-3).map((n) => n.textContent.trim().slice(0, 24)) };
+  });
+  console.log('kart', JSON.stringify(kart));
+  await h.wait(400);
+  await tapText(/カート/);
   await h.wait(900);
   await h.evalG((G) => G.debug.advance(0.3));
   await shot('dealer_kart');
+  await openShop('gun_shop');
+  await shot('gun_shop');
+  console.log('gun tabs', JSON.stringify(await tabs()));
+  await tapText(/^ガジェット$/);
+  await h.wait(900);
+  await shot('gun_gadgets');
   await h.evalG((G) => {
     if (G.ui.panelOpen) G.ui.closePanel();
   });
