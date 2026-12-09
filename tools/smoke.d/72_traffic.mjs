@@ -553,8 +553,10 @@ export default async (page, h) => {
     p.teleport(ds.x + fx * 70 + fz * 12, NaN, ds.z + fz * 70 - fx * 12, 0);
     G.debug.settle(15000);
     const car = G.traffic.spawnAI('compact', { lane, s: ds.s + 45, mode: 'cruise', keep: true, rail: false, speedFactor: 0.6, occupants: false });
+    // a second slow car ahead of it: the police car overtakes the whole queue
+    const car2 = G.traffic.spawnAI('sedan', { lane, s: ds.s + 58, mode: 'cruise', keep: true, rail: false, speedFactor: 0.6, occupants: false });
     const pol = G.traffic.spawnAI('police', { lane, s: ds.s + 5, mode: 'goto', dest: R.lanePoint(lane, ds.s + 215), keep: true, rail: false, siren: true, occupants: false });
-    out.spawned = !!(car && car.ai && pol && pol.ai);
+    out.spawned = !!(car && car.ai && car2 && car2.ai && pol && pol.ai);
     if (!out.spawned) return out;
     G.debug.advance(3, { render: false });
     out.v0 = car.speed;
@@ -570,7 +572,7 @@ export default async (page, h) => {
         latMax = Math.max(latMax, car.ai.latOff);
         vMin = Math.min(vMin, car.speed);
       }
-      if (along(pol) > along(car) + 6) passT = 3 + t * 0.5;
+      if (along(pol) > Math.max(along(car), along(car2)) + 6) passT = 3 + t * 0.5;
     }
     out.pulled = pulled;
     out.latMax = latMax;
@@ -584,7 +586,7 @@ export default async (page, h) => {
   h.log('siren yield: ' + JSON.stringify(sy));
   h.assert(sy.spot && sy.spawned, 'found a straight two-way street for the siren test');
   h.assert(sy.pulled && (sy.latMax > 0.3 || sy.carLane) && sy.vMin < Math.max(1.5, sy.v0 * 0.6), 'the car ahead of a siren eases to the kerb and slows (lat ' + (sy.latMax || 0).toFixed(2) + ' m, ' + (sy.v0 || 0).toFixed(1) + ' -> ' + (sy.vMin || 0).toFixed(1) + ' m/s)');
-  h.assert(sy.passT > 0, 'the police car overtakes it (' + sy.passT + ' s, ' + sy.pol + ')');
+  h.assert(sy.passT > 0, 'the police car overtakes the queue of two (' + sy.passT + ' s, ' + sy.pol + ')');
 
   // ---- spawnAI armed, spawnRacer rail / pace ---------------------------------------------------
   const opt = await h.evalG((G) => {

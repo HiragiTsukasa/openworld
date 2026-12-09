@@ -733,7 +733,8 @@ class Driver {
     // an emergency vehicle under siren runs along the centre line, past the cars pulled over
     if (this.emergency && v.sirenOn && !this.blockKind && !this.stopPoint && this.lcT <= 0) {
       const ln = this.cur.lane;
-      const want = ln && !this.cur.onConn && ln.right === null && !(ln.segment && ln.segment.oneWay) && this.cur.remaining > 20 && this.cur.s > 8 ? -Math.max(0.8, ln.width * 0.5 - this.halfW + 0.35) : 0;
+      // (straddling the centre line: clear of the cars pulled over to the kerb)
+      const want = ln && !this.cur.onConn && ln.right === null && !(ln.segment && ln.segment.oneWay) && this.cur.remaining > 20 && this.cur.s > 8 ? -Math.max(0.8, ln.width * 0.5 - 0.1) : 0;
       if (want !== 0 || this.sirenLat) {
         this.latGoal = want;
         this.latRate = 1.3;
@@ -1392,14 +1393,16 @@ class Driver {
     let blocked = this.leadGap < 7 && speed < 0.6;
     const hurry = this.mode === 'flee' || (this.emergency && v.sirenOn);
     // seconds standing right behind a stopped vehicle (a siren / flight passes a queue after 1.5 s)
-    this.queueT = blocked && this.leadKind === 1 && L && Math.abs(L.speed) < 0.3 ? this.queueT + dt : 0;
+    // (under a siren a leader creeping to the kerb at walking pace counts as stopped)
+    const slowL = hurry ? 1.5 : 0.3;
+    this.queueT = blocked && this.leadKind === 1 && L && Math.abs(L.speed) < slowL ? this.queueT + dt : 0;
     if (blocked) {
       if (this.leadKind === 1) {
         const la = L && L.ai && L.ai.active !== false ? L.ai : null;
         // queued behind a driver that will move on (waiting at a light / stop line, or itself
         // queued behind such a car): not blocked — passing a queue at a red light is what
         // wedged cars in the oncoming lane and backed them into each other
-        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stillT > 10 && !la._queued()) || la.stillT > 75 || (la.stopPoint && la.stopHeld > 0) || (hurry && this.queueT > 1.5));
+        blocked = Math.abs(L.speed) < slowL && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stillT > 10 && !la._queued()) || la.stillT > 75 || (la.stopPoint && la.stopHeld > 0) || (hurry && this.queueT > 1.5));
       } else blocked = this.leadKind === 2 || this.leadKind === 3;
     }
     if (!blocked || this.react) {
@@ -1451,7 +1454,11 @@ class Driver {
       // needs only half the swerve: a full one ran police cars into the far kerb on narrow roads)
       const aligned = L && Number.isFinite(L.yaw) && Math.abs(Math.cos(L.yaw - v.yaw)) > 0.9;
       const ow = L && L.halfWidth ? (aligned ? L.halfWidth : Math.max(L.halfWidth, Math.min(L.halfLength || 2, 1.6))) : 1;
-      const ll = L && L.pos ? (L.pos.x - v.pos.x) * fz - (L.pos.z - v.pos.z) * fx + this.latOff : 0;
+      // (measured across the leader's heading when it is aligned with the lane: our own nose
+      // may already point out of the lane after backing up)
+      const hx = aligned ? Math.sin(L.yaw) : fx;
+      const hz = aligned ? Math.cos(L.yaw) : fz;
+      const ll = L && L.pos ? (L.pos.x - v.pos.x) * hz - (L.pos.z - v.pos.z) * hx + this.latOff + clamp(this.latErr, -2, 2) : 0;
       this.latGoal = clamp(ll + side * (this.halfW + ow + 1.0), -5, 5);
       this.latRate = 2.5;
       if (this.lod === 'physics' && this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {

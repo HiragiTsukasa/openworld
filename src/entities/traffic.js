@@ -382,6 +382,12 @@ export const traffic = registerSystem({
       } catch (_) {
         /* cosmetic */
       }
+      // (the damage above can disable a car and detach its driver: nothing to stage then)
+      if (!a.ai || !b.ai) {
+        this.remove(a);
+        this.remove(b);
+        return null;
+      }
       a.ai.accident = b.ai.accident = { t: 0, until: 32 + Math.random() * 12 };
       startArgue(a.ai, b);
       startArgue(b.ai, a);

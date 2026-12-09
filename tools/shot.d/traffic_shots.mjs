@@ -28,7 +28,10 @@ try {
       if (G.transit && G.transit.setAmbient) G.transit.setAmbient(true);
       if (G.npcs && G.npcs.setAmbient) G.npcs.setAmbient(true);
       G.debug.advance(60, { render: false });
-      G.debug.advance(0.5);
+      // eye level on the kerb of the nearest street, looking along it
+      const nl = G.roads.nearestLane(-76, 79, 60);
+      const q = nl ? G.roads.lanePoint(nl.lane, Math.max(0, nl.s - 10)) : null;
+      window.__eye = q ? { x: q.x + q.dz * 2.5, y: q.y + 1.7, z: q.z - q.dx * 2.5, tx: q.x + q.dx * 60, ty: q.y + 1, tz: q.z + q.dz * 60 } : null;
       const p = G.player.pos;
       let near = 0;
       let moving = 0;
@@ -37,17 +40,42 @@ try {
         near++;
         if (Math.abs(v.speed) > 1) moving++;
       }
-      return { near, moving, list: G.traffic.list.length, cap: G.traffic.cap };
+      return { near, moving, list: G.traffic.list.length, cap: G.traffic.cap, eye: !!window.__eye };
     });
     log('downtown street', JSON.stringify(info));
-    await h.shot(out('downtown_street'));
-    await h.evalG((G) => {
-      G.hud.setVisible(false);
-      G.touch.setVisible(false);
-      G.debug.cam(-76 + 150, 170, 79 + 190, -60, 0, 60);
-      G.debug.advance(0.3);
-    });
-    await h.shot(out('downtown_aerial'));
+    // cars on screen (in the view frustum, within 200 m), sampled over 20 s at each view
+    for (const view of ['street', 'aerial']) {
+      const st = await h.evalG((G, view) => {
+        const f = (G) => {
+          const cam = G.camera;
+          cam.updateMatrixWorld();
+          let n = 0;
+          for (const v of G.traffic.list) {
+            if (cam.position.distanceTo(v.pos) > 200) continue;
+            const pv = v.pos.clone().project(cam);
+            if (pv.z < 1 && Math.abs(pv.x) < 1 && Math.abs(pv.y) < 1) n++;
+          }
+          return n;
+        };
+        G.hud.setVisible(false);
+        G.touch.setVisible(false);
+        const e = window.__eye;
+        const p = G.player.pos;
+        const place = () => (view === 'street' && e ? G.debug.cam(e.x, e.y, e.z, e.tx, e.ty, e.tz) : G.debug.cam(p.x + 70, p.y + 75, p.z + 90, p.x - 10, p.y, p.z - 10));
+        place();
+        let sum = 0;
+        for (let i = 0; i < 10; i++) {
+          G.debug.advance(2, { render: false });
+          place();
+          G.debug.advance(0.05);
+          sum += f(G);
+        }
+        G.debug.advance(0.3);
+        return { view, meanOnScreen: sum / 10, now: f(G) };
+      }, view);
+      log('downtown ' + view, JSON.stringify(st));
+      await h.shot(out('downtown_' + view));
+    }
     await h.evalG((G) => {
       G.debug.camRelease();
       G.hud.setVisible(true);
@@ -94,7 +122,7 @@ try {
       G.hud.setVisible(false);
       G.touch.setVisible(false);
       // looking down the street at the dead end from behind and above
-      G.debug.cam(best.x - sx * 16 + sz * 6, best.y + 14, best.z - sz * 16 - sx * 6, best.x + sx * 2, best.y, best.z + sz * 2);
+      G.debug.cam(best.x - sx * 7 + sz * 13, best.y + 17, best.z - sz * 7 - sx * 13, best.x - sx * 4, best.y, best.z - sz * 4);
       return best;
     });
     log('kturn spot', JSON.stringify(k));
@@ -164,8 +192,9 @@ try {
     log('police spot', JSON.stringify(pinfo));
     if (pinfo) {
       let n = 0;
-      for (let i = 0; i < 160 && n < 2; i++) {
-        const st = await h.evalG((G) => {
+      let st = null;
+      for (let i = 0; i < 240 && n < 3; i++) {
+        st = await h.evalG((G) => {
           G.debug.advance(0.25, { render: false });
           const { q, pol, ds } = window.__pq;
           const fx = Math.sin(ds.yaw);
@@ -174,15 +203,16 @@ try {
           const ap = al(pol);
           // camera: behind and above the police car, looking up the road
           G.debug.cam(pol.pos.x - fx * 14 - fz * 5, pol.pos.y + 9, pol.pos.z - fz * 14 + fx * 5, pol.pos.x + fx * 16, pol.pos.y, pol.pos.z + fz * 16);
-          return { ap, a: q.map(al), lat: q.map((v) => +v.ai.latOff.toFixed(2)), pv: pol.speed };
+          return { ap, a: q.map(al), lat: q.map((v) => +v.ai.latOff.toFixed(2)), pv: pol.speed, pol: pol.ai.describe() };
         });
-        if ((n === 0 && st.ap > st.a[2] - 3) || (n === 1 && st.ap > st.a[1] + 1)) {
+        if ((n === 0 && st.ap > st.a[2] - 3) || (n === 1 && st.ap > st.a[1] - 1) || (n === 2 && st.ap > st.a[0] + 4)) {
           await h.evalG((G) => G.debug.advance(0.1));
           n++;
           await h.shot(out('police_overtake_' + n));
           log('police frame', n, JSON.stringify(st));
         }
       }
+      log('police end', JSON.stringify(st));
     }
     await h.evalG((G) => {
       G.debug.camRelease();
