@@ -508,10 +508,10 @@ function underbody(k, B) {
   const M = { minor: true };
   const o = (sw, x, yy, z) => Object.assign({ at: [x, yy, z], sw }, M);
   // floor pan with a centre tunnel
-  k.box('detail', xi * 2, 0.02, len, o('intDark', 0, y - 0.012, mid));
-  k.box('detail', Math.min(0.34, xi * 0.5), 0.035, len * 0.7, o('under', 0, y - 0.035, mid));
+  k.box('detail', xi * 2, 0.02, len, o('chassis', 0, y - 0.012, mid));
+  k.box('detail', Math.min(0.34, xi * 0.5), 0.035, len * 0.7, o('intDark', 0, y - 0.035, mid));
   // sill rails
-  for (const sgn of [1, -1]) k.box('detail', 0.08, 0.05, len * 0.9, o('darkAlloy', sgn * (xi - 0.07), y - 0.04, mid));
+  for (const sgn of [1, -1]) k.box('detail', 0.08, 0.05, len * 0.9, o('grey', sgn * (xi - 0.07), y - 0.04, mid));
   // axle subframes / beams
   const ax = B.arches;
   let zFront = z1 - 0.5;
@@ -522,14 +522,14 @@ function underbody(k, B) {
     for (let i = 0; i < ax.length; i++) {
       zFront = Math.max(zFront, ax[i].z);
       zRear = Math.min(zRear, ax[i].z);
-      k.box('detail', xi * 2 + 0.16, 0.07, 0.14, o('darkAlloy', 0, Math.max(y - 0.06, ax[i].y * 0.75), ax[i].z));
+      k.box('detail', xi * 2 + 0.16, 0.07, 0.14, o('grey', 0, Math.max(y - 0.06, ax[i].y * 0.75), ax[i].z));
     }
   }
   const electric = def.engine === 'electric' || def.engine === 'hover';
   const rearEngine = !!st.midEngine || def.class === 'bus';
   if (electric) {
     // battery pack between the axles
-    k.box('detail', xi * 1.7, 0.06, Math.max(0.6, (zFront - zRear) * 0.72), o('darkAlloy', 0, y - 0.045, (zFront + zRear) / 2));
+    k.box('detail', xi * 1.7, 0.06, Math.max(0.6, (zFront - zRear) * 0.72), o('intGrey', 0, y - 0.045, (zFront + zRear) / 2));
     return;
   }
   // engine sump + gearbox
@@ -555,7 +555,7 @@ function underbody(k, B) {
     k.rbox('detail', 0.24, 0.12, Math.min(0.6, Math.abs(eA - eB) * 0.4), 0.04, o('exhaust', xe, y - 0.07, zm));
   }
   const zt = rearEngine ? (zFront + zRear) / 2 : zRear + Math.min(0.75, (zFront - zRear) * 0.3);
-  k.box('detail', Math.min(0.6, xi * 0.9), 0.1, Math.min(0.7, len * 0.2), o('under', Math.min(xi - 0.36, 0.3), y - 0.06, zt));
+  k.box('detail', Math.min(0.6, xi * 0.9), 0.1, Math.min(0.7, len * 0.2), o('intGrey', Math.min(xi - 0.36, 0.3), y - 0.06, zt));
 }
 
 /** underside skin of a lid (bonnet / boot), 3–5 cm under the belt line, following it */

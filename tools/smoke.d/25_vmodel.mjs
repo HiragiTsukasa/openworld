@@ -3,6 +3,8 @@
 // positions), the instance API (setLights / setDamage / burnt / popTire / breakGlass / setDirt /
 // setColor / setJoint / dispose), triangle and draw-call budgets, cached create time, the
 // fallback for unknown ids and ambient id picking. Takes one screenshot (shots/vmodel-lineup).
+// Final wave: an underbody (floor pan + chassis parts) under every car / truck / bus, and parts
+// that break off (model.takeLoose → `vehicle:detach`) instead of being scaled away.
 
 export const timeout = 300;
 
@@ -333,6 +335,165 @@ export default async (page, h) => {
   h.assert(Math.max(...misc.ms) < 6, 'cached create is cheap (' + misc.ms.map((x) => x.toFixed(2)).join(' / ') + ' ms; target < 2 ms on desktop)');
   h.assert(misc.fallback && misc.warns === 2, 'unknown ids fall back to sedan with one warning each (' + misc.warns + ')');
   h.assert(misc.pickOk, 'pickId returns valid ids (' + misc.nPicks + ' distinct)');
+
+  // ---- underbody + parts that break off -----------------------------------------------------------
+  const fin = await h.evalG((G) => {
+    const vm = G.vehicleModels;
+    const out = { under: {}, loose: {}, veh: {}, errors: [] };
+    const st = (d) => G.debug.advance(d, { render: false });
+    try {
+      // floor pan: downward faces of the detail mesh cover the middle of the footprint under the sill
+      for (const id of ['sedan', 'compact', 'sports', 'suv', 'van', 'bus', 'taxi', 'police', 'limo']) {
+        const m = vm.create(id, { lod: 0, seed: 3 });
+        const g = m.parts.detail.geometry;
+        const pa = g.attributes.position;
+        const idx = g.index.array;
+        const d = m.def.dims;
+        const hx = d.width * 0.22;
+        const hz = d.length * 0.2;
+        let area = 0;
+        let parts = 0;
+        let yMin = 9;
+        for (let t = 0; t < idx.length; t += 3) {
+          const a = idx[t];
+          const b = idx[t + 1];
+          const c = idx[t + 2];
+          const ax = pa.getX(a);
+          const ay = pa.getY(a);
+          const az = pa.getZ(a);
+          const ux = pa.getX(b) - ax;
+          const uy = pa.getY(b) - ay;
+          const uz = pa.getZ(b) - az;
+          const wx = pa.getX(c) - ax;
+          const wy = pa.getY(c) - ay;
+          const wz = pa.getZ(c) - az;
+          const ny = uz * wx - ux * wz;
+          const nx = uy * wz - uz * wy;
+          const nz = ux * wy - uy * wx;
+          const l = Math.hypot(nx, ny, nz);
+          if (l < 1e-9 || ny / l > -0.95) continue; // facing down only
+          const cx = ax + (ux + wx) / 3;
+          const cz = az + (uz + wz) / 3;
+          if (ay > d.height * 0.45) continue;
+          if (Math.abs(cx) < hx * 3 && Math.abs(cz) < d.length * 0.45) {
+            parts++;
+            yMin = Math.min(yMin, ay);
+          }
+          // clip to the middle rectangle by the centroid (pan triangles are far larger than it:
+          // count the rectangle as covered when a big down-facing triangle spans it)
+          const minX = Math.min(ax, ax + ux, ax + wx);
+          const maxX = Math.max(ax, ax + ux, ax + wx);
+          const minZ = Math.min(az, az + uz, az + wz);
+          const maxZ = Math.max(az, az + uz, az + wz);
+          if (minX <= -hx && maxX >= hx && minZ <= -hz && maxZ >= hz) area += l / 2;
+        }
+        out.under[id] = { pan: +(area / (d.width * d.length)).toFixed(2), parts, yMin: +yMin.toFixed(2), tris: vm.stats(id, 0).tris };
+        m.dispose();
+      }
+      // model level: a bumper past 0.85 comes off once, as a standalone mesh
+      {
+        const m = vm.create('sedan', { lod: 0, seed: 3, color: 0x2255aa });
+        G.scene.add(m.group);
+        m.group.position.set(0, 500, 0);
+        m.group.updateMatrixWorld(true);
+        const none = m.takeLoose();
+        m.setDamage('front', 0.8);
+        const early = m.takeLoose();
+        m.setDamage('front', 0.9);
+        const a = m.takeLoose();
+        const again = m.takeLoose();
+        m.setDamage('front', 0.92);
+        const again2 = m.takeLoose();
+        const part = a && a[0];
+        let bone = null;
+        m.group.traverse((o) => {
+          if (o.isBone && o.name === 'bumperFront') bone = o;
+        });
+        const L = out.loose;
+        L.none = none === null && early === null;
+        L.n = a ? a.length : 0;
+        L.once = again === null && again2 === null;
+        L.mesh = !!part && part.isMesh && !part.parent && part.userData.loose && part.userData.loose.name === 'bumperFront' && part.userData.loose.zone === 'front';
+        L.tris = part ? part.geometry.index.count / 3 : 0;
+        L.hidden = bone ? bone.scale.x < 0.01 : null;
+        if (part) {
+          part.geometry.computeBoundingBox();
+          const bb = part.geometry.boundingBox;
+          L.size = [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z].map((x) => +x.toFixed(2));
+          // sits where the bumper was: at the nose of the car, near the ground
+          L.at = [part.position.x, part.position.y - 500, part.position.z].map((x) => +x.toFixed(2));
+          L.nose = +(m.def.dims.length / 2).toFixed(2);
+          part.geometry.dispose();
+        }
+        // bonnet past 0.96
+        m.setDamage('front', 1);
+        const b = m.takeLoose();
+        L.bonnet = b ? b.map((q) => q.userData.loose.name) : [];
+        if (b) for (const q of b) q.geometry.dispose();
+        // repair: everything back on, and it can come off again
+        m.setDamage('all', 0);
+        L.back = bone ? Math.abs(bone.scale.x - 1) < 1e-6 : null;
+        L.clean = m.takeLoose() === null;
+        m.setDamage('front', 0.9);
+        const c = m.takeLoose();
+        L.redo = c ? c.length : 0;
+        if (c) for (const q of c) q.geometry.dispose();
+        // LOD1 has no loose parts
+        const m1 = vm.create('sedan', { lod: 1, seed: 3 });
+        m1.setDamage('front', 1);
+        L.lod1 = typeof m1.takeLoose === 'function' ? m1.takeLoose() : null;
+        m1.dispose();
+        G.scene.remove(m.group);
+        m.dispose();
+      }
+      // vehicle level: `vehicle:detach {vehicle, part, impulse, dir}` at high damage, adopted by
+      // G.destruction as a debris body lying on the ground
+      {
+        const p = G.player.pos;
+        const fx = Math.sin(G.player.yaw || 0);
+        const fz = Math.cos(G.player.yaw || 0);
+        const v = G.vehicles.spawn('sedan', { pos: { x: p.x + fx * 9, z: p.z + fz * 9 }, yaw: (G.player.yaw || 0) + 1.2 });
+        st(0.6);
+        const got = [];
+        const off = G.events.on('vehicle:detach', (e) => {
+          got.push({ name: e.name, zone: e.zone, mesh: !!(e.part && e.part.isObject3D), veh: e.vehicle === v, impulse: e.impulse, dir: e.dir && Number.isFinite(e.dir.x) && e.dir.y > 0, part: e.part });
+        });
+        v.damageZone('front', 0.5);
+        const early = got.length;
+        v.damageZone('front', 0.5);
+        const first = got.length;
+        const adopted = got.filter((q) => q.part && q.part.parent === G.scene).length;
+        st(2.5);
+        const low = got.filter((q) => q.part && q.part.parent === G.scene && q.part.position.y - G.world.groundAt(q.part.position.x, q.part.position.z) < 1.2).length;
+        v.damageZone('front', 0.3);
+        const repeat = got.length - first;
+        v.repair();
+        v.damageZone('rear', 1);
+        const rear = got.slice(first).map((q) => q.name);
+        off();
+        out.veh = { early, first, names: got.slice(0, first).map((q) => q.name), ok: got.every((q) => q.mesh && q.veh && q.impulse > 0 && q.dir), adopted, low, repeat, rear, stats: G.destruction && G.destruction.stats ? G.destruction.stats().parts : undefined };
+        G.vehicles.despawn(v);
+        st(0.2);
+      }
+    } catch (err) {
+      out.errors.push(String(err && err.stack ? err.stack : err).slice(0, 500));
+    }
+    return out;
+  });
+  h.log('vmodel underbody ' + JSON.stringify(fin.under));
+  h.log('vmodel loose ' + JSON.stringify(fin.loose) + ' ' + JSON.stringify(fin.veh));
+  h.assert(fin.errors.length === 0, 'underbody / detach checks ran (' + fin.errors.join(' | ') + ')');
+  for (const id in fin.under) {
+    const u = fin.under[id];
+    h.assert(u.pan > 0.15 && u.parts >= 8 && u.yMin < 0.6, id + ': underbody present (floor pan + chassis parts) ' + JSON.stringify(u));
+  }
+  const L = fin.loose;
+  h.assert(L.none && L.n === 1 && L.once && L.mesh && L.tris >= 12 && L.hidden === true, 'a bumper past 0.85 comes off once as a standalone mesh (' + JSON.stringify(L) + ')');
+  h.assert(L.size && L.size[0] > 1 && L.at && Math.abs(L.at[2] - L.nose) < 0.6 && L.at[1] > 0.1 && L.at[1] < 0.9, 'the loose bumper sits where it was mounted (' + JSON.stringify(L) + ')');
+  h.assert(L.bonnet.includes('bonnet') && L.back === true && L.clean && L.redo === 1 && L.lod1 === null, 'bonnet comes off at 0.96; repair puts parts back (' + JSON.stringify(L) + ')');
+  const vd = fin.veh;
+  h.assert(vd.early === 0 && vd.first >= 1 && vd.names.includes('bumperFront') && vd.ok && vd.adopted === vd.first, "'vehicle:detach' fires at high damage and G.destruction adopts the part (" + JSON.stringify(vd) + ')');
+  h.assert(vd.low >= 1 && vd.repeat === 0 && vd.rear.includes('bumperRear'), 'detached parts fall to the ground; one drop per part until repaired (' + JSON.stringify(vd) + ')');
 
   // ---- line-up screenshot -------------------------------------------------------------------------
   const shown = await h.evalG((G) => {

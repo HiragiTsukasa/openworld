@@ -41,7 +41,7 @@ const KINDS = {
   sea: { tf: 0.72, fall: 0.4, ab: 1, roll: 1.9, pitch: 0.8, bank: 0.95, yaw: 0.35, vcap: Infinity, gearFixed: true },
   // vcap: dry top speed (m/s; the def's 780 km/h is reached with the afterburner). gLim: the
   // pitch rate is limited to this load factor so the stick stays usable at 700 km/h
-  jet: { tf: 0.5, fall: 0, ab: 1.45, roll: 2.8, pitch: 0.75, bank: 1.15, yaw: 0.25, vcap: 200, gearFixed: false, gLim: 5.5 },
+  jet: { tf: 0.5, fall: 0, ab: 1.3, roll: 2.8, pitch: 0.75, bank: 1.15, yaw: 0.25, vcap: 190, gearFixed: false, gLim: 5.5 },
 };
 
 const CL0 = 0.2;

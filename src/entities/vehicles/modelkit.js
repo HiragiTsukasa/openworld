@@ -62,6 +62,7 @@ export const SW = {
   white: [0xeeeeea, 0.45, 0, 1, L1.FLAT],
   grey: [0x6a6e74, 0.6, 0, 1, L1.FLAT],
   under: [0x1b1b1c, 0.9, 0, 1, L1.FLAT],
+  chassis: [0x50545b, 0.82, 0.1, 1, L1.FLAT],
   engine: [0x9a9ea5, 0.42, 0.85, 1, L1.METAL],
   exhaust: [0xb7ada0, 0.3, 1, 1, L1.METAL],
   red: [0xc41a1a, 0.4, 0, 1, L1.FLAT],

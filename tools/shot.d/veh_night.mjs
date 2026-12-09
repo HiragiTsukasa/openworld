@@ -90,7 +90,7 @@ export default async (page, h) => {
       const bq = v.body.rotation();
       const up = { x: 2 * (bq.x * bq.y - bq.w * bq.z), y: 1 - 2 * (bq.x * bq.x + bq.z * bq.z), z: 2 * (bq.y * bq.z + bq.w * bq.x) };
       // camera on the side the underbody faces
-      G.debug.cam(v.pos.x - up.x * 9 + fx * 3, v.pos.y + 2.6, v.pos.z - up.z * 9 + fz * 3, v.pos.x, v.pos.y + 0.6, v.pos.z);
+      G.debug.cam(v.pos.x - up.x * 7.5 + fx * 4, v.pos.y + 3.2, v.pos.z - up.z * 7.5 + fz * 4, v.pos.x, v.pos.y + 0.4, v.pos.z);
       window.__vehV = v;
     });
     await h.advance(0.2);
@@ -108,16 +108,21 @@ export default async (page, h) => {
       G.debug.setTime(13);
       const v = G.vehicles.spawn('sedan', { pos: { x: sp.x, z: sp.z }, yaw: sp.yaw });
       G.debug.advance(0.5, { render: false });
-      let n = 0;
-      const off = G.events.on('vehicle:detach', () => n++);
-      v.damageZone('front', 1);
-      G.debug.advance(2.5, { render: false });
-      off();
       const fx = Math.sin(v.yaw);
       const fz = Math.cos(v.yaw);
       G.debug.cam(v.pos.x + fx * 7.5 + fz * 4, v.pos.y + 2.4, v.pos.z + fz * 7.5 - fx * 4, v.pos.x + fx * 2.2, v.pos.y + 0.3, v.pos.z + fz * 2.2);
+      G.debug.advance(0.1, { render: false });
+      let n = 0;
+      const names = [];
+      const off = G.events.on('vehicle:detach', (e) => {
+        n++;
+        names.push(e.name);
+      });
+      v.damageZone('front', 1);
+      G.debug.advance(3, { render: false });
+      off();
       window.__vehV = v;
-      return { detachEvents: n, front: v.zoneDamage.front };
+      return { detachEvents: n, names, front: v.zoneDamage.front };
     });
     h.log('bumper ' + JSON.stringify(info));
     await h.advance(0.2);
