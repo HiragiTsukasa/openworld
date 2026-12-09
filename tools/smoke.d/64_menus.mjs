@@ -393,6 +393,58 @@ export default async (page, h) => {
   });
   h.assert(Object.values(tc).every(Boolean), 'touch: hide tokens are reentrant, down screen hides until respawn, UFO special2, no photo layout (' + JSON.stringify(tc) + ')');
 
+  // ---- plane throttle slider follows the simulated throttle; gadget hold opens the wheel in gadget states ----
+  const gx = await h.evalG((G) => {
+    const out = {};
+    G.events.emit('ui:controlsmode', { touch: true });
+    const P = G.player;
+    const x = P.pos.x + 20;
+    const z = P.pos.z + 20;
+    const v = G.debug.spawnVehicle('prop_plane', { pos: { x, y: G.world.heightAt(x, z) + 1, z }, yaw: 0 });
+    out.plane = !!v;
+    if (v) {
+      G.debug.enterVehicle(v);
+      G.debug.advance(0.3, { render: false });
+      const pct = () => {
+        const n = document.querySelector('.mg-controls .mg-sld:not(.spring) .val');
+        return n ? parseInt(n.textContent, 10) : -1;
+      };
+      const p0 = pct();
+      G.input.simulate({ throttle: 0.8 });
+      G.debug.advance(0.3, { render: false });
+      const p1 = pct();
+      G.input.simulate(null);
+      G.debug.advance(0.3, { render: false });
+      out.slider = p0 === 0 && p1 >= 75 && p1 <= 85;
+      out.sliderPct = [p0, p1, pct()];
+      P.exitVehicle({ instant: true });
+      G.debug.advance(0.3, { render: false });
+      G.vehicles.despawn(v);
+    }
+    const GD = G.gadgets;
+    out.states = ['foot', 'jetpack', 'glide', 'skate', 'hoverboard'].every((s) => !!GD.wheelStates[s]);
+    GD.unlock('jetpack');
+    GD.equip('jetpack');
+    GD.use();
+    G.input.simulate({ buttons: { jump: true } });
+    G.debug.advance(0.6, { render: false });
+    out.jp = P.state === 'jetpack';
+    G.input.simulate({ buttons: { jump: true, gadget: true } });
+    for (let i = 0; i < 18 && G.ui.panelOpen !== 'wheel'; i++) G.debug.advance(1 / 30, { render: false });
+    out.wheel = G.ui.panelOpen === 'wheel';
+    G.input.simulate(null);
+    if (G.ui.panelOpen) G.ui.closePanel();
+    G.debug.advance(0.1, { render: false });
+    if (P.state === 'jetpack') GD.use();
+    GD.unequip();
+    G.debug.advance(3, { render: false });
+    out.landed = P.state === 'foot';
+    G.events.emit('ui:controlsmode', { touch: !!G.input.isTouch });
+    return out;
+  });
+  h.assert(gx.plane && gx.slider, 'plane throttle slider tracks the simulated throttle (' + JSON.stringify(gx) + ')');
+  h.assert(gx.states && gx.jp && gx.wheel, 'gadget hold opens the wheel while on the jetpack (' + JSON.stringify(gx) + ')');
+
   // ---- text fit at 390 px: phone home names, list panel title / labels -----------------------------------------
   const fit = await h.evalG(async (G) => {
     const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
