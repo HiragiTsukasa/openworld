@@ -743,6 +743,16 @@ class Driver {
       this.sirenLat = false;
       if (!this.blockKind && !this.stopPoint) this.latGoal = 0;
     }
+    // long vehicles swing wide on kerb-side (left) turns: the body and the rear overhang clear the
+    // inner corner, where bollards, racks and planters stand (back to the centre on the exit lane)
+    if (this.long && !this.blockKind && !this.stopPoint && this.pullT <= 0 && !this.dodging && !this.sirenLat) {
+      const want = this.cur.onConn && this.cur.el && this.cur.el.turn === 'left' ? -0.75 : 0;
+      if (want !== 0 || this.wideLat) {
+        this.latGoal = want;
+        this.latRate = 1.2;
+        this.wideLat = want !== 0;
+      }
+    }
     // never enter a junction half-way between lanes: finish the lateral move at the line first
     if (!this.cur.onConn && this.cur.lane && Math.abs(this.latOff) > 0.8 && !this.blockKind && this.pullT <= 0 && !this.stopPoint && this.cur.remaining < 30) {
       this.latGoal = 0;
@@ -2011,6 +2021,12 @@ class Driver {
       return;
     }
     this.age += dt;
+    // a two-wheeler whose visible rider was only released by the occupant LOD (beyond
+    // `occupantRadius` of the camera) must not lie down: the bike controller marks it fallen
+    // when seat 0 empties at speed, and the AI then pushed a bike with no drive until it gave
+    // up 'stuck'. A crash (a recent collision) still leaves it lying.
+    const ctl = v.controller;
+    if (ctl && ctl.fallen && !v.driver && !v.wrecked && !this.hopeless && this.react !== 'abandoned' && now() - this._hitT > 2) ctl.fallen = false;
     if (v.wrecked || !v.isDrivable()) {
       this._disabled(dt);
       return;

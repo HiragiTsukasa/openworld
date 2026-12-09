@@ -134,6 +134,8 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 
 **Pulling away:** below 4 m/s on plain lanes the steering lock is capped (0.25 + 0.12·v). A car starting from the kerb or after a stop aligns with the lane tangent instead of swinging wide across the road.
 
+**Long vehicles** (`long`: buses, trucks) swing 0.75 m wide on kerb-side (left) turns, so the body and rear overhang clear the inner corner where bollards, racks and planters stand. They recover for longer (see Recovery), and a bus queueing or dwelling at a stop never counts as blocking the car behind it.
+
 **Bicycles:** the speed cap (0.45 of the lane-limit factor) rises with the climb ahead (+3 × grade, measured over about 12 m of path), so an AI bicycle holds ≥ 3 m/s up a 6 % street. Bicycles keep to the kerb side of the lane (not while dodging) and never three-point turn.
 
 **Three-point turns:** a U-turn connector narrower than the vehicle's turning circle (`w/2 + 0.6 < turnRadius(2)`, typically at dead ends) is not driven as one arc. The car stops 1.5 m short of the lane end and turns round in moves: forward on full lock, reverse on the opposite lock, forward again. It switches move when a bumper ray (static, prop, vehicle, debris) or the kerb edge is within 0.8 m, after 1.4 s stuck, or after 8 s. It finishes when the heading is within 0.3 rad of the exit lane and rejoins it there, and gives up after 40 s or 4 cycles. A car promoted to physics half-way round a tight U-turn finishes it the same way. Physics is held for the whole manoeuvre.
@@ -148,6 +150,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
   is another choice; fleeing × 0.05) and ambient cars never spawn on them — the turn-around is
   tighter than a car's turning circle.
 - Flipped for more than 3 s: hopeless.
+- Two-wheelers: when the occupant LOD releases the visible rider (beyond `occupantRadius` of the camera) the bike controller would mark a moving bike `fallen` (no drive, lying on its side). The driver clears that flag unless the bike collided within the last 2 s, so only a real crash leaves it lying. (This was the main source of `stuck` give-ups by scooters in downtown soaks.)
 - Off the road: re-acquires the nearest lane, or drives directly.
 - Stuck when long blocked with no way round (and the leader is not just queued or at a stop): backs out towards the lane, then gives up.
 - Before giving up `stuck`, a car with a destination (`goto`, `race`, `pursue`) drops its route and asks for a new one, once (`telemetry.reroutes`). Only a second failure makes it hopeless.
