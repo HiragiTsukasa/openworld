@@ -706,8 +706,10 @@ class Driver {
       stopGap = jr;
       stopKind = 'rule';
     }
-    // mandatory lane change not done yet: stop before the lane end
-    if (this.mandLC && !this.cur.onConn) {
+    // mandatory lane change not done yet: stop before the lane end (only for a change on THIS
+    // carriageway: the look-ahead also notes the change the route needs on the lane after the
+    // junction, and stopping for that one here would hold the car before the junction for ever)
+    if (this.mandLC && !this.cur.onConn && sameCarriageway(this.mandLC, this.cur.lane)) {
       const g = this.cur.remaining - this.frontOff - 1;
       if (g < stopGap) {
         stopGap = g;

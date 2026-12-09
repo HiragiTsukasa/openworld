@@ -81,10 +81,17 @@ export default async (page, h) => {
     let onRoad = 0;
     let graph = 0;
     let maxTotal = 0;
+    let maxRest = 0;
+    let maxScene = 0;
     let mix = {};
     const bad = [];
     for (let i = 0; i < 40; i++) {
       G.debug.advance(0.5, { render: false });
+      // members of a staged ambient scene (n.scene) come on top of the ambient target: counted apart
+      let inScene = 0;
+      for (const n of N.list) if (n.scene) inScene++;
+      maxScene = Math.max(maxScene, inScene);
+      maxRest = Math.max(maxRest, N.list.length - inScene);
       if (N.list.length > maxTotal) {
         maxTotal = N.list.length;
         // who they are (a failure names the group that broke the bound)
@@ -107,11 +114,18 @@ export default async (page, h) => {
     }
     const st = N.stats();
     off();
-    return { counts, minSpawn: spawns.length ? Math.min(...spawns) : -1, nSpawns: spawns.length, samples, onRoad, graph, bad, maxTotal, mix, st };
+    // staged scenes allowed at once here (docs/api/npc.md: scenes.max, 1 on `low`) × the largest cast (8)
+    const sceneCap = (G.quality.level === 'low' ? 1 : N.scenes.max) * 8;
+    return { counts, minSpawn: spawns.length ? Math.min(...spawns) : -1, nSpawns: spawns.length, samples, onRoad, graph, bad, maxTotal, maxRest, maxScene, sceneCap, mix, st };
   });
   h.log('population: ' + JSON.stringify(pop));
   h.assert(pop.counts[pop.counts.length - 1] >= 4, 'ambient pedestrians appear (' + pop.counts + ')');
-  h.assert(pop.maxTotal <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxTotal + ' / ' + setup.cap + ') ' + JSON.stringify(pop.mix));
+  // The bound is per group: npcCap caps the ambient population, and one staged scene (wedding / protest: 8,
+  // tai chi: 7 …) is documented to come on top of it. The old single bound `total <= npcCap + 6` failed
+  // whenever the scene director picked a cast above 6 (the wedding needs `day % 3 === 0`, so that depended on
+  // how many game days the earlier scenarios had used up) although nothing leaked.
+  h.assert(pop.maxRest <= setup.cap + 6, 'population stays bounded by npcCap (' + pop.maxRest + ' / ' + setup.cap + ', total ' + pop.maxTotal + ') ' + JSON.stringify(pop.mix));
+  h.assert(pop.maxScene <= pop.sceneCap, 'staged scene casts stay within the scene limit (' + pop.maxScene + ' / ' + pop.sceneCap + ') ' + JSON.stringify(pop.mix));
   h.assert(pop.minSpawn >= 12, 'ambient NPCs spawn away from the player (min ' + pop.minSpawn + ' m)');
   h.assert(pop.samples > 50 && pop.onRoad / pop.samples < 0.04, 'sidewalk walkers stay off the road (' + pop.onRoad + ' / ' + pop.samples + ' ' + JSON.stringify(pop.bad) + ')');
   h.assert(pop.st.ms < 4, 'npc update cost is low (' + pop.st.ms + ' ms)');

@@ -137,9 +137,11 @@ export async function waitReady(page, timeoutMs = 180000) {
  *                              harness calls it after every scenario. `{full: true, seed}` is
  *                              the standard reset the harness runs BEFORE every scenario (see
  *                              STANDARD_RESET below): phone / menus closed, mission / activity /
- *                              world event / gadget ended, wanted level cleared, player on foot
- *                              and healthy, non-persistent vehicles removed, boot flags (traffic /
- *                              npc / animal density + ambient, vehicle holds …), boot time /
+ *                              world event / gadget ended, wanted level cleared, owned gadgets
+ *                              and cash / bank back to their boot values (the inventory is reset
+ *                              by debug:resetState), player on foot and healthy, non-persistent
+ *                              vehicles removed, boot flags (traffic / npc / animal density +
+ *                              ambient, vehicle holds …), boot time (hour and day counter) /
  *                              weather / quality restored, player at home + settled, then
  *                              `G.debug.seedRandom(seed)`. Returns `{ok, steps: [failed step]}`.
  *   h.snapshotBoot()           records the boot values the full reset restores (the harness
@@ -179,9 +181,14 @@ const SNAPSHOT_BOOT = (G) => {
   const snap = {
     flags,
     hour: G.time.hour,
+    day: G.time.day,
     dayLengthSec: G.time.dayLengthSec,
     weather: (G.weather && (G.weather.target || G.weather.current)) || 'clear',
     quality: G.quality ? G.quality.level : null,
+    // player belongings a scenario may change for good (shop purchases, rewards, cheats)
+    money: G.economy && Number.isFinite(G.economy.money) ? G.economy.money : null,
+    bank: G.economy && Number.isFinite(G.economy.bank) ? G.economy.bank : null,
+    gadgets: G.gadgets && G.gadgets.owned ? Array.from(G.gadgets.owned) : null,
   };
   window.__smokeBoot = snap;
   return snap;
@@ -248,6 +255,21 @@ const STANDARD_RESET = (G, a) => {
   step('chaos', () => {
     if (G.sandbox && G.sandbox.chaos && G.sandbox.chaos.stop) G.sandbox.chaos.stop();
   });
+  // belongings: the inventory goes back to the starting loadout through debug:resetState (above); the owned
+  // gadgets (a grapple bought in one scenario stayed owned in all later ones) and the cash / bank balance are
+  // restored to their boot values here
+  step('gadgets', () => {
+    const g = G.gadgets;
+    if (!boot || !boot.gadgets || !g || !g.owned) return;
+    for (const id of Array.from(g.owned)) if (boot.gadgets.indexOf(id) < 0 && g.lock) g.lock(id);
+    for (const id of boot.gadgets) if (!g.owned.has(id) && g.unlock) g.unlock(id, { silent: true });
+  });
+  step('money', () => {
+    const E = G.economy;
+    if (!boot || !E) return;
+    if (Number.isFinite(boot.money) && E.money !== boot.money && E.set) E.set(boot.money, 'debug');
+    if (Number.isFinite(boot.bank) && E.bank !== boot.bank) E.bank = boot.bank;
+  });
   step('wanted', () => {
     if (G.police && G.police.clear) G.police.clear();
   });
@@ -289,6 +311,9 @@ const STANDARD_RESET = (G, a) => {
     });
     step('time', () => {
       G.debug.setTime(boot.hour);
+      // the day counter too: day-of-cycle rules (e.g. the wedding scene on every third day) must not depend
+      // on how many midnights the earlier scenarios crossed
+      if (Number.isFinite(boot.day)) G.time.day = boot.day;
       if (Number.isFinite(boot.dayLengthSec)) G.time.dayLengthSec = boot.dayLengthSec;
     });
     step('weather', () => G.debug.setWeather(boot.weather));

@@ -286,6 +286,11 @@ export default async (page, h) => {
     P.teleport(sw.x, NaN, sw.z, 0);
     G.debug.settle(20000);
     G.debug.setTime(15);
+    // lazily built / proximity-streamed world objects (the economy's shop sign meshes `eco_signs`, the ring of
+    // a job depot marker `misjob_*` …) join G.scene on the first sim ticks after the teleport, not during
+    // settle(): let them in before the baselines, so the counts below only see what the scenes leave behind
+    G.debug.advance(2, { render: false });
+    G.debug.settle(5000);
     const kinds = Object.keys(G.npcs.scenes.defs);
     const countEnts = () => G.entities.all.filter((e) => e.type === 'npc' || e.type === 'animal' || e.scene).length;
     const ents0 = countEnts();
