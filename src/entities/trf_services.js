@@ -30,6 +30,7 @@ const _v3 = new THREE.Vector3();
 const _front = { x: 0, y: 0, z: 0, dist: 0 };
 const FIRE_RETARGET = 3; // s between looks at where the fire is now
 const FIRE_FOLLOW = 30; // m from the truck to the nearest flames before it drives on
+const FIRE_REACH = 46; // m: the roof monitor's throw (G.fire's own monitor reaches 45)
 let wreckScanT = 0;
 let nextJob = 1;
 
@@ -65,7 +66,7 @@ function visible(pos, r) {
 }
 
 /** lane spawn point for a responder: at the station when close, else out of sight towards it */
-function spawnPoint(kind, pos, station) {
+function spawnPoint(kind, pos, station, from) {
   const roads = G.roads;
   if (!roads || !roads.nearestLane) return null;
   const tryLane = (x, z) => {
@@ -75,6 +76,10 @@ function spawnPoint(kind, pos, station) {
     const p = roads.lanePoint(r.lane, s, {});
     return { lane: r.lane, s, x: p.x, y: p.y, z: p.z, yaw: Math.atan2(p.dx, p.dz) };
   };
+  if (from && Number.isFinite(from.x) && Number.isFinite(from.z)) {
+    const sp = tryLane(from.x, from.z);
+    if (sp) return sp;
+  }
   if (station) {
     const d = Math.hypot(station.x - pos.x, station.z - pos.z);
     if (d < 750 && d > 60) {
@@ -91,6 +96,10 @@ function spawnPoint(kind, pos, station) {
     let score = station ? Math.hypot(c.x - station.x, c.z - station.z) : 0;
     if (visible(c, 5)) score += 5000;
     if (c.lane.type === 'expressway') score += 800;
+    // no U-turns on a lane: one that leads away from the scene means a long way round
+    const dd = Math.hypot(pos.x - c.x, pos.z - c.z) || 1;
+    const toward = Number.isFinite(c.dx) ? (c.dx * (pos.x - c.x) + c.dz * (pos.z - c.z)) / dd : 0;
+    score += (1 - toward) * 450;
     if (score < bScore) {
       bScore = score;
       best = { lane: c.lane, s: c.s, x: c.x, y: c.y, z: c.z, yaw: c.yaw };
@@ -101,6 +110,7 @@ function spawnPoint(kind, pos, station) {
 
 /**
  * dispatch(kind, pos, opts) → job {id, kind, phase, vehicle, driver, pos, target, done} | null
+ * opts {target, delay, force, onDone, from: {x, z} — start on the lane nearest this point}
  */
 export function dispatch(kind, pos, opts) {
   const k = canonical(kind);
@@ -122,7 +132,7 @@ export function dispatch(kind, pos, opts) {
   }
   if (active >= KINDS[k].max && !o.force) return null;
   const station = nearestStation(k, pos.x, pos.z);
-  const sp = spawnPoint(k, pos, station);
+  const sp = spawnPoint(k, pos, station, o.from);
   if (!sp) return null;
   const pp = G.player && G.player.pos;
   const far = !pp || Math.hypot(sp.x - pp.x, sp.z - pp.z) > 70;
@@ -541,7 +551,8 @@ function sceneTick(job, dt, distP) {
     }
     if (t > 4 && F && F.extinguish && ((t | 0) !== ((t - dt) | 0))) {
       try {
-        if (t > 7 || !seen) F.extinguish(aim, 12);
+        // water only lands where the monitor reaches: a front further out is followed instead
+        if ((t > 7 || !seen) && Math.hypot(aim.x - v.pos.x, aim.z - v.pos.z) <= FIRE_REACH) F.extinguish(aim, 12);
       } catch (err) {
         reportError(err, 'traffic', 'extinguish');
       }

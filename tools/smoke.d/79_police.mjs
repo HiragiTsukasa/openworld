@@ -104,6 +104,10 @@ export default async (page, h) => {
   const esc = await h.evalG((G) => {
     const P = G.player;
     G.police.reset();
+    // this section is about the fielded units: a player standing still for 16 s at 1–2 stars would
+    // be arrested (tested below) and sit out level 3 at the station
+    const arrest0 = P.arrest;
+    P.arrest = () => false;
     const t0 = performance.now();
     const rows = [];
     let over = '';
@@ -124,9 +128,10 @@ export default async (page, h) => {
         for (const o of G.police.officers) if (o.alive) kinds['o_' + o.kind] = 1;
       }
       const st = G.police.stats();
-      rows.push({ l, kinds: Object.keys(kinds).sort().join(','), veh: maxVeh, air: maxAir, foot: maxFoot, first: st.firstResponse[l] });
+      rows.push({ l, kinds: Object.keys(kinds).sort().join(','), veh: maxVeh, air: maxAir, foot: maxFoot, first: st.firstResponse[l], ps: P.state, lvl: G.police.level, state: G.police.state });
     }
     const st = G.police.stats();
+    P.arrest = arrest0;
     return { rows, over, caps: st.caps, spawned: st.spawned, peak: st.peak, ms: Math.round(performance.now() - t0), errors: G.debug.errors.length, dist: G.police.units.map((u) => (u.v ? Math.round(Math.hypot(u.v.pos.x - P.pos.x, u.v.pos.z - P.pos.z)) : -1)).join(',') };
   });
   h.log('escalation: ' + JSON.stringify(esc));
@@ -331,6 +336,141 @@ export default async (page, h) => {
   h.assert(rb.none || (rb.cars >= 2 && rb.items >= 2 && rb.strip >= 1 && rb.roadblocks === 1), 'a roadblock places cars, barricades and a spike strip');
   h.assert(rb.none || (rb.popped >= 1 && rb.spikes >= 1), 'the spike strip pops tyres');
   h.assert(rb.none || (rb.after === 0 && rb.units === 0), 'the roadblock is removed on reset');
+
+  // ---- 4 stars: the first heavy unit is on the scene within 12 s ------------------------------------------
+  const hv = await h.evalG((G) => {
+    const P = G.player;
+    const h0 = window.__polHome;
+    G.police.reset();
+    G.vehicles.clear();
+    P.teleport(h0.x, NaN, h0.z, 0);
+    G.debug.settle(8000);
+    G.debug.advance(0.3, { render: false });
+    G.debug.seedRandom(7904);
+    const f0 = G.police.stats().fastHeavy || 0;
+    G.police.setLevel(4);
+    const out = { spawnT: -1, spawnD: -1, arriveT: -1, fast: false, minD: 1e9, def: '' };
+    let van = null;
+    const dist = (v) => Math.hypot(v.pos.x - P.pos.x, v.pos.z - P.pos.z);
+    for (let t = 0.25; t <= 20 && out.arriveT < 0; t += 0.25) {
+      G.debug.advance(0.25, { render: false });
+      if (!van) {
+        van = G.police.units.find((u) => u.v && (u.def === 'swat_van' || u.def === 'apc') && !u.standing) || null;
+        if (van) {
+          out.spawnT = t;
+          out.spawnD = Math.round(dist(van.v));
+          out.fast = !!van.fast;
+          out.def = van.def;
+          out.faction = van.v.faction || null;
+        }
+      }
+      if (van && van.v && van.v.alive !== false) {
+        const d = dist(van.v);
+        out.minD = Math.min(out.minD, d);
+        if (d < 32) out.arriveT = t;
+      }
+    }
+    out.minD = Math.round(out.minD);
+    out.fastHeavy = (G.police.stats().fastHeavy || 0) - f0;
+    out.first = G.police.stats().firstResponse[4];
+    out.units = G.police.units.map((u) => u.def || u.kind).join(',');
+    G.police.reset();
+    return out;
+  });
+  h.log('heavy unit at 4 stars: ' + JSON.stringify(hv));
+  h.assert(hv.spawnT > 0 && hv.spawnT <= 3 && hv.def === 'swat_van', 'the SWAT van is rolling at once at 4 stars (' + hv.spawnT + ' s)');
+  h.assert(hv.fast && hv.fastHeavy >= 1 && hv.spawnD >= 38 && hv.spawnD <= 110, 'it spawns close, out of view, on the route (' + hv.spawnD + ' m)');
+  h.assert(hv.arriveT > 0 && hv.arriveT <= 12, 'the first heavy unit arrives within 12 s (' + hv.arriveT + ' s, closest ' + hv.minD + ' m)');
+
+  // ---- friendly fire: officers' bullets do not damage police vehicles ----------------------------------------
+  const ff = await h.evalG((G) => {
+    const P = G.player;
+    const C = G.combat;
+    G.police.reset();
+    G.police.setLocked(1);
+    const nl = G.roads.nearestLane(P.pos.x, P.pos.z, 80);
+    const pt = G.roads.lanePoint(nl.lane, Math.min(nl.lane.length - 6, nl.s + 22), {});
+    const u = G.police.spawnUnit('police', { pos: { x: pt.x, y: pt.y, z: pt.z }, yaw: Math.atan2(pt.dx, pt.dz), role: 'scripted', level: 1 });
+    if (!u || !u.v) return { none: true };
+    const v = u.v;
+    G.debug.advance(0.4, { render: false });
+    const off = G.police.spawnOfficer('officer', { pos: { x: v.pos.x + pt.dz * 7, y: v.pos.y, z: v.pos.z - pt.dx * 7 }, guard: true });
+    const cop = off && off.npc;
+    if (!cop) return { none: true, noCop: true };
+    const out = { faction: v.faction, copFaction: cop.faction, hp0: v.health };
+    const info = () => ({ type: 'bullet', instigator: cop, source: cop, point: { x: v.pos.x, y: v.pos.y + 0.8, z: v.pos.z }, dir: { x: 0, y: 0, z: 1 } });
+    out.dealt = C.dealDamage(v, 60, info());
+    // real gunfire from the officer's position into the car
+    const o = { x: cop.pos.x, y: cop.pos.y + 1.4, z: cop.pos.z };
+    const d = { x: v.pos.x - o.x, y: v.pos.y + 0.7 - o.y, z: v.pos.z - o.z };
+    const l = Math.hypot(d.x, d.y, d.z);
+    for (let i = 0; i < 6; i++) C.fire(cop, 'rifle', o, { x: d.x / l, y: d.y / l, z: d.z / l }, { spread: 0 });
+    out.hpCop = v.health;
+    // an army unit's fire is friendly to the police too, a civilian's (and the player's) is not
+    out.army = C.dealDamage(v, 60, Object.assign(info(), { instigator: { type: 'npc', faction: 'army', pos: cop.pos }, source: null }));
+    out.gang = C.dealDamage(v, 60, Object.assign(info(), { instigator: { type: 'npc', faction: 'gang', pos: cop.pos }, source: null }));
+    const hp1 = v.health;
+    out.player = C.dealDamage(v, 60, Object.assign(info(), { instigator: P, source: P }));
+    out.hpPlayer = v.health < hp1;
+    // a police car the player has taken is fair game for the officers
+    const d0 = v.driver;
+    v.driver = P;
+    out.stolen = C.dealDamage(v, 60, info());
+    v.driver = d0;
+    G.police.setLocked(null);
+    G.police.reset();
+    return out;
+  });
+  h.log('police friendly fire: ' + JSON.stringify(ff));
+  h.assert(!ff.none, 'spawned a police car and an officer');
+  h.assert(ff.faction === 'police', "police vehicles carry faction 'police' (" + ff.faction + ')');
+  h.assert(ff.dealt === 0 && ff.hpCop === ff.hp0 && ff.army === 0, 'officer (and army) bullets do not damage a police car (' + ff.hp0 + ' → ' + ff.hpCop + ')');
+  h.assert(ff.gang > 0 && ff.player > 0 && ff.hpPlayer, 'other shooters and the player still damage it');
+  h.assert(ff.stolen > 0, 'a police car driven by the player takes the officers\' fire');
+
+  // ---- helicopters take off airborne through G.vehicles.spawn(id, {airborne: true}) ---------------------------
+  const air = await h.evalG((G) => {
+    const P = G.player;
+    G.police.reset();
+    G.police.setLocked(3);
+    const a0 = G.police.stats().airborneSpawns || 0;
+    const seen = [];
+    const orig = G.vehicles.spawn;
+    G.vehicles.spawn = function (id, opts) {
+      if (opts && opts.airborne) seen.push(id);
+      return orig.apply(this, arguments);
+    };
+    let u = null;
+    try {
+      u = G.police.spawnUnit('heli', { level: 3 });
+    } finally {
+      G.vehicles.spawn = orig;
+    }
+    if (!u || !u.v) {
+      G.police.setLocked(null);
+      G.police.reset();
+      return { none: true };
+    }
+    const v = u.v;
+    const supported = !!(v.controller && typeof v.controller.spawnAirborne === 'function');
+    const out = { asked: seen.join(','), supported, flag: !!u.airborneSpawn, stat: (G.police.stats().airborneSpawns || 0) - a0, faction: v.faction || null, y0: +(v.pos.y - G.world.groundAt(v.pos.x, v.pos.z)).toFixed(1) };
+    let low = out.y0;
+    for (let i = 0; i < 16; i++) {
+      G.debug.advance(0.25, { render: false });
+      if (v.alive !== false) low = Math.min(low, v.pos.y - G.world.groundAt(v.pos.x, v.pos.z));
+    }
+    out.low = +low.toFixed(1);
+    out.alive = v.alive !== false && !v.wrecked;
+    out.rotor = v.rotorSpeed !== undefined ? +(+v.rotorSpeed).toFixed(2) : v.controller && v.controller.rotor !== undefined ? +(+v.controller.rotor).toFixed(2) : null;
+    G.police.setLocked(null);
+    G.police.reset();
+    return out;
+  });
+  h.log('police helicopter spawn: ' + JSON.stringify(air));
+  h.assert(!air.none, 'spawned a police helicopter');
+  h.assert(/heli/.test(air.asked), 'the helicopter is spawned with {airborne: true} (' + air.asked + ')');
+  h.assert(!air.supported || (air.flag && air.stat === 1), 'the airborne spawn of G.vehicles is used when available (' + JSON.stringify({ supported: air.supported, flag: air.flag, stat: air.stat }) + ')');
+  h.assert(air.alive && air.y0 > 20 && air.low > 12, 'it starts in the air and stays there (' + air.y0 + ' m, lowest ' + air.low + ' m)');
 
   // ---- teleport: the field left behind is removed --------------------------------------------------------
   const tp = await h.evalG((G) => {

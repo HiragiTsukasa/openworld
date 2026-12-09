@@ -3,6 +3,9 @@
 // extinguish API (instant and accumulated); entity ignition; a lit fuel trail runs to a leaking
 // car and blows it up; registered glass / props / pre-fractured structures break with events and
 // a bounded debris pool; everything is cleaned up after a teleport.
+// Final integration (fire-combat): burnt ground persists in a per-chunk grid (no 64-patch cap) with
+// at most one scorch decal per block; crown fire on burning trees; fire crews follow the front;
+// charred rubble keeps capped merged colliders; flamethrower ground fire; grenade trail + light.
 
 export const timeout = 420;
 
@@ -58,6 +61,16 @@ export default async (page, h) => {
     // spreading is stochastic: fix the random sequence at the moment of ignition, whatever the
     // settle above (and earlier scenarios) consumed
     G.debug.seedRandom(7802);
+    // count the scorch decals per 8 m vegetation block while this fire burns
+    const spy = (window.__fr.scorch = { n: 0, blocks: {}, orig: G.decals.add, burnt0: G.vegetation.burnGrid.count });
+    G.decals.add = function (type, pos) {
+      if (type === 'scorch' && pos) {
+        spy.n++;
+        const k = Math.floor(pos.x / 8) + ':' + Math.floor(pos.z / 8);
+        spy.blocks[k] = (spy.blocks[k] || 0) + 1;
+      }
+      return spy.orig.apply(this, arguments);
+    };
     const f = G.fire.ignite({ x: s.x, y: s.y, z: s.z }, { size: 1, instigator: G.player });
     const again = G.fire.ignite({ x: s.x + 1.5, y: s.y, z: s.z }, { size: 1 });
     return { ok: !!f && f.type === 'fire' && f.alive, same: f === again, listed: G.fire.list.indexOf(f) >= 0, at: G.fire.at({ x: s.x, y: s.y, z: s.z }, 1), far: G.fire.at({ x: s.x + 60, y: s.y, z: s.z }, 5), cells: G.fire.cellCount, start: window.__fr.start, payload: window.__fr.lastStart, registered: G.entities.byType('fire').has(f) };
@@ -133,6 +146,50 @@ export default async (page, h) => {
   h.assert(rained.cells === 0 && rained.fires === 0, 'rain put the wildfire out');
   h.assert(rained.out >= 2, 'fire:out emitted (npc fire + ground fire)');
   h.assert(rained.risk < 0.15, 'wildfire risk is low in the rain (' + rained.risk + ')');
+
+  // ---- burnt ground: one scorch decal per block at most, burnt cells persist beyond 64 ---------------------
+  const burnt = await h.evalG((G, s) => {
+    const V = G.vegetation;
+    // the 8 m blocks char a few seconds after the fire has left them
+    G.debug.advance(8, { render: false });
+    const spy = window.__fr.scorch;
+    G.decals.add = spy.orig;
+    let most = 0;
+    for (const k in spy.blocks) most = Math.max(most, spy.blocks[k]);
+    const res = { decals: spy.n, blocks: Object.keys(spy.blocks).length, most, cells: V.burnGrid.count - spy.burnt0, origin: V.burntAt(s.x, s.z), originFuel: G.fire.fuelAt(s.x, s.z), queue: G.fire.stats().vegQueue };
+    // the public API still leaves exactly one decal per call unless told not to
+    let n = 0;
+    const add = G.decals.add;
+    G.decals.add = function (type) {
+      if (type === 'scorch') n++;
+      return add.apply(this, arguments);
+    };
+    V.burnAt({ x: s.x + 300, y: 0, z: s.z + 300 }, 3);
+    res.api1 = n;
+    V.burnAt({ x: s.x + 300, y: 0, z: s.z + 330 }, 3, { decal: false });
+    res.api0 = n - res.api1;
+    G.decals.add = add;
+    // 96 separate patches (the old list forgot everything before the last 64)
+    const pts = [];
+    const c0 = V.burnGrid.count;
+    for (let i = 0; i < 96; i++) {
+      const q = { x: s.x + 400 + (i % 12) * 14, y: 0, z: s.z + 400 + Math.floor(i / 12) * 14 };
+      pts.push(q);
+      V.burnAt(q, 2, { decal: false, trees: false });
+    }
+    window.__fr.patches = pts;
+    res.marked = V.burnGrid.count - c0;
+    res.kept = pts.filter((q) => V.burntAt(q.x, q.z)).length;
+    res.first = V.burntAt(pts[0].x, pts[0].z);
+    res.between = V.burntAt(pts[0].x + 7, pts[0].z + 7);
+    return res;
+  }, stage);
+  h.log('burnt ground: ' + JSON.stringify(burnt));
+  h.assert(burnt.cells > 8 && burnt.origin, 'the wildfire left burnt cells in the vegetation grid (' + burnt.cells + ')');
+  h.assert(burnt.most <= 1, 'at most one scorch decal per 8 m block (' + burnt.decals + ' decals over ' + burnt.blocks + ' blocks, most ' + burnt.most + ')');
+  h.assert(burnt.api1 === 1 && burnt.api0 === 0, 'burnAt() leaves one decal, {decal: false} none');
+  h.assert(burnt.kept === 96 && burnt.first && burnt.marked >= 96 && !burnt.between, 'burnt patches beyond 64 persist (' + burnt.kept + ' / 96 kept)');
+  h.assert(burnt.originFuel < 0.2, 'burnt ground has (almost) no fuel left (' + burnt.originFuel + ')');
 
   // ---- extinguish(pos, r, strength) -----------------------------------------------------------------
   const ext = await h.evalG((G, s) => {
@@ -222,6 +279,170 @@ export default async (page, h) => {
   h.log('fire truck: ' + JSON.stringify(truck));
   h.assert(truck.spawned && truck.c0 >= 8, 'a fire is burning next to a fire truck (' + truck.c0 + ' cells)');
   h.assert(truck.cells === 0 && !truck.truckFire, 'the fire truck put it out with its monitor (' + truck.t + ' s)');
+
+  // ---- crown fire: a burning tree carries flames in its crown, then stands as a snag ------------------------
+  const forest = await h.evalG((G, s) => {
+    G.fire.clear(true);
+    const W = G.world;
+    const V = G.vegetation;
+    let seed = 11;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let spot = null;
+    const seen = {};
+    for (let i = 0; i < 6000 && !spot; i++) {
+      const x = (rnd() - 0.5) * 9000;
+      const z = (rnd() - 0.5) * 7000;
+      seen[W.biomeAt(x, z) + '/' + W.surfaceAt(x, z)] = 1;
+      if (W.biomeAt(x, z) === 'forest' && !W.isWater(x, z) && V.densityAt(x, z) > 0.5 && G.fire.fuelAt(x, z) > 0.3 && !V.burntAt(x, z)) spot = { x, z };
+    }
+    if (!spot) return { none: Object.keys(seen).join(' ') };
+    G.debug.teleport(spot.x, spot.z);
+    G.player.teleport(spot.x, NaN, spot.z);
+    window.__fr.forest = spot;
+    return spot;
+  }, stage);
+  h.assert(forest && !forest.none, 'found a forest for the crown fire (' + JSON.stringify(forest) + ')');
+  await h.settle(15000);
+  const crown = await h.evalG((G) => {
+    const V = G.vegetation;
+    const sp = window.__fr.forest;
+    G.weather.set('clear', { instant: true });
+    G.weather.wetness = 0;
+    const all = V.treesNear({ x: sp.x, y: 0, z: sp.z }, 50, []).map((t) => ({ x: t.x, y: t.y, z: t.z, key: t.key, height: t.height, species: t.species, burnt: t.burnt, broken: t.broken }));
+    const tall = all.filter((t) => !t.burnt && !t.broken && t.height >= 9 && t.species !== 'cactus').sort((a, b) => Math.hypot(a.x - sp.x, a.z - sp.z) - Math.hypot(b.x - sp.x, b.z - sp.z));
+    if (!tall.length) return { none: true, trees: all.length, maxH: all.reduce((m, t) => Math.max(m, t.height), 0) };
+    const t = tall[0];
+    const state = () => {
+      const q = V.treesNear({ x: t.x, y: t.y, z: t.z }, 1.5, []).find((e) => e.key === t.key);
+      return q ? { burnt: !!q.burnt, broken: !!q.broken } : null;
+    };
+    G.debug.seedRandom(7803);
+    const f = G.fire.ignite({ x: t.x + 0.6, y: t.y, z: t.z + 0.6 }, { size: 1.4, instigator: G.player });
+    const res = { lit: !!f, height: t.height, species: t.species, top: 0, crowns: 0, crownFlames: 0, proxyTop: 0, greenWhile: null, tCrown: -1, tSnag: -1, cells: 0 };
+    let own = false;
+    for (let i = 0; i < 240 && res.tSnag < 0; i++) {
+      G.debug.advance(0.5, { render: false });
+      const st = G.fire.stats();
+      res.cells = Math.max(res.cells, st.cells);
+      res.crowns = Math.max(res.crowns, st.crowns);
+      res.crownFlames = Math.max(res.crownFlames, st.crownFlames);
+      res.top = Math.max(res.top, st.crownTop);
+      res.proxyTop = Math.max(res.proxyTop, st.proxyTop);
+      const burning = G.fire.cells.some((c) => c.tkey === t.key);
+      if (burning && !own) {
+        own = true;
+        res.tCrown = (i + 1) * 0.5;
+        const q = state();
+        res.greenWhile = q ? !q.burnt : null;
+      }
+      if (own && !burning) {
+        const q = state();
+        if (q && (q.burnt || q.broken)) res.tSnag = (i + 1) * 0.5;
+      }
+    }
+    res.simMs = G.fire.stats().simMs;
+    res.flames = G.fire.stats().flames;
+    res.flameCap = G.fire.stats().flameCap;
+    res.snags = V.treesNear({ x: t.x, y: t.y, z: t.z }, 14, []).filter((e) => e.burnt).length;
+    G.fire.clear(true);
+    return res;
+  });
+  h.log('crown fire: ' + JSON.stringify(crown));
+  h.assert(!crown.none, 'a tall tree stands in the forest (' + JSON.stringify(crown) + ')');
+  h.assert(crown.lit && crown.tCrown >= 0 && crown.crowns >= 1, 'the fire climbed into a tree crown (' + crown.crowns + ' crowns)');
+  h.assert(crown.top > 6, 'flame emitters above 6 m on a burning tree (top ' + crown.top.toFixed(1) + ' m, tree ' + crown.height.toFixed(1) + ' m)');
+  h.assert(crown.crownFlames >= 2 && crown.flames <= crown.flameCap, 'crown flames are drawn within the flame buffer (' + crown.crownFlames + ')');
+  h.assert(crown.proxyTop > 3, 'the fire light / smoke anchor sits up in the crown (' + crown.proxyTop.toFixed(1) + ' m)');
+  h.assert(crown.greenWhile === true, 'the tree keeps its crown while it burns');
+  h.assert(crown.tSnag > 0 && crown.snags >= 1, 'the burnt-out tree is left as a charred snag (' + crown.tSnag + ' s)');
+
+  // ---- fire crew: follows the front when it has moved on ---------------------------------------------------
+  const crewStage = await h.evalG((G) => {
+    G.fire.clear(true);
+    const R = G.roads;
+    const P = G.player;
+    let seed = 23;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let pick = null;
+    for (let i = 0; i < 60 && !pick; i++) {
+      const q = R.randomLaneNear(P.pos.x, P.pos.z, 60, 900 + i * 40, rnd);
+      if (!q || !q.lane || q.lane.length < 240 || q.lane.traffic === false || q.lane.segment.bridge || q.lane.segment.tunnel) continue;
+      const a = R.lanePoint(q.lane, 110, {});
+      const okGround = (pt) => Math.abs(pt.y - G.world.heightAt(pt.x, pt.z)) < 0.6 && !G.world.isWater(pt.x, pt.z) && G.fire.fuelAt(pt.x, pt.z) === 0;
+      if (!okGround(a) || !okGround(R.lanePoint(q.lane, 10, {})) || !okGround(R.lanePoint(q.lane, 170, {})) || !okGround(R.lanePoint(q.lane, 225, {}))) continue;
+      pick = { lane: q.lane, a: { x: a.x, y: a.y, z: a.z }, len: q.lane.length };
+    }
+    if (!pick) return null;
+    window.__fr.crew = pick;
+    const side = { x: pick.a.x + 30, z: pick.a.z + 30 };
+    G.debug.teleport(side.x, side.z);
+    P.teleport(side.x, NaN, side.z);
+    return { a: pick.a, len: pick.len };
+  });
+  h.assert(crewStage, 'found a road for the fire crew');
+  await h.settle(15000);
+  const crew = await h.evalG((G) => {
+    const R = G.roads;
+    const K = window.__fr.crew;
+    const A = K.a;
+    G.weather.set('clear', { instant: true });
+    G.weather.wetness = 0;
+    G.debug.seedRandom(7804);
+    G.fire.ignite(A, { size: 1.6, fuel: 400, instigator: G.player });
+    const from = R.lanePoint(K.lane, 10, {});
+    const job = G.traffic.dispatch('fire', A, { force: true, from: { x: from.x, z: from.z } });
+    const res = { job: !!job, phases: [] };
+    if (!job) return res;
+    const v = job.vehicle;
+    const note = () => {
+      if (res.phases[res.phases.length - 1] !== job.phase) res.phases.push(job.phase);
+    };
+    let t = 0;
+    for (; t < 90 && job.phase === 'enroute'; t += 0.5) {
+      G.debug.advance(0.5, { render: false });
+      note();
+    }
+    res.arrive = { t, phase: job.phase, d: +Math.hypot(v.pos.x - A.x, v.pos.z - A.z).toFixed(1) };
+    if (job.phase !== 'onscene') return res;
+    // the front moves on: the first seat is out, the fire now burns further down the road, out of
+    // the monitor's reach
+    G.fire.extinguish(A, 10, 1);
+    const far = (q) => Math.hypot(q.x - v.pos.x, q.z - v.pos.z);
+    let B = null;
+    for (let sB = 150; sB <= 225 && !B; sB += 5) {
+      const q = R.lanePoint(K.lane, sB, {});
+      if (far(q) >= 52 && Math.hypot(q.x - A.x, q.z - A.z) >= 40) B = { x: q.x, y: q.y, z: q.z };
+    }
+    if (!B) return res;
+    res.moved = +Math.hypot(B.x - A.x, B.z - A.z).toFixed(1);
+    res.d0 = +far(B).toFixed(1);
+    G.fire.ignite(B, { size: 1.6, fuel: 400, instigator: G.player });
+    res.cells0 = G.fire.cellCount;
+    res.aimT = -1;
+    res.outT = -1;
+    res.dMin = res.d0;
+    for (t = 0; t < 110 && res.outT < 0; t += 0.5) {
+      G.debug.advance(0.5, { render: false });
+      note();
+      if (res.aimT < 0 && job.aim && Math.hypot(job.aim.x - B.x, job.aim.z - B.z) < 5) res.aimT = t + 0.5;
+      if (v.alive !== false) res.dMin = Math.min(res.dMin, far(B));
+      if (G.fire.cellCount === 0) res.outT = t + 0.5;
+    }
+    res.moves = job.moves;
+    res.dEnd = +far(B).toFixed(1);
+    res.dMin = +res.dMin.toFixed(1);
+    res.truckFire = !!v.onFire;
+    res.phase = job.phase;
+    G.traffic.clear();
+    G.fire.clear(true);
+    return res;
+  });
+  h.log('fire crew: ' + JSON.stringify(crew));
+  h.assert(crew.job && crew.arrive && crew.arrive.phase === 'onscene', 'a dispatched fire truck reaches the fire (' + JSON.stringify(crew.arrive) + ')');
+  h.assert(crew.moved >= 38 && crew.d0 >= 50, 'the front moved ' + crew.moved + ' m, ' + crew.d0 + ' m from the truck');
+  h.assert(crew.aimT > 0 && crew.aimT <= 4, 'the crew re-targets the new front within a few seconds (' + crew.aimT + ' s)');
+  h.assert(crew.moves >= 1 && crew.phases.includes('regroup') && crew.dMin < crew.d0 - 15, 'the truck drives on to the new front (' + crew.d0 + ' → ' + crew.dMin + ' m, ' + crew.moves + ' move)');
+  h.assert(crew.outT > 0 && !crew.truckFire, 'and puts it out (' + crew.outT + ' s)');
 
   // ---- stage B: asphalt (the runway) ------------------------------------------------------------------
   const road = await h.evalG((G) => {
@@ -408,6 +629,118 @@ export default async (page, h) => {
   const settled = await h.evalG((G) => ({ st: G.destruction.stats(), phys: G.physics.stats() }));
   h.assert(settled.st.bodies <= 2, 'debris bodies are released once at rest (' + settled.st.bodies + ')');
 
+  // ---- charred rubble keeps a few merged colliders, capped; ember glow data --------------------------------
+  const rubble = await h.evalG((G) => {
+    const D = G.destruction;
+    const rw = window.__rw;
+    const made = [];
+    for (let i = 0; i < 9; i++) {
+      const q = rw.at(30 + (i % 3) * 7, -14 - Math.floor(i / 3) * 7);
+      const st = D.spawn(i % 2 ? 'pallet_stack' : 'crate_stack', { x: q.x, y: NaN, z: q.z }, i * 0.7);
+      if (!st) continue;
+      made.push(st);
+      if (st.ignite) st.ignite({ instigator: G.player });
+      else st.charred = true;
+    }
+    G.debug.advance(0.6, { render: false });
+    const lit = made.filter((st) => st.charred).length;
+    for (const st of made) D.break(st, { type: 'explosion', point: st.pos, instigator: G.player });
+    let peak = 0;
+    for (let i = 0; i < 40; i++) {
+      G.debug.advance(0.5, { render: false });
+      peak = Math.max(peak, D.stats().rubbleColliders);
+    }
+    const st = D.stats();
+    const c0 = st.rubbleColliders;
+    // a body rests on the rubble: a ray from above meets the heap, not the tarmac
+    let lo = 1e9;
+    let hi = -1e9;
+    for (let d = 24; d <= 52; d += 0.4) for (let sd = -34; sd <= -8; sd += 0.4) {
+      const q = rw.at(d, sd);
+      const hit = G.physics.raycast({ x: q.x, y: rw.y + 3, z: q.z }, { x: 0, y: -1, z: 0 }, 8);
+      if (!hit) continue;
+      lo = Math.min(lo, hit.point.y);
+      hi = Math.max(hi, hit.point.y);
+    }
+    const top = hi > lo ? +(hi - lo).toFixed(2) : null;
+    G.fire.clear(true);
+    D.clearDebris ? D.clearDebris() : D.clear();
+    G.debug.advance(0.3, { render: false });
+    return { made: made.length, lit, peak, colliders: c0, cap: st.rubbleCap, charred: st.charred, resting: st.resting, top, after: D.stats().rubbleColliders };
+  });
+  h.log('charred rubble: ' + JSON.stringify(rubble));
+  h.assert(rubble.made >= 6 && rubble.lit >= 6 && rubble.charred >= 10, 'burnt structures leave charred rubble (' + rubble.charred + ' pieces)');
+  h.assert(rubble.colliders >= 1 && rubble.top >= 0.08 && rubble.top <= 0.6, 'rubble at rest keeps static colliders (' + rubble.colliders + ', top ' + rubble.top + ' m)');
+  h.assert(rubble.peak <= rubble.cap && rubble.colliders <= rubble.cap, 'rubble colliders capped (' + rubble.peak + ' ≤ ' + rubble.cap + ')');
+  h.assert(rubble.after === 0, 'the colliders go with the rubble');
+
+  // ---- flamethrower ground fire + grenade readability ----------------------------------------------------
+  const flame = await h.evalG((G) => {
+    const rw = window.__rw;
+    const C = G.combat;
+    const W = G.weapons;
+    const P = G.player;
+    G.fire.clear(true);
+    P.teleport(rw.X0, NaN, rw.Z0, Math.atan2(rw.fx, rw.fz));
+    G.debug.advance(0.3, { render: false });
+    const g0 = W.jets.ground;
+    const eye = { x: P.pos.x, y: P.pos.y + 1.45, z: P.pos.z };
+    // sweep the jet across the tarmac for 3 s
+    const T = 3;
+    for (let t = 0; t < T; t += 1 / 30) {
+      const a = (t / T - 0.5) * 1.5;
+      const fx = rw.fx * Math.cos(a) - rw.fz * Math.sin(a);
+      const fz = rw.fz * Math.cos(a) + rw.fx * Math.sin(a);
+      const d = { x: fx, y: -0.22, z: fz };
+      const l = Math.hypot(d.x, d.y, d.z);
+      C.fire(P, 'flamethrower', eye, { x: d.x / l, y: d.y / l, z: d.z / l });
+      G.debug.advance(1 / 30, { render: false });
+    }
+    const g1 = W.jets.ground;
+    const res = { perSec: (g1.ignitions - g0.ignitions) / T, burning: g1.burning, cap: g1.cap, spacing: g1.spacing, size: g1.size, fuel: g1.fuel, cells: G.fire.cellCount, kinds: G.fire.cells.every((c) => c.kind === 0) };
+    // holding the jet on one spot refreshes that pool instead of stacking new ones
+    const d = { x: rw.fx, y: -0.22, z: rw.fz };
+    const l = Math.hypot(d.x, d.y, d.z);
+    for (let t = 0; t < 1.5; t += 1 / 30) {
+      C.fire(P, 'flamethrower', eye, { x: d.x / l, y: d.y / l, z: d.z / l });
+      G.debug.advance(1 / 30, { render: false });
+    }
+    const g2 = W.jets.ground;
+    res.still = g2.ignitions - g1.ignitions;
+    G.debug.advance(1, { render: false });
+    res.cellsLater = G.fire.cellCount;
+    G.debug.advance(g2.fuel + 4, { render: false });
+    res.cellsEnd = G.fire.cellCount;
+    res.burningEnd = W.jets.ground.burning;
+    // grenade: smoke trail + blinking light while it flies
+    const o = { x: P.pos.x, y: P.pos.y + 1.5, z: P.pos.z };
+    const n0 = W.projectiles.count;
+    C.fire(P, 'grenade', o, { x: rw.fx * 0.8, y: 0.6, z: rw.fz * 0.8 });
+    G.debug.advance(0.4, { render: false });
+    const p = W.projectiles.list[W.projectiles.list.length - 1];
+    res.grenade = p && W.projectiles.count > n0 ? { trail: !!p.trail, light: !!p.light, lightOn: !!(p.light && p.light.parent), big: p.mesh && p.mesh.scale ? +p.mesh.scale.x.toFixed(2) : null, r: p.radius || null } : null;
+    let blinks = 0;
+    let last = null;
+    for (let i = 0; i < 90 && p && p.alive; i++) {
+      G.debug.advance(1 / 30, { render: false });
+      if (p.light && last !== null && p.light.visible !== last) blinks++;
+      if (p.light) last = p.light.visible;
+    }
+    res.blinks = blinks;
+    G.debug.advance(3, { render: false });
+    res.left = W.projectiles.count;
+    G.fire.clear(true);
+    return res;
+  });
+  h.log('flamethrower / grenade: ' + JSON.stringify(flame));
+  h.assert(flame.perSec >= 3, 'a sweeping flamethrower lights the ground ' + flame.perSec.toFixed(1) + ' times / s');
+  h.assert(flame.spacing >= 1 && flame.size >= 1.2 && flame.fuel >= 8, 'ground fires spaced ≥ 1 m, size ~1.3, fuel ~10 s');
+  h.assert(flame.burning <= flame.cap && flame.cells >= 8 && flame.kinds, 'pools burn on the tarmac within the cap (' + flame.burning + ' ≤ ' + flame.cap + ', ' + flame.cells + ' cells)');
+  h.assert(flame.still <= 1, 'a held jet refreshes its pool instead of stacking fires (' + flame.still + ')');
+  h.assert(flame.cellsLater > 0 && flame.cellsEnd === 0 && flame.burningEnd <= flame.cap, 'the pools burn on, then out with their fuel');
+  h.assert(flame.grenade && flame.grenade.trail && flame.grenade.light, 'a flying grenade has a smoke trail and a light (' + JSON.stringify(flame.grenade) + ')');
+  h.assert(flame.blinks >= 2 && flame.left === 0, 'the grenade light blinks (' + flame.blinks + ') until it goes off');
+
   // ---- cleanup after a teleport -----------------------------------------------------------------------
   const clean = await h.evalG((G, s) => {
     const rw = window.__rw;
@@ -425,6 +758,8 @@ export default async (page, h) => {
     G.debug.advance(1, { render: false });
     const fs = G.fire.stats();
     const res = { before, cells: fs.cells, hearths: fs.hearths, fires: G.fire.list.length, flames: fs.flames, proxies: fs.proxies, entities: G.entities.byType('fire').size, bodies: D.stats().bodies };
+    res.patches = window.__fr.patches.filter((q) => G.vegetation.burntAt(q.x, q.z)).length;
+    res.burntOrigin = G.vegetation.burntAt(s.x, s.z);
     G.fire.clear(true);
     D.clear();
     res.structs = D.stats().structures;
@@ -439,6 +774,7 @@ export default async (page, h) => {
   h.assert(clean.flames === 0 && clean.proxies === 0, 'no flame instances / fx anchors left');
   h.assert(clean.bodies === 0, 'debris bodies far from the player are removed');
   h.assert(clean.structs === 0, 'destruction.clear() removes structures');
+  h.assert(clean.patches === 96 && clean.burntOrigin, 'burnt ground is still burnt after travelling away and back (' + clean.patches + ' / 96)');
   const errs = await h.errors();
   h.assert(errs.length === 0, 'no errors: ' + JSON.stringify(errs).slice(0, 300));
   h.log('fire scenario done in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s');

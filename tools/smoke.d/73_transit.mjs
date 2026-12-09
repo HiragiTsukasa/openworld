@@ -116,7 +116,7 @@ export default async (page, h) => {
     const diag = await h.evalG((G) => {
       const b = window.__trn.bus;
       const ai = b.v.ai || null;
-      return { d: +Math.hypot(b.v.pos.x - b.st.ax, b.v.pos.z - b.st.az).toFixed(1), speed: +(b.v.speed || 0).toFixed(2), alive: b.v.alive !== false, mode: ai ? ai.mode : null, state: ai ? ai.state || ai.wait || null : null, bus: G.transit.stats().bus };
+      return { d: +Math.hypot(b.v.pos.x - b.st.ax, b.v.pos.z - b.st.az).toFixed(1), speed: +(b.v.speed || 0).toFixed(2), alive: b.v.alive !== false, mode: ai ? ai.mode : null, state: ai ? ai.state || ai.wait || null : null, why: ai ? ai.yieldWhy || '' : '', arrived: ai ? !!ai.arrived : null, t: ai ? [ai.blockedT, ai.stuckT, ai.waitT, ai.holdT].map((n) => +(+n || 0).toFixed(1)) : null, vmode: b.v.mode || null, bus: G.transit.stats().bus };
     });
     h.log('bus stuck', JSON.stringify(diag));
   }
