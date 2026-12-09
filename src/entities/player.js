@@ -47,6 +47,55 @@ const EMOTES = [
 ];
 const LOOPING_EMOTES = { dance1: 6, dance2: 6, dance3: 6, talk: 4, phone: 5, smoke: 5, handsUp: 3, cheer: 0, lean: 6 };
 
+/**
+ * chargeFlowPenalty(kind 'hospital' | 'arrest', level) → yen paid: G.economy.chargePenalty (the
+ * fair, capped share of the cash — the same figure the insurance refund settles on, so no refund
+ * round trip), else a legacy share of the cash.
+ */
+function chargeFlowPenalty(kind, level) {
+  const eco = G.economy;
+  if (!eco || !(eco.money > 0)) return 0;
+  try {
+    if (typeof eco.chargePenalty === 'function') return Math.max(0, Number(eco.chargePenalty(kind, level)) || 0);
+  } catch (err) {
+    reportError(err, 'player', 'chargePenalty');
+    return 0;
+  }
+  const fee = kind === 'arrest' ? Math.min(eco.money, Math.max(500, Math.round(eco.money * 0.08))) : Math.round(eco.money * 0.1);
+  return fee > 0 && eco.spend && eco.spend(fee, kind === 'arrest' ? 'fine' : 'hospital') ? fee : 0;
+}
+
+/** the player's look for the save: {hair:{style, color}, face:{beard}, outfit} | null */
+function captureLook(p) {
+  const ch = p && p.character;
+  if (!ch || typeof ch.getAppearance !== 'function') return S.savedLook || null;
+  try {
+    const a = ch.getAppearance();
+    if (!a) return null;
+    return {
+      hair: a.hair ? { style: a.hair.style, color: a.hair.color } : null,
+      face: { beard: a.face ? a.face.beard : 'none' },
+      outfit: a.outfit ? JSON.parse(JSON.stringify(a.outfit)) : null,
+    };
+  } catch (err) {
+    reportError(err, 'player', 'captureLook');
+    return null;
+  }
+}
+
+/** re-applies a saved look to the player character */
+function applyLook(p, look) {
+  const ch = p && p.character;
+  if (!look || !ch || typeof ch.setAppearance !== 'function') return false;
+  try {
+    ch.setAppearance({ hair: look.hair || undefined, face: look.face || undefined, outfit: look.outfit || undefined });
+    return true;
+  } catch (err) {
+    reportError(err, 'player', 'applyLook');
+    return false;
+  }
+}
+
 function warnOnce(key, msg) {
   if (warned.has(key)) return;
   warned.add(key);
@@ -630,6 +679,7 @@ export const player = registerSystem({
     this.aiming = false;
     this.aimTarget = null;
     this.setState('busted');
+    S.bustLevel = G.police ? G.police.level | 0 : 0; // the fine scales with the level at the arrest
     S.flowStep = 11;
     S.flowTimer = 0;
     if (G.input) G.input.vibrate(80);
@@ -838,16 +888,12 @@ export const player = registerSystem({
       case 3:
         if (t >= 4.05) {
           S.flowStep = 0;
-          let fee = 0;
-          const eco = G.economy;
-          if (eco && eco.money > 0) {
-            fee = Math.round(eco.money * 0.1);
-            if (fee > 0 && !(eco.spend && eco.spend(fee, 'hospital'))) fee = 0;
-          }
+          // the economy's fair, capped fee (no insurance refund round trip), one toast
+          const fee = chargeFlowPenalty('hospital', G.police ? G.police.level | 0 : 0);
           if (G.police && G.police.clear) G.police.clear();
           this.respawn();
           if (ui && ui.fade) ui.fade(false, 0.7);
-          if (fee > 0 && ui && ui.notify) ui.notify('治療費 ¥' + fee.toLocaleString('ja-JP') + ' を支払った', { type: 'money' });
+          if (fee > 0 && ui && ui.notify) ui.notify('治療費 ¥' + fee.toLocaleString('ja-JP') + ' を支払った', { type: 'money', icon: 'medkit', sub: '保険適用後の実費' });
         }
         break;
       // ---- arrest ----
@@ -866,16 +912,12 @@ export const player = registerSystem({
       case 13:
         if (t >= 3.75) {
           S.flowStep = 0;
-          let fine = 0;
-          const eco = G.economy;
-          if (eco && eco.money > 0) {
-            fine = Math.min(eco.money, Math.max(500, Math.round(eco.money * 0.08)));
-            if (!(eco.spend && eco.spend(fine, 'fine'))) fine = 0;
-          }
+          const fine = chargeFlowPenalty('arrest', S.bustLevel || (G.police ? G.police.level | 0 : 0));
+          S.bustLevel = 0;
           if (G.police && G.police.clear) G.police.clear();
           this.respawn();
           if (ui && ui.fade) ui.fade(false, 0.7);
-          if (fine > 0 && ui && ui.notify) ui.notify('罰金 ¥' + fine.toLocaleString('ja-JP') + ' を支払った', { type: 'money' });
+          if (fine > 0 && ui && ui.notify) ui.notify('罰金 ¥' + fine.toLocaleString('ja-JP') + ' を支払った', { type: 'money', icon: 'police' });
         }
         break;
       default:
@@ -948,8 +990,11 @@ export const player = registerSystem({
       if (e && e.kind === 'melee' && e.source === this && this.abilities.explosivePunch) S.punchGuard = 0.3;
     });
     G.save.register('player', {
-      save: () => this._savePosition({ health: this.health, armor: this.armor }),
+      save: () => this._savePosition({ health: this.health, armor: this.armor, look: captureLook(this) }),
       load: (d) => {
+        // the look first: it is valid even when the position is not
+        S.savedLook = d && d.look && typeof d.look === 'object' ? d.look : null;
+        if (S.savedLook) applyLook(this, S.savedLook);
         if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.z)) return;
         S.saved = d;
         if (G.ready) this._applySave();
@@ -957,6 +1002,7 @@ export const player = registerSystem({
     });
     G.events.on('game:new', () => {
       S.saved = null;
+      S.savedLook = null;
       lastSafe.valid = false;
       removeRagdoll();
       hideParachute();
@@ -1035,8 +1081,14 @@ export const player = registerSystem({
     } else this.teleport(d.x, Number.isFinite(d.y) ? d.y + 0.05 : NaN, d.z, d.yaw);
     if (d.health > 0) this.health = Math.min(this.maxHealth, d.health);
     if (d.armor >= 0) this.armor = Math.min(100, d.armor);
+    if (S.savedLook) applyLook(this, S.savedLook);
     this.alive = true;
     return true;
+  },
+
+  /** true when the player save carried an appearance (older saves keep it in the 'shops' key) */
+  get lookSaved() {
+    return !!S.savedLook;
   },
 
   start() {

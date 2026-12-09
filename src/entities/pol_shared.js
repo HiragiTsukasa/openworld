@@ -14,6 +14,8 @@ import { G } from '../core/game.js';
 export const CRIME_HEAT = {
   assault: 0.7, murder: 1.7, copAssault: 1.6, copKill: 3.0, gunfire: 0.8, carjack: 1.0, vehicleTheft: 0.6, hitAndRun: 1.0,
   propertyDamage: 0.35, explosion: 1.9, robbery: 1.6, trespass: 0.6, recklessDriving: 0.5, arson: 1.3, aircraftViolation: 2.4,
+  // light property crimes: grab-and-run shoplifting / theft (armed hold-ups stay 'robbery')
+  shoplifting: 0.5, theft: 0.7,
 };
 /** minimum wanted level a known crime gives */
 export const CRIME_FLOOR = { murder: 2, copAssault: 2, copKill: 3, explosion: 2, aircraftViolation: 4, robbery: 1, gunfire: 1, carjack: 1, arson: 1, hitAndRun: 1 };
@@ -23,12 +25,12 @@ export const MAX_HEAT = LEVEL_HEAT[6] + 3;
 export const CRIME_LABEL = {
   assault: '暴行', murder: '殺人', copAssault: '公務執行妨害', copKill: '警官殺害', gunfire: '発砲', carjack: '車両強奪',
   vehicleTheft: '車両盗難', hitAndRun: 'ひき逃げ', propertyDamage: '器物損壊', explosion: '爆破', robbery: '強盗', trespass: '不法侵入',
-  recklessDriving: '危険運転', arson: '放火', aircraftViolation: '領空侵犯',
+  recklessDriving: '危険運転', arson: '放火', aircraftViolation: '領空侵犯', shoplifting: '万引き', theft: '窃盗',
 };
 /** dedupe groups: the same victim harmed twice in a short time is one incident */
-export const CRIME_GROUP = { assault: 'harm', hitAndRun: 'harm', copAssault: 'harm', murder: 'kill', copKill: 'kill' };
+export const CRIME_GROUP = { assault: 'harm', hitAndRun: 'harm', copAssault: 'harm', murder: 'kill', copKill: 'kill', shoplifting: 'theft', theft: 'theft' };
 /** rank inside a group (the worse type wins when incidents merge) */
-export const CRIME_RANK = { assault: 1, hitAndRun: 2, copAssault: 3, murder: 1, copKill: 2 };
+export const CRIME_RANK = { assault: 1, hitAndRun: 2, copAssault: 3, murder: 1, copKill: 2, shoplifting: 1, theft: 2 };
 
 /** seconds unseen (inside the search area) before the level clears, per level */
 export const COOLDOWN = [0, 9, 14, 20, 27, 35, 44];

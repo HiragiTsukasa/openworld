@@ -273,7 +273,10 @@ export function registerCrime(type, pos, opts) {
     S.stats.ignored++;
     return null;
   }
-  let inc = findIncident(type, x, z, o.victim || null, type === 'gunfire' || type === 'propertyDamage' ? 2.5 : 1.6, 10);
+  // grab-and-run thefts in one shop within half a minute are one incident (looting a shelf item by
+  // item must not stack up like separate crimes)
+  const theft = CRIME_GROUP[type] === 'theft';
+  let inc = findIncident(type, x, z, o.victim || null, theft ? 30 : type === 'gunfire' || type === 'propertyDamage' ? 2.5 : 1.6, theft ? 15 : 10);
   if (inc) {
     // the same crime again: keep the worse type / severity
     if ((CRIME_RANK[type] || 0) > (CRIME_RANK[inc.type] || 0)) inc.type = type;

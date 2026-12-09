@@ -1,6 +1,8 @@
 // MUGEN CITY — clothing shop, barber and the home wardrobe (module `economy`, used by shops.js).
-// Owned garments (per slot:type) and the player's look are saved under the 'shops' save key; the
-// player character itself does not persist its appearance, so the look is re-applied on load.
+// Owned garments (per slot:type) are saved under the 'shops' save key. The player's look persists
+// in the player save (player.js `look`); older saves kept it here ('shops'.style.look), so that
+// copy is still written and is applied on load only when the player save has no look (migration).
+// The look is re-applied after a respawn.
 
 import { G, reportError } from '../core/game.js';
 import { yen, toast, sfx, ecoHint } from './eco_util.js';
@@ -292,6 +294,9 @@ export const style = {
 
   start() {
     G.events.on('player:respawn', () => applyLook());
+    G.events.on('save:loaded', () => {
+      if (G.player && G.player.lookSaved) captureLook();
+    });
   },
 
   update(dt) {
@@ -324,6 +329,8 @@ export const style = {
     for (const k of DEFAULT_OWNED) owned.add(k);
     if (d && Array.isArray(d.owned)) for (const k of d.owned) if (typeof k === 'string') owned.add(k);
     look = d && d.look && typeof d.look === 'object' ? d.look : null;
-    applyLook();
+    // the player save owns the look now: adopt it; an old save only has this copy → apply it
+    if (G.player && G.player.lookSaved) captureLook();
+    else applyLook();
   },
 };

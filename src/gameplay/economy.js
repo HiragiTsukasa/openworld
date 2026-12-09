@@ -78,7 +78,7 @@ function emit(self, delta, reason) {
 
 /** Japanese label for a ledger reason */
 const REASON_LABEL = {
-  shop: '買い物', vending: '自販機', taxi: 'タクシー', bus: 'バス', train: '電車', ferry: 'フェリー', hospital: '病院',
+  shop: '買い物', vending: '自販機', ride: 'アトラクション', taxi: 'タクシー', bus: 'バス', train: '電車', ferry: 'フェリー', hospital: '病院',
   bank: '銀行', atm: 'ATM', robbery: '強盗', holdup: '強盗', pawn: '質屋', sell: '売却', casino: 'カジノ', arcade: 'ゲーセン',
   property: '不動産', business: 'ビジネス', garage: 'ガレージ', dealer: '車の購入', mod: '改造', paint: '塗装', fuel: '給油',
   stock: '株', interest: '利息', achievement: '実績報酬', stunt: 'スタント', mission: 'ミッション', pickup: '拾得', rummage: 'ゴミあさり',
@@ -218,6 +218,11 @@ export const economy = registerSystem({
         else if (rep <= -0.6) p *= 0.9;
         else if (rep < 0) p *= 1 + 0.15 * Math.min(1, -rep);
       }
+      // hero district (G.worldEvents.memory): shops knock up to 15 % off
+      if (!c.noDiscount) {
+        const d = this.discountAt(at);
+        if (d > 0) p *= 1 - d;
+      }
     }
     const S = G.stats;
     if (S && S.perk) {
@@ -226,6 +231,21 @@ export const economy = registerSystem({
       else if (c.kind === 'aircraft') p *= S.perk('aircraftDiscount');
     }
     return p < 1000 ? Math.max(10, Math.round(p / 10) * 10) : Math.round(p / 100) * 100;
+  },
+
+  /**
+   * discountAt(poi | pos) → 0..0.15: the hero-district discount shops give there
+   * (G.worldEvents.memory.discountAt; 0 when that system is missing). Shops show a 割引 badge.
+   */
+  discountAt(at) {
+    const M = G.worldEvents && G.worldEvents.memory;
+    if (!at || !M || typeof M.discountAt !== 'function' || !Number.isFinite(at.x)) return 0;
+    try {
+      const d = Number(M.discountAt(at));
+      return Number.isFinite(d) && d > 0 ? Math.min(0.15, d) : 0;
+    } catch (_) {
+      return 0;
+    }
   },
 
   /** sellPrice(base, {poi}) → what a shop pays the player (≈ 55 % of the base, wealth adjusted) */
