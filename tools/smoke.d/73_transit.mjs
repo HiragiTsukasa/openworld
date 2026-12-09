@@ -116,7 +116,10 @@ export default async (page, h) => {
     const diag = await h.evalG((G) => {
       const b = window.__trn.bus;
       const ai = b.v.ai || null;
-      return { d: +Math.hypot(b.v.pos.x - b.st.ax, b.v.pos.z - b.st.az).toFixed(1), speed: +(b.v.speed || 0).toFixed(2), alive: b.v.alive !== false, mode: ai ? ai.mode : null, state: ai ? ai.state || ai.wait || null : null, why: ai ? ai.yieldWhy || '' : '', arrived: ai ? !!ai.arrived : null, t: ai ? [ai.blockedT, ai.stuckT, ai.waitT, ai.holdT].map((n) => +(+n || 0).toFixed(1)) : null, vmode: b.v.mode || null, bus: G.transit.stats().bus };
+      return { d: +Math.hypot(b.v.pos.x - b.st.ax, b.v.pos.z - b.st.az).toFixed(1), speed: +(b.v.speed || 0).toFixed(2), alive: b.v.alive !== false, mode: ai ? ai.mode : null, state: ai ? ai.state || ai.wait || null : null, why: ai ? ai.yieldWhy || '' : '', arrived: ai ? !!ai.arrived : null, t: ai ? [ai.blockedT, ai.stuckT, ai.waitT, ai.holdT].map((n) => +(+n || 0).toFixed(1)) : null, vmode: b.v.mode || null, bus: G.transit.stats().bus,
+        near: (G.vehicles.list || []).filter((o) => o !== b.v && Math.hypot(o.pos.x - b.v.pos.x, o.pos.z - b.v.pos.z) < 30).map((o) => [o.def && o.def.id, +(o.pos.x - b.v.pos.x).toFixed(1), +(o.pos.z - b.v.pos.z).toFixed(1), o.ai ? o.ai.mode : 'noai', o.wrecked ? 'wreck' : '']),
+        body: b.v.body ? { sleeping: b.v.body.isSleeping && b.v.body.isSleeping(), enabled: b.v.body.isEnabled && b.v.body.isEnabled(), type: b.v.body.bodyType && b.v.body.bodyType(), lv: b.v.body.linvel && [b.v.body.linvel().x, b.v.body.linvel().y, b.v.body.linvel().z].map((n) => +n.toFixed(2)), y: +b.v.body.translation().y.toFixed(2), gy: +G.world.groundAt(b.v.pos.x, b.v.pos.z).toFixed(2) } : null,
+        pl: [+(G.player.pos.x - b.v.pos.x).toFixed(1), +(G.player.pos.z - b.v.pos.z).toFixed(1)], yaw: +(b.v.yaw || 0).toFixed(2), stopRel: [+(b.st.ax - b.v.pos.x).toFixed(1), +(b.st.az - b.v.pos.z).toFixed(1)] };
     });
     h.log('bus stuck', JSON.stringify(diag));
   }

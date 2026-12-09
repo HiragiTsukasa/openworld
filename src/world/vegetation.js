@@ -23,7 +23,7 @@ import { SPECIES, SP } from './veg_species.js';
 import { STRIDE, genTrees, genPlants, coarseGrid, cover, densityAt as natDensity } from './veg_place.js';
 import { build as buildAtlas, atlasReady, disposeAtlas } from './veg_tex.js';
 import { geometry, disposeModels } from './veg_models.js';
-import { U_CAM, vegMaterial, fadeMaterial, setFade, Pool, bakeImpostors, FarCards, canopyGeometry, canopyColor } from './veg_render.js';
+import { U_CAM, vegMaterial, syncCoverage, fadeMaterial, setFade, Pool, bakeImpostors, FarCards, canopyGeometry, canopyColor } from './veg_render.js';
 import { GrassField, BurnGrid } from './veg_grass.js';
 
 const CHUNK = 256, HALF = 8192, SIDE = 64;
@@ -111,6 +111,7 @@ export const vegetation = registerSystem({
     }
     const on = (n, f) => G.events && G.events.on && G.events.on(n, f);
     on('quality:change', () => {
+      syncCoverage();
       this._cfg();
       this._applyShadows();
       this._dirty(true, true, true);
@@ -203,9 +204,9 @@ export const vegetation = registerSystem({
     this.root = new THREE.Group();
     this.root.name = 'vegetation';
     R.scene.add(this.root);
-    this.mNear = vegMaterial({ name: 'near', wind: TREE_WIND });
+    this.mNear = vegMaterial({ name: 'near', wind: TREE_WIND, graze: true });
     this.mMid = vegMaterial({ name: 'mid', wind: Object.assign({}, TREE_WIND, { flutter: 0.02 }) });
-    this.mFall = vegMaterial({ name: 'fall', wind: TREE_WIND });
+    this.mFall = vegMaterial({ name: 'fall', wind: TREE_WIND, graze: true });
     this.mPlant = new Map();
     this.mRock = new Map();
     for (const sp of SPECIES) {

@@ -111,31 +111,137 @@ function canvasSource(c) {
   return { data: out, width: w, height: h };
 }
 
-/** resample src into rect r; tilesY > 1 repeats the source vertically (bark strips) */
+/**
+ * resample src into rect r; tilesY > 1 repeats the source vertically (bark strips). Bilinear
+ * vertically; horizontally a box over the covered source texels when minifying and bilinear
+ * when magnifying (half-size sources on low: no doubled texels).
+ */
 function blit(src, r, tilesY = 1) {
   const sw = src.width, sh = src.height, sd = src.data;
   const fx = sw / r[2], fy = (sh * tilesY) / r[3];
+  const magnify = fx < 0.999;
+  const n = Math.max(1, Math.round(fx));
   for (let y = 0; y < r[3]; y++) {
     const sy0 = ((y + 0.5) * fy - 0.5 + sh * 8) % sh;
     const y0 = Math.floor(sy0), ty = sy0 - y0, y1 = (y0 + 1) % sh;
     let o = ((r[1] + y) * ATLAS + r[0]) * 4;
     for (let x = 0; x < r[2]; x++, o += 4) {
-      // box over fx source texels horizontally (downsampling), bilinear vertically
-      const sx0 = x * fx;
-      const n = Math.max(1, Math.round(fx));
       let a0 = 0, a1 = 0, a2 = 0, a3 = 0;
-      for (let k = 0; k < n; k++) {
-        const sx = Math.min(sw - 1, Math.floor(sx0 + k));
-        const i0 = (y0 * sw + sx) * 4, i1 = (y1 * sw + sx) * 4;
-        a0 += sd[i0] * (1 - ty) + sd[i1] * ty;
-        a1 += sd[i0 + 1] * (1 - ty) + sd[i1 + 1] * ty;
-        a2 += sd[i0 + 2] * (1 - ty) + sd[i1 + 2] * ty;
-        a3 += sd[i0 + 3] * (1 - ty) + sd[i1 + 3] * ty;
+      if (magnify) {
+        const sxf = Math.max(0, Math.min(sw - 1, (x + 0.5) * fx - 0.5));
+        const x0 = Math.floor(sxf), tx = sxf - x0, x1 = Math.min(sw - 1, x0 + 1);
+        const i00 = (y0 * sw + x0) * 4, i01 = (y0 * sw + x1) * 4, i10 = (y1 * sw + x0) * 4, i11 = (y1 * sw + x1) * 4;
+        const w00 = (1 - tx) * (1 - ty), w01 = tx * (1 - ty), w10 = (1 - tx) * ty, w11 = tx * ty;
+        a0 = sd[i00] * w00 + sd[i01] * w01 + sd[i10] * w10 + sd[i11] * w11;
+        a1 = sd[i00 + 1] * w00 + sd[i01 + 1] * w01 + sd[i10 + 1] * w10 + sd[i11 + 1] * w11;
+        a2 = sd[i00 + 2] * w00 + sd[i01 + 2] * w01 + sd[i10 + 2] * w10 + sd[i11 + 2] * w11;
+        a3 = sd[i00 + 3] * w00 + sd[i01 + 3] * w01 + sd[i10 + 3] * w10 + sd[i11 + 3] * w11;
+      } else {
+        const sx0 = x * fx;
+        for (let k = 0; k < n; k++) {
+          const sx = Math.min(sw - 1, Math.floor(sx0 + k));
+          const i0 = (y0 * sw + sx) * 4, i1 = (y1 * sw + sx) * 4;
+          a0 += sd[i0] * (1 - ty) + sd[i1] * ty;
+          a1 += sd[i0 + 1] * (1 - ty) + sd[i1 + 1] * ty;
+          a2 += sd[i0 + 2] * (1 - ty) + sd[i1 + 2] * ty;
+          a3 += sd[i0 + 3] * (1 - ty) + sd[i1 + 3] * ty;
+        }
+        a0 /= n;
+        a1 /= n;
+        a2 /= n;
+        a3 /= n;
       }
-      data[o] = a0 / n;
-      data[o + 1] = a1 / n;
-      data[o + 2] = a2 / n;
-      data[o + 3] = src.opaque ? 255 : a3 / n;
+      data[o] = a0;
+      data[o + 1] = a1;
+      data[o + 2] = a2;
+      data[o + 3] = src.opaque ? 255 : a3;
+    }
+  }
+}
+
+/** where each leaf card is attached to its twig: that edge keeps the stem ('t': the whole edge) */
+const ANCHOR = { broad: 'b', pine: 'b', sakura: 'b', bamboo: 'b', fern: 'b', palm: 'l', willow: 't' };
+let scratch = null;
+
+/** smooth value noise 0..1 (lobes of the card silhouette) */
+function lobe(x, y, seed) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const fx = x - xi, fy = y - yi;
+  const h = (a, b) => {
+    let t = Math.imul(a + seed * 7919, 374761393) ^ Math.imul(b, 668265263);
+    t = Math.imul(t ^ (t >>> 13), 1274126177);
+    return ((t ^ (t >>> 16)) >>> 0) / 4294967295;
+  };
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+/**
+ * finishCard(r, anchor, seed) — make a leaf card read as foliage instead of a textured quad:
+ *   * the cluster never touches the cell border (a cluster clipped by its quad shows straight
+ *     edges in the crown): alpha fades towards the border along a noise-warped distance, which
+ *     turns the cut into leaf-sized lobes; the stem on the anchor edge is kept,
+ *   * alpha is smoothed (3 × 3 binomial) so the alpha-tested contour stays round when the card
+ *     is magnified at close range (and gives alpha-to-coverage a gradient to work with).
+ */
+function finishCard(r, anchor, seed) {
+  const W = r[2], H = r[3];
+  if (!scratch || scratch.length < W * H) scratch = new Uint8Array(W * H);
+  const fw = W * 0.11;
+  const per = W / 9;
+  // the stem: the narrow opaque run nearest to the middle of the anchor edge
+  let stem = 0.5;
+  if (anchor === 'b' || anchor === 'l') {
+    const len = anchor === 'b' ? W : H;
+    const at = Math.round((anchor === 'b' ? H : W) * 0.02);
+    let best = 1e9, run = -1;
+    for (let i = 0; i <= len; i++) {
+      const o = anchor === 'b' ? ((r[1] + at) * ATLAS + r[0] + i) * 4 : ((r[1] + i) * ATLAS + r[0] + at) * 4;
+      const on = i < len && data[o + 3] > 128;
+      if (on && run < 0) run = i;
+      else if (!on && run >= 0) {
+        const c = (run + i - 1) / 2;
+        if (i - run < len * 0.09 && Math.abs(c - len / 2) < best) {
+          best = Math.abs(c - len / 2);
+          stem = c / len;
+        }
+        run = -1;
+      }
+    }
+  }
+  const sm = (a, b, x) => {
+    const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const o = ((r[1] + y) * ATLAS + r[0] + x) * 4;
+      let a = data[o + 3];
+      if (a > 0) {
+        // distance to the border; the anchor edge does not count around the stem
+        let dl = x, dr = W - 1 - x, db = y, dt = H - 1 - y;
+        if (anchor === 'b') db += (1 - sm(0.035, 0.085, Math.abs(x / W - stem))) * 4 * fw;
+        else if (anchor === 'l') dl += (1 - sm(0.035, 0.085, Math.abs(y / H - stem))) * 4 * fw;
+        else if (anchor === 't') dt = 1e6;
+        const d = Math.min(dl, dr, db, dt);
+        if (d < fw) {
+          const nz = lobe(x / per, y / per, seed) * 0.65 + lobe((x / per) * 2.3, (y / per) * 2.3, seed + 3) * 0.35;
+          a *= sm(0.26, 0.5, d / fw + (nz - 0.5) * 0.5);
+        }
+      }
+      scratch[y * W + x] = a;
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    const ym = y > 0 ? y - 1 : y, yp = y < H - 1 ? y + 1 : y;
+    for (let x = 0; x < W; x++) {
+      const xm = x > 0 ? x - 1 : x, xp = x < W - 1 ? x + 1 : x;
+      const v =
+        scratch[ym * W + xm] + 2 * scratch[ym * W + x] + scratch[ym * W + xp] +
+        2 * scratch[y * W + xm] + 4 * scratch[y * W + x] + 2 * scratch[y * W + xp] +
+        scratch[yp * W + xm] + 2 * scratch[yp * W + x] + scratch[yp * W + xp];
+      data[((r[1] + y) * ATLAS + r[0] + x) * 4 + 3] = v / 16;
     }
   }
 }
@@ -600,6 +706,7 @@ export function* build() {
       /* canvas unavailable: the cell stays transparent */
     }
     blit(canvasSource(c), r);
+    if (ANCHOR[name]) finishCard(r, ANCHOR[name], 11 + name.length);
     dilate(r);
     yield;
   }
@@ -635,6 +742,10 @@ export function* build() {
       const isStrip = cellName.indexOf('s_') === 0;
       if (isStrip || cellName === 'hedge' || cellName === 'flowerbed') src = { data: src.data, width: src.width, height: src.height, opaque: true };
       blit(src, r, isStrip ? 2 : 1);
+      if (ANCHOR[cellName]) {
+        yield;
+        finishCard(r, ANCHOR[cellName], 23 + cellName.length);
+      }
       if (!isStrip && cellName !== 'hedge' && cellName !== 'flowerbed') dilate(r);
     } else fillRect(r, 70, 100, 50, cellName.indexOf('s_') === 0 ? 255 : 0);
     yield;
@@ -642,6 +753,7 @@ export function* build() {
   recolourMaple();
   dilate(R.maple);
   yield;
+  scratch = null;
   tex.needsUpdate = true;
   ready = true;
 }

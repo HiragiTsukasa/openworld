@@ -61,9 +61,26 @@ const F_MAP = `
     vec2 vgT = vMapUv * vec2(textureSize(map, 0));
     vec2 vgDd = max(abs(dFdx(vgT)), abs(dFdy(vgT)));
     vgS.a *= 1.0 + max(log2(max(max(vgDd.x, vgDd.y), 1.0)) - 1.0, 0.0) * 0.3;
+#ifdef VG_GRAZE
+    // a leaf card seen edge-on is a line of stray texels: let it go
+    vec3 vgFn = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+    vgS.a *= smoothstep(0.03, 0.2, abs(dot(vgFn, normalize(vViewPosition))));
+#endif
   }
   diffuseColor *= vgS;
 }
+#endif
+`;
+// alpha test; with alpha-to-coverage (MSAA tiers) a ~1.4 px ramp centred on the alpha-test
+// contour, so the silhouette is the same on every tier and only its edge is resolved
+const F_ALPHA = `
+#ifdef USE_ALPHATEST
+  #ifdef ALPHA_TO_COVERAGE
+  diffuseColor.a = clamp((diffuseColor.a - alphaTest) / (max(fwidth(diffuseColor.a), 1e-4) * 1.4) + 0.5, 0.0, 1.0);
+  if (diffuseColor.a <= 0.0) discard;
+  #else
+  if (diffuseColor.a < alphaTest) discard;
+  #endif
 #endif
 `;
 // far impostor cards (modelMatrix is identity; instanced attributes)
@@ -137,7 +154,10 @@ function patch(sh, o, fade, thin) {
   }
   fs = fs.replace('#include <common>', '#include <common>\n' + F_HEAD);
   fs = fs.replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + F_FADE);
-  if (o.atlas) fs = fs.replace('#include <map_fragment>', F_MAP);
+  if (o.atlas) {
+    fs = fs.replace('#include <map_fragment>', F_MAP);
+    fs = fs.replace('#include <alphatest_fragment>', F_ALPHA);
+  }
   if (o.flat) fs = fs.replace('float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;', 'float faceDirection = 1.0;');
   sh.vertexShader = vs;
   sh.fragmentShader = fs;
@@ -176,9 +196,30 @@ export function setFade(mat, in0, in1, out0, out1) {
 }
 
 /**
- * vegMaterial({wind, flat, rough}) → {mat, depth}: atlas foliage material. `wind` is passed to
+ * vegMaterial({wind, flat, rough, graze}) → {mat, depth}: atlas foliage material (`graze`: cards
+ * seen edge-on fade out — crowns only). `wind` is passed to
  * G.materials.applyWind ({strength, speed, height, flutter}); false for no sway.
  */
+/** leaf-card materials that take alpha-to-coverage while the scene target is multisampled */
+const coverMats = [];
+
+/**
+ * syncCoverage() — alpha-to-coverage for the leaf cards on the MSAA tiers (smooth leaf edges
+ * instead of 1 px alpha-test steps); plain alpha test where the scene has no samples (FXAA).
+ * Call after a quality change.
+ */
+export function syncCoverage() {
+  const q = G.quality;
+  const on = !!(q && q.get && (q.get('msaa') | 0) > 0);
+  for (const m of coverMats) {
+    if (m.alphaToCoverage !== on) {
+      m.alphaToCoverage = on;
+      m.needsUpdate = true;
+    }
+  }
+  return on;
+}
+
 export function vegMaterial(o = {}) {
   const mat = new THREE.MeshStandardMaterial({
     map: atlasTexture(),
@@ -189,6 +230,16 @@ export function vegMaterial(o = {}) {
     metalness: 0,
   });
   mat.name = 'veg:' + (o.name || 'atlas');
+  if (o.graze) mat.defines = Object.assign({}, mat.defines, { VG_GRAZE: '' });
+  if (mat.alphaTest >= 0.2) {
+    coverMats.push(mat);
+    mat.addEventListener('dispose', () => {
+      const i = coverMats.indexOf(mat);
+      if (i >= 0) coverMats.splice(i, 1);
+    });
+    const q = G.quality;
+    mat.alphaToCoverage = !!(q && q.get && (q.get('msaa') | 0) > 0);
+  }
   mat.userData.vgFade = { value: new THREE.Vector4(0, 0, 0, 0) };
   const M = G.materials;
   if (o.wind && M && typeof M.applyWind === 'function') {
