@@ -252,6 +252,21 @@ export default async (page, h) => {
   h.assert(cmp.lights <= 4 && cmp.lightsBusy2 <= cmp.lights, 'light pool exceeded: ' + cmp.lights);
   h.assert(cmp.attach === 3 && cmp.fireLive > 30, 'attachments did not run: ' + JSON.stringify(cmp));
   h.assert(cmp.ribbonQuads > 5, 'trail ribbon did not grow: ' + cmp.ribbonQuads);
+
+  // fireball colour: a short white-hot flash at the ramp start, a hot orange core right after
+  // (red clearly above green, green above blue) and a dark smoke tail (albedo stays near black)
+  const fb = await h.evalG((G) => {
+    const P = G.particles;
+    const r = (t, k) => (P.rampAt('explosion', t, k) || []).map((v) => Math.round(v * 1000) / 1000);
+    return { start: r(0), core: r(0.15), late: r(0.45), smoke: r(0.6, 'albedo'), tail: r(0.95, 'albedo') };
+  });
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  h.assert(fb.start.length === 4, 'particles.rampAt(explosion) missing: ' + JSON.stringify(fb));
+  h.assert(fb.start[0] > 3 && fb.start[1] / fb.start[0] > 0.8 && fb.start[2] / fb.start[0] > 0.65, 'fireball does not start white-hot: ' + JSON.stringify(fb.start));
+  h.assert(fb.core[0] > 2 && fb.core[1] / fb.core[0] < 0.55 && fb.core[2] / fb.core[0] < 0.2, 'fireball core is not hot orange: ' + JSON.stringify(fb.core));
+  h.assert(lum(fb.late) < lum(fb.core) * 0.6, 'fireball does not cool down: ' + JSON.stringify(fb));
+  h.assert(lum(fb.smoke) < 0.02 && lum(fb.tail) < 0.03, 'smoke tail is not dark: ' + JSON.stringify([fb.smoke, fb.tail]));
+  h.log('fireball ramp: start ' + JSON.stringify(fb.start) + ' core ' + JSON.stringify(fb.core) + ' smoke ' + JSON.stringify(fb.smoke));
   h.assert(cmp.attach2 === 0, 'attachments survive a dead target: ' + cmp.attach2);
   h.assert(cmp.traumaLater < 0.02 && cmp.lightsBusyLater === 0, 'shake / lights did not decay: ' + JSON.stringify(cmp));
   h.assert(Math.abs(cmp.slow - 0.3 * cmp.slowBase) < 0.02 && cmp.slowActive, 'slowmo did not apply: ' + cmp.slow);
