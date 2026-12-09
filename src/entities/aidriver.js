@@ -166,6 +166,17 @@ class Driver {
     this.slow = (def.maxSpeed || 40) < 24;
     this.bicycle = def.class === 'bicycle';
     this.heavy = def.class === 'truck' || def.class === 'bus';
+    /** long vehicles (buses, trucks, trailers): wider turns, longer recoveries */
+    this.long = this.heavy || (dims.length || 4.5) > 7;
+    /** tracked / skid-steer armour (tank, apc): pivot turns instead of reversing */
+    this.tracked = def.class === 'tank';
+    /** three-point-turn state (null when not turning round) */
+    this.kturn = null;
+    this.grade = 0;
+    /** tracked: pivot-in-place timer / direction (+1 left) and whether it pivots now */
+    this.pivotT = 0;
+    this.pivotDir = 1;
+    this.pivoting = false;
     this.aMax = clamp(Math.min(this.P.a, (def.accel || 3) * 0.8), 0.6, 6);
     this.bComf = clamp(Math.min(this.P.b, (def.braking || 8) * 0.45), 1, 6);
     // dynamic state
@@ -217,6 +228,10 @@ class Driver {
     this._telLane = -1;
     this.sirenLat = false;
     this.stillT = 0;
+    this.queueT = 0;
+    this.mutualT = 0;
+    this.ignoreT = 0;
+    this.ignoreLead = null;
     this.pushT = 0;
     /** progress watch: seconds wanting to go + where that window started (see the drive tick) */
     this.progT = 0;
@@ -248,7 +263,17 @@ class Driver {
     this.age = 0;
     this.rayT = Math.random() * 0.3;
     this._probeIdx = 0;
-    this._obst = new Float64Array([Infinity, Infinity, Infinity, Infinity]);
+    this._obst = new Float64Array([Infinity, Infinity, Infinity, Infinity, Infinity, Infinity]);
+    /** lateral position (path frame) of each probe's last hit */
+    this._obLat = new Float64Array(6);
+    /** small-obstacle dodge: seconds left holding the dodge offset */
+    this.dodgeT = 0;
+    this.dodging = false;
+    /** last contact point (from vehicle:collision) for recoveries */
+    this._hitX = 0;
+    this._hitZ = 0;
+    this._hitT = -99;
+    this.rerouted = false;
     this.obstGap = Infinity;
     this.busT = 0;
     this.busLast = null;
@@ -259,6 +284,9 @@ class Driver {
     this.onHopeless = typeof o.onHopeless === 'function' ? o.onHopeless : null;
     this.sawRed = false;
     this.redAtDecision = false;
+    /** debugging: the vehicle this driver last gave way to at a junction, and why */
+    this.yieldTo = null;
+    this.yieldWhy = '';
     if (vehicle) vehicle.ai = this;
   }
 
@@ -277,6 +305,7 @@ class Driver {
     this.mode = mode;
     this.arrived = false;
     this.direct = false;
+    this.kturn = null;
     if (target !== undefined) this.target = target;
     if (o.aggression >= 0) this.aggression = Math.min(1, o.aggression);
     if (o.speedFactor > 0) this.speedFactor = o.speedFactor;
@@ -604,10 +633,17 @@ class Driver {
     this.speed = speed;
     // mode logic first (targets, routes, direct steering)
     this._modeThink(dt);
+    if (this.kturn) {
+      // turning round in moves (_kturnTick drives): no lane logic meanwhile
+      this.leadGap = Infinity;
+      this.stopGap = Infinity;
+      this._lodWanted();
+      return;
+    }
     if (this.direct || !this.cur.valid) {
       this.leadGap = Infinity;
       this.stopGap = Infinity;
-      if (!this.direct && !this.cur.valid && !this.acquire(40)) this.vDes = 0;
+      if (!this.direct && !this.cur.valid && !this.acquire(40)) this._rejoin();
       if (this.direct && this.lod === 'physics') this.obstGap = this._probeDirect(speed);
       else this.obstGap = Infinity;
       this._lodWanted();
@@ -618,6 +654,11 @@ class Driver {
     const look = clamp(speed * speed / (2 * this.bComf) + speed * 1.5 + 22, 28, this.lod === 'rail' ? 90 : 130);
     const S = this.S;
     this.cur.sample(this.lod === 'rail' ? 6 : 3.5, look, S);
+    // grade over the next ~12 m (bicycles: a climb must not stall them)
+    if (S.n > 4) {
+      const dd = S.d[4] - S.d[0];
+      this.grade = dd > 1 ? clamp((S.y[4] - S.y[0]) / dd, -0.3, 0.3) : 0;
+    }
     // desired speed: limits + curvature braking points
     let vLim = this.mode === 'race' ? 90 : S.n ? S.lim[0] : 13;
     const fac = this._speedFactor();
@@ -673,6 +714,22 @@ class Driver {
         stopKind = 'lc';
       }
     }
+    // a U-turn tighter than the turning circle (dead-end streets, narrow roads): stop short of
+    // the lane end and turn round in three (or more) moves (see _kturnTick)
+    if (this.lod === 'physics' && !this.kturn && S.nEv && !this.cur.onConn && !this.bicycle) {
+      const e = S.ev[0];
+      if (e.turn === 'uturn' && e.next && e.conn && !this._uturnFits(e.conn)) {
+        const g = e.d - this.frontOff - 1.5;
+        if (g < stopGap) {
+          stopGap = g;
+          stopKind = 'kturn';
+        }
+        if (g < 2 && speed < 0.8) this._startKturn(e.lane, e.next);
+      }
+    } else if (this.lod === 'physics' && !this.kturn && this.cur.onConn && this.cur.el.turn === 'uturn' && speed < 2 && this.stillT > 1 && !this.bicycle && !this._uturnFits(this.cur.el)) {
+      // promoted to physics (or wedged) half-way through a tight U-turn: finish it in moves
+      this._startKturn(this.cur.el.a, this.cur.el.b);
+    }
     // an emergency vehicle under siren runs along the centre line, past the cars pulled over
     if (this.emergency && v.sirenOn && !this.blockKind && !this.stopPoint && this.lcT <= 0) {
       const ln = this.cur.lane;
@@ -700,14 +757,20 @@ class Driver {
     this.stopKind = stopKind;
     // leaders: vehicles, characters, obstacles
     this._findLeader(S, speed);
+    if (this._mutual(dt, speed)) vDes = Math.min(vDes, 4);
+    this._dodge(dt);
     // siren pull-over / special speed caps
-    if (this.pullT > 0) vDes = Math.min(vDes, this._pullDist() < 30 ? 0.0 : 5);
+    if (this.pullT > 0) {
+      // a siren close behind: creep to the kerb, then stop until it has passed
+      const atKerb = Math.abs(this.latOff - this.latGoal) < 0.15;
+      vDes = Math.min(vDes, this._pullDist() < 30 ? (atKerb || this.leadGap < 4 ? 0 : 2.5) : 5);
+    }
     if (this.mode === 'stop' || (this.mode === 'park' && this.arrivedPark)) vDes = 0;
     if (this.mode === 'goto' && this.route && S.end < this.frontOff + 5 && speed < 0.8 && !this.arrived) this._arrive();
     if (this.offPath > 3) vDes = Math.min(vDes, 7);
     if (this.react) vDes = Math.min(vDes, this._reactSpeedCap());
     if (this.rubberT > 0) vDes = Math.min(vDes, 6);
-    if (this.blockKind) vDes = Math.min(vDes, 3.5);
+    if (this.blockKind) vDes = Math.min(vDes, this.emergency && v.sirenOn ? 9 : 3.5);
     this.vDes = vDes > 0 ? vDes : 0;
     // lane changes / overtaking / blocked handling
     this._laneChange(dt, speed);
@@ -717,13 +780,32 @@ class Driver {
     this._lodWanted();
   }
 
+  /** off the lane network (pushed / driven far off): head back to the nearest lane directly */
+  _rejoin() {
+    const v = this.vehicle;
+    const r = G.roads && G.roads.nearestLane ? G.roads.nearestLane(v.pos.x, v.pos.z, 160, _near) : null;
+    if (!r || !r.lane) {
+      this.vDes = 0;
+      return;
+    }
+    const p = polyPoint(r.lane, Math.min(r.lane.length, r.s + 6), _p);
+    this.direct = true;
+    this.dTarget.x = p.x;
+    this.dTarget.z = p.z;
+    this.dSpeed = 6;
+    this.dStop = 0;
+    this.vDes = 6;
+  }
+
   _speedFactor() {
     let f = this.P.speed * this.speedFactor;
     if (this.mode === 'flee') f *= 1.35 + this.aggression * 0.3;
     else if (this.mode === 'pursue' || this.mode === 'ram') f *= 1.4 + this.aggression * 0.3;
     else if (this.emergency && this.vehicle.sirenOn) f *= 1.35;
     else if (this.mode === 'escort' || this.mode === 'follow') f *= 1.15;
-    if (this.bicycle) f = Math.min(f, 0.45);
+    // (bicycles pedal at a fraction of the limit; on a climb the cap rises with the grade so they
+    // keep ≥ 3 m/s up a 6 % hill instead of crawling at the controller's force limit)
+    if (this.bicycle) f = Math.min(f, 0.45 + Math.max(0, this.grade || 0) * 3);
     return f;
   }
 
@@ -752,6 +834,8 @@ class Driver {
   _junctions(speed) {
     const S = this.S;
     const roads = G.roads;
+    this.yieldTo = null;
+    this.yieldWhy = '';
     if (!S.nEv || !roads.laneRule) {
       this.approach = null;
       return Infinity;
@@ -830,7 +914,7 @@ class Driver {
       }
       if (first) {
         if (stop) {
-          this.waitT += speed < 0.5 && gap < 6 ? 0.1 : 0;
+          this.waitT += speed < 0.5 && gap < 6 ? this._thinkDt : 0;
         } else if (gap < -0.8 || this.cur.onConn) {
           this.committed = true;
           this.redAtDecision = this.sawRed && roads.laneSignal(e.lane) === 'red';
@@ -852,9 +936,20 @@ class Driver {
     for (let i = 0; i < drivers.length; i++) {
       const o = drivers[i];
       if (o === this || !o.cur.valid) continue;
-      if (o.cur.lane === N && !o.cur.onConn && o.cur.s < this.halfLen * 2 + 4 && o.speed < 1.2) return true;
+      if (o.cur.lane === N && !o.cur.onConn && o.cur.s < this.halfLen * 2 + 4 && o.speed < 1.2) {
+        this.yieldTo = o.vehicle;
+        this.yieldWhy = 'exit';
+        return true;
+      }
     }
     return false;
+  }
+
+  /** records who we wait for (debugging: `yieldTo`, `yieldWhy`) → true */
+  _yield(o, why) {
+    this.yieldTo = o || null;
+    this.yieldWhy = why;
+    return true;
   }
 
   /** gap acceptance at junction event e → true when we must wait */
@@ -871,6 +966,9 @@ class Driver {
     for (let i = 0; i < drivers.length; i++) {
       const o = drivers[i];
       if (o === this || !o.cur.valid || !o.vehicle || o.react === 'abandoned' || o.hopeless) continue;
+      // a car that is waiting for us (we are its leader, or it gives way to us) is no threat:
+      // yielding back to it is how two cars at the box locked each other up for good
+      if (o.lead === this.vehicle || o.yieldTo === this.vehicle) continue;
       // a car standing still for a while is no threat (queued / waiting itself); after a very
       // long wait only moving traffic counts (never a deadlock)
       if (o.stillT > 3 && (this.waitT > 40 || !o.cur.onConn)) continue;
@@ -880,7 +978,7 @@ class Driver {
         const c = oc.el;
         if (!c || c.a.to !== e.lane.to) continue;
         if (sameCarriageway(c.a, e.lane) && c.b !== myConn.b) continue;
-        if (c.b === myConn.b || crosses(c, myConn)) return true;
+        if (c.b === myConn.b || crosses(c, myConn)) return this._yield(o.vehicle, 'box');
         continue;
       }
       if (oc.lane.to !== e.lane.to || sameCarriageway(oc.lane, e.lane)) continue;
@@ -912,11 +1010,11 @@ class Driver {
       // do our paths interact?
       const nx = oc.plan.length ? oc.plan[0] : null;
       if (!nx) {
-        if (dist < 10) return true;
+        if (dist < 10) return this._yield(o.vehicle, 'nopl');
         continue;
       }
       const c2 = connector(oc.lane, nx);
-      if (c2.b === myConn.b || crosses(c2, myConn)) return true;
+      if (c2.b === myConn.b || crosses(c2, myConn)) return this._yield(o.vehicle, 'cross');
     }
     // non-AI vehicles (the player, police without AI …) inside / approaching the junction
     const list = G.vehicles ? G.vehicles.list : null;
@@ -928,11 +1026,11 @@ class Driver {
       const dz = o.pos.z - (node.z || 0);
       const d2 = dx * dx + dz * dz;
       if (d2 > 60 * 60) continue;
-      if (d2 < R * R) return true;
+      if (d2 < R * R) return this._yield(o, 'node');
       // approaching the node
       const d = Math.sqrt(d2);
       const toward = -(dx * o.velocity.x + dz * o.velocity.z) / (d || 1);
-      if (toward > 1 && (d - R) / toward < gapT && myDx * o.velocity.x + myDz * o.velocity.z < speed * 3) return true;
+      if (toward > 1 && (d - R) / toward < gapT && myDx * o.velocity.x + myDz * o.velocity.z < speed * 3) return this._yield(o, 'appr');
     }
     return false;
   }
@@ -962,9 +1060,10 @@ class Driver {
     // where we really are (a physics car lags behind its lateral goal; it cannot slide sideways)
     const latA = this.lod === 'physics' && !this.direct ? this.latErr + this.latOff : lat0;
     const nearD = this.frontOff + 5 + speed * 0.9;
+    const ign = this.ignoreT > 0 ? this.ignoreLead : null;
     for (let i = 0; list && i < list.length; i++) {
       const o = list[i];
-      if (o === v || !o.body) continue;
+      if (o === v || !o.body || o === ign) continue;
       const dx = o.pos.x - v.pos.x;
       const dz = o.pos.z - v.pos.z;
       if (dx * fx + dz * fz < -2) continue;
@@ -1039,15 +1138,18 @@ class Driver {
     // static / prop obstacles (physics only, ≈3 Hz)
     // (two heights in turn: knee-high fallen poles / debris and bonnet-high obstacles)
     // (and both front corners low: a pole lying across the road)
+    // (six probes in turn: centre at knee and bonnet height, both front corners and half-way
+    // out at knee height — small sphere casts, so thin racks / posts between rays are seen)
     const ob = this._obst;
     if (this.lod === 'physics' && this.rayT <= 0) {
-      this.rayT = 0.15;
-      const k = (this._probeIdx = (this._probeIdx + 1) & 3);
-      const side = k === 2 ? 1 : k === 3 ? -1 : 0;
-      ob[k] = this._probe(S, speed, k === 1 ? 0.75 : 0.3, side * Math.max(0.3, this.halfW - 0.2));
-      this.obstGap = Math.min(ob[0], ob[1], ob[2], ob[3]);
+      this.rayT = 0.1;
+      const k = (this._probeIdx = (this._probeIdx + 1) % 6);
+      const lat = k === 2 ? 1 : k === 3 ? -1 : k === 4 ? 0.5 : k === 5 ? -0.5 : 0;
+      ob[k] = this._probe(S, speed, k === 1 ? 0.75 : 0.42, lat * Math.max(0.3, this.halfW - 0.15));
+      this._obLat[k] = _pr.lat;
+      this.obstGap = Math.min(ob[0], ob[1], ob[2], ob[3], ob[4], ob[5]);
     } else if (this.lod !== 'physics') {
-      ob[0] = ob[1] = ob[2] = ob[3] = Infinity;
+      ob[0] = ob[1] = ob[2] = ob[3] = ob[4] = ob[5] = Infinity;
     }
     if (this.obstGap < gapBest) {
       gapBest = this.obstGap;
@@ -1094,7 +1196,7 @@ class Driver {
     _rayD.z = dz * gn;
     rayOpts.excludeBody = v.body;
     const dist = clamp(v.stoppingDistance ? v.stoppingDistance(speed, 0.3) + 6 : 20, 8, 30);
-    const hit = ph.raycast(_rayO, _rayD, dist, rayOpts);
+    const hit = ph.spherecast && hy > 0.3 ? ph.spherecast(_rayO, _rayD, 0.16, dist, rayOpts) : ph.raycast(_rayO, _rayD, dist, rayOpts);
     rayOpts.excludeBody = null;
     if (!hit) return Infinity;
     const e = hit.entity;
@@ -1104,6 +1206,7 @@ class Driver {
     const loc = S.locate(hit.point.x, hit.point.z, this.halfW + 0.4, _loc);
     if (!loc) return Infinity;
     if (Math.abs(loc.lat - this.latOff) > this.halfW + 0.3) return Infinity;
+    _pr.lat = loc.lat;
     return hit.distance - 0.4;
   }
 
@@ -1160,7 +1263,7 @@ class Driver {
       this._tryLC(dir, speed, true);
       return;
     }
-    if (this.lcCool > 0 || this.mode === 'park' || this.mode === 'stop' || this.pullT > 0 || this.react) {
+    if (this.lcCool > 0 || this.mode === 'park' || this.mode === 'stop' || this.pullT > 0 || this.react || this.dodging) {
       if (this.pullT > 0 && lane.left !== null && this.lcCool <= 0) this._tryLC(1, speed, false);
       return;
     }
@@ -1255,7 +1358,7 @@ class Driver {
       const dz = bp.z - v.pos.z;
       this.blockT += dt;
       // no progress while passing: back up a little and try again later
-      if (this.blockT > 6 && this.stillT > 5 && this.recT <= 0) {
+      if (this.blockT > 6 && this.stillT > 5 && this.recT <= 0 && this.lod === 'physics') {
         this.stillT = 0;
         if (this._rearClear()) {
           // reverse with the wheels turned away from the passing side: the nose swings out
@@ -1274,11 +1377,16 @@ class Driver {
     }
     const L = this.lead;
     let blocked = this.leadGap < 7 && speed < 0.6;
+    const hurry = this.mode === 'flee' || (this.emergency && v.sirenOn);
+    // seconds standing right behind a stopped vehicle (a siren / flight passes a queue after 1.5 s)
+    this.queueT = blocked && this.leadKind === 1 && L && Math.abs(L.speed) < 0.3 ? this.queueT + dt : 0;
     if (blocked) {
       if (this.leadKind === 1) {
         const la = L && L.ai && L.ai.active !== false ? L.ai : null;
-        // queued behind a driver that will move on: not blocked
-        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || la.stillT > 10 || (la.stopPoint && la.stopHeld > 0) || ((this.mode === 'flee' || (this.emergency && v.sirenOn)) && this.blockedT > 2));
+        // queued behind a driver that will move on (waiting at a light / stop line, or itself
+        // queued behind such a car): not blocked — passing a queue at a red light is what
+        // wedged cars in the oncoming lane and backed them into each other
+        blocked = Math.abs(L.speed) < 0.3 && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stillT > 10 && !la._queued()) || la.stillT > 75 || (la.stopPoint && la.stopHeld > 0) || (hurry && this.queueT > 1.5));
       } else blocked = this.leadKind === 2 || this.leadKind === 3;
     }
     if (!blocked || this.react) {
@@ -1303,22 +1411,21 @@ class Driver {
     }
     // steer around after a while (backing up a little first when too close)
     // (never at a stop line / red light, and pedestrians get longer to clear the road)
-    const hurry = this.mode === 'flee' || (this.emergency && v.sirenOn);
     const wait = (hurry ? 1.2 : 4 + P.patience * 0.35) + (this.leadKind === 2 ? 5 : 0);
     // blocked for long with no way round: back out towards the lane, finally give up (hazards on,
     // the others pass)
-    if (t > 22 && this.lod === 'physics' && this.recT <= 0 && this.leadKind !== 2) {
+    if (t > 22 && this.lod === 'physics' && this.recT <= 0 && this.leadKind !== 2 && !this._leadWaits()) {
       if (this._rearClear()) {
         this.recT = 1.8;
         this.recSteer = this.latErr < 0 ? 0.8 : -0.8;
         this.blockedT = 8;
         this.recTries++;
         this.recWindow = 30;
-        if (this.recTries > 4) this._giveUp('stuck');
-      } else if (t > 45) this._giveUp('stuck');
+        if (this.recTries > 4) this._stuckOut();
+      } else if (t > 45) this._stuckOut();
       return;
     }
-    if (t > wait && this.lod === 'physics' && !this.direct && this.stopGap > this.leadGap + 10) {
+    if (t > wait && !this.direct && this.stopGap > this.leadGap + 10) {
       const side = this._freeSide();
       if (side === 0) return;
       this.blockKind = side;
@@ -1330,11 +1437,126 @@ class Driver {
       const ow = L && L.halfWidth ? Math.max(L.halfWidth, Math.min(L.halfLength || 2, 1.6)) : 1;
       this.latGoal = side * (this.halfW + ow + 1.15);
       this.latRate = 2.5;
-      if (this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {
+      if (this.lod === 'physics' && this.leadGap < 5.5 && this.leadKind !== 2 && this._rearClear()) {
         this.recT = 1.6;
         this.recSteer = side * 0.8;
       }
     }
+  }
+
+  /**
+   * two drivers that each see the other as their leader (noses crossed at a junction, a car
+   * turning across one waiting at the line) would wait for each other forever: after 2.5 s the
+   * one inside the junction (else the older one) creeps past, ignoring the other for 6 s
+   */
+  _mutual(dt, speed) {
+    if (this.ignoreT > 0) {
+      this.ignoreT -= dt;
+      return true;
+    }
+    const L = this.lead;
+    const la = this.leadKind === 1 && L && L.ai && L.ai.active ? L.ai : null;
+    if (la && la.lead === this.vehicle && speed < 0.5 && this.leadGap < 8 && Math.abs(L.speed) < 0.5 && !la.hopeless) {
+      this.mutualT += dt;
+      if (this.mutualT > 2.5 && la.ignoreT <= 0) {
+        const iGo = (this.cur.onConn && !la.cur.onConn) || (this.cur.onConn === la.cur.onConn && this.id < la.id);
+        if (iGo) {
+          this.ignoreLead = L;
+          this.ignoreT = 6;
+          this.mutualT = 0;
+          T_mutual();
+        }
+      }
+    } else this.mutualT = 0;
+    return false;
+  }
+
+  /**
+   * a small obstacle in part of the lane (a toppled bin, a rack, debris): steer round it inside
+   * the lane (straddling the centre line a little at most) instead of stopping behind it
+   */
+  _dodge(dt) {
+    const cur = this.cur;
+    if (this.dodging) {
+      this.dodgeT -= dt;
+      if ((this.dodgeT <= 0 && !(this.obstGap < 10)) || cur.onConn || this.lod !== 'physics' || this.dodgeT < -8) this._endDodge();
+      return;
+    }
+    if (this.lod !== 'physics' || cur.onConn || !cur.lane || this.leadKind !== 3 || this.obstGap > 22 || this.latGoal !== 0 || Math.abs(this.latOff) > 0.05) return;
+    if (this.blockKind || this.pullT > 0 || this.stopPoint || this.lcT > 0 || this.react || this.direct || cur.remaining < 25) return;
+    const ob = this._obst;
+    const g0 = this.obstGap + 2.5;
+    let lo = Infinity;
+    let hi = -Infinity;
+    let n = 0;
+    for (let i = 0; i < 6; i++) {
+      if (!(ob[i] < g0)) continue;
+      const l = this._obLat[i];
+      if (l < lo) lo = l;
+      if (l > hi) hi = l;
+      n++;
+    }
+    if (!n) return;
+    const lane = cur.lane;
+    const inner = Math.max(0, lane.width * 0.5 - this.halfW);
+    const m = 0.45;
+    let want;
+    if (lo > this.latOff - 0.1) want = lo - this.halfW - m; // all on our left part: pass right
+    else if (hi < this.latOff + 0.1) want = hi + this.halfW + m; // on our right part: pass left
+    else return; // across the middle: the blocked logic waits / passes properly
+    if (want < -inner - 1.1 || want > inner + 0.25 || Math.abs(want - this.latOff) > 2.2) return;
+    if (!this._sideClear(want < this.latOff ? -1 : 1)) return;
+    this.latGoal = want;
+    this.latRate = 1.6;
+    this.dodging = true;
+    this.dodgeT = 1.5 + this.obstGap / Math.max(3, this.speed);
+    aiDrivers.telemetry.dodges++;
+  }
+
+  _endDodge() {
+    this.dodging = false;
+    this.dodgeT = 0;
+    if (!this.blockKind && !(this.pullT > 0) && !this.stopPoint) this.latGoal = 0;
+    this.latRate = 1.2;
+  }
+
+  /** nobody alongside / just ahead on that side (+1 left, −1 right) within 3.5 m */
+  _sideClear(dir) {
+    const v = this.vehicle;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    const list = G.vehicles ? G.vehicles.list : null;
+    for (let i = 0; list && i < list.length; i++) {
+      const o = list[i];
+      if (o === v || !o.body) continue;
+      const dx = o.pos.x - v.pos.x;
+      const dz = o.pos.z - v.pos.z;
+      const along = dx * fx + dz * fz;
+      if (along < -this.halfLen - 6 || along > this.halfLen + 14) continue;
+      const lat = (dx * fz - dz * fx) * dir;
+      if (lat > 0.3 && lat < 4) return false;
+    }
+    return true;
+  }
+
+  /** the leader waits for something that ends (a light, a queue, a bus dwelling at its stop) */
+  _leadWaits() {
+    const L = this.lead;
+    const la = this.leadKind === 1 && L && L.ai && L.ai.active ? L.ai : null;
+    if (!la || la.hopeless) return false;
+    if (la._queued()) return true;
+    if (la.stopPoint && la.stopHeld < la.stopWait + 30) return true;
+    const b = L._trfBus;
+    return !!(b && b.phase !== 'drive' && la.stillT < 90);
+  }
+
+  /** true while this driver waits for a junction rule or queues behind a moving-on driver */
+  _queued() {
+    const k = this.stopKind;
+    if ((k === 'rule' || k === 'lc' || k === 'lat') && this.stopGap < 12) return true;
+    if (this.leadKind !== 1 || this.leadGap > 9) return false;
+    const la = this.lead && this.lead.ai;
+    return !!la && la.active && !la.hopeless && la.react !== 'abandoned' && la.mode !== 'park' && !(la.stillT > 75);
   }
 
   /** pulling back into the lane from the curb: nobody alongside or closing in from behind */
@@ -1439,7 +1661,7 @@ class Driver {
     else if (v.mode === 'rail' && this.distP > R) this.wantPhys = false;
     else this.wantPhys = this.distP < R;
     // never in rail while off the path or upside down
-    if (v.mode === 'physics' && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0 || this.blockKind || Math.abs(this.latOff) > 0.6 || Math.abs(this.latErr) > 1)) this.wantPhys = true;
+    if (v.mode === 'physics' && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0 || this.kturn || this.blockKind || Math.abs(this.latOff) > 0.6 || Math.abs(this.latErr) > 1)) this.wantPhys = true;
   }
 
   // ---- modes --------------------------------------------------------------------------------------
@@ -1548,7 +1770,7 @@ class Driver {
         if (this._mergeClear()) this.latGoal = 0;
         else this.pullT = 0.4;
       }
-    } else if (this.bicycle && !this.blockKind && !this.stopPoint) {
+    } else if (this.bicycle && !this.blockKind && !this.stopPoint && !this.dodging) {
       // two-wheelers keep to the curb side of the lane, but take the centre through junctions
       const lane = this.cur.lane;
       this.latGoal = lane && !this.cur.onConn && this.cur.remaining > 30 && this.cur.el.cum && this.cur.s > 12 ? Math.max(0, lane.width * 0.5 - 0.75) : 0;
@@ -1816,10 +2038,7 @@ class Driver {
     if (this.obstGap < Infinity) {
       this.obstGap -= speed * dt;
       const ob = this._obst;
-      ob[0] -= speed * dt;
-      ob[1] -= speed * dt;
-      ob[2] -= speed * dt;
-      ob[3] -= speed * dt;
+      for (let i = 0; i < 6; i++) ob[i] -= speed * dt;
     }
     let acc;
     if (this.direct) {
@@ -1949,16 +2168,25 @@ class Driver {
     let tx;
     let tz;
     let Ld;
+    if (this.kturn) {
+      this._kturnTick(dt, speed);
+      return;
+    }
     // recovery: reverse out
     if (this.recT > 0) {
       this.recT -= dt;
-      ctl.throttle = -0.65;
+      ctl.throttle = this.long ? -0.85 : -0.65;
       ctl.brake = 0;
       ctl.steer = this.recSteer;
       ctl.handbrake = false;
       ctl.boost = false;
       v.setControls(ctl);
-      if (this.recT <= 0) this.stuckT = 0;
+      if (this.recT <= 0) {
+        this.stuckT = 0;
+        // re-snap the cursor to the lane we backed onto (heading-aware; it may have been
+        // cleared while pushed off the network — then think() steers back directly)
+        if (!this.direct) this.acquire(30);
+      }
       return;
     }
     if (this.direct || !this.cur.valid) {
@@ -1998,6 +2226,12 @@ class Driver {
     const lim = Math.atan(this.wb * kMax);
     let steer = -Math.atan(this.wb * kappa) / (lim > 1e-3 ? lim : 0.6);
     steer = clamp(steer, -1, 1);
+    // pulling away on a plain lane: no full-lock swing at walking pace (the car eases onto the
+    // lane tangent instead of swinging wide across it)
+    if (!this.direct && !this.tracked && this.cur.valid && !this.cur.onConn && speed < 4 && fwdC > 0 && this.cur.remaining > 12 && Math.abs(this.latGoal - this.latOff) < 0.05 && Math.abs(this.latErr) < 0.8 && !this.blockKind) {
+      const cap = 0.25 + speed * 0.12;
+      steer = clamp(steer, -cap, cap);
+    }
     // longitudinal
     let thr = 0;
     let brk = 0;
@@ -2037,14 +2271,44 @@ class Driver {
         brk = clamp(-acc / Math.max(3, def.braking * 0.8), 0.05, 1);
       }
     }
+    // tracked (skid steer): the steer input is a yaw rate, the throttle a target speed — pivot on
+    // the spot when the path is well off the nose (never reverse round a corner)
+    if (this.tracked) {
+      // (brake at a standstill would make the tracks reverse: hold with a zero target speed)
+      const ang = Math.atan2(leftC, fwdC);
+      const vmaxT = Math.max(5, def.maxSpeed || 17);
+      let tv = acc > -0.35 ? Math.min(want, speed + Math.max(0, acc) * 1.2 + 0.8) : Math.max(0, speed + acc * 0.8);
+      if (want < 0.3) tv = 0;
+      brk = acc < -3 && speed > 1.3 ? clamp(-acc / 8, 0, 1) : 0;
+      hb = false;
+      if (this.pivotT > 0) {
+        this.pivotT -= dt;
+        thr = 0;
+        brk = 0;
+        steer = -this.pivotDir;
+        this.pivoting = true;
+      } else if (Math.abs(ang) > 0.7 && want > 0.3) {
+        // turn in place (slow down first)
+        thr = 0;
+        brk = speed > 1.5 ? 0.6 : 0;
+        steer = clamp(-ang * 1.4, -1, 1);
+        this.pivoting = true;
+      } else {
+        this.pivoting = false;
+        steer = clamp(-ang * 1.8, -1, 1);
+        thr = brk > 0 ? 0 : clamp(tv / vmaxT, 0, 1) * (Math.abs(ang) > 0.35 ? 0.6 : 1);
+      }
+    }
     // stuck detection: want to go, nothing ahead, not moving
-    const blocked = this.leadGap < 5 || this.stopGap < 5 || this.react;
-    if (want > 2 && !blocked && Math.abs(v.speed) < 0.4 && thr > 0.3) {
+    const blocked = this.leadGap < 5 || this.stopGap < 5 || this.react || this.pivoting;
+    // (tracks: the throttle is a target speed, any positive one is a push)
+    const push = this.tracked ? thr > 0.04 && !this.pivoting : thr > 0.3;
+    if (want > 2 && !blocked && Math.abs(v.speed) < 0.4 && push) {
       this.stuckT += dt;
       if (this.stuckT > 2.8) this._recover();
     } else this.stuckT = Math.max(0, this.stuckT - dt * 0.5);
     // pushing against something unseen (wedged on a kerb / pole / another car): back out too
-    if (want > 1 && thr > 0.3 && Math.abs(v.speed) < 0.3) {
+    if (want > 1 && push && Math.abs(v.speed) < 0.3) {
       this.pushT += dt;
       if (this.pushT > 4.5) {
         this.pushT = 0;
@@ -2054,7 +2318,7 @@ class Driver {
     // no real progress although it keeps driving: wedged on debris (a toppled pole, a wreck),
     // the body jitters and reads as speed, so the two checks above never fire — measure the
     // distance actually covered instead
-    if (want > 2 && thr > 0.3 && !blocked) {
+    if (want > 2 && push && !blocked) {
       if (this.progT <= 0) {
         this.progX = v.pos.x;
         this.progZ = v.pos.z;
@@ -2080,13 +2344,192 @@ class Driver {
     } else this.flipT = 0;
   }
 
+  /** does a U-turn connector fit the turning circle (with a little kerb overhang)? */
+  _uturnFits(c) {
+    const p = c.points;
+    if (!p || p.length < 2) return true;
+    const a = p[0];
+    const b = p[p.length - 1];
+    const w = Math.hypot(b.x - a.x, b.z - a.z);
+    const v = this.vehicle;
+    const R = v.turnRadius ? v.turnRadius(2) : this.wb / 0.68;
+    return w * 0.5 + 0.6 >= R + (this.tracked ? -99 : 0);
+  }
+
+  /** begins a three-point turn from the end of lane A onto lane T (the U-turn's destination) */
+  _startKturn(A, T) {
+    if (!A || !T) return;
+    const pa = polyPoint(A, A.length, _p);
+    const ox = pa.x;
+    const oz = pa.z;
+    const fx = pa.dx;
+    const fz = pa.dz;
+    const pt = polyPoint(T, 0, _q);
+    // lateral of T's start in A's end frame (left vector = (fz, -fx)); side +1 = left, -1 = right
+    const latT = (pt.x - ox) * fz - (pt.z - oz) * fx;
+    const side = latT >= 0 ? 1 : -1;
+    const kerbLanes = A.left !== null && A.left !== undefined ? 1 : 0;
+    this.kturn = {
+      phase: 1, t: 0, pt: 0, still: 0, wait: 0, cycles: 0, side, ox, oz, fx, fz, target: T,
+      yawT: Math.atan2(pt.dx, pt.dz),
+      near: -(A.width * (0.5 + kerbLanes)) - 0.25,
+      far: Math.abs(latT) + T.width * 0.5 + 0.25,
+    };
+    this.latOff = 0;
+    this.latGoal = 0;
+    this.blockKind = 0;
+    this.recT = 0;
+    this.stuckT = 0;
+    this.pushT = 0;
+    this.progT = 0;
+    aiDrivers.telemetry.kturns++;
+  }
+
+  /** lateral position (towards the turn side) of a point in the three-point-turn frame */
+  _kU(x, z) {
+    const k = this.kturn;
+    return ((x - k.ox) * k.fz - (z - k.oz) * k.fx) * k.side;
+  }
+
+  /** clear distance along the heading (dir +1 forward / −1 back) from the bumper, up to `max` */
+  _kRay(dir, max) {
+    const v = this.vehicle;
+    const ph = G.physics;
+    if (!ph || !ph.raycast) return Infinity;
+    if (!this._kOpts) {
+      const Gr = ph.GROUPS || {};
+      this._kOpts = { groups: (Gr.STATIC | 0) | (Gr.PROP | 0) | (Gr.VEHICLE | 0) | (Gr.DEBRIS | 0), excludeBody: null };
+    }
+    const hx = Math.sin(v.yaw) * dir;
+    const hz = Math.cos(v.yaw) * dir;
+    const off = dir > 0 ? this.halfLen + 0.05 : this.halfLen + 0.05;
+    _rayO.x = v.pos.x + hx * off;
+    _rayO.y = v.pos.y + 0.45;
+    _rayO.z = v.pos.z + hz * off;
+    _rayD.x = hx;
+    _rayD.y = 0;
+    _rayD.z = hz;
+    this._kOpts.excludeBody = v.body;
+    const hit = ph.raycast(_rayO, _rayD, max, this._kOpts);
+    this._kOpts.excludeBody = null;
+    if (!hit || (hit.normal && hit.normal.y > 0.8)) return Infinity;
+    this._kHitVeh = !!(hit.entity && hit.entity.type === 'vehicle');
+    return hit.distance;
+  }
+
+  /**
+   * three-point turn: forward on full lock towards the new lane until the far kerb (or anything
+   * in front), back on the opposite lock until the near kerb, forward again — repeated up to 4
+   * times — until the car points along the new lane; then the cursor is put on that lane
+   */
+  _kturnTick(dt, speed) {
+    const k = this.kturn;
+    const v = this.vehicle;
+    k.t += dt;
+    k.pt += dt;
+    const yaw = v.yaw;
+    const hx = Math.sin(yaw);
+    const hz = Math.cos(yaw);
+    const err = wrapPi(k.yawT - yaw);
+    const fwd = k.phase !== 2;
+    const sd = fwd ? this.halfLen : -this.halfLen;
+    const bx = v.pos.x + hx * sd;
+    const bz = v.pos.z + hz * sd;
+    const lx = hz * this.halfW;
+    const lz = -hx * this.halfW;
+    const u1 = this._kU(bx + lx, bz + lz);
+    const u2 = this._kU(bx - lx, bz - lz);
+    const sp = v.speed;
+    let thr = 0;
+    let brk = 0;
+    let steer = 0;
+    let next = 0; // 0 stay, 1 switch direction, 2 done
+    if (Math.abs(err) < (fwd && k.pt > 0.6 ? 0.3 : 0.18) && fwd) next = 2;
+    else if (k.t > 40 || k.cycles > 4) next = 3;
+    else {
+      // something right in the way of the motion (kerb posts, walls, cars)
+      const ray = (this._kRayT = (this._kRayT || 0) - dt) <= 0 ? this._kRay(fwd ? 1 : -1, 1.6) : this._kLast;
+      if (this._kRayT <= 0) {
+        this._kRayT = 0.1;
+        this._kLast = ray;
+      }
+      if (ray < 0.9 && this._kHitVeh && k.wait < 4) {
+        // a car right behind / in front: wait for it before giving up this move
+        k.wait += dt;
+        brk = 1;
+      } else if (fwd) {
+        const uMax = Math.max(u1, u2);
+        if ((uMax > k.far && k.pt > 0.4) || ray < 0.8 || k.pt > 8) next = 1;
+      } else {
+        const uMin = Math.min(u1, u2);
+        if ((uMin < k.near && k.pt > 0.4) || ray < 0.8 || Math.abs(err) < 0.95 || k.pt > 8 || !this._rearClear()) next = 1;
+      }
+      // no motion although we push: switch
+      if (!next && !brk) {
+        k.still = Math.abs(sp) < 0.15 && k.pt > 1 ? k.still + dt : 0;
+        if (k.still > 1.4) next = 1;
+      }
+    }
+    if (next === 1) {
+      k.phase = fwd ? 2 : 3;
+      if (!fwd) k.cycles++;
+      k.pt = 0;
+      k.still = 0;
+      k.wait = 0;
+      this._kRayT = 0;
+      brk = 1;
+    } else if (next >= 2) {
+      // aligned (or out of moves): continue on the new lane from where we are
+      this.kturn = null;
+      const T = k.target;
+      const rx = v.pos.x + hx * this.rearZ;
+      const rz = v.pos.z + hz * this.rearZ;
+      projectPoly(T, rx, rz, 0, _pr, true);
+      this.cur.set(T, _pr.s);
+      this.latOff = clamp(_pr.lat, -2, 2);
+      this.latGoal = 0;
+      this.latRate = 1;
+      this.approach = null;
+      this.recTries = 0;
+      this.stuckT = 0;
+      if (next === 3) this.acquire(30);
+      return;
+    } else if (!brk) {
+      const want = fwd ? 2.2 : -1.8;
+      steer = fwd ? -k.side : k.side;
+      // stop first when the direction changes
+      if (fwd ? sp < -0.3 : sp > 0.3) brk = 1;
+      else if (fwd) {
+        thr = sp < want ? 0.5 : 0;
+        if (sp > want + 1) brk = 0.4;
+      } else {
+        thr = sp > want ? -0.55 : 0;
+        if (sp < want - 1) brk = 0.4;
+      }
+    }
+    ctl.throttle = thr;
+    ctl.brake = brk;
+    ctl.steer = steer;
+    ctl.handbrake = false;
+    ctl.boost = false;
+    v.setControls(ctl);
+    this.latErr = 0;
+    this.offPath = 0;
+  }
+
   _recover() {
     const v = this.vehicle;
     this.recTries++;
     this.recWindow = 30;
     this.stuckT = 0;
-    if (this.recTries > 3) {
-      this._giveUp('stuck');
+    aiDrivers.telemetry.recovers++;
+    if (this.recTries > (this.long ? 4 : 3)) {
+      this._stuckOut();
+      return;
+    }
+    if (this.tracked) {
+      // tracks: pivot away instead of reversing (a short back-off only when pushed into something)
+      this._pivotAway();
       return;
     }
     // never reverse into someone
@@ -2099,15 +2542,98 @@ class Driver {
       }
       return;
     }
-    // reverse with the wheel turned away from the target direction
-    this.recT = 1.4 + Math.random() * 0.8;
-    // the cursor can be invalid (no lane element, e.g. off the network): aim straight ahead then
-    const wq = this.direct ? this.dTarget : this.cur.valid ? this.cur.walk(10, _q) : null;
-    const tx = wq ? wq.x : v.pos.x + Math.sin(v.yaw);
-    const tz = wq ? wq.z : v.pos.z + Math.cos(v.yaw);
-    const ang = wrapPi(Math.atan2(tx - v.pos.x, tz - v.pos.z) - v.yaw);
-    this.recSteer = ang > 0 ? 0.8 : -0.8; // target left → reverse turning right
-    if (this.cur.valid && !this.direct) this.acquire(25);
+    // reverse (long vehicles further) with the nose swinging away from what we hit
+    this.recT = (this.long ? 2.6 : 1.4) + Math.random() * 0.8;
+    const side = this._contactSide();
+    if (side !== 0) {
+      // contact on the left (+1): reversing on left lock (−) swings the nose to the right
+      this.recSteer = side > 0 ? -0.85 : 0.85;
+    } else {
+      // else: the wheel turned away from the target direction
+      // (the cursor can be invalid — off the network, see think(): aim straight ahead then)
+      const wq = this.direct ? this.dTarget : this.cur.valid ? this.cur.walk(10, _q) : null;
+      const tx = wq ? wq.x : v.pos.x + Math.sin(v.yaw);
+      const tz = wq ? wq.z : v.pos.z + Math.cos(v.yaw);
+      const ang = wrapPi(Math.atan2(tx - v.pos.x, tz - v.pos.z) - v.yaw);
+      this.recSteer = ang > 0 ? 0.8 : -0.8; // target left → reverse turning right
+    }
+  }
+
+  /** which side the car is wedged on: +1 left, −1 right, 0 unknown (recent hit, else feelers) */
+  _contactSide() {
+    const v = this.vehicle;
+    const fx = Math.sin(v.yaw);
+    const fz = Math.cos(v.yaw);
+    if (now() - this._hitT < 6) {
+      const dx = this._hitX - v.pos.x;
+      const dz = this._hitZ - v.pos.z;
+      const lat = dx * fz - dz * fx;
+      if (dx * fx + dz * fz > -this.halfLen * 0.3 && Math.abs(lat) > 0.25) return lat > 0 ? 1 : -1;
+    }
+    // two short feelers from the front corners
+    const ph = G.physics;
+    if (!ph || !ph.raycast) return 0;
+    if (!this._kOpts) {
+      const Gr = ph.GROUPS || {};
+      this._kOpts = { groups: (Gr.STATIC | 0) | (Gr.PROP | 0) | (Gr.VEHICLE | 0) | (Gr.DEBRIS | 0), excludeBody: null };
+    }
+    let dl = Infinity;
+    let dr = Infinity;
+    this._kOpts.excludeBody = v.body;
+    for (let k = 0; k < 2; k++) {
+      const sd = k === 0 ? 1 : -1;
+      _rayO.x = v.pos.x + fx * (this.halfLen - 0.3) + fz * sd * (this.halfW - 0.1);
+      _rayO.y = v.pos.y + 0.5;
+      _rayO.z = v.pos.z + fz * (this.halfLen - 0.3) - fx * sd * (this.halfW - 0.1);
+      _rayD.x = fx + fz * sd * 0.35;
+      _rayD.y = 0;
+      _rayD.z = fz - fx * sd * 0.35;
+      const l = Math.hypot(_rayD.x, _rayD.z);
+      _rayD.x /= l;
+      _rayD.z /= l;
+      const hit = ph.raycast(_rayO, _rayD, 1.8, this._kOpts);
+      const d = hit && !(hit.normal && hit.normal.y > 0.8) ? hit.distance : Infinity;
+      if (k === 0) dl = d;
+      else dr = d;
+    }
+    this._kOpts.excludeBody = null;
+    if (dl < dr - 0.2) return 1;
+    if (dr < dl - 0.2) return -1;
+    return 0;
+  }
+
+  /** tracked vehicles: turn on the spot away from the contact / towards the path */
+  _pivotAway() {
+    const v = this.vehicle;
+    const side = this._contactSide();
+    let dir = side !== 0 ? -side : 0;
+    if (!dir) {
+      const wq = this.direct ? this.dTarget : this.cur.valid ? this.cur.walk(12, _q) : null;
+      const ang = wq ? wrapPi(Math.atan2(wq.x - v.pos.x, wq.z - v.pos.z) - v.yaw) : 1;
+      dir = ang > 0 ? 1 : -1;
+    }
+    // pivotT > 0: _physTick turns in place (steer −dir·1 = towards dir), short reverse first
+    this.pivotT = 1.6;
+    this.pivotDir = dir;
+    this.recT = this._rearClear() ? 0.6 : 0;
+    this.recSteer = 0;
+  }
+
+  /** out of recoveries: a routed driver first tries another route from here, then gives up */
+  _stuckOut() {
+    if (this.dest && !this.rerouted && (this.mode === 'goto' || this.mode === 'race' || this.mode === 'pursue')) {
+      this.rerouted = true;
+      this.recTries = 1;
+      this.recWindow = 40;
+      this.route = null;
+      this.mandLC = null;
+      this.acquire(30);
+      aiDrivers.requestPath(this, this.dest.x, this.dest.z);
+      aiDrivers.telemetry.reroutes++;
+      return;
+    }
+    aiDrivers.telemetry.giveUps++;
+    this._giveUp('stuck');
   }
 
   _giveUp(why) {
@@ -2186,6 +2712,10 @@ class Driver {
 
 const _w8 = [0, 0, 0, 0, 0, 0, 0, 0];
 const ANNOYED = ['邪魔だよ!', 'どいてくれ!', '危ないぞ!', 'ちょっと!', '何やってんだ!'];
+
+function T_mutual() {
+  aiDrivers.telemetry.mutual++;
+}
 
 function charFilter(e) {
   return e.type === 'npc' || e.type === 'player' || e.type === 'animal';
@@ -2319,7 +2849,7 @@ export const aiDrivers = registerSystem({
 
   telemetry: {
     vehicleSeconds: 0, collisions: 0, latErrSum: 0, latErrN: 0, latErrMax: 0, redRuns: 0, redRunsIntended: 0, lateAmber: 0, signalCrossings: 0,
-    paths: 0, pathMs: 0, tickMs: 0, peakMs: 0,
+    paths: 0, pathMs: 0, tickMs: 0, peakMs: 0, mutual: 0, kturns: 0, reroutes: 0, giveUps: 0, dodges: 0, recovers: 0,
   },
 
   resetTelemetry() {
@@ -2430,6 +2960,11 @@ export const aiDrivers = registerSystem({
         const v = e && e.vehicle;
         if (v && v.ai && v.ai.active) {
           if (e.other && e.other.type === 'vehicle' && (e.dv || 0) >= 2) this.telemetry.collisions++;
+          if (e.point) {
+            v.ai._hitX = e.point.x;
+            v.ai._hitZ = e.point.z;
+            v.ai._hitT = now();
+          }
           onCollision(v.ai, e);
         }
       } catch (err) {
@@ -2476,7 +3011,7 @@ export const aiDrivers = registerSystem({
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
       // switch to rail only when on the path and upright
-      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode === 'physics' && (Math.abs(d.latErr) > 1.5 || d.vehicle.upsideDown || !d.cur.valid)) d.lod = 'physics';
+      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode === 'physics' && (Math.abs(d.latErr) > 1.5 || d.vehicle.upsideDown || !d.cur.valid || d.kturn || d.recT > 0)) d.lod = 'physics';
       if (d.lod === 'rail' && d.vehicle && d.vehicle.mode !== 'rail') d.railSpeed = Math.max(0, d.vehicle.speed);
     }
     for (let i = drivers.length - 1; i >= 0; i--) {

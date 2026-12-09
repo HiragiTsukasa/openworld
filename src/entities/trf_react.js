@@ -106,7 +106,15 @@ export function onStimulus(drivers, s) {
         const sfx = Math.sin(sv.yaw);
         const sfz = Math.cos(sv.yaw);
         const sameDir = fx * sfx + fz * sfz > 0.3;
-        if ((sameDir && along < 6 && dist < 70) || (!sameDir && along > 0 && dist < 45)) d.pullOver(sameDir ? 5 : 3, sv);
+        // only on the emergency vehicle's road (not a parallel street behind the buildings)
+        const off = Math.abs(dx * sfz - dz * sfx);
+        if (off > 10) break;
+        if ((sameDir && along < 6 && dist < 70) || (!sameDir && along > 0 && dist < 45)) {
+          d.pullOver(sameDir ? 5 : 3, sv);
+          // a queue in front of it: the car right ahead of the siren also gives way by easing
+          // to the kerb (aidriver creeps there before stopping)
+          if (sameDir && d.lcCool > 0.5 && d.cur && d.cur.lane && d.cur.lane.left !== null) d.lcCool = 0.5;
+        }
         break;
       }
       case 'honk': {
