@@ -102,9 +102,18 @@ function timeFactor(h) {
   return 0.55;
 }
 
-function districtFactor(dist) {
+/** busy centre: downtown by day, the neon (entertainment) district day and night */
+function busyCentre(dist, h) {
+  if (!dist) return false;
+  const t = dist.type;
+  const day = h >= 7.5 && h < 20.5;
+  return (t === 'downtown' && day) || (t === 'entertainment' && (day || h >= 20.5 || h < 3));
+}
+
+function districtFactor(dist, h) {
   if (!dist) return 0.25;
   const t = dist.type;
+  if (busyCentre(dist, h === undefined ? 12 : h)) return 1.35;
   if (t === 'downtown' || t === 'entertainment') return 1.15;
   if (t === 'industrial' || t === 'port' || t === 'residential' || t === 'oldtown' || t === 'campus' || t === 'resort' || t === 'airport') return 0.85;
   if (t === 'hills') return 0.65;
@@ -161,8 +170,15 @@ export const traffic = registerSystem({
     const cap = this.cap;
     const W = G.world;
     const dist = W && W.districtAt ? W.districtAt(pp.x, pp.z) : null;
-    return Math.min(cap, Math.round(cap * this.density * districtFactor(dist) * timeFactor(hourNow())));
+    const h = hourNow();
+    // (a busy centre is never thinned by the off-peak factor: downtown at 13:00 stays full)
+    const tf = busyCentre(dist, h) ? Math.max(1, timeFactor(h)) : timeFactor(h);
+    return Math.min(cap, Math.round(cap * this.density * districtFactor(dist, h) * tf));
   },
+
+  /** share of the target kept within `nearR` of the camera (the visible streets) */
+  nearShare: 0.6,
+  nearR: 150,
 
   /** hard cap of moving traffic vehicles (quality `trafficCap`: low 10 … ultra 36) */
   get cap() {
@@ -173,7 +189,8 @@ export const traffic = registerSystem({
    * spawnAI(defId, opts) → Vehicle with an AI driver (`vehicle.ai`) or null.
    * opts: {lane, s} (start on a lane) | {pos, yaw}; mode ('cruise' default, any aiDrivers mode),
    * preset / persona, target, dest, speedFactor, aggression, siren, rail (default true),
-   * keep (never auto-despawned), color, seed, lod, speed (initial m/s).
+   * keep (never auto-despawned), color, seed, lod, speed (initial m/s), armed (passed to
+   * G.vehicles.spawn: weapons on helicopters / boats / jets that support them).
    */
   spawnAI(defId, opts) {
     if (!G.vehicles) return null;
@@ -224,6 +241,7 @@ export const traffic = registerSystem({
         lod: o.lod !== undefined ? o.lod : far > this.lodFar ? 1 : 0,
         engineOn: true,
         persistent: !!o.persistent,
+        armed: o.armed === undefined ? undefined : !!o.armed,
       });
     } catch (err) {
       reportError(err, 'traffic', 'spawn');
@@ -262,6 +280,8 @@ export const traffic = registerSystem({
   /**
    * spawnRacer(defId, route [{x, z}], skill 0..1, opts) → {vehicle, driver, progress()} | null —
    * an AI street racer for missions (race mode over the checkpoints; see trf_race.js).
+   * opts.rail (default false): allow cheap rail mode while far from the player; opts.pace
+   * (default 1): multiplies the skill's speed factor (rubber-banding by the mission).
    */
   spawnRacer(defId, route, skill, opts) {
     return spawnRacer(this, defId, route, skill, opts);
@@ -575,18 +595,52 @@ export const traffic = registerSystem({
     }
     if (!this.ambient || !G.roads || !G.roads.randomLaneNear || !G.vehicles) return;
     const target = this.target;
+    // the budget goes to the streets around the camera first: count the ambient cars near it,
+    // and when the target is reached with too few of them close, recycle one far, unseen car
+    const cam = G.camera ? G.camera.position : pp;
+    const cx = Number.isFinite(cam.x) ? cam.x : pp.x;
+    const cz = Number.isFinite(cam.z) ? cam.z : pp.z;
+    const nr2 = this.nearR * this.nearR;
     let ambient = 0;
-    for (let i = 0; i < list.length; i++) if (list[i]._trfAmbient) ambient++;
+    let near = 0;
+    let farV = null;
+    let farD = 0;
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (!v._trfAmbient) continue;
+      ambient++;
+      const dx = v.pos.x - cx;
+      const dz = v.pos.z - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < nr2) near++;
+      else if (d2 > farD && d2 > (this.nearR + 25) * (this.nearR + 25) && !v._trfRide && !(v.ai && v.ai.distP < 60)) {
+        farD = d2;
+        farV = v;
+      }
+    }
+    const wantNear = Math.round(target * this.nearShare);
+    this._nearCount = near;
+    if (ambient >= target && near < wantNear && farV && !visible(farV.pos, 5)) {
+      this.remove(farV);
+      ambient--;
+    }
     // spawn (two per pass at most; spawns are cheap with cached blueprints)
     for (let n = 0; n < 2 && ambient < target; n++) {
-      if (this._spawnAmbient(pp)) ambient++;
+      if (this._spawnAmbient(pp, near < wantNear)) {
+        ambient++;
+        near++;
+      }
     }
   },
 
-  _spawnAmbient(pp) {
+  _spawnAmbient(pp, nearFirst) {
     const roads = G.roads;
-    for (let tries = 0; tries < 4; tries++) {
-      const c = roads.randomLaneNear(pp.x, pp.z, this.spawnMin, this.spawnMax);
+    const W = G.world;
+    const hour = hourNow();
+    for (let tries = 0; tries < 6; tries++) {
+      // near the camera first (just out of view), the outer ring otherwise
+      const rMax = nearFirst && tries < 4 ? Math.min(this.spawnMax, this.nearR) : this.spawnMax;
+      const c = roads.randomLaneNear(pp.x, pp.z, this.spawnMin, rMax);
       if (!c || !c.lane || c.lane.traffic === false) continue;
       const lane = c.lane;
       if (lane.type === 'runway' || lane.type === 'taxiway') continue;
@@ -598,9 +652,9 @@ export const traffic = registerSystem({
       c.y = c.y || 0;
       if (visible(c, 5) && Math.hypot(c.x - pp.x, c.z - pp.z) < 190) continue;
       if (nearVehicle(c.x, c.z, 16)) continue;
-      const W = G.world;
       const dist = W && W.districtAt ? W.districtAt(c.x, c.z) : null;
-      const hour = hourNow();
+      // quiet side districts take fewer of the cars than the busy centre (a soft weight)
+      if (tries < 5 && Math.random() > Math.min(1, districtFactor(dist, hour) / 1.15)) continue;
       let id = pickVehicleId(Math.random, { district: dist, hour, purpose: 'traffic', classes: ROAD_CLASSES });
       if (lane.type === 'expressway' && (VEHICLE_DEFS[id].maxSpeed < 24 || VEHICLE_DEFS[id].class === 'bicycle')) id = Math.random() < 0.3 ? 'semi' : 'sedan';
       // ambient police patrol: at most two
