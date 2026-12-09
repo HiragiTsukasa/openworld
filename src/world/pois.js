@@ -159,11 +159,17 @@ function sitePois() {
 // new-game home
 // ------------------------------------------------------------------------------------------------
 
-/** the new-game home: a home in 南住宅街 near this point (north edge, by the city centre), on a straight two-way street */
 /** stunt jumps: the most a landing zone may lie below the ramp base (m) */
 export const JUMP_DROP = 7;
 
+/** the new-game home: a home in 南住宅街 near this point (north edge, by the city centre), on a straight two-way street */
 const HOME_HINT = { district: 'res_south', x: 1122, z: 1036 };
+/**
+ * the established home (the spawn street (1228,1187)–(1193,1296) every opening scene, test spot and
+ * tutorial was made on): a quiet, fault-free home lot within 22 m of it is taken first, so road
+ * plan changes elsewhere (which can re-seed lots nearby) keep the spawn on that street
+ */
+const HOME_PIN = { x: 1216, z: 1276, r: 22 };
 const _hp = { x: 0, z: 0 };
 
 /**
@@ -292,6 +298,18 @@ function pickHome(net, lots, lotWorld, lotAt, tmpC, groundAt) {
     }
     return empty * 1.5 + Math.max(0, relief - 1) * 4;
   };
+  // the established home first
+  {
+    let best = null;
+    let bd = HOME_PIN.r;
+    for (const l of cands) {
+      const d = Math.hypot(l.cx - HOME_PIN.x, l.cz - HOME_PIN.z);
+      if (d >= bd || !quiet(l) || nearParking(l) || streetFaults(net, l, lotWorld, tmpC, 0) > 0) continue;
+      bd = d;
+      best = l;
+    }
+    if (best) return best;
+  }
   // pass 0: the best opening scene among the nearest quiet streets without faults
   {
     let best = null;
@@ -604,7 +622,8 @@ export function buildPois(ctx) {
         const z = n.z + dz * t;
         corridorAt(net, x, z, tmpC);
         if (tmpC.kind) ok = false;
-        else if (ctx.lotAt(x, z)) ok = false;
+        // a car may veer: no lot (building) within 8 m either side of the flight line
+        else if (ctx.lotAt(x, z) || ctx.lotAt(x + dz * 8, z - dx * 8) || ctx.lotAt(x - dz * 8, z + dx * 8)) ok = false;
         else if (HF.coastAt(x, z) < 6) ok = false;
         else if (ctx.water) {
           ctx.water(x, z, wq);
@@ -648,7 +667,9 @@ export function buildPois(ctx) {
       let clear = true;
       for (let t = 10; t <= 66 && clear; t += 8) {
         corridorAt(net, x + P.dx * t, z + P.dz * t, tmpC);
-        if (tmpC.kind || ctx.lotAt(x + P.dx * t, z + P.dz * t) || HF.coastAt(x + P.dx * t, z + P.dz * t) < 6) clear = false;
+        const qx = x + P.dx * t;
+        const qz = z + P.dz * t;
+        if (tmpC.kind || ctx.lotAt(qx, qz) || ctx.lotAt(qx + P.dz * 8, qz - P.dx * 8) || ctx.lotAt(qx - P.dz * 8, qz + P.dx * 8) || HF.coastAt(x + P.dx * t, z + P.dz * t) < 6) clear = false;
       }
       if (!clear || !landingOf(x - P.dx * 7, z - P.dz * 7, P.dx, P.dz, ctx.groundAt(x, z), 18)) continue;
       placed.push({ x, z });

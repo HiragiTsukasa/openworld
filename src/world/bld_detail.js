@@ -301,34 +301,60 @@ function streetFaces(X, p) {
 }
 
 /**
- * partyFaces(X, b, p) → LEFT / RIGHT faces of a row building's main part that are party walls:
- * another building of the row within 2.5 m alongside, or the lot edge with a built-up neighbouring
- * lot (`plan.party`, bld_plan.js) — everything else is open to view and gets windows.
+ * partyCover(X, b, p) → {f, h: [left, right]}: the LEFT / RIGHT faces of part p that stand against
+ * a neighbour (a row neighbour in the lot, or a building on the neighbouring lot right against the
+ * lot edge, plan.party) and how high (lot-relative y) that neighbour covers them. Only that much of
+ * the wall is plain: a side above a lower neighbour shows the facade.
  */
-function partyFaces(X, b, p) {
+function partyCover(X, b, p) {
+  const out = { f: 0, h: [0, 0] };
   const plan = X.plan;
   const lot = X.lot;
-  if (!plan || !lot) return LEFT | RIGHT;
-  let f = 0;
-  for (const face of [LEFT, RIGHT]) {
-    let shared = false;
+  if (!plan || !lot) {
+    out.f = LEFT | RIGHT;
+    out.h[0] = out.h[1] = p.y1;
+    return out;
+  }
+  for (let k = 0; k < 2; k++) {
+    const face = k ? RIGHT : LEFT;
+    let cover = 0;
     const list = plan.buildings || [];
-    for (let i = 0; i < list.length && !shared; i++) {
+    for (let i = 0; i < list.length; i++) {
       const o = list[i];
       if (o === b || !o.parts || !o.parts[0]) continue;
       const q = o.parts[0];
       const gap = face === LEFT ? p.x0 - q.x1 : q.x0 - p.x1;
       const overlap = Math.min(p.z1, q.z1) - Math.max(p.z0, q.z0);
-      if (gap > -0.5 && gap < 2.5 && overlap > (p.z1 - p.z0) * 0.5) shared = true;
+      if (gap > -0.5 && gap < 2.5 && overlap > (p.z1 - p.z0) * 0.5 && q.y1 > cover) cover = q.y1;
     }
-    if (!shared) {
+    if (!cover) {
       const atEdge = face === LEFT ? p.x0 < -lot.w / 2 + 2.5 : p.x1 > lot.w / 2 - 2.5;
       const party = plan.party === undefined ? 2 | 4 | 8 : plan.party;
-      if (atEdge && party & (face === LEFT ? 8 : 4)) shared = true;
+      if (atEdge && party & (face === LEFT ? 8 : 4)) cover = neighbourTop(lot, face === LEFT ? -lot.w / 2 - 1.5 : lot.w / 2 + 1.5, p);
     }
-    if (shared) f |= face;
+    if (cover > p.y0 + 3) {
+      out.f |= face;
+      out.h[k] = Math.min(cover, p.y1);
+    }
   }
-  return f;
+  return out;
+}
+
+/** lowest wall top (lot-relative) of the neighbouring lot's buildings at local x = lx along part p, 0 on a gap */
+function neighbourTop(lot, lx, p) {
+  const Bs = G.buildings;
+  if (!Bs || typeof Bs.at !== 'function') return p.y1;
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  let top = Infinity;
+  for (const f of [0.2, 0.5, 0.8]) {
+    const lz = p.z0 + (p.z1 - p.z0) * f;
+    const o = Bs.at(lot.cx + lx * c + lz * s, lot.cz - lx * s + lz * c);
+    if (!o || o.lot === lot) return 0;
+    const t = o.lot.y + (o.roofRel !== undefined ? o.roofRel : o.height) - lot.y;
+    if (t < top) top = t;
+  }
+  return top === Infinity ? 0 : top;
 }
 
 /** the part expressed in a frame rotated so that `face` becomes the front (+z) */
@@ -811,11 +837,21 @@ function zakkyo(X, b, rng) {
   const sf = streetFaces(X, p);
   // only true party walls (a row neighbour or a built-up neighbouring lot right against the side)
   // are plain; a side open to a street, a crossing, a plaza or a gap shows the facade
-  const party = partyFaces(X, b, p) & ~sf;
+  const pc = partyCover(X, b, p);
+  const party = pc.f & ~sf;
   walls(X, p, SIDES & ~party, 0x7a756e, { baseFaces: BACK & ~sf });
   const sideCol = X.col(p.wall);
-  if (party) B.box(X.struct, p.x0, p.y0, p.z0, p.x1, p.y1, p.z1, sideCol, party);
-  b.blank = party;
+  // party walls: plain as high as the neighbour covers them, the facade above (`b.blank`: the
+  // faces plain all the way up)
+  b.blank = 0;
+  for (let k = 0; k < 2; k++) {
+    const face = k ? RIGHT : LEFT;
+    if (!(party & face)) continue;
+    const top = pc.h[k];
+    B.box(X.struct, p.x0, p.y0, p.z0, p.x1, top, p.z1, sideCol, face);
+    if (top < p.y1 - 0.5) walls(X, Object.assign({}, p, { y0: top }), face, 0x7a756e);
+    else b.blank |= face;
+  }
   sideShops(X, p, sf, g, { neon: b.p.neon && rng.chance(0.5), units: 1 });
   const poiSlot = b.poi ? X.atlas.poiSlot.get(b.poi.id) : undefined;
   shopFront(X, p, p.x0, p.x1, g - 0.2, { neon: b.p.neon && rng.chance(0.5), awning: !b.p.neon && rng.chance(0.4), poiSlot, units: p.x1 - p.x0 > 9 ? 2 : 1, fillTo: g });

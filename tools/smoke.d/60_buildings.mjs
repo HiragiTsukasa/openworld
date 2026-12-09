@@ -172,7 +172,7 @@ export default async (page, h) => {
     const W = G.world;
     const TYPES = new Set(['tower', 'hotel', 'office', 'zakkyo', 'apartment', 'shophouse', 'danchi']);
     const FACES = [[1, 0, 1], [2, 0, -1], [4, 1, 0], [8, -1, 0]];
-    const out = { buildings: 0, wide: 0, street: 0, blank: [] };
+    const out = { buildings: 0, wide: 0, street: 0, blank: [], zakkyo: 0, unrecorded: 0 };
     const seen = new Set();
     G.chunks.forEachLoaded((ch) => {
       const d = ch.data && ch.data.buildings;
@@ -186,6 +186,10 @@ export default async (page, h) => {
         const wx = (lx, lz) => lot.cx + lx * c + lz * s;
         const wz = (lx, lz) => lot.cz - lx * s + lz * c;
         out.buildings++;
+        if (b.type === 'zakkyo') {
+          out.zakkyo++;
+          if (typeof b.blank !== 'number') out.unrecorded++;
+        }
         for (const p of b.parts) {
           if (p.kind === 'core' || p.kind === 'crown' || p.kind === 'spire' || p.kind === 'skeleton') continue;
           if (p.y1 - Math.max(p.y0, 0) < 6) continue;
@@ -217,6 +221,7 @@ export default async (page, h) => {
     return out;
   });
   h.log('façades ' + JSON.stringify(fac));
+  h.assert(fac.unrecorded === 0, 'LOD0 zakkyo record their plain party faces (b.blank; ' + fac.unrecorded + ' of ' + fac.zakkyo + ' without)');
   h.assert(fac.street >= 10 && fac.blank.length === 0, 'street-facing walls over 20 m wide carry windows (' + fac.street + ' of ' + fac.wide + ' wide faces look onto a street; blank: ' + fac.blank.join('; ') + ')');
 
   // ---- roofs, at(), doors, parking ----------------------------------------------------------------------

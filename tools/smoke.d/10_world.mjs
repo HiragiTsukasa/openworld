@@ -113,6 +113,10 @@ export default async (page, h) => {
         const y = W.heightAt(p.x + dx * t, p.z + dz * t);
         if (y < lo) lo = y;
         if (y > hi) hi = y;
+        for (const o of [-6, 0, 6]) {
+          const b = G.buildings.at(p.x + dx * t + dz * o, p.z + dz * t - dx * o);
+          if (b && out.bad.length < 6) out.bad.push(p.name + ' building ' + b.type + ' at ' + t + ' m');
+        }
       }
       out.n++;
       const drop = p.y - lo;
@@ -123,7 +127,7 @@ export default async (page, h) => {
     }
     return out;
   });
-  h.assert(jumps.n >= 20 && jumps.bad.length === 0, 'stunt jump landings: drop ≤ 8 m, no rise ahead (' + jumps.n + ' jumps, max drop ' + jumps.maxDrop.toFixed(1) + ', max rise ' + jumps.maxRise.toFixed(1) + '; ' + jumps.bad.join('; ') + ')');
+  h.assert(jumps.n >= 20 && jumps.bad.length === 0, 'stunt jump landings: drop ≤ 8 m, no rise ahead, no building in the flight path (' + jumps.n + ' jumps, max drop ' + jumps.maxDrop.toFixed(1) + ', max rise ' + jumps.maxRise.toFixed(1) + '; ' + jumps.bad.join('; ') + ')');
 
   // ---- road graph ----------------------------------------------------------------------------
   const roads = await h.evalG((G) => {

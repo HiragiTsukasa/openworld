@@ -1291,17 +1291,19 @@ function mergeJunctions(G, R, skipped) {
         if (skipped) skipped.push([Math.round(A.x), Math.round(A.z), 'arms']);
         continue;
       }
-      // two arms on top of each other (cos > 0.93): the lower-ranked / shorter street goes (its far
-      // node keeps its other roads, a bend becomes a short dead end); arterials / rural roads /
-      // ramps are never dropped (the pair is left alone)
+      // two arms almost on top of each other (cos > 0.85, ≈ 32°): the lower-ranked / shorter street
+      // goes (its far node keeps its other roads, a bend becomes a short dead end); arterials / rural
+      // roads / ramps are never dropped (under 22° the pair is left alone, 22°–32° the fork stays)
       const list = [...arms.values()];
       for (let guard = 0; guard < 8 && fine; guard++) {
         let hit = null;
+        let hitCos = 0;
         for (let u = 0; u < list.length && !hit; u++) {
           dirFrom(list[u].f, list[u].N, px, pz, da);
           for (let v = u + 1; v < list.length; v++) {
             dirFrom(list[v].f, list[v].N, px, pz, db);
-            if (da.x * db.x + da.z * db.z > 0.93) {
+            hitCos = da.x * db.x + da.z * db.z;
+            if (hitCos > 0.85) {
               hit = [u, v];
               break;
             }
@@ -1317,6 +1319,8 @@ function mergeJunctions(G, R, skipped) {
         const o = other(victim.f, victim.N);
         const rank = victim.f.attrs.ramp ? 99 : DROP_RANK[victim.f.attrs.cls];
         if (rank === undefined || rank >= 5 || o.edges.length < 2 || o.keep) {
+          // 32°–22°: a sharp but drivable fork stays; closer than that the pair is left alone
+          if (hitCos <= 0.93) break;
           fine = false;
           if (skipped) skipped.push([Math.round(A.x), Math.round(A.z), 'acute', fu.attrs.cls, fv.attrs.cls, o.edges.length, list.length]);
           break;
