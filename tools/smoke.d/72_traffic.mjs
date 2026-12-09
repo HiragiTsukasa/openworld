@@ -675,6 +675,9 @@ export default async (page, h) => {
     p.teleport(n.x + 22, NaN, n.z + 22, 0);
     G.debug.settle(10000);
     const corpse = { type: 'npc', alive: false, dead: true, pos: { x: n.x + 8, y: p.pos.y, z: n.z + 8 } };
+    // (diagnostics: a refused dispatch / a silent siren names its cause in the assertion below)
+    out.jobs0 = G.traffic.services.jobs.map((j) => j.kind + ':' + j.phase).join(',');
+    out.veh0 = G.vehicles.list.length;
     const job = G.traffic.dispatch('ambulance', corpse.pos, { target: corpse });
     out.job = !!job;
     if (!job) return out;
@@ -682,6 +685,7 @@ export default async (page, h) => {
     const v = job.vehicle;
     out.def = v && v.def.id;
     out.siren = !!(v && v.sirenOn);
+    out.state05 = job.phase + (v ? ' alive=' + (v.alive !== false) + ' wrecked=' + !!v.wrecked + ' ai=' + !!(v.ai && v.ai.active) + ' d=' + Math.round(Math.hypot(v.pos.x - corpse.pos.x, v.pos.z - corpse.pos.z)) : ' no vehicle');
     const d = () => Math.hypot(v.pos.x - corpse.pos.x, v.pos.z - corpse.pos.z);
     out.d0 = d();
     let dMin = out.d0;
@@ -696,8 +700,10 @@ export default async (page, h) => {
     return out;
   });
   h.log('ambulance: ' + JSON.stringify(amb));
-  h.assert(amb.job && /ambulance/.test(amb.def || '') && amb.siren, 'ambulance dispatched with siren (' + amb.def + ')');
-  h.assert(amb.phase !== 'enroute' || amb.dMin < amb.d0 - 40, 'ambulance drives to the corpse (' + (amb.d0 || 0).toFixed(0) + ' -> ' + (amb.dMin || 0).toFixed(0) + ' m, ' + amb.phase + ')');
+  h.assert(amb.job && /ambulance/.test(amb.def || '') && amb.siren, 'ambulance dispatched with siren (' + amb.def + ', ' + (amb.state05 || 'no job') + ', jobs before [' + amb.jobs0 + '], ' + amb.veh0 + ' vehicles)');
+  // still on its way after 60 s (a long route): it must have closed in; on scene: it must really be there (a
+  // driver stopped at a lane end for a pending lane change used to report its arrival 200 m short)
+  h.assert(amb.phase === 'enroute' ? amb.dMin < amb.d0 - 40 : amb.dMin < 30, 'ambulance drives to the corpse (' + (amb.d0 || 0).toFixed(0) + ' -> ' + (amb.dMin || 0).toFixed(0) + ' m, ' + amb.phase + ')');
   h.assert(amb.jobsAfterClear === 0, 'traffic.clear cancels service jobs');
 
   // ---- teleport cleanup: nothing leaks --------------------------------------------------------

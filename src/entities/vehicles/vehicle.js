@@ -1129,6 +1129,9 @@ function evictOne() {
     const v = list[i];
     if (v.persistent || v.driver || v.passengers.length || (G.player && G.player.vehicle === v)) continue;
     if (v.autopilot && v.autopilot.active) continue; // flown by its autopilot = in use
+    // on a service job (ambulance / fire engine / tow truck on its way: usually the farthest vehicle and, beyond
+    // the occupant radius, without a driver entity) or kept by its spawner (spawnAI {keep}): in use as well
+    if (v.service || v._trfKeep) continue;
     const d = pp ? v.pos.distanceToSquared(pp) : 0;
     if (d < 40 * 40) continue;
     if (d > bestD) {

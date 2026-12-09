@@ -779,7 +779,8 @@ class Driver {
       vDes = Math.min(vDes, this._pullDist() < 30 ? (atKerb || this.leadGap < 4 ? 0 : 2.5) : 5);
     }
     if (this.mode === 'stop' || (this.mode === 'park' && this.arrivedPark)) vDes = 0;
-    if (this.mode === 'goto' && this.route && S.end < this.frontOff + 5 && speed < 0.8 && !this.arrived) this._arrive();
+    // (the plan also ends at a lane end where a mandatory lane change is still pending: that is not the goal)
+    if (this.mode === 'goto' && this.route && S.end < this.frontOff + 5 && speed < 0.8 && !this.arrived && !this.mandLC) this._arrive();
     if (this.offPath > 3) vDes = Math.min(vDes, 7);
     if (this.react) vDes = Math.min(vDes, this._reactSpeedCap());
     if (this.rubberT > 0) vDes = Math.min(vDes, 6);
@@ -1327,7 +1328,10 @@ class Driver {
     projectPoly(T, rx, rz, sGuess, _pr, false);
     const sT = _pr.s;
     const latT = _pr.lat;
-    if (T.length - sT < 12) return false;
+    // (not on the last metres before a junction — except a mandatory change from the stop before the lane end:
+    // a car spawned / routed onto the end of the wrong lane, or one that found the neighbour lane occupied all
+    // the way, would otherwise stand there for ever)
+    if (T.length - sT < (mandatory && speed < 1.5 ? 2 : 12)) return false;
     // safety gaps in the target lane
     const back = Math.max(7, speed * (mandatory ? 0.9 : 1.4));
     const ahead = Math.max(7, speed * (mandatory ? 0.6 : 1.1));
@@ -1686,8 +1690,10 @@ class Driver {
     if (v.mode === 'physics' && this.distP < aiDrivers.railRadius) this.wantPhys = true;
     else if (v.mode === 'rail' && this.distP > R) this.wantPhys = false;
     else this.wantPhys = this.distP < R;
-    // never in rail while off the path or upside down
-    if (v.mode === 'physics' && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0 || this.kturn || this.blockKind || Math.abs(this.latOff) > 0.6 || Math.abs(this.latErr) > 1)) this.wantPhys = true;
+    // never in rail while off the path or upside down — unless the vehicle system holds the body (its chunk
+    // has no colliders: beyond the physics ring): there is nothing to drive on, the rail is the only way it
+    // can move at all, and a held car off its lane would otherwise stand there until it is despawned
+    if (v.mode === 'physics' && v.suspended !== true && (this.offPath > 1.6 || v.upsideDown || this.stuckT > 0.5 || this.recT > 0 || this.kturn || this.blockKind || Math.abs(this.latOff) > 0.6 || Math.abs(this.latErr) > 1)) this.wantPhys = true;
   }
 
   // ---- modes --------------------------------------------------------------------------------------
@@ -2332,9 +2338,12 @@ class Driver {
       }
     }
     // stuck detection: want to go, nothing ahead, not moving
-    const blocked = this.leadGap < 5 || this.stopGap < 5 || this.react || this.pivoting;
+    // (not while the vehicle system holds the body because its chunk has no colliders yet — a forced
+    // physics driver (`rail: false`) beyond the physics ring: it waits for the ground, it is not wedged,
+    // and must not reverse / re-route / give up 'stuck' over it)
+    const blocked = this.leadGap < 5 || this.stopGap < 5 || this.react || this.pivoting || v.suspended === true;
     // (tracks: the throttle is a target speed, any positive one is a push)
-    const push = this.tracked ? thr > 0.04 && !this.pivoting : thr > 0.3;
+    const push = (this.tracked ? thr > 0.04 && !this.pivoting : thr > 0.3) && v.suspended !== true;
     if (want > 2 && !blocked && Math.abs(v.speed) < 0.4 && push) {
       this.stuckT += dt;
       if (this.stuckT > 2.8) this._recover();
@@ -3043,7 +3052,8 @@ export const aiDrivers = registerSystem({
     for (let i = 0; i < drivers.length; i++) {
       const d = drivers[i];
       // switch to rail only when on the path and upright
-      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode === 'physics' && (Math.abs(d.latErr) > 1.5 || d.vehicle.upsideDown || !d.cur.valid || d.kturn || d.recT > 0)) d.lod = 'physics';
+      // (a held body — see _lodWanted — may always go: only a missing lane cursor keeps it off the rail)
+      if (d.lod === 'rail' && d.vehicle && d.vehicle.mode === 'physics' && (!d.cur.valid || (d.vehicle.suspended !== true && (Math.abs(d.latErr) > 1.5 || d.vehicle.upsideDown || d.kturn || d.recT > 0)))) d.lod = 'physics';
       if (d.lod === 'rail' && d.vehicle && d.vehicle.mode !== 'rail') d.railSpeed = Math.max(0, d.vehicle.speed);
     }
     for (let i = drivers.length - 1; i >= 0; i--) {
