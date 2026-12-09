@@ -213,6 +213,7 @@ controls), `act_race.js`, `act_stunt.js`, `act_collect.js`, `act_fish.js`, `act_
 | `bot()` | debug: performs the current activity's next step (races drive the checkpoints, fishing casts / hooks / reels, …) |
 | `state()` | `{active, t, data, shown, defs, medals, stunts, collect: {found, total}}` |
 | `results` | result screens on / off (tests switch them off) |
+| `spots` | world start points (glowing markers + interaction near each start); **off in test mode** until a test sets it |
 | `parts` | `{race, stunts, collect, minis, fish, club}` (below) |
 
 Definition: `{id, name, cat, type, icon, color, desc, area, spot: {x, y, z, yaw, radius, label,
@@ -284,6 +285,8 @@ v, reason)`, `discountAt(pos)` → 0..0.15, `addWreck(pos)`, `stats()`. Rampages
 raise heat (boarded shop windows at ≥ 0.35, a parked police post at ≥ 0.5, wary pedestrians via
 `G.npcs.reputationAdd`, news); heroics raise hero (cheers, discount); burnt-out wrecks and scorch
 marks linger at remembered wreck sites. Decays over time. Event `district:memory`.
+`memory.enabled` is **off in test mode** (other modules' scripted crimes / wrecks must not spawn
+posts or props into their scene counts); streamed props live under one `activities` group in the scene.
 
 Save key `worldEvents` `{v: 1, mem}`. Events: `worldevent:start {event}`, `worldevent:stop
 {event, reason}`.
@@ -297,5 +300,10 @@ Save key `worldEvents` `{v: 1, mem}`. Events: `worldevent:start {event}`, `world
 ## Stage 2 notes for other modules
 
 * `G.economy` may read `G.worldEvents.memory.discountAt(pos)` for hero-district discounts.
-* Hitchhikers / meteor rumours call `G.worldEvents.rumour(id)`.
+* Hitchhikers / meteor rumours call `G.worldEvents.rumour(id)` (queued rumours wait while a mission runs).
+* The UFO sighting flies to the farm whose field holds vspecial's secret UFO (first farm by id, the
+  same rule as `secretSite()`), else to the nearest farm. Tests forcing night events near farms set
+  `G.debug.noSecrets = true`.
+* Stunt-jump slow motion / cinematic camera are skipped in test mode except for `botJump()` runs,
+  so other modules' scripted ramp drives keep real time.
 * `G.news.addKind(kind, category, texts)` / `hasKind(kind)` register extra headline kinds.
