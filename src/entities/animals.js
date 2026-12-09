@@ -8,7 +8,7 @@
 // out, butterflies by day, fireflies at night. Every land animal / shark is an entity
 // (type 'animal', faction 'animal') that flees, fights back, takes damage, ragdolls and dies.
 //
-//   G.animals.spawn(kind, {pos, yaw, variant, home:{x,z,r}, owner, wild, perch, persistent}) → Animal
+//   G.animals.spawn(kind, {pos, yaw, variant, home:{x,z,r}, owner, wild, tame, calm, perch, persistent}) → Animal
 //   G.animals.despawn(a), clear(), list, kinds, setDensity(0..1), ambient (bool)
 //   G.animals.addFlock(kind, x, z, n, opts) / scatter(x, z, r) / flocks
 //   G.animals.leash(npc, kind?) → dog walked by an NPC
@@ -191,6 +191,8 @@ class Animal {
     this.from = new THREE.Vector3();
     this.wild = o.wild !== undefined ? !!o.wild : !!sp.wild;
     this.tame = !!o.tame;
+    // calm: never barks at / walks up to the player on its own (tests, scripted scenes)
+    this.calm = !!o.calm;
     this.perch = !!o.perch;
     this.persistent = !!o.persistent;
     this.ambient = !!o.ambient;
@@ -1214,7 +1216,7 @@ function think(a, dt) {
       a.attack(P);
       return;
     }
-    if (a.kind === 'dog' && !veh && dd < 6 * 6 && st !== 'follow') {
+    if (a.kind === 'dog' && !veh && dd < 6 * 6 && st !== 'follow' && !a.calm) {
       const rep = G.npcs && G.npcs.reputation ? G.npcs.reputation(districtId(a)) : 0;
       if ((rep < -0.4 || a.provoked > 0 || (isNight() && chance(0.03))) && a.barkT <= 0) {
         a.barkT = rnd(4, 8);
@@ -2173,8 +2175,10 @@ export const animals = registerSystem({
   },
 
   /**
-   * spawn(kind, {pos, yaw, variant, home:{x,z,r}, radius, owner, wild, tame, perch, persistent,
-   * state, count}) → Animal (bird kinds → a Flock; 'shark' → a shark hunting opts.target).
+   * spawn(kind, {pos, yaw, variant, home:{x,z,r}, radius, owner, wild, tame, calm, perch,
+   * persistent, state, count}) → Animal (bird kinds → a Flock; 'shark' → a shark hunting
+   * opts.target). `calm: true` (tests / scripted scenes): a dog never barks at or walks up to
+   * the player on its own; it still reacts to petting, feeding, damage and gunfire.
    * Unknown kinds → dog (one warning).
    */
   spawn,

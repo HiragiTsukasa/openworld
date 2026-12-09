@@ -177,6 +177,18 @@ const time = {
       if (i >= 0) scaleRequests.splice(i, 1);
     };
   },
+  /**
+   * resetScale() — tests only: drops every pushScale() request and sets the base scale to 1
+   * (the smoke harness calls it between scenarios so a leaked slow-motion request cannot leak).
+   */
+  resetScale() {
+    scaleRequests.length = 0;
+    baseScale = 1;
+  },
+  /** number of active pushScale() requests (diagnostics) */
+  get scaleRequests() {
+    return scaleRequests.length;
+  },
   paused: false,
   /** time of day, 0..24 float */
   hour: CONFIG.START_HOUR,

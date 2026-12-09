@@ -128,14 +128,193 @@ export async function waitReady(page, timeoutMs = 180000) {
  *   h.stats()                  G.debug.stats()
  *   h.errors()                 current G.debug.errors
  *   h.simulate(state)          G.input.simulate(state)
- *   h.reset()                  neutral state (no simulated input / debug camera / showcase /
+ *   h.reset(opts?)             neutral state (no simulated input / debug camera / showcase /
  *                              panel, unpaused, time scale 1, G.debug.resetState()) — the smoke
- *                              harness calls it after every scenario
+ *                              harness calls it after every scenario. `{full: true, seed}` is
+ *                              the standard reset the harness runs BEFORE every scenario (see
+ *                              STANDARD_RESET below): phone / menus closed, mission / activity /
+ *                              world event / gadget ended, wanted level cleared, player on foot
+ *                              and healthy, non-persistent vehicles removed, boot flags (traffic /
+ *                              npc / animal density + ambient, vehicle holds …), boot time /
+ *                              weather / quality restored, player at home + settled, then
+ *                              `G.debug.seedRandom(seed)`. Returns `{ok, steps: [failed step]}`.
+ *   h.snapshotBoot()           records the boot values the full reset restores (the harness
+ *                              calls it once after the base checks)
  *   h.wait(ms)                 real-time wait (avoid unless testing timers)
  *   h.expectProblem(regex)     declare that console errors / G.debug.errors matching `regex`
  *                              are provoked on purpose by this scenario (not failures)
  *   h.log(...args)
  */
+/**
+ * Boot snapshot (runs in the page): primitive flags of the systems that scenarios commonly switch
+ * (densities, ambient spawning, vehicle holds, mission result screens …) plus clock, weather and
+ * quality. Only public, documented fields are read; missing systems are skipped.
+ */
+const SNAPSHOT_BOOT = (G) => {
+  const flags = {};
+  const read = (sys, keys) => {
+    const s = G[sys];
+    if (!s) return;
+    for (const k of keys) {
+      try {
+        const v = s[k];
+        if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') flags[sys + '.' + k] = v;
+      } catch (_) {
+        /* getter threw */
+      }
+    }
+  };
+  read('traffic', ['density', 'ambient']);
+  read('npcs', ['density', 'ambient']);
+  read('animals', ['density', 'ambient', 'sharksEnabled']);
+  read('vehicles', ['holdOutsidePhysics', 'runOverPlayer', 'maxVehicles']);
+  read('police', ['ignorePlayer']);
+  read('weather', ['auto']);
+  read('missions', ['results']);
+  const snap = {
+    flags,
+    hour: G.time.hour,
+    dayLengthSec: G.time.dayLengthSec,
+    weather: (G.weather && (G.weather.target || G.weather.current)) || 'clear',
+    quality: G.quality ? G.quality.level : null,
+  };
+  window.__smokeBoot = snap;
+  return snap;
+};
+
+/**
+ * Standard reset (runs in the page). Every step is guarded on its own: a missing system or a
+ * throwing call never stops the others (failed step names are returned in `steps`).
+ * a = {full, seed, home}
+ */
+const STANDARD_RESET = (G, a) => {
+  const failed = [];
+  const step = (name, fn) => {
+    try {
+      fn();
+    } catch (err) {
+      failed.push(name + ': ' + (err && err.message ? err.message : err));
+    }
+  };
+  // ---- light (after every scenario) --------------------------------------------------------------
+  step('input', () => G.input.simulate(null));
+  step('cam', () => G.debug.camRelease());
+  step('showcase', () => G.debug.showcase(null));
+  step('panel', () => {
+    for (let i = 0; i < 4 && G.ui && G.ui.panelOpen; i++) G.ui.closePanel();
+  });
+  step('pause', () => {
+    if (G.time.paused) G.setPaused(false);
+  });
+  step('scale', () => {
+    if (G.time.resetScale) G.time.resetScale();
+    else G.time.scale = 1;
+  });
+  step('resetState', () => {
+    if (G.debug.resetState) G.debug.resetState();
+  });
+  if (!a || !a.full) return { ok: failed.length === 0, steps: failed };
+  // ---- full (before every scenario) --------------------------------------------------------------
+  const boot = window.__smokeBoot || null;
+  step('phone', () => {
+    if (G.phone && G.phone.isOpen && G.phone.close) G.phone.close();
+  });
+  step('minimap', () => {
+    if (G.minimap && G.minimap.isOpen && G.minimap.close && (typeof G.minimap.isOpen === 'function' ? G.minimap.isOpen() : G.minimap.isOpen)) G.minimap.close();
+  });
+  step('menus', () => {
+    if (G.menus && G.menus.pauseShown && G.menus.closePause) G.menus.closePause();
+  });
+  step('panel2', () => {
+    for (let i = 0; i < 4 && G.ui && G.ui.panelOpen; i++) G.ui.closePanel();
+  });
+  step('mission', () => {
+    if (G.missions && (G.missions.active || G.missions.work) && G.missions.abort) G.missions.abort();
+  });
+  step('activity', () => {
+    if (G.activities && G.activities.active && G.activities.stop) G.activities.stop({ quiet: true });
+  });
+  step('worldEvents', () => {
+    if (G.worldEvents && G.worldEvents.stopAll) G.worldEvents.stopAll();
+  });
+  step('gadget', () => {
+    if (G.gadgets && G.gadgets.current && G.gadgets.unequip) G.gadgets.unequip();
+  });
+  step('chaos', () => {
+    if (G.sandbox && G.sandbox.chaos && G.sandbox.chaos.stop) G.sandbox.chaos.stop();
+  });
+  step('wanted', () => {
+    if (G.police && G.police.clear) G.police.clear();
+  });
+  const P = G.player;
+  step('player', () => {
+    if (!P) return;
+    if (P.vehicle && P.exitVehicle) P.exitVehicle({ instant: true });
+    const st = P.state;
+    if (P.alive === false || st === 'dead' || st === 'busted' || st === 'ragdoll') {
+      if (P.respawn) P.respawn(G.world && G.world.spawnPoint ? { x: G.world.spawnPoint.x, y: NaN, z: G.world.spawnPoint.z } : null);
+    } else if (st !== 'foot' && st !== 'swim' && P.setState) P.setState('foot');
+    if (P.setInvincible) P.setInvincible(false);
+    if (P.setScale && P.scale !== 1) P.setScale(1);
+    if (P.abilities && P.setAbility) for (const k of Object.keys(P.abilities)) if (P.abilities[k]) P.setAbility(k, false);
+    if (P.heal && P.maxHealth) P.heal(P.maxHealth);
+  });
+  step('vehicles', () => {
+    const V = G.vehicles;
+    if (!V || !V.list || !V.despawn) return;
+    const list = V.list.slice();
+    for (const v of list) if (v && !v.persistent && v !== V.playerVehicle) V.despawn(v);
+  });
+  if (boot) {
+    step('flags', () => {
+      for (const key of Object.keys(boot.flags)) {
+        const dot = key.indexOf('.');
+        const sys = G[key.slice(0, dot)];
+        const k = key.slice(dot + 1);
+        if (!sys) continue;
+        const v = boot.flags[key];
+        if (sys[k] === v) continue;
+        if (k === 'density' && typeof sys.setDensity === 'function') sys.setDensity(v);
+        else sys[k] = v;
+      }
+    });
+    step('quality', () => {
+      if (boot.quality && G.quality && G.quality.level !== boot.quality) G.debug.setQuality(boot.quality);
+    });
+    step('time', () => {
+      G.debug.setTime(boot.hour);
+      if (Number.isFinite(boot.dayLengthSec)) G.time.dayLengthSec = boot.dayLengthSec;
+    });
+    step('weather', () => G.debug.setWeather(boot.weather));
+  }
+  if (a.home !== false) {
+    step('home', () => {
+      const sp = G.world && G.world.spawnPoint;
+      if (!sp) return;
+      G.debug.teleport(sp.x, sp.z);
+      if (P && P.teleport) P.teleport(sp.x, NaN, sp.z, Number.isFinite(sp.yaw) ? sp.yaw : 0);
+      if (G.cameraRig && G.cameraRig.snap) G.cameraRig.snap();
+      G.debug.settle(20000);
+      G.debug.advance(0.25, { render: false });
+    });
+  }
+  step('seed', () => {
+    if (a.seed !== null && a.seed !== undefined) G.debug.seedRandom(a.seed);
+  });
+  return { ok: failed.length === 0, steps: failed };
+};
+
+/** seedFor(name) → stable 31-bit seed of a scenario name (FNV-1a) */
+export function seedFor(name) {
+  let x = 0x811c9dc5;
+  const s = String(name);
+  for (let i = 0; i < s.length; i++) {
+    x ^= s.charCodeAt(i);
+    x = Math.imul(x, 0x01000193) >>> 0;
+  }
+  return x & 0x7fffffff;
+}
+
 export function makeHelpers(page, { shotDir = SHOTS } = {}) {
   const expected = [];
   const h = {
@@ -214,18 +393,14 @@ export function makeHelpers(page, { shotDir = SHOTS } = {}) {
     simulate(state) {
       return h.evalG((G, s) => G.input.simulate(s), state || null);
     },
-    /** back to a neutral state: no simulated input, no debug camera / showcase / panel, unpaused */
-    reset() {
-      return h.evalG((G) => {
-        G.input.simulate(null);
-        G.debug.camRelease();
-        G.debug.showcase(null);
-        if (G.ui && G.ui.panelOpen) G.ui.closePanel();
-        if (G.time.paused) G.setPaused(false);
-        G.time.scale = 1;
-        // modules drop persistent gameplay bookkeeping (e.g. district reputation)
-        if (G.debug.resetState) G.debug.resetState();
-      });
+    /** back to a neutral state (light) or the standard pre-scenario state ({full: true, seed}) */
+    reset(opts) {
+      const o = opts || {};
+      return h.evalG(STANDARD_RESET, { full: !!o.full, seed: o.seed === undefined ? null : o.seed, home: o.home !== false });
+    },
+    /** records the boot values that reset({full: true}) restores */
+    snapshotBoot() {
+      return h.evalG(SNAPSHOT_BOOT);
     },
     wait(ms) {
       return new Promise((r) => setTimeout(r, ms));

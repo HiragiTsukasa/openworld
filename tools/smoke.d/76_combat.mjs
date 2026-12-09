@@ -14,6 +14,8 @@ export default async (page, h) => {
   const t0 = Date.now();
   // ---- stage ------------------------------------------------------------------------------------
   const stage = await h.evalG((G) => {
+    // independent of earlier scenarios: new-game loadout (fists + phone), no mission / wanted level
+    G.debug.resetState();
     G.debug.seedRandom(76);
     const R = G.world.sites && G.world.sites.runway;
     const yaw = R ? R.yaw : 0;
@@ -29,20 +31,30 @@ export default async (page, h) => {
     G.cameraRig.pitch = 0.15;
     G.input.simulate(null);
     G.debug.advance(0.3, { render: false });
-    // event log
+    // event log (listeners are removed at the end, so repeated runs do not stack them)
+    if (window.__cmbOff) window.__cmbOff();
+    const offs = [];
+    const on = (name, fn) => {
+      G.events.on(name, fn);
+      offs.push(() => G.events.off(name, fn));
+    };
+    window.__cmbOff = () => {
+      offs.forEach((f) => f());
+      window.__cmbOff = null;
+    };
     const L = (window.__cmb = { fire: 0, fireIds: {}, damage: [], death: 0, explosion: [], change: [], stim: {} });
-    G.events.on('weapon:fire', (e) => {
+    on('weapon:fire', (e) => {
       L.fire++;
       L.fireIds[e.weapon] = (L.fireIds[e.weapon] || 0) + 1;
       L.lastFire = { weapon: e.weapon, player: e.shooter === G.player, hasOrigin: !!(e.origin && Number.isFinite(e.origin.x)), hasDir: !!(e.dir && Number.isFinite(e.dir.x)) };
     });
-    G.events.on('damage', (e) => {
+    on('damage', (e) => {
       if (L.damage.length < 400) L.damage.push({ id: e.target && e.target.id, type: e.target && e.target.type, amount: e.amount, kind: e.info && e.info.type, zone: e.info && e.info.zone, byPlayer: !!(e.info && e.info.instigator === G.player), weapon: e.info && e.info.weapon });
     });
-    G.events.on('death', () => L.death++);
-    G.events.on('explosion', (e) => L.explosion.push({ x: e.pos.x, y: e.pos.y, z: e.pos.z, radius: e.radius, damage: e.damage, byPlayer: e.instigator === G.player }));
-    G.events.on('weapon:change', (e) => L.change.push(JSON.parse(JSON.stringify({ id: e.id, weapon: e.weapon }))));
-    G.events.on('stimulus', (e) => (L.stim[e.kind] = (L.stim[e.kind] || 0) + 1));
+    on('death', () => L.death++);
+    on('explosion', (e) => L.explosion.push({ x: e.pos.x, y: e.pos.y, z: e.pos.z, radius: e.radius, damage: e.damage, byPlayer: e.instigator === G.player }));
+    on('weapon:change', (e) => L.change.push(JSON.parse(JSON.stringify({ id: e.id, weapon: e.weapon }))));
+    on('stimulus', (e) => (L.stim[e.kind] = (L.stim[e.kind] || 0) + 1));
     // test helpers on the page
     window.__rig = {
       X0, Z0, yaw, fx, fz,
@@ -538,6 +550,7 @@ export default async (page, h) => {
 
   await h.reset();
   await h.evalG((G) => {
+    if (window.__cmbOff) window.__cmbOff();
     G.weapons.clear();
     G.player.aimTarget = null;
     G.player.health = G.player.maxHealth || 100;

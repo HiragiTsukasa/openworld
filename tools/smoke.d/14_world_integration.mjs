@@ -180,35 +180,108 @@ export default async (page, h) => {
   h.assert(st.home && st.home.type === 'street' && st.home.dist < 12, 'the home is on a quiet street (' + JSON.stringify(st.home) + ')');
 
   // ---- kerb: a car mounts it without being launched ----------------------------------------------
-  const kb = await h.evalG((G) => {
+  // Deterministic set-up in separate steps (an earlier scenario may have left the player far
+  // away, and pathClear() passes trivially over a chunk whose colliders are not built yet):
+  // 1) find the spot and teleport there, 2) settle until the sidewalk / kerb colliders answer a
+  // downward raycast, 3) per run: choose a start whose path is clear AND crosses a sidewalk,
+  // clear traffic near it, seed Math.random, spawn and drive.
+  const kspot = await h.evalG((G) => {
+    G.vehicles.clear();
+    if (G.traffic && G.traffic.clear) G.traffic.clear();
     const sp = G.world.spawnPoint;
     const spot = G.debug.findDriveSpot(sp.x, sp.z, { length: 60, left: 1.2, right: 1.4 });
     if (!spot) return null;
-    const runs = [];
-    const GR = G.physics.GROUPS;
-    // the sidewalk edge may carry street trees / props: start each run where the car's path is clear
-    const pathClear = (lp, yaw, dist) => {
-      for (let d = 2; d <= dist; d += 1.5) {
-        const x = lp.x + Math.sin(yaw) * d, z = lp.z + Math.cos(yaw) * d;
-        let hit = false;
-        G.physics.overlapSphere({ x, y: G.world.groundAt(x, z) + 0.9, z }, 1.2, () => {
-          hit = true;
-        }, { groups: GR.STATIC | GR.PROP });
-        if (hit) return false;
+    const mid = G.roads.lanePoint(spot.lane, spot.s + spot.length * 0.5, {});
+    G.debug.teleport(mid.x, mid.z);
+    G.debug.settle(20000);
+    G.debug.advance(0.2, { render: false });
+    return { lane: spot.lane, s: spot.s, length: spot.length, mid: { x: mid.x, z: mid.z } };
+  });
+  h.assert(kspot, 'a drive spot near the spawn for the kerb test');
+  // the sidewalk next to the lane: its colliders must exist before anything is measured
+  let kcol = null;
+  for (let tries = 0; tries < 6; tries++) {
+    kcol = await h.evalG((G, sp) => {
+      const GR = G.physics.GROUPS;
+      let walk = 0;
+      let hits = 0;
+      for (let s = sp.s + 5; s < sp.s + sp.length - 5; s += 4) {
+        const q = G.roads.lanePoint(sp.lane, s, {});
+        const yaw = Math.atan2(q.dx, q.dz);
+        // driver's left (left-hand traffic: the kerb side)
+        for (let d = 1; d < 9; d += 0.5) {
+          const x = q.x + Math.cos(yaw) * d;
+          const z = q.z - Math.sin(yaw) * d;
+          if (G.world.surfaceAt(x, z) !== 'sidewalk') continue;
+          walk++;
+          const hit = G.physics.raycast({ x, y: G.world.groundAt(x, z) + 3, z }, { x: 0, y: -1, z: 0 }, 6, { groups: GR.TERRAIN | GR.STATIC });
+          if (hit && Math.abs(hit.point.y - G.world.groundAt(x, z)) < 0.45) hits++;
+          break;
+        }
       }
-      return true;
-    };
-    for (const [ang, spd] of [[0.35, 12], [0.25, 18]]) {
+      if (walk === 0 || hits < walk) {
+        G.debug.settle(20000);
+        G.debug.advance(0.25, { render: false });
+      }
+      return { walk, hits };
+    }, kspot);
+    if (kcol.walk > 0 && kcol.hits === kcol.walk) break;
+  }
+  h.log('kerb colliders ' + JSON.stringify(kcol));
+  h.assert(kcol && kcol.walk > 0 && kcol.hits === kcol.walk, 'sidewalk colliders exist along the kerb test lane (' + JSON.stringify(kcol) + ')');
+  const kb = [];
+  for (const [ang, spd] of [[0.35, 12], [0.25, 18]]) {
+    const run = await h.evalG((G, a) => {
+      const { sp, ang, spd } = a;
+      const GR = G.physics.GROUPS;
       G.vehicles.clear();
-      let lp = null, yaw = 0;
-      for (let s = spot.s + 5; s < spot.s + spot.length - 5; s += 2) {
-        const q = G.roads.lanePoint(spot.lane, s, {});
+      // the sidewalk edge may carry street trees / props: start where the car's path is clear …
+      const pathClear = (lp, yaw, dist) => {
+        for (let d = 2; d <= dist; d += 1.5) {
+          const x = lp.x + Math.sin(yaw) * d, z = lp.z + Math.cos(yaw) * d;
+          let hit = false;
+          G.physics.overlapSphere({ x, y: G.world.groundAt(x, z) + 0.9, z }, 1.2, () => {
+            hit = true;
+          }, { groups: GR.STATIC | GR.PROP | GR.VEHICLE });
+          if (hit) return false;
+        }
+        return true;
+      };
+      // … and where it really crosses a sidewalk (a gap in the street furniture is often a
+      // driveway or a side street without a kerb): → distance to the far edge of the sidewalk
+      // (the measurement ends there, so only that part of the path has to be clear), or 0
+      const walkEnd = (lp, yaw, dist) => {
+        let on = false;
+        for (let d = 1; d <= dist + 12; d += 0.5) {
+          const w = G.world.surfaceAt(lp.x + Math.sin(yaw) * d, lp.z + Math.cos(yaw) * d) === 'sidewalk';
+          if (w) on = true;
+          else if (on) return d;
+          if (!on && d > dist) return 0;
+        }
+        return on ? dist + 12 : 0;
+      };
+      let lp = null;
+      let yaw = 0;
+      let chosen = false;
+      for (let s = sp.s + 5; s < sp.s + sp.length - 5; s += 2) {
+        const q = G.roads.lanePoint(sp.lane, s, {});
         const y = Math.atan2(q.dx, q.dz) + ang; // towards the driver's left = the kerb
-        if (!lp) { lp = q; yaw = y; }
-        if (pathClear(q, y, spd * 1.5)) { lp = q; yaw = y; break; }
+        if (!lp) {
+          lp = { x: q.x, z: q.z };
+          yaw = y;
+        }
+        const end = walkEnd(q, y, spd * 1.1);
+        if (end > 0 && pathClear(q, y, end + 1)) {
+          lp = { x: q.x, z: q.z };
+          yaw = y;
+          chosen = true;
+          break;
+        }
       }
+      if (G.traffic && G.traffic.clearNear) G.traffic.clearNear({ x: lp.x, y: 0, z: lp.z }, 80);
       G.debug.teleport(lp.x, lp.z);
-      if (G.debug.seedRandom) G.debug.seedRandom(1400 + Math.round(ang * 100));
+      G.debug.advance(0.1, { render: false });
+      G.debug.seedRandom(1400 + Math.round(ang * 100));
       const car = G.vehicles.spawn('sedan', { pos: { x: lp.x, z: lp.z }, yaw });
       // diagnostics: what the car touched besides the ground (a failure names the obstacle)
       const touched = [];
@@ -225,8 +298,10 @@ export default async (page, h) => {
       // measure only the kerb: stop once the car has left the sidewalk on the far side (lots,
       // fences and trees beyond it are not the kerb's doing)
       let onWalk = 0;
+      let ticks = 0;
       for (let i = 0; i < 90; i++) {
         G.debug.advance(1 / 60, { render: false });
+        ticks++;
         const v = car.body.linvel();
         const fwd = v.x * Math.sin(yaw) + v.z * Math.cos(yaw);
         if (v.y > maxVy) maxVy = v.y;
@@ -240,15 +315,17 @@ export default async (page, h) => {
       }
       G.input.simulate(null);
       if (offC) offC();
-      runs.push({ ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up: !car.upsideDown, touched: touched.join(' ') });
+      const end = { x: +car.pos.x.toFixed(1), z: +car.pos.z.toFixed(1), surface: G.world.surfaceAt(car.pos.x, car.pos.z) };
+      const up = !car.upsideDown;
       G.player.exitVehicle({ instant: true });
-    }
-    G.vehicles.clear();
-    return runs;
-  });
+      G.vehicles.clear();
+      return { ang, spd, maxVy: +maxVy.toFixed(2), minFwd: +minFwd.toFixed(1), mounted, up, touched: touched.join(' '), chosen, start: { x: +lp.x.toFixed(1), z: +lp.z.toFixed(1), yaw: +yaw.toFixed(2) }, end, ticks };
+    }, { sp: kspot, ang, spd });
+    kb.push(run);
+  }
   h.log('kerb ' + JSON.stringify(kb));
-  h.assert(kb && kb.every((r) => r.mounted && r.up), 'cars drive up onto the sidewalk over the kerb');
-  h.assert(kb && kb.every((r) => r.maxVy < 1.6 && r.minFwd > r.spd * 0.4), 'the kerb does not launch or stop the car (' + JSON.stringify(kb) + ')');
+  h.assert(kb.every((r) => r.mounted && r.up), 'cars drive up onto the sidewalk over the kerb (' + JSON.stringify(kb) + ')');
+  h.assert(kb.every((r) => r.maxVy < 1.6 && r.minFwd > r.spd * 0.4), 'the kerb does not launch or stop the car (' + JSON.stringify(kb) + ')');
 
   // ---- altitude fog ---------------------------------------------------------------------------
   const fog = await h.evalG((G) => {

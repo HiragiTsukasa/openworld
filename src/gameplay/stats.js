@@ -95,7 +95,7 @@ export const ACHIEVEMENTS = [
   { id: 'gym_rat', title: 'ジム通い', desc: 'ジムで 10 回トレーニングする', icon: 'dumbbell', key: 'gymSessions', goal: 10, reward: 15000 },
   { id: 'arcade_ace', title: 'ゲーセンの主', desc: '反射神経ゲームで 900 点以上', icon: 'gamepad', key: 'arcadeBest', goal: 900, reward: 10000 },
   { id: 'angler', title: '釣り人', desc: '魚を 10 匹釣る', icon: 'fish', key: 'fishCaught', goal: 10, reward: 10000 },
-  { id: 'treasure', title: '宝探し', desc: 'ムゲンコインを 25 枚集める', icon: 'gem', key: 'collectibles', goal: 25, reward: 50000 },
+  { id: 'treasure', title: '宝探し', desc: '招き猫を 25 匹集める', icon: 'cat', key: 'collectibles', goal: 25, reward: 50000 },
   { id: 'pilgrim', title: '参拝者', desc: '神社に 5 回お参りする', icon: 'torii', key: 'shrineVisits', goal: 5, reward: 10000 },
   { id: 'photographer', title: 'カメラマン', desc: '写真を 20 枚撮る', icon: 'camera', key: 'photos', goal: 20, reward: 10000 },
   { id: 'commuter', title: '公共交通マスター', desc: '電車・バス・タクシー・フェリーに計 10 回乗る', icon: 'train', value: sumKeys('trainRides', 'busRides', 'taxiRides', 'ferryRides'), goal: 10, reward: 10000 },
@@ -627,7 +627,7 @@ const RECORDS = [
   ['発砲数', 'shotsFired'], ['命中数', 'shotsHit'], ['命中率', null, () => (values.shotsFired > 0 ? Math.min(100, Math.round((100 * (values.shotsHit || 0)) / values.shotsFired)) : 0) + '%'],
   ['最高手配度', 'wanted_max'], ['逃げ切り', 'police_escapes'], ['ダウン', 'deaths'], ['逮捕', 'busted'],
   ['強盗', 'holdups'], ['万引き', 'shoplifts'], ['買い物', 'purchases'], ['カジノ勝ち', 'casinoWon', fmtYen], ['カジノ負け', 'casinoLost', fmtYen],
-  ['株の損益', 'stockProfit', fmtYen], ['釣った魚', 'fishCaught'], ['ムゲンコイン', 'collectibles'], ['写真', 'photos'], ['ミッション', 'missionsCompleted'],
+  ['株の損益', 'stockProfit', fmtYen], ['釣った魚', 'fishCaught'], ['招き猫', 'collectibles'], ['写真', 'photos'], ['ミッション', 'missionsCompleted'],
 ];
 
 function renderRecords(c) {

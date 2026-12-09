@@ -98,7 +98,7 @@ export const ITEM_DEFS = {
   rice: { id: 'rice', name: '米', icon: 'bowl', stack: 30, price: 0, sell: 120, category: 'misc', desc: '収穫した米' },
   cabbage: { id: 'cabbage', name: 'キャベツ', icon: 'bowl', stack: 20, price: 0, sell: 100, category: 'food', desc: '体力を5回復', use: (p) => eat(p, 5, 'キャベツ') },
   corn: { id: 'corn', name: 'トウモロコシ', icon: 'bowl', stack: 20, price: 0, sell: 110, category: 'food', desc: '体力を6回復', use: (p) => eat(p, 6, 'トウモロコシ') },
-  collectible: { id: 'collectible', name: 'ムゲンコイン', icon: 'gem', stack: 999, price: 0, category: 'collect', desc: '島のどこかに隠されたコイン' },
+  collectible: { id: 'collectible', name: '招き猫', icon: 'cat', stack: 999, price: 0, category: 'collect', desc: '島じゅうに隠された金運の招き猫。10 匹ごとにごほうび' },
   key: { id: 'key', name: '鍵', icon: 'key', stack: 99, price: 0, category: 'misc', desc: 'どこかの鍵' },
   camera_film: { id: 'camera_film', name: 'フィルム', icon: 'camera', stack: 20, price: 300, category: 'misc', desc: 'フォトモード用' },
   spray_can: { id: 'spray_can', name: 'スプレー缶', icon: 'spray', stack: 10, price: 400, category: 'misc', desc: '落書き用' },
@@ -431,6 +431,17 @@ export const inventory = registerSystem({
     G.events.on('game:new', () => {
       this.clear();
       this.startingLoadout();
+    });
+    // tests (smoke harness, between scenarios): back to the new-game loadout — fists equipped,
+    // phone, no other weapons / items / ammo
+    G.events.on('debug:resetState', () => {
+      try {
+        if (G.weapons && G.weapons.reloading && typeof G.weapons.cancelReload === 'function') G.weapons.cancelReload();
+        this.clear();
+        this.startingLoadout();
+      } catch (err) {
+        reportError(err, 'inventory', 'resetState');
+      }
     });
     this.startingLoadout();
   },

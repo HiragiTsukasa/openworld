@@ -8,6 +8,11 @@ export const timeout = 300;
 export default async (page, h) => {
   const r = await h.evalG((G) => {
     const out = { errors: [] };
+    // explicit set-up (independent of earlier scenarios): seeded, no wanted level, on foot
+    G.debug.seedRandom(6702);
+    if (G.police && G.police.clear) G.police.clear();
+    if (G.player.vehicle) G.player.exitVehicle({ instant: true });
+    G.vehicles.clear();
     const st = (d) => G.debug.advance(d, { render: false });
     const hold0 = G.vehicles.holdOutsidePhysics;
     G.vehicles.holdOutsidePhysics = false;
@@ -132,6 +137,13 @@ export default async (page, h) => {
       st(3);
       out.ufo.carDown = r2(kei.pos.y - G.world.groundAt(kei.pos.x, kei.pos.z));
       out.ufo.cowDown = cow ? r2(cow.pos.y - G.world.groundAt(cow.pos.x, cow.pos.z)) : null;
+      out.ufo.held = uc.beam.captured.length;
+      // the beam gathers car, cow and prop in one column, so the car may come to rest on top of
+      // the cow or the prop: "dropped" = nothing holds it up in the air any more, i.e. it rests
+      // on whatever is right below it (a downward ray that ignores the car itself)
+      const below = G.physics.raycast({ x: kei.pos.x, y: kei.pos.y + 0.5, z: kei.pos.z }, { x: 0, y: -1, z: 0 }, 30, { excludeBody: kei.body });
+      out.ufo.carRest = below ? r2(kei.pos.y - below.point.y) : null;
+      out.ufo.carOn = below ? (below.entity && (below.entity.type + ':' + (below.entity.kind || (below.entity.def && below.entity.def.id) || ''))) || 'world' : 'none';
       // fly forward, then the death ray
       const up0 = ufo.pos.clone();
       for (let i = 0; i < 60; i++) { ufo.setControls({ pitch: -1 }); st(0.05); }
@@ -284,7 +296,7 @@ export default async (page, h) => {
   const u = r.ufo || {};
   h.assert(u.ctl === 'ufo' && u.hoverY > 10, 'ufo hovers (' + u.hoverY + ' m)');
   h.assert(u.cap >= 2 && u.carUp > 3 && (u.cowUp === null || u.cowUp > 3) && (u.propUp === null || u.propUp > 2), 'tractor beam lifts car / cow / prop (' + J(u) + ')');
-  h.assert(u.carDown < 1.5 && (u.cowDown === null || u.cowDown < 1.5), 'beam release drops them (' + u.carDown + ', ' + u.cowDown + ')');
+  h.assert(u.held === 0 && (u.carDown < 1.5 || (u.carRest !== null && u.carRest < 1.0)) && (u.cowDown === null || u.cowDown < 1.5), 'beam release drops them (' + J({ carDown: u.carDown, carRest: u.carRest, carOn: u.carOn, cowDown: u.cowDown, held: u.held }) + ')');
   h.assert(u.flew > 15 && u.stopKmh < u.kmh, 'ufo flies and damps its inertia (' + u.flew + ' m, ' + u.kmh + ' → ' + u.stopKmh + ' km/h)');
   h.assert(u.ray && u.ray.on > 10 && u.ray.energy < 6, 'death ray fires (' + J(u.ray) + ')');
   h.assert(u.cloaked && u.uncloaked && u.finite, 'cloak toggles');

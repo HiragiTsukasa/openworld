@@ -117,28 +117,72 @@ export default async (page, h) => {
   h.assert(flee.flockBefore === 'ground' && flee.flockAfter === 'flying', 'pigeons take off at gunfire (' + flee.flockBefore + ' → ' + flee.flockAfter + ')');
 
   // ---- pet / feed / ride / cow tipping ------------------------------------------------------------
+  // Deterministic: seeded, a calm tame dog right next to the player, the pet checked with a
+  // bounded loop on the event + pose, the horse turned towards open ground before the ride.
   const pet = await h.evalG((G) => {
     const P = G.player;
     G.animals.clear();
-    const dog = G.animals.spawn('dog', { pos: { x: P.pos.x + 1.5, y: NaN, z: P.pos.z + 1.5 } });
+    G.input.simulate(null);
+    if (P.state !== 'foot') P.setState('foot');
+    G.debug.seedRandom(6901);
+    const dog = G.animals.spawn('dog', { pos: { x: P.pos.x + 1.5, y: NaN, z: P.pos.z + 1.5 }, calm: true, tame: true, state: 'idle', stateDur: 10 });
     const cow = G.animals.spawn('cow', { pos: { x: P.pos.x - 2, y: NaN, z: P.pos.z + 2 } });
-    const horse = G.animals.spawn('horse', { pos: { x: P.pos.x + 3, y: NaN, z: P.pos.z - 2 } });
     G.debug.advance(0.5, { render: false });
     const items = dog.getInteractions(P).map((i) => i.label);
     let petEv = 0;
-    G.events.on('animal:pet', () => petEv++);
+    const onPet = () => petEv++;
+    G.events.on('animal:pet', onPet);
     G.animals.pet(dog);
-    G.debug.advance(1, { render: false });
-    const happy = dog.rig.happy > 0 || dog.state === 'sit' || dog.state === 'lie' || dog.state === 'happy';
+    const isHappy = () => dog.rig.happy > 0 || dog.state === 'sit' || dog.state === 'lie' || dog.state === 'happy';
+    let happy = false;
+    let waited = 0;
+    for (let i = 0; i < 30; i++) {
+      happy = isHappy();
+      if (petEv > 0 && happy) break;
+      G.debug.advance(1 / 30, { render: false });
+      waited++;
+    }
+    G.events.off('animal:pet', onPet);
+    const dogState = dog.state;
     const cowItems = cow.getInteractions(P).map((i) => i.label);
     const tip = cowItems.find((l) => /倒す/.test(l));
     const tipAct = cow.getInteractions(P).find((i) => /倒す/.test(i.label));
     if (tipAct) tipAct.action(P);
     G.debug.advance(1.5, { render: false });
     const tipped = cow.state === 'tipped' || !!cow.rag || cow.rig.pose === 'dead' || cow.state === 'lie';
-    // ride the horse
+    const cowState = cow.state;
+    // ride the horse: alone, facing open ground (fences / the farm house would stop it)
+    G.animals.despawn(dog);
+    G.animals.despawn(cow);
+    const GR = G.physics.GROUPS;
+    const hx = P.pos.x + 3;
+    const hz = P.pos.z - 2;
+    let bestYaw = 0;
+    let bestFree = -1;
+    for (let k = 0; k < 16; k++) {
+      const yaw = (k * Math.PI) / 8;
+      let free = 0;
+      for (let d = 2; d <= 14; d += 1.5) {
+        const x = hx + Math.sin(yaw) * d;
+        const z = hz + Math.cos(yaw) * d;
+        let hit = false;
+        G.physics.overlapSphere({ x, y: G.world.groundAt(x, z) + 1.1, z }, 0.9, () => {
+          hit = true;
+        }, { groups: GR.STATIC | GR.PROP | GR.VEHICLE });
+        if (hit || G.world.isWater(x, z)) break;
+        free = d;
+      }
+      if (free > bestFree) {
+        bestFree = free;
+        bestYaw = yaw;
+      }
+    }
+    const horse = G.animals.spawn('horse', { pos: { x: hx, y: NaN, z: hz }, yaw: bestYaw, calm: true, state: 'idle', stateDur: 10 });
+    horse.yaw = bestYaw;
+    G.debug.advance(0.3, { render: false });
     const rideItem = horse.getInteractions(P).find((i) => /乗る/.test(i.label));
-    P.teleport(horse.pos.x + 1, NaN, horse.pos.z, 0);
+    P.teleport(horse.pos.x + Math.cos(bestYaw), NaN, horse.pos.z - Math.sin(bestYaw), bestYaw);
+    horse.yaw = bestYaw;
     G.animals.ride(horse);
     G.debug.advance(0.5, { render: false });
     const riding = P.state === 'animalRide' && G.animals.riding === horse;
@@ -149,13 +193,13 @@ export default async (page, h) => {
     const rode = Math.hypot(P.pos.x - p0[0], P.pos.z - p0[1]);
     G.animals.dismount();
     G.debug.advance(0.5, { render: false });
-    return { items, petEv, happy, dogState: dog.state, cowItems, tip: !!tip, tipped, cowState: cow.state, rideItem: !!rideItem, riding, rode: Math.round(rode * 10) / 10, after: P.state };
+    return { items, petEv, happy, waited, dogState, cowItems, tip: !!tip, tipped, cowState, rideItem: !!rideItem, riding, rode: Math.round(rode * 10) / 10, open: bestFree, after: P.state };
   });
   h.log('pet: ' + JSON.stringify(pet));
   h.assert(pet.items.includes('なでる') && pet.items.includes('えさをあげる'), 'dog offers なでる / えさをあげる (' + pet.items + ')');
-  h.assert(pet.petEv === 1 && pet.happy, 'petting makes the dog happy (event + pose)');
+  h.assert(pet.petEv === 1 && pet.happy, 'petting makes the dog happy (event + pose: ' + JSON.stringify({ petEv: pet.petEv, happy: pet.happy, state: pet.dogState }) + ')');
   h.assert(pet.tip && pet.tipped, 'a cow can be tipped (' + pet.cowItems + ' → ' + pet.cowState + ')');
-  h.assert(pet.rideItem && pet.riding && pet.rode > 3 && pet.after === 'foot', 'the horse is ride-able (' + pet.rode + ' m) and dismounts');
+  h.assert(pet.rideItem && pet.riding && pet.rode > 3 && pet.after === 'foot', 'the horse is ride-able (' + pet.rode + ' m, ' + pet.open + ' m open) and dismounts');
 
   // ---- damage → ragdoll → death → corpse ------------------------------------------------------------
   const dmg = await h.evalG((G) => {

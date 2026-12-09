@@ -1,11 +1,23 @@
 // MUGEN CITY — smoke test.
 //
 //   node tools/smoke.mjs [filter ...] [--q low] [--w 390 --h 844] [--release] [--timeout 180]
+//                        [--ordered] [--repeat N] [--no-isolate]
 //
 // Loads dist/dev.html?test=1&q=low in headless Chromium (portrait 390x844, touch emulation,
 // software WebGL), waits for __game.ready, runs the base checks, then every scenario in
 // tools/smoke.d/*.mjs (alphabetical; optional name filters). Exits 1 on any failed assertion,
 // any entry in G.debug.errors, any console error or uncaught page error.
+//
+// Isolation: all scenarios share one page. Before each scenario the harness runs the standard
+// reset (h.reset({full: true, seed}) in tools/lib.mjs: menus / missions / gadgets ended, wanted
+// level cleared, player on foot at home and settled, boot flags / time / weather / quality
+// restored, non-persistent vehicles removed, G.debug.resetState()) and seeds Math.random with a
+// hash of the scenario file name; after each scenario it runs the light reset.
+//   --ordered     run the filtered scenarios in the order the filters are given (a filter may
+//                 repeat), e.g. `--ordered 88_sandbox 89_photo 67_vspecial2` — to reproduce
+//                 order-dependent failures
+//   --repeat N    run the selected list N times in the same page
+//   --no-isolate  skip the standard pre-scenario reset (only the light reset after each one)
 //
 // Scenario module:  export default async (page, h) => { ... }      (h: see tools/lib.mjs)
 //                   export const timeout = 300;                    // seconds, optional
@@ -13,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ROOT, DIST, parseArgs, openGame, waitReady, makeHelpers, formatProblem, withTimeout } from './lib.mjs';
+import { ROOT, DIST, parseArgs, openGame, waitReady, makeHelpers, formatProblem, withTimeout, seedFor } from './lib.mjs';
 
 const { flags, rest } = parseArgs(process.argv.slice(2));
 const quality = typeof flags.q === 'string' ? flags.q : 'low';
@@ -83,11 +95,21 @@ async function main() {
   const baseViewport = { width: Number(flags.w) || 390, height: Number(flags.h) || 844 };
   console.log('ready in ' + ms(t0) + '  (' + game.url.replace(/^.*\/dist\//, 'dist/') + ')');
 
-  const run = async (name, fn, timeoutSec) => {
+  const isolate = !flags['no-isolate'];
+  const run = async (name, fn, timeoutSec, isolated) => {
     const t1 = Date.now();
     const errorsBefore = (await h.errors().catch(() => [])).length;
     const problemsBefore = problems.length;
     let error = null;
+    if (isolated) {
+      // standard reset: every scenario starts from the same neutral, seeded state
+      try {
+        const r = await withTimeout(h.reset({ full: true, seed: seedFor(name) }), 120000, 'standard reset');
+        if (r && r.steps && r.steps.length) console.log('   reset: ' + r.steps.join(' | '));
+      } catch (err) {
+        console.log('   standard reset failed: ' + (err && err.message ? err.message : err));
+      }
+    }
     try {
       await withTimeout(fn(), timeoutSec * 1000, name);
     } catch (err) {
@@ -121,17 +143,30 @@ async function main() {
       try {
         await page.reload({ waitUntil: 'load', timeout: 120000 });
         await waitReady(page, readyTimeout);
+        await h.snapshotBoot().catch(() => {});
       } catch (err) {
         console.log('   reload failed: ' + (err && err.message ? err.message : err));
       }
     }
   };
 
-  await run('base', () => baseChecks(page, h), 240);
+  await run('base', () => baseChecks(page, h), 240, false);
+  // the values the standard reset restores (boot flags, clock, weather, quality)
+  await h.snapshotBoot().catch((err) => console.log('   snapshotBoot failed: ' + (err && err.message ? err.message : err)));
 
-  let files = [];
-  if (fs.existsSync(SCENARIO_DIR)) files = fs.readdirSync(SCENARIO_DIR).filter((f) => f.endsWith('.mjs')).sort();
-  if (rest.length) files = files.filter((f) => rest.some((r) => f.includes(r)));
+  let all = [];
+  if (fs.existsSync(SCENARIO_DIR)) all = fs.readdirSync(SCENARIO_DIR).filter((f) => f.endsWith('.mjs')).sort();
+  let files = all;
+  if (rest.length && flags.ordered) {
+    files = [];
+    for (const r of rest) for (const f of all) if (f.includes(r)) files.push(f);
+  } else if (rest.length) files = all.filter((f) => rest.some((r) => f.includes(r)));
+  const repeat = Math.max(1, Math.min(20, Number(flags.repeat) || 1));
+  if (repeat > 1) {
+    const once = files;
+    files = [];
+    for (let i = 0; i < repeat; i++) files.push(...once);
+  }
   for (const file of files) {
     let mod;
     try {
@@ -146,7 +181,7 @@ async function main() {
       console.log('FAIL  ' + file + '\n   scenario must `export default async (page, h) => {}`');
       continue;
     }
-    await run(file, () => mod.default(page, h), Number(mod.timeout) || 300);
+    await run(file, () => mod.default(page, h), Number(mod.timeout) || 300, isolate);
   }
 
   // final sweep: anything recorded outside a scenario window
