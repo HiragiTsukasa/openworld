@@ -12,11 +12,81 @@
 // All coordinates are lot-local (x along the frontage, +z = street side, y up from lot.y).
 
 import { RNG } from '../core/rng.js';
+import { G } from '../core/game.js';
 import { U } from './bld_atlas.js';
 import { PALETTE, facadeKind, tintOf, craneMastX } from './bld_shared.js';
 
 const FRONT = 1, BACK = 2, RIGHT = 4, LEFT = 8, TOP = 16, BOTTOM = 32;
 const SIDES = FRONT | BACK | RIGHT | LEFT;
+
+// ------------------------------------------------------------------------------------------------
+// slopes: retaining walls along stepped lot edges, foundation plinths (bld_plan `lotBanks`)
+// ------------------------------------------------------------------------------------------------
+
+const WALL_COL = 0x9b978e;
+const PLINTH_COL = 0x8e8a82;
+/** lot edges (the street front z1 is left open for doors / shopfronts): [outward normal x, z] */
+const WALL_EDGES = [[0, -1], [1, 0], [-1, 0]];
+
+/**
+ * lotWalls(X, lot) — concrete retaining walls (擁壁) just inside the back / side edges of a lot on a
+ * slope, in ~4 m stepped sections: up to the higher ground beyond the edge (+0.15 m), or down to
+ * the lower ground with a 0.45 m parapet where the lot is a terrace. Visual only (the terrain
+ * collider carries the bank).
+ */
+function lotWalls(X, lot) {
+  const W = G.world;
+  if (!W || typeof W.heightAt !== 'function') return;
+  const B = X.B;
+  const col = X.col(WALL_COL);
+  const c = Math.cos(lot.yaw);
+  const s = Math.sin(lot.yaw);
+  const hw = lot.w / 2;
+  const hd = lot.d / 2;
+  const T = 0.3;
+  const at = (lx, lz) => W.heightAt(lot.cx + lx * c + lz * s, lot.cz - lx * s + lz * c) - lot.y;
+  for (const [nx, nz] of WALL_EDGES) {
+    const L = nx ? lot.d : lot.w;
+    const n = Math.max(1, Math.round(L / 4));
+    for (let i = 0; i < n; i++) {
+      const a0 = -L / 2 + (L * i) / n;
+      const a1 = -L / 2 + (L * (i + 1)) / n;
+      let hi = -Infinity;
+      let lo = Infinity;
+      for (let j = 0; j < 3; j++) {
+        const a = a0 + ((a1 - a0) * j) / 2;
+        const v = nx ? at(nx * (hw + 1.2), a) : at(a, nz * (hd + 1.2));
+        if (v > hi) hi = v;
+        if (v < lo) lo = v;
+      }
+      let y0;
+      let y1;
+      if (hi > 0.8) {
+        y0 = -0.6;
+        y1 = Math.min(hi, 6) + 0.15;
+      } else if (lo < -0.8) {
+        y0 = Math.max(lo, -9) - 0.5;
+        y1 = 0.45;
+      } else continue;
+      if (nx) {
+        const x0 = nx > 0 ? hw - T : -hw;
+        B.box(X.struct, x0, y0, a0, x0 + T, y1, a1, col, SIDES | TOP);
+      } else {
+        const z0 = nz > 0 ? hd - T : -hd;
+        B.box(X.struct, a0, y0, z0, a1, y1, z0 + T, col, SIDES | TOP);
+      }
+    }
+  }
+}
+
+/** plinth(X, b) — a concrete foundation under the ground-standing parts, down to b.plinth */
+function plinth(X, b) {
+  const col = X.col(PLINTH_COL);
+  for (const p of b.parts) {
+    if (p.y0 > -1.1 || p.kind === 'core' || p.kind === 'skeleton') continue;
+    X.B.box(X.struct, p.x0 + 0.02, b.plinth, p.z0 + 0.02, p.x1 - 0.02, p.y0 + 0.05, p.z1 - 0.02, col, SIDES);
+  }
+}
 
 // ------------------------------------------------------------------------------------------------
 // entry
@@ -27,6 +97,8 @@ export function detailBuilding(X, b) {
   const rng = new RNG(((b.lot.seed >>> 0) ^ Math.imul(b.k + 1, 0x9e3779b1)) >>> 0);
   X.rng = rng;
   X.b = b;
+  if (b.k === 0 && X.plan && X.plan.bank) lotWalls(X, b.lot);
+  if (b.plinth) plinth(X, b);
   switch (b.type) {
     case 'tower':
     case 'hotel':
