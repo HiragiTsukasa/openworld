@@ -225,7 +225,12 @@ function startLook(n, at, dur, line) {
 export function startFight(n, target, line) {
   if (!n.alive || !target || target === n || target.alive === false) return;
   if (n.vehicle) n.exitVehicle({ keepAct: true });
+  const fresh = n.act !== 'fight';
   const p = begin(n, 'fight', 6, 0);
+  // draw + aim before the first shot: a gunman who just picked a fight never fires in the same
+  // instant (the target gets a fair moment to react, and a group's first volley is staggered
+  // instead of three simultaneous hits). Switching targets mid-fight only needs a short re-aim.
+  if (n.weapon === 'pistol') p.b = fresh ? rnd(0.7, 1.4) : rnd(0.25, 0.5);
   p.target = target;
   n.target = target;
   n.mood = 'angry';

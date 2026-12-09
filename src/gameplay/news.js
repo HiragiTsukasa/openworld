@@ -306,6 +306,9 @@ export const news = registerSystem({
       gapT = 0;
       radioT = 0;
       explosionN = 0;
+      explosionT = 0;
+      // the ambient drip restarts too: its phase must not depend on how long the page has run
+      ambientT = 160;
       for (const k of Object.keys(coolT)) coolT[k] = 0;
     });
   },

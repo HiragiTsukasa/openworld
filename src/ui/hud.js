@@ -659,6 +659,8 @@ function layoutStage() {
     if (r.height < 1) return;
     const H = r.height;
     const vars = ui.root || root;
+    // layout revision: free-floating owners (job chip) re-place themselves when it changes
+    stage.rev = (stage.rev | 0) + 1;
     const objOn = !N.objective.classList.contains('mg-hidden');
     let objB = stage.top - 6;
     if (objOn) {
@@ -760,6 +762,9 @@ function layoutStage() {
       }
       stage.bannerTop = top;
       stage.bannerBottom = top + bh;
+      // a district name that no longer fits (a subtitle / prompt arrived under tall vehicle
+      // controls on a small screen) ends now instead of sitting under the text
+      if (st === 'area' && bannerExpire > 0 && top + bh > stageBot - 2) bannerExpire = Math.min(bannerExpire, G.time.now);
     }
     if (yieldObj !== S.objYield) {
       S.objYield = yieldObj;
@@ -1737,6 +1742,19 @@ export const hud = registerSystem({
   /** relayout() — re-measures the layout model (call after showing / hiding a docked panel). */
   relayout() {
     layoutFlow();
+  },
+
+  /**
+   * hideRadio() — dismisses the radio popup now (it is the lowest-priority block of the bottom
+   * stack: an owner that finds no room next to it, e.g. the job chip over a subtitle, asks it to
+   * yield). Returns true when it was showing.
+   */
+  hideRadio() {
+    if (!N || !N.radio.classList.contains('on')) return false;
+    radioExpire = 0;
+    N.radio.classList.remove('on');
+    layoutStage();
+    return true;
   },
 
   /**

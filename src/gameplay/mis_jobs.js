@@ -492,6 +492,7 @@ const CSS = `
 .mis-jobchip.on{opacity:1;transform:translateX(-50%) translateY(0)}
 .mis-jobchip.free{left:0;bottom:auto;transform:translateY(12px)}
 .mis-jobchip.free.on{transform:none}
+.mis-jobchip.wait{visibility:hidden;pointer-events:none}
 .mis-jobchip>span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
 .mis-jobchip .s{overflow:hidden;text-overflow:ellipsis}
 .mis-jobchip .ic{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--c,#FF3D71);color:#0b0716}
@@ -545,13 +546,18 @@ function controlRects(out) {
   // the HUD's bottom stack too (prompt, subtitle, radio popup, hint card)
   const hud = G.ui.layer('hud');
   const stack = hud ? hud.querySelectorAll('.mg-radio.on, .mg-sub-line:not(.mg-hidden), .mg-prompt:not(.mg-hidden)') : [];
+  _radioRect = null;
   for (let i = 0; i < stack.length; i++) {
     const r = stack[i].getBoundingClientRect();
-    if (r.width > 0 && r.height > 0 && getComputedStyle(stack[i]).visibility !== 'hidden') out.push(r);
+    if (r.width > 0 && r.height > 0 && getComputedStyle(stack[i]).visibility !== 'hidden') {
+      out.push(r);
+      if (stack[i].classList.contains('mg-radio')) _radioRect = r;
+    }
   }
   return out;
 }
 const _rects = [];
+let _radioRect = null;
 
 /**
  * placeChip() — touch: the lowest free slot (centre, left or right) above the bottom of the screen
@@ -562,7 +568,8 @@ const _rects = [];
 function placeChip() {
   if (!chip) return;
   if (!isTouchUi()) {
-    chip.classList.remove('free');
+    chip.classList.remove('free', 'wait');
+    chipWait = false;
     chip.style.left = '';
     chip.style.top = '';
     return;
@@ -577,9 +584,11 @@ function placeChip() {
     const ch = chip.offsetHeight;
     const obs = controlRects(_rects);
     const M = 8;
+    let skip = null;
     const freeAt = (x, y) => {
       for (let i = 0; i < obs.length; i++) {
         const r = obs[i];
+        if (r === skip) continue;
         if (x < r.right - fr.left + M && x + cw > r.left - fr.left - M && y < r.bottom - fr.top + M && y + ch > r.top - fr.top - M) return false;
       }
       return true;
@@ -592,26 +601,42 @@ function placeChip() {
     let px = xc;
     let py = Math.round(minY);
     let found = false;
-    for (let y = Math.round(fr.height - sab - ch - 12); y >= minY && !found; y -= 6) {
-      for (let k = 0; k < xs.length; k++) {
-        const x = xs[k];
-        if (x < 0 || !freeAt(x, y)) continue;
-        px = x;
-        py = y;
-        found = true;
-        break;
+    // pass 0: clear of everything. No room (tall vehicle controls + subtitle + radio popup under
+    // a banner)? pass 1: the radio popup — a 2.6 s notice, the lowest-priority block — yields.
+    for (let pass = 0; pass < 2 && !found; pass++) {
+      if (pass === 1) {
+        if (!_radioRect) break;
+        skip = _radioRect;
+      }
+      for (let y = Math.round(fr.height - sab - ch - 12); y >= minY && !found; y -= 6) {
+        for (let k = 0; k < xs.length; k++) {
+          const x = xs[k];
+          if (x < 0 || !freeAt(x, y)) continue;
+          px = x;
+          py = y;
+          found = true;
+          break;
+        }
       }
     }
+    if (found && skip && G.hud && G.hud.hideRadio) G.hud.hideRadio();
+    // no slot at all (small screen: tall controls + subtitle right under the banner stage): the
+    // chip waits out of sight instead of covering the subtitle; its timer runs slower meanwhile
+    chipWait = !found;
+    chip.classList.toggle('wait', chipWait);
     chip.style.left = Math.max(0, px) + 'px';
     chip.style.top = py + 'px';
   }, 'placeChip');
 }
 let chipPlaceT = 0;
+let chipRev = -1;
+let chipWait = false;
 
 function hideChip() {
   chipJob = null;
   chipT = 0;
-  if (chip) chip.classList.remove('on');
+  chipWait = false;
+  if (chip) chip.classList.remove('on', 'wait');
 }
 
 // ---- depot markers -------------------------------------------------------------------------------------
@@ -942,14 +967,19 @@ export const jobs = {
   /** per-frame (missions.update → world) */
   frame(sys, dt) {
     if (chipT > 0) {
-      chipT -= dt;
+      chipT -= chipWait ? dt * 0.25 : dt; // waiting for room: the offer lasts longer, not forever
       if (chipT <= 0 || sys.run || !G.player || !G.player.vehicle) hideChip();
       else {
-        // controls change with the vehicle context (heli slider …): keep the chip in a free slot
+        // controls change with the vehicle context (heli slider …) and the HUD's bottom stack
+        // moves (a subtitle lifts the radio popup): keep the chip in a free slot — at once when
+        // the HUD re-measured its layout (stage.rev), else twice a second
         chipPlaceT -= dt;
-        if (chipPlaceT <= 0) {
+        const st = G.hud && G.hud.stage;
+        const rev = st ? st.rev | 0 : 0;
+        if (chipPlaceT <= 0 || rev !== chipRev) {
           chipPlaceT = 0.5;
           placeChip();
+          chipRev = G.hud && G.hud.stage ? G.hud.stage.rev | 0 : 0;
         }
       }
     }
