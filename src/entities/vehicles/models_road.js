@@ -21,6 +21,8 @@ const COL = {
   head: 0xfff1dc, drl: 0xeaf3ff, tail: 0xff1c0e, ind: 0xff9a14, rev: 0xf2f6ff, red: 0xff2a1a, blue: 0x2a56ff,
   amber: 0xffa21a, sign: 0xfff1c4, int: 0xffe2b0, dash: 0x9fe8ff, work: 0xfff8ee,
 };
+/** peak strength of the headlight beam footprint on the road (additive; tuned on night asphalt at q=low / high) */
+const HEAD_POOL = 0.42;
 
 // =================================================================================================
 // Small part helpers
@@ -477,11 +479,83 @@ function carBody(k, def, st) {
     cols1: [0, 2, 3, 6, 7, 11, 14],
   });
 
-  return {
+  const B = {
     def, st, k, H, hw, zF, zR, zW0, zW1, zR0, zR1, yS, nose, cowl, deck, tail, roof, roofR, hasRG,
     belt, top, plan, sill, at, wt: wtOf, doors, arches, T, bootKind, hasBonnet, xIn,
     beltMid: belt((zW0 + zR1) * 0.5),
   };
+  underbody(k, B);
+  return B;
+}
+
+/**
+ * underbody(k, B) — what you see when the vehicle lies on its side or roof (LOD0, minor): a dark
+ * floor pan under the loft floor (which alone reads as a black hole into the cabin), sill rails,
+ * axle subframes, engine sump + gearbox, drive shaft, exhaust line with silencer and the fuel
+ * tank. Sized from the body (B) and the axles; ~150 tris.
+ */
+function underbody(k, B) {
+  if (k.lod !== 0 || B.st.underbody === false) return;
+  const def = B.def;
+  const st = B.st;
+  const y = B.yS;
+  const xi = Math.max(0.22, B.xIn - 0.02);
+  const z0 = B.zR + Math.max(0.1, st.bumpR * 0.6);
+  const z1 = B.zF - Math.max(0.1, st.bumpF * 0.6);
+  const len = z1 - z0;
+  if (!(len > 0.8)) return;
+  const mid = (z0 + z1) / 2;
+  const M = { minor: true };
+  const o = (sw, x, yy, z) => Object.assign({ at: [x, yy, z], sw }, M);
+  // floor pan with a centre tunnel
+  k.box('detail', xi * 2, 0.02, len, o('intDark', 0, y - 0.012, mid));
+  k.box('detail', Math.min(0.34, xi * 0.5), 0.035, len * 0.7, o('under', 0, y - 0.035, mid));
+  // sill rails
+  for (const sgn of [1, -1]) k.box('detail', 0.08, 0.05, len * 0.9, o('darkAlloy', sgn * (xi - 0.07), y - 0.04, mid));
+  // axle subframes / beams
+  const ax = B.arches;
+  let zFront = z1 - 0.5;
+  let zRear = z0 + 0.5;
+  if (ax.length) {
+    zFront = -1e9;
+    zRear = 1e9;
+    for (let i = 0; i < ax.length; i++) {
+      zFront = Math.max(zFront, ax[i].z);
+      zRear = Math.min(zRear, ax[i].z);
+      k.box('detail', xi * 2 + 0.16, 0.07, 0.14, o('darkAlloy', 0, Math.max(y - 0.06, ax[i].y * 0.75), ax[i].z));
+    }
+  }
+  const electric = def.engine === 'electric' || def.engine === 'hover';
+  const rearEngine = !!st.midEngine || def.class === 'bus';
+  if (electric) {
+    // battery pack between the axles
+    k.box('detail', xi * 1.7, 0.06, Math.max(0.6, (zFront - zRear) * 0.72), o('darkAlloy', 0, y - 0.045, (zFront + zRear) / 2));
+    return;
+  }
+  // engine sump + gearbox
+  const ze = rearEngine ? Math.min(zRear - 0.15, z0 + 0.75) : Math.max(zFront + 0.05, z1 - 0.75);
+  const dir = rearEngine ? 1 : -1; // gearbox towards the middle of the car
+  k.box('detail', Math.min(0.62, xi * 1.2), 0.1, 0.5, o('engine', 0.04, y - 0.06, ze));
+  k.box('detail', 0.3, 0.09, 0.42, o('steel', 0.04, y - 0.05, ze + dir * 0.48));
+  // drive shaft + differential on a driven axle away from the engine
+  const drive = def.driveType || 'fwd';
+  const far = rearEngine ? zFront : zRear;
+  if ((drive === 'rwd' && !rearEngine) || drive === 'awd') {
+    const a = ze + dir * 0.7;
+    k.cyl('detail', 0.035, 0.035, Math.abs(far - a), Object.assign({ at: [0.04, y - 0.05, (far + a) / 2], axis: 'z', sw: 'steel', seg: 5, open: true }, M));
+    k.box('detail', 0.26, 0.16, 0.24, o('steel', 0.04, y - 0.07, far));
+  }
+  // exhaust line (kerb side) + silencer; fuel tank on the other side ahead of the rear axle
+  const xe = -Math.min(xi - 0.2, 0.42);
+  const eA = rearEngine ? ze : ze + dir * 0.3;
+  const eB = z0 + 0.05;
+  if (Math.abs(eA - eB) > 0.5) {
+    k.cyl('detail', 0.03, 0.03, Math.abs(eA - eB), Object.assign({ at: [xe, y - 0.055, (eA + eB) / 2], axis: 'z', sw: 'exhaust', seg: 5, open: true }, M));
+    const zm = rearEngine ? (eA + eB) / 2 : Math.min(zRear - 0.2, z0 + 0.7) > eB + 0.2 ? Math.max(eB + 0.3, zRear - 0.55) : (eA + eB) / 2;
+    k.rbox('detail', 0.24, 0.12, Math.min(0.6, Math.abs(eA - eB) * 0.4), 0.04, o('exhaust', xe, y - 0.07, zm));
+  }
+  const zt = rearEngine ? (zFront + zRear) / 2 : zRear + Math.min(0.75, (zFront - zRear) * 0.3);
+  k.box('detail', Math.min(0.6, xi * 0.9), 0.1, Math.min(0.7, len * 0.2), o('under', Math.min(xi - 0.36, 0.3), y - 0.06, zt));
 }
 
 /** underside skin of a lid (bonnet / boot), 3–5 cm under the belt line, following it */
@@ -569,7 +643,7 @@ function carFront(k, B) {
   k.halo([ix, hy - st.headH / 2 - 0.055, zF + 0.04], 0.22, COL.ind, 0.6, LID.IND_L, 0, { mirror: true });
   k.headlightPos.push([hx, hy, zF + 0.02], [-hx, hy, zF + 0.02]);
   headGlow(k, hx, hy, zF, st.coneLen);
-  k.glowPool([0, 0.03, zF + 5.5], Math.min(4, B.hw * 3.6), 7.5, COL.head, 0.2, LID.HEAD);
+  k.glowPool([0, 0.05, zF + 6.6], Math.min(5.4, B.hw * 5.2), 13, COL.head, HEAD_POOL, LID.HEAD, 0.14);
   // grille + badge
   const gTop = Math.min(hy + st.headH * 0.2, noseY - 0.05);
   const gBot = st.grilleBot !== undefined ? st.grilleBot : Math.max(B.sill(zF) + 0.12, hy - st.headH - 0.08);
@@ -999,7 +1073,7 @@ function truckCab(k, def, o) {
   lamp(k, 'ind', B.hw - 0.08, by + 0.02, zF + 0.08, 0.1, 0.1, LID.IND_L, COL.ind, { bone: 'bumperFront', noBezel: true });
   k.headlightPos.push([B.hw - 0.3, by + 0.02, zF + 0.1], [-(B.hw - 0.3), by + 0.02, zF + 0.1]);
   headGlow(k, B.hw - 0.3, by + 0.02, zF + 0.08, 14);
-  k.glowPool([0, 0.03, zF + 6], B.hw * 3.2, 8, COL.head, 0.2, LID.HEAD);
+  k.glowPool([0, 0.05, zF + 7.6], B.hw * 4.6, 15, COL.head, HEAD_POOL, LID.HEAD, 0.16);
   plate(k, 0, by, zF + 0.08, false, 'bumperFront');
   // grille panel + badge on the cab face
   const gy = (B.yS + B.cowl) / 2 + 0.1;
@@ -1486,7 +1560,7 @@ function buildBuggy(k, def) {
     k.taillightPos.push([s * 0.32, fy + 0.5, a1.z - 0.5]);
   }
   headGlow(k, 0.3, 1.2, 0.27, 10);
-  k.glowPool([0, 0.03, 5.5], 3.4, 7, COL.head, 0.2, LID.HEAD);
+  k.glowPool([0, 0.05, 6.6], 4.4, 12, COL.head, HEAD_POOL, LID.HEAD, 0.14);
   addWheels(k, def, { rim: 'offroad', tread: 'knobby', disc: false });
   k.collider('box', [0.55, 0.45, d.length / 2 - 0.1], [0, fy + 0.45, 0]);
   k.enginePos = [0, fy + 0.35, a1.z];
@@ -1567,7 +1641,7 @@ function buildTractor(k, def) {
     k.taillightPos.push([s * 0.6, a1.r * 2 + 0.2, cz0 - 0.32]);
   }
   headGlow(k, 0.22, 1.18, zf - 0.07, 11);
-  k.glowPool([0, 0.03, zf + 5], 3.2, 7, COL.head, 0.2, LID.HEAD);
+  k.glowPool([0, 0.05, zf + 6.2], 4.2, 12, COL.head, HEAD_POOL, LID.HEAD, 0.14);
   plate(k, 0, 0.9, a1.z - 0.8, true, undefined, { w: 0.23 });
   // three-point hitch
   k.box('detail', 0.8, 0.08, 0.08, { at: [0, 0.55, a1.z - 0.85], sw: 'darkAlloy', minor: true });
@@ -1664,7 +1738,7 @@ function bikeLights(k, hz, hy, tz, ty, o) {
   k.headlightPos.push([0, hy, hz + 0.02]);
   k.halo([0, hy, hz + 0.05], 0.45, COL.head, 0.75, LID.HEAD, 0);
   k.glowCone([0, hy - 0.02, hz + 0.05], 10, 0.08, 1.8, COL.head, 0.07, LID.HEAD, 0.06);
-  k.glowPool([0, 0.03, hz + 4.5], 2.4, 6, COL.head, 0.2, LID.HEAD);
+  k.glowPool([0, 0.05, hz + 5.6], 3.4, 11, COL.head, HEAD_POOL * 0.85, LID.HEAD, 0.12);
   k.quad('light', 0.12, 0.05, { at: [0, ty, tz], rot: [0, PI, 0], rect: 'led', lid: LID.TAIL, col: COL.tail });
   k.taillightPos.push([0, ty, tz - 0.02]);
   k.halo([0, ty, tz - 0.05], 0.35, COL.tail, 0.6, LID.TAIL, PI);

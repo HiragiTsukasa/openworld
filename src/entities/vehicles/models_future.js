@@ -139,11 +139,33 @@ export function buildUfo(k, def) {
       k.torus('detail', r, 0.012, { at: [0, y, 0], rot: [HALF, 0, 0], sw: 'darkAlloy', rs: 3, ts: 48 });
     }
   }
-  // engine pod + emitter + glow ring underneath
+  // engine pod + emitter + glow rings underneath. Everything sits just BELOW the hull skin
+  // (hullY) so it is seen from the ground: two emissive rings, a ring of lens studs, a lit core
+  // around the emitter and a wide additive glow pool that washes the whole underside at night.
+  const LOW = [[0.9, 0.5], [1.6, 0.58], [2.3, 0.76], [2.9, 0.95], [R - 0.05, RIM - 0.05]];
+  const hullY = (r) => {
+    for (let i = 1; i < LOW.length; i++) {
+      if (r <= LOW[i][0]) return LOW[i - 1][1] + ((r - LOW[i - 1][0]) / (LOW[i][0] - LOW[i - 1][0])) * (LOW[i][1] - LOW[i - 1][1]);
+    }
+    return RIM - 0.05;
+  };
   k.add('detail', latheY([[0, 0.25], [0.45, 0.28], [0.8, 0.4], [0.95, 0.52]], seg), { sw: 'darkAlloy' });
   k.disc('light', 0.4, { at: [0, 0.248, 0], rot: [HALF, 0, 0], lid: CH.SEARCH, col: COL.ufo, seg: 20 });
-  k.torus('light', 1.25, 0.05, { at: [0, 0.6, 0], rot: [HALF, 0, 0], lid: CH.GLOW, col: COL.ufo, rs: 4, ts: 32 });
-  k.add('glow', new THREE.RingGeometry(0.9, 1.75, 32), { at: [0, 0.56, 0], rot: [HALF, 0, 0], col: COL.ufo, lid: CH.GLOW, alpha: 0.35 });
+  k.add('light', new THREE.RingGeometry(0.42, 0.56, k.lod ? 12 : 28), { at: [0, 0.262, 0], rot: [HALF, 0, 0], lid: CH.GLOW, col: COL.ufo });
+  const r1 = 1.3;
+  const r2 = Math.min(2.62, R - 0.5);
+  k.torus('light', r1, 0.075, { at: [0, hullY(r1) - 0.035, 0], rot: [HALF, 0, 0], lid: CH.GLOW, col: COL.ufo, rs: 5, ts: k.lod ? 16 : 40 });
+  k.torus('light', r2, 0.05, { at: [0, hullY(r2) - 0.02, 0], rot: [HALF, 0, 0], lid: CH.GLOW, col: COL.cyan, rs: 4, ts: k.lod ? 16 : 48 });
+  if (k.lod === 0) {
+    const rs = (r1 + r2) / 2;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU + 0.39;
+      k.sphere('light', 0.11, 0.045, 0.11, { at: [Math.cos(a) * rs, hullY(rs) - 0.01, Math.sin(a) * rs], lid: CH.GLOW, col: i % 2 ? COL.ufo : COL.cyan, ws: 8, hs: 4 });
+    }
+  }
+  // glow pool under the hull (faces down; radial falloff from the uv centre) + a tighter hot core
+  k.add('glow', new THREE.CircleGeometry(Math.min(R - 0.15, 3.3), 40), { at: [0, 0.2, 0], rot: [HALF, 0, 0], col: COL.ufo, lid: CH.GLOW, alpha: 0.9 });
+  k.add('glow', new THREE.CircleGeometry(1.5, 28), { at: [0, 0.19, 0], rot: [HALF, 0, 0], col: 0xd8fff0, lid: CH.GLOW, alpha: 0.8 });
   // rotating rim light ring (parts.ring) + static glow band
   k.bone('ring', 'body', [0, RIM, 0], null, { rigid: true });
   const N = 16;

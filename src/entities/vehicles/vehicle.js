@@ -1206,15 +1206,16 @@ export const vehicles = registerSystem({
   },
 
   /**
-   * ufoSecretSite() → {x, y, z, poi} | null — where the hidden UFO stands (the countryside farm
-   * the UFO controller picks; the same rule for sky events / missions). null before the world
-   * has its POIs.
+   * ufoSecretSite() → {x, y, z, id: 'ufo_site', poi} | null — the field where the hidden UFO
+   * lands on clear nights (near the first farm by id; `poi` = that POI's id). One rule for the
+   * UFO controller, sky events and missions. null when the world has no suitable site.
    */
   ufoSecretSite() {
     const f = classes.get('ufo');
     const C = f && f.Controller;
     try {
-      return C && typeof C.secretSite === 'function' ? C.secretSite() : null;
+      const s = C && typeof C.secretSite === 'function' ? C.secretSite() : null;
+      return s ? { x: s.x, y: s.y, z: s.z, id: s.id || 'ufo_site', poi: s.poi !== undefined ? s.poi : null } : null;
     } catch (err) {
       reportError(err, 'vehicles', 'ufoSecretSite');
       return null;

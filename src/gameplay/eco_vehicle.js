@@ -95,28 +95,17 @@ export function upgradePrice(id, kind, level, poi) {
 export function applyUpgrades(v, up) {
   if (!v || !up) return;
   try {
-    const ctl = v.controller;
-    const T = ctl && ctl.tune;
-    if (T && typeof T === 'object') {
-      if (!T._mgBase) T._mgBase = { power: T.power, accel: T.accel, vmax: T.vmax, braking: T.braking, mu: T.mu, gearTop: T.gearTop && T.gearTop.slice ? T.gearTop.slice() : null };
-      const B = T._mgBase;
-      const e = up.engine | 0;
-      const pw = 1 + 0.14 * e;
-      const top = 1 + 0.05 * e;
-      if (Number.isFinite(B.power)) T.power = B.power * pw;
-      if (Number.isFinite(B.accel)) T.accel = B.accel * (1 + 0.1 * e);
-      if (Number.isFinite(B.vmax)) T.vmax = B.vmax * top;
-      if (B.gearTop && T.gearTop && T.gearTop.length === B.gearTop.length) for (let i = 0; i < B.gearTop.length; i++) T.gearTop[i] = B.gearTop[i] * top;
-      if (Number.isFinite(B.braking)) T.braking = B.braking * (1 + 0.15 * (up.brakes | 0));
-      if (Number.isFinite(B.mu)) T.mu = B.mu * (1 + 0.06 * (up.tyres | 0));
-    }
+    // performance multipliers over stock through the official vehicle API (docs/api/vphys.md)
+    const e = Math.max(0, up.engine | 0);
     const a = Math.max(0, Math.min(3, up.armor | 0));
-    if (!v._mgBaseHealth) v._mgBaseHealth = v.maxHealth;
-    const want = Math.round(v._mgBaseHealth * ARMOR_MUL[a]);
-    if (want !== v.maxHealth && Number.isFinite(want)) {
-      const frac = v.maxHealth > 0 ? v.health / v.maxHealth : 1;
-      v.maxHealth = want;
-      if (!v.wrecked) v.health = Math.max(1, Math.round(want * frac));
+    if (typeof v.setTuning === 'function') {
+      v.setTuning({
+        power: 1 + 0.14 * e,
+        vmax: 1 + 0.05 * e,
+        braking: 1 + 0.15 * Math.max(0, up.brakes | 0),
+        grip: 1 + 0.06 * Math.max(0, up.tyres | 0),
+        armor: ARMOR_MUL[a],
+      });
     }
     if (up.nitro) v.nitro = true;
     if (up.color !== undefined && up.color !== null && v.model && v.model.setColor) {

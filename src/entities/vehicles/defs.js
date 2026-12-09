@@ -391,7 +391,8 @@ const list = [
   def('apc', '陸上防衛隊', 'イワガメ', 'tank', 'apc', [6.6, 2.8, 2.5], 14500, 95, 2.8, {
     name: '装甲車「岩亀」', wheelRadius: 0.55, clearance: 0.5,
     axles: [axle(2.1, 2.3, 0.55, 0.38, 1, true), axle(0.85, 2.3, 0.55, 0.38, 1, true), axle(-0.75, 2.3, 0.55, 0.38, 0, true), axle(-2.0, 2.3, 0.55, 0.38, 0, true)],
-    seats: [{ x: -0.5, y: 1.0, z: 1.55, role: 'driver', h: 1.35 }, { x: 0, y: 1.0, z: 0.2, role: 'gunner', h: 1.62 }, { x: -0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }],
+    seats: [{ x: -0.5, y: 1.0, z: 1.55, role: 'driver', h: 1.35 }, { x: 0, y: 1.0, z: 0.2, role: 'gunner', h: 1.62 }, { x: -0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -1.3, role: 'passenger', h: 1.2 },
+      { x: -0.5, y: 0.75, z: -2.35, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -2.35, role: 'passenger', h: 1.2 }],
     doors: 0, engine: 'tank', price: 0, rarity: 0, colors: PALETTES.military, districts: ['military'], spawn: { traffic: 0, parked: 0.05 },
     flags: { armored: true, wheels: 8, noDoors: true, hatch: true, amphibious: true },
   }),

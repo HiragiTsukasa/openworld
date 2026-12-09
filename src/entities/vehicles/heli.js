@@ -108,6 +108,7 @@ export class HeliController {
     this.rotorAngle = 0;
     this.tailAngle = 0;
     this.noHold = false;
+    this.airSpawn = false; // spawned in flight: the engine keeps running until it lands / is flown
     this.searchOn = null; // null = automatic (night), true / false = forced
     this.searchTarget = null;
     this.ownsSpecial1 = this.style !== 'hover';
@@ -252,6 +253,10 @@ export class HeliController {
     if (ap.active && player && stick > 0.25) ap.stop();
     const useAp = ap.active && (running || this.autorotating);
     if (ap.active) v._engineIdle = 0; // an engaged autopilot is in use (vphys idles engines off)
+    else if (this.airSpawn) {
+      if (this.landed || v.driver) this.airSpawn = false;
+      else v._engineIdle = 0; // hovering where it was spawned, waiting for its crew / orders
+    }
     const yaw = f.heading;
     const hfx = Math.sin(yaw);
     const hfz = Math.cos(yaw);
@@ -491,6 +496,37 @@ export class HeliController {
 
   onEnter(entity, seat) {
     if (seat === 0 && entity === G.player) this.autopilot.stop();
+  }
+
+  /**
+   * spawnAirborne({speed}) — G.vehicles.spawn(id, {airborne: true}): rotor at speed, hovering
+   * (altitude + position hold) where it was spawned, or moving along the spawn yaw at `speed`.
+   */
+  spawnAirborne(o) {
+    const v = this.v;
+    const body = v.body;
+    if (!body) return;
+    this.rpm = 1;
+    this.rpmAbs = 1;
+    this.collective = 0.6;
+    this.landed = false;
+    this.airborne = true;
+    this.airSpawn = true;
+    this.altHold = true;
+    this.altY = v.pos.y;
+    this.posHold = false;
+    this.prevVy = 0;
+    this.agl = 80;
+    this.noHold = true;
+    v.grounded = false;
+    const V = o && Number.isFinite(o.speed) ? clamp(o.speed, 0, this.vmax) : 0;
+    if (V > 0) {
+      const vx = Math.sin(v.yaw) * V;
+      const vz = Math.cos(v.yaw) * V;
+      body.setLinvel({ x: vx, y: 0, z: vz }, true);
+      v.velocity.set(vx, 0, vz);
+      v.speed = V;
+    }
   }
 
   onExit() {

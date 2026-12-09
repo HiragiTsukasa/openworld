@@ -220,11 +220,6 @@ export class TankController {
       return Math.abs(wrapPi(this.aimYaw - this.turretYaw)) < 0.018 && Math.abs(this.aimPitch - this.barrelPitch) < 0.012;
     };
     this.shellSpeed = PROJECTILES[this.apc ? 'ac' : 'shell'].speed;
-    // ---- seats: the apc carries 6 -------------------------------------------------------------------
-    if (this.apc && v.seats && v.seats.length < 6) {
-      const add = [[-0.5, 0.75, -2.35], [0.5, 0.75, -2.35]];
-      for (let i = 0; i < add.length && v.seats.length < 6; i++) v.seats.push({ pos: new THREE.Vector3(add[i][0], add[i][1], add[i][2]), role: 'passenger', occupant: null, door: -1 });
-    }
     // ---- amphibious -----------------------------------------------------------------------------
     this.handlesWater = !!(def.flags && def.flags.amphibious);
     this.hydro = this.handlesWater ? new Hydro(v, { waterline: model.waterline || 1.12 }) : null;
@@ -1093,16 +1088,7 @@ export const vehicleTank = registerSystem({
     return c;
   },
   init() {
-    // the apc carries 6: two more troop seats on the def (so models, seat counts and AI agree)
-    try {
-      const defs = G.vehicles && G.vehicles.defs;
-      const apc = defs && (defs.apc || (typeof defs.get === 'function' ? defs.get('apc') : null));
-      if (apc && Array.isArray(apc.seats) && apc.seats.length < 6 && !Object.isFrozen(apc.seats)) {
-        apc.seats.push({ x: -0.5, y: 0.75, z: -2.35, role: 'passenger', h: 1.2 }, { x: 0.5, y: 0.75, z: -2.35, role: 'passenger', h: 1.2 });
-      }
-    } catch (err) {
-      reportError(err, 'vehicleTank', 'apcSeats');
-    }
+    // (the apc's 6 seats are part of its definition: defs.js)
     const reg = G.vehicles && (G.vehicles.registerClass || null);
     if (reg) {
       G.vehicles.registerClass('tank', TankController);
