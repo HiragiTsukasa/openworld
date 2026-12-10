@@ -353,6 +353,9 @@ export default async (page, h) => {
         const h0 = window.__polHome;
         G.police.reset();
         G.vehicles.clear();
+        // every episode starts on the same clean street: a pole / barricade knocked into the road by the units of
+        // an earlier check (or episode) is a static obstacle the van has to back away from and drive round
+        if (G.props && G.props.reset) G.props.reset();
         P.teleport(h0.x, NaN, h0.z, 0);
         G.debug.settle(8000);
         G.debug.advance(0.3, { render: false });
@@ -381,7 +384,7 @@ export default async (page, h) => {
             if (Math.abs(t - Math.round(t)) < 0.01) out.trace.push(Math.round(d) + '/' + Math.round(Math.abs(van.v.speed || 0)) + '/' + van.state + '/' + (van.driver ? van.driver.mode : '-') + (Math.abs(van.v.speed || 0) < 1 && van.driver && van.driver.describe ? ' [' + van.driver.describe() + ' arrived=' + !!van.driver.arrived + ' route=' + !!van.driver.route + ']' : ''));
           }
         }
-        if (out.arriveT > 0) delete out.trace; // kept for a failure report only
+        if (out.arriveT > 0 && out.arriveT <= 12) delete out.trace; // kept for a failure report only
         out.minD = Math.round(out.minD);
         out.fastHeavy = (G.police.stats().fastHeavy || 0) - f0;
         out.first = G.police.stats().firstResponse[4];
