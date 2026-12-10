@@ -128,7 +128,7 @@ async function run(page, h) {
     if (!(r.worst >= 40)) continue;
     r.firstWorst = r.worst;
     r.worst = await h.evalG(async (G, a) => {
-      const rec0 = G.landmarks.get(a.id);
+      const rec0 = G.landmarks.get(a.id).bounds; // {cx, cz, …} (the list entries carry cx / cz directly)
       let far = null;
       let fd = 0;
       for (const o of G.landmarks.list) {

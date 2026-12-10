@@ -65,6 +65,7 @@ export class Run {
     this.chatterI = 0;
     this.detect = 0;
     this.stealthT = 0;
+    this.stealthBlown = null;
     this.guardT = {};
     this.restoring = false;
     this.result = null;
@@ -692,6 +693,7 @@ export class Run {
         this.detect = 0;
         safe(cfg.onSpotted, 'onSpotted', this);
         this.stealthOff = this.step;
+        this.stealthBlown = cfg.group;
         return null;
       }
       return cfg.reason || '見つかってしまった';
@@ -710,8 +712,20 @@ export class Run {
       return true;
     }
     if (!this.step || !this.ob) return false;
+    // a blown stealth step is a firefight: the bot defends itself like a player would (drops the
+    // guards that turned on it) instead of finishing this and the next objectives in their volley
+    if (this.stealthBlown) this._botDefend(this.stealthBlown);
     if (this.ob.bot) safe(this.ob.bot, 'bot:' + this.step.type, this, this.st, this.st.step);
     return true;
+  }
+
+  _botDefend(key) {
+    const P = G.player;
+    if (!P || !G.combat || !G.combat.dealDamage) return;
+    for (const e of this.group(key)) {
+      if (!e || isDown(e) || e.target !== P) continue;
+      safe(() => G.combat.dealDamage(e, 5000, { type: 'melee', instigator: P, source: P, zone: 'head' }), 'botDefend');
+    }
   }
 
   botMove(x, z, o) {

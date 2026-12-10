@@ -436,6 +436,10 @@ export default async (page, h) => {
     G.ui.banner('東の平野', null, { style: 'area' }); // waits for the race intro
     G.ui.notify('ムゲンFM', { icon: 'radio', sub: 'シティポップ' });
     G.ui.objective('レースに勝て', { sub: 'CP 1/6' });
+    // the layout scenes below only need the two stars: with a live pursuit the officers reach the
+    // parked player after some seconds (seed- and order-dependent) and pull him out of the car /
+    // helicopter in the middle of a measurement — the police look away for these scenes
+    G.police.setIgnorePlayer(true);
     G.police.setLevel(2);
     G.debug.advance(0.1, { render: false });
     return !!ok && !!G.activities.active;
@@ -471,6 +475,7 @@ export default async (page, h) => {
     G.ui.objective('テスト車に乗れ', { sub: '残り 02:45' });
     G.ui.notify('テッコツロック', { icon: 'radio', sub: 'ロック' });
     G.ui.subtitle('相手は黒鉄レーシングの見習い二人。2位以内でゴールしなさい。', { speaker: 'ミサキ', duration: 6 });
+    G.police.setIgnorePlayer(true); // (the race un-ignored the player when it stopped)
     G.police.setLevel(2);
     const T = G.transit && G.transit.taxi;
     if (T && T._meter) T._meter(true);
@@ -504,6 +509,15 @@ export default async (page, h) => {
     const v = G.debug.spawnVehicle('helicopter', { pos: { x: P.pos.x + 6, y: G.world.heightAt(P.pos.x + 6, P.pos.z) + 1, z: P.pos.z } });
     if (v) G.debug.enterVehicle(v);
     G.debug.advance(0.6, { render: false });
+    // police radio chatter (wanted 2) arrives at random: the plain heli layout is measured without
+    // it, then a police line is shown on purpose (below)
+    const sub0 = G.ui.subtitle;
+    window.__uiSub0 = sub0;
+    G.ui.subtitle = function (t, o) {
+      if (o && o.speaker === '警察無線') return undefined;
+      return sub0.apply(this, arguments);
+    };
+    G.ui.subtitle(null);
     G.ui.notify('ムゲンFM', { icon: 'radio', sub: 'シティポップ' });
     G.ui.banner('セントラル', null, { style: 'area' });
     G.debug.advance(0.5);
@@ -511,14 +525,59 @@ export default async (page, h) => {
     const lift = G.touch.button('lift');
     return { ctx: G.input.context, chip: !!chip, kbd: !!(chip && chip.querySelector('kbd')), lift: !!(lift && !lift.classList.contains('mg-hidden')) };
   });
-  h.assert(heli.chip && !heli.kbd && heli.lift, 'heli on touch: job chip without [J], collective slider shown ' + JSON.stringify(heli));
-  const hs = await sample('heli', [0, 1, 1.5]);
+  const unwrapSub = () =>
+    h.evalG((G) => {
+      if (window.__uiSub0) G.ui.subtitle = window.__uiSub0;
+      delete window.__uiSub0;
+    });
+  let hs;
+  try {
+    h.assert(heli.chip && !heli.kbd && heli.lift, 'heli on touch: job chip without [J], collective slider shown ' + JSON.stringify(heli));
+    hs = await sample('heli', [0, 1, 1.5]);
+  } finally {
+    await unwrapSub();
+  }
   h.assert(hs.hits.length === 0, 'heli: job chip, radio, banner, wanted 2, activity panel clear of each other and the touch buttons ' + hs.hits.join(' || '));
   h.assert(has(hs.blocks, ['jobchip', 'radio', 'banner', 'wanted', 'actpanel', 'ctl']), 'heli layout check saw every block (' + [...hs.blocks].join(',') + ')');
+  // a police radio line lifts the radio popup: with the tall heli controls there is no room for
+  // subtitle + radio popup + job chip under the stage, so the popup (lowest priority) yields and
+  // the chip moves clear of the subtitle at once
+  await h.evalG((G) => {
+    G.ui.notify('ムゲンFM', { icon: 'radio', sub: 'シティポップ' });
+    G.debug.advance(0.3, { render: false });
+    G.ui.subtitle('本部より各車、セントラルで暴走ヘリの通報。付近の車両は急行せよ', { speaker: '警察無線', duration: 5 });
+  });
+  const hs2 = await sample('heli+sub', [0, 0.6]);
+  h.assert(hs2.hits.length === 0, 'heli + police radio subtitle: job chip, radio popup and subtitle never overlap ' + hs2.hits.join(' || '));
+  h.assert(hs2.shots.every((r) => r.items.some((x) => x.startsWith('jobchip:')) && r.items.some((x) => x.startsWith('subtitle:'))), 'heli + subtitle: the job chip stays on screen next to the subtitle (' + hs2.shots.map((r) => r.items.filter((x) => /^(jobchip|subtitle|radio):/.test(x)).join(' ')).join(' | ') + ')');
+  // the shown chip takes a real touch and starts the shift; hidden again, it takes no pointer
+  // events (an invisible chip left over a free slot once swallowed the pinch on the full map)
+  const chipAt = await page.evaluate(() => {
+    const c = document.querySelector('.mis-jobchip.on');
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const e = document.elementFromPoint(x, y);
+    return { x, y, top: !!(e && e.closest('.mis-jobchip') === c) };
+  });
+  h.assert(chipAt && chipAt.top, 'heli: the shown job chip is the touch target at its place ' + JSON.stringify(chipAt));
+  await down(21, chipAt.x, chipAt.y);
+  await up(21);
+  await page.waitForFunction(() => !document.querySelector('.mis-jobchip.on'), null, { timeout: 5000 }).catch(() => {});
+  const chipTap = await h.evalG((G, a) => {
+    const c = document.querySelector('.mis-jobchip');
+    const e = document.elementFromPoint(a.x, a.y);
+    const out = { job: G.missions.work ? G.missions.work.def.id : null, shown: c.classList.contains('on'), pe: getComputedStyle(c).pointerEvents, under: !!(e && e.closest('.mis-jobchip')) };
+    if (G.missions.work) G.missions.endJob('abort');
+    return out;
+  }, chipAt);
+  h.assert(chipTap.job && !chipTap.shown && chipTap.pe === 'none' && !chipTap.under, 'heli: a touch on the job chip starts the shift, the hidden chip takes no touches ' + JSON.stringify(chipTap));
   await pin.evaluate((n) => n.remove());
   await h.evalG((G) => {
     G.activities.widgets.panel.hide();
     if (G.player.vehicle) G.player.exitVehicle({ instant: true });
+    G.police.setIgnorePlayer(false);
     G.police.setLevel(0);
     G.ui.banner(null);
     G.debug.advance(1, { render: false });

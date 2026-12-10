@@ -287,26 +287,47 @@ export default async (page, h) => {
     const out = {};
     G.debug.resetState();
     N.clear();
+    // The rate limiter is shared by every automatic headline. Unrelated world reactions (a wreck
+    // left by a mission, a fire, a stock swing, the ambient drip …) are kept out of the measured
+    // window, and headlines other modules post directly (N.post bypasses the limiter by design:
+    // ambulance / fire brigade bulletins) are not counted — only automatic entries are.
+    const MINE = { explosion: 1, explosions: 1, chase: 1, escape: 1, weather_rain: 1, weather_clear: 1 };
+    const auto0 = N.auto;
+    out.dropped = [];
+    N.auto = function (kind, data, force) {
+      if (!MINE[kind]) {
+        out.dropped.push(kind);
+        return null;
+      }
+      return auto0.call(this, kind, data, force);
+    };
+    const autos = () => N.feed.filter((e) => e.auto);
     const P = G.player.pos;
-    for (let i = 0; i < 3; i++) G.events.emit('explosion', { pos: { x: P.x, y: P.y, z: P.z }, radius: 4 });
-    G.debug.advance(5, { render: false });
-    out.boom = N.feed.length === 1 && N.feed[0].category === 'crime';
-    // rate limit: a second automatic headline within the gap is dropped
-    G.police.setLevel(3);
-    G.debug.advance(0.2, { render: false });
-    out.limited = N.feed.length === 1;
-    G.police.reset();
-    G.debug.advance(60, { render: false });
-    const n1 = N.feed.length;
-    G.police.setLevel(3);
-    G.debug.advance(0.2, { render: false });
-    out.chase = N.feed.length === n1 + 1 && N.feed[0].category === 'crime' && N.feed[0].text !== N.feed[N.feed.length - 1].text;
-    G.police.reset();
-    G.debug.advance(25, { render: false });
-    G.debug.setWeather('rain');
-    G.debug.advance(1, { render: false });
-    out.weather = N.feed.some((e) => e.category === 'weather');
-    G.debug.setWeather('clear');
+    try {
+      for (let i = 0; i < 3; i++) G.events.emit('explosion', { pos: { x: P.x, y: P.y, z: P.z }, radius: 4 });
+      G.debug.advance(5, { render: false });
+      const boom = autos();
+      out.boom = boom.length === 1 && boom[0].category === 'crime';
+      // rate limit: a second automatic headline within the gap is dropped
+      G.police.setLevel(3);
+      G.debug.advance(0.2, { render: false });
+      out.limited = autos().length === 1 && N.state().gap > 0;
+      G.police.reset();
+      G.debug.advance(60, { render: false });
+      const n1 = autos().length;
+      G.police.setLevel(3);
+      G.debug.advance(0.2, { render: false });
+      const chase = autos();
+      out.chase = chase.length === n1 + 1 && chase[0].category === 'crime' && chase[0].text !== chase[chase.length - 1].text;
+      G.police.reset();
+      G.debug.advance(25, { render: false });
+      G.debug.setWeather('rain');
+      G.debug.advance(1, { render: false });
+      out.weather = autos().some((e) => e.category === 'weather');
+      G.debug.setWeather('clear');
+    } finally {
+      N.auto = auto0;
+    }
     // story headline bypasses the limit
     const n0 = N.feed.length;
     G.events.emit('mission:complete', { mission: G.missions.get('s05'), medal: 3, time: 100, replay: false });
@@ -333,7 +354,7 @@ export default async (page, h) => {
     out.unread = N.unread > 0;
     return out;
   });
-  h.log('news: ' + nw.sample.join(' / '));
+  h.log('news: ' + nw.sample.join(' / ') + (nw.dropped.length ? '  (unrelated automatic kinds kept out: ' + nw.dropped.join(',') + ')' : ''));
   h.assert(nw.boom && nw.limited && nw.chase, 'news reacts to explosions / chases with rate limiting ' + JSON.stringify([nw.boom, nw.limited, nw.chase, nw.cats]));
   h.assert(nw.weather && nw.story && nw.radio && nw.unread, 'news: weather, story headlines, radio bulletin, unread count ' + JSON.stringify([nw.weather, nw.story, nw.radio, nw.unread]));
 

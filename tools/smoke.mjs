@@ -10,8 +10,9 @@
 //
 // Isolation: all scenarios share one page. Before each scenario the harness runs the standard
 // reset (h.reset({full: true, seed}) in tools/lib.mjs: menus / missions / gadgets ended, wanted
-// level cleared, player on foot at home and settled, boot flags / time / weather / quality
-// restored, non-persistent vehicles removed, G.debug.resetState()) and seeds Math.random with a
+// level cleared, owned gadgets and cash back to their boot values, player on foot at home and
+// settled, boot flags / time of day / weather / quality restored, non-persistent vehicles
+// removed, G.debug.resetState() — which also resets the inventory) and seeds Math.random with a
 // hash of the scenario file name; after each scenario it runs the light reset.
 //   --ordered     run the filtered scenarios in the order the filters are given (a filter may
 //                 repeat), e.g. `--ordered 88_sandbox 89_photo 67_vspecial2` — to reproduce

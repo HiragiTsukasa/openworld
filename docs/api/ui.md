@@ -271,8 +271,15 @@ outside the flow (bottom stack) and hidden while a non-area banner shows.
   horizontal placement and toggles visibility (`visible()` overrides the default `display` /
   `mg-hidden` test; call `G.hud.relayout()` after show / hide when only a class changes).
 * `G.hud.stage` (read-only, px of the full-frame layers): `{w, h, top, baseTop, objTop, objBottom,
-  free, trBottom, stackTop, bannerTop, bannerBottom, sab}`. Markers keep distance pins between
-  `objBottom` and `stackTop`; the job chip and the activity widgets read `free`.
+  free, trBottom, stackTop, bannerTop, bannerBottom, sab, rev}`. Markers keep distance pins between
+  `objBottom` and `stackTop`; the job chip and the activity widgets read `free`. `rev` is the
+  layout revision (bumped on every re-measure): free-floating owners re-place themselves when it
+  changes (the job chip does, so a subtitle that lifts the radio popup never leaves them overlapping).
+* `G.hud.hideRadio()` → bool: dismisses the radio popup now. It is the lowest-priority block of the
+  bottom stack; an owner that finds no room next to it (job chip over a subtitle under tall heli
+  controls) asks it to yield. With no slot at all the job chip itself waits out of sight
+  (`.mis-jobchip.wait`). A district (`area`) banner that no longer fits when a subtitle / prompt
+  arrives ends at once.
 * CSS vars on `#ui`: `--mg-tr-b`, `--mg-stage-top`, `--mg-stack-top`, `--mg-stack-b`,
   `--mg-bot-x` (and `--mg-ctl-h` from touch.js); on the HUD root: `--mg-flow-top`, `--mg-radio-b`.
 * Vehicle block reads `v.hud` when a vehicle provides it: `{boost, altitude, vspeed, stall,

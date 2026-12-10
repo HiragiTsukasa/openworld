@@ -69,7 +69,10 @@ export default async (page, h) => {
     await clickButton(p, 'はじめる');
     await waitFor(p, () => { const G = window.__game; return !G.menus.titleShown && !G.menus.loading && G.input.context === 'foot'; }, null, 240000, 'the game after はじめる');
     const f0 = await p.evaluate(() => window.__game.time.frame);
+    // liveness, not frame rate: software WebGL on a loaded machine may render < 2 fps on this
+    // full-quality page, so wait for the frames themselves (bounded) instead of a fixed 2.5 s
     await p.waitForTimeout(2500);
+    await p.waitForFunction((f0) => window.__game.time.frame - f0 > 5, f0, { timeout: 60000, polling: 250 }).catch(() => {});
     const live = await p.evaluate((f0) => {
       const G = window.__game;
       const c = G.renderer.canvas;
