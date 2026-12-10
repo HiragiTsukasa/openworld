@@ -550,7 +550,10 @@ export function* placeChunk(cd, env) {
           P.add('planter', 0, q.x, q.z, along, { r: 0.75 });
           at(0, q);
           if (hk < 3) P.add('bench', hk & 1, q.x, q.z, rot(1), { r: 0.85 });
-          else if (hk === 3) P.add('bicycle_rack', 0, q.x, q.z, along, { r: 0.8 });
+          // (the 3 m rack runs ALONG the kerb between the two planters — its long axis is local X, so
+          // it takes the bench's yaw: laid across the sidewalk it reached 0.7 m into the kerb lane,
+          // where a bus stopping over the low rail sat on it and could not pull away)
+          else if (hk === 3) P.add('bicycle_rack', 0, q.x, q.z, rot(1), { r: 0.8 });
           else P.add('trash_bin', 0, q.x, q.z, rot(-1), { r: 0.3 });
         });
       }
