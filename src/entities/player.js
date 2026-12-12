@@ -556,6 +556,12 @@ export const player = registerSystem({
     // the blast of an explosive punch never hurts the puncher
     if (type === 'explosion' && S.punchGuard > 0 && info.instigator === this) return 0;
     let dmg = n;
+    if (type === 'fall' && dmg > 15) {
+      // tumbling into deep water (bailing out of a boat, off a pier) hurts far less
+      const wl = waterAt(this.pos.x, this.pos.z);
+      const bed = G.world && G.world.heightAt ? G.world.heightAt(this.pos.x, this.pos.z) : NaN;
+      if (Number.isFinite(wl) && (!Number.isFinite(bed) || wl - bed > C.SWIM_ENTER * this.scale)) dmg = 15;
+    }
     if (this.armor > 0 && type !== 'fall' && type !== 'drown') {
       const absorbed = Math.min(this.armor, dmg * 0.7);
       this.armor -= absorbed;
