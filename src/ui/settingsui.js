@@ -57,6 +57,7 @@ const CSS = `
 .mg-set-act .tx b{display:block;font-size:15px}
 .mg-set-act .tx span{display:block;font-size:12px;color:var(--mg-dim);margin-top:2px}
 .mg-set-act .mg-btn{flex:none}
+.mg-set-act .mg-btn.sm{min-height:44px}
 .mg-set-ver{margin:18px 0 4px;text-align:center;font-size:11px;color:rgba(255,255,255,.35);letter-spacing:.1em}
 `;
 

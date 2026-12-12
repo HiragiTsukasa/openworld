@@ -271,6 +271,235 @@ export default async (page, h) => {
     G.debug.advance(1 / 60, { render: false });
   });
 
+  // ---- release QA (rel-touch): stick ring clearance, bicycle cluster, stale pill, tap-through ----
+  // every button of every layout (hidden ones forced visible for the measurement) stays clear of the
+  // idle joystick ring at 360 / 390 / 412 px, right- and left-handed; buttons that can show together
+  // never overlap each other
+  const vp0 = page.viewportSize();
+  const ringHits = [];
+  let bikeInfo = null;
+  for (const [vw, vh] of [[360, 640], [360, 780], [390, 844], [412, 915]]) {
+    await page.setViewportSize({ width: vw, height: vh });
+    await page.waitForTimeout(150);
+    for (const lh of [false, true]) {
+      const r = await h.evalG((G, a) => {
+        G.settings.set('leftHanded', a.lh);
+        G.touch.relayout();
+        const p = G.player;
+        const hits = [];
+        let bike = null;
+        const ride = (id) => {
+          if (p.vehicle) p.exitVehicle({ instant: true });
+          const v = G.vehicles.spawn(id, { pos: { x: p.pos.x + 5, y: p.pos.y + 0.6, z: p.pos.z } });
+          p.enterVehicle(v, 0, { instant: true, force: true });
+          G.debug.advance(0.1, { render: false });
+          return v;
+        };
+        for (const c of ['foot', 'car', 'bike', 'bicycle', 'boat', 'tank', 'heli', 'plane', 'ufo', 'passenger']) {
+          let v = null;
+          if (c === 'bicycle' || c === 'ufo') v = ride(c);
+          else {
+            if (p.vehicle) p.exitVehicle({ instant: true });
+            G.input.setContext(c);
+            G.debug.advance(1 / 60, { render: false });
+          }
+          const joy = document.querySelector('.mg-controls .mg-joy').getBoundingClientRect();
+          const set = [...document.querySelectorAll('.mg-controls .mg-ctl-set')].find((n) => !n.classList.contains('mg-hidden'));
+          const bs = [];
+          for (const n of set ? set.querySelectorAll('.mg-tb') : []) {
+            const was = n.classList.contains('mg-hidden');
+            n.classList.remove('mg-hidden');
+            const b = n.getBoundingClientRect();
+            if (was) n.classList.add('mg-hidden');
+            if (b.width) bs.push({ name: n.getAttribute('aria-label') + (was ? '(h)' : ''), b, was, pill: n.classList.contains('pill') });
+          }
+          const ov = (A, B) => Math.min(A.right, B.right) - Math.max(A.left, B.left) > 0.5 && Math.min(A.bottom, B.bottom) - Math.max(A.top, B.top) > 0.5;
+          if (!joy.width && c !== 'passenger') hits.push(c + ': no joystick ring');
+          for (const x of bs) if (!x.pill && ov(x.b, joy)) hits.push(c + ': ' + x.name + ' × stick');
+          for (let i = 0; i < bs.length; i++)
+            for (let j = i + 1; j < bs.length; j++) if (!bs[i].pill && !bs[j].pill && !(bs[i].was && bs[j].was) && ov(bs[i].b, bs[j].b)) hits.push(c + ': ' + bs[i].name + ' × ' + bs[j].name);
+          if (c === 'bicycle') {
+            const hud = document.querySelector('.mg-hud');
+            const gear = hud && hud.querySelector('.mg-gear');
+            const nz = hud && hud.querySelector('.mg-vrow.nz');
+            bike = {
+              ctx: G.input.context,
+              // 撃つ (drive-by) appears only while armed — the combat module's label, not the layout
+              shown: bs.filter((x) => !x.was && !x.pill && !(x.name === '撃つ' && (G.input.getActionLabel('attack') || {}).visible)).map((x) => x.name).sort().join(','),
+              gone: ['nitro', 'handbrake', 'radio', 'lights'].filter((id) => !G.touch.button(id)).length,
+              gear: gear ? getComputedStyle(gear).display : 'none',
+              nitro: nz ? getComputedStyle(nz).display : 'none',
+            };
+          }
+          if (v) {
+            p.exitVehicle({ instant: true });
+            G.vehicles.despawn(v);
+          }
+        }
+        G.input.setContext('foot');
+        return { hits, bike };
+      }, { lh });
+      for (const x of r.hits) ringHits.push(vw + 'x' + vh + (lh ? ' LH ' : ' ') + x);
+      if (r.bike && vw === 390 && !lh) bikeInfo = r.bike;
+    }
+  }
+  await page.setViewportSize(vp0);
+  await page.waitForTimeout(150);
+  await h.evalG((G) => {
+    G.settings.set('leftHanded', false);
+    G.touch.relayout();
+    G.debug.advance(1 / 60, { render: false });
+  });
+  h.assert(ringHits.length === 0, 'touch layouts: no button over the joystick ring or another button (foot/car/bike/bicycle/boat/tank/heli/plane/UFO/passenger × 4 sizes × handedness) ' + ringHits.slice(0, 8).join(' | '));
+  h.assert(
+    bikeInfo && bikeInfo.ctx === 'bike' && bikeInfo.shown === 'こぐ,ブレーキ,ベル,視点,降りる' && bikeInfo.gone === 4 && bikeInfo.gear === 'none' && bikeInfo.nitro === 'none',
+    'bicycle: reduced cluster こぐ / ブレーキ / ベル / 降りる / 視点, no gear chip or nitro bar ' + JSON.stringify(bikeInfo)
+  );
+
+  // 乗る through the interaction: once seated the pill is gone (G.interaction.current === null) and a
+  // camera drag starting where it was turns the camera
+  const ride0 = await h.evalG((G) => {
+    const p = G.player;
+    G.input.setActionLabel('interact', null);
+    const v = G.vehicles.spawn('sedan', { pos: { x: p.pos.x + Math.sin(p.yaw) * 3.2, y: p.pos.y + 0.6, z: p.pos.z + Math.cos(p.yaw) * 3.2 }, yaw: p.yaw + Math.PI / 2 });
+    window.__smokeCar = v;
+    G.debug.advance(0.6, { render: false });
+    G.interaction.refresh();
+    G.debug.advance(0.1, { render: false });
+    const n = G.touch.button('interact');
+    const r = n.getBoundingClientRect();
+    return { cur: G.interaction.current && G.interaction.current.id, shown: !n.classList.contains('mg-hidden'), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  const ride1 = await h.evalG((G) => {
+    G.interaction.trigger();
+    for (let i = 0; i < 30 && G.player.state !== 'vehicle'; i++) G.debug.advance(0.1, { render: false });
+    G.debug.advance(0.5, { render: false });
+    const n = G.touch.button('interact');
+    return { state: G.player.state, ctx: G.input.context, cur: G.interaction.current, hidden: !n || n.classList.contains('mg-hidden'), act: G.ui.root.classList.contains('mg-act-on') };
+  });
+  const yaw0 = await h.evalG((G) => G.cameraRig.yaw);
+  await down(13, ride0.x, ride0.y);
+  await move(13, ride0.x - 40, ride0.y + 4);
+  await move(13, ride0.x - 90, ride0.y + 8);
+  const look = await h.evalG((G) => {
+    G.debug.advance(1 / 60, { render: false });
+    return { dx: G.input.look.dx };
+  });
+  await up(13);
+  const yaw1 = await h.evalG((G) => {
+    G.debug.advance(2 / 60, { render: false });
+    return G.cameraRig.yaw;
+  });
+  h.assert(ride0.cur === 'enter' && ride0.shown, '乗る offered by the pill next to a parked car ' + JSON.stringify(ride0));
+  h.assert(ride1.state === 'vehicle' && ride1.cur === null && ride1.hidden && !ride1.act, 'seated after 乗る: no stale interact pill while G.interaction.current is null ' + JSON.stringify(ride1));
+  h.assert(Math.abs(look.dx) > 0.01 || Math.abs(yaw1 - yaw0) > 0.01, 'a drag starting where the pill was turns the camera (' + look.dx + ', ' + (yaw1 - yaw0).toFixed(3) + ')');
+  await h.evalG((G) => {
+    if (G.player.vehicle) G.player.exitVehicle({ instant: true });
+    const v = window.__smokeCar;
+    if (v) G.vehicles.despawn(v);
+    window.__smokeCar = null;
+    G.input.setContext('foot');
+    G.debug.advance(0.3, { render: false });
+  });
+
+  // tap-through: the pill opens a list sheet on touch start; the click synthesised when the finger
+  // lifts must not hit the row that now lies under it (5 real taps); a fresh tap and el.click() work
+  await h.evalG((G) => {
+    const p = G.player;
+    const e = {
+      type: 'prop',
+      pos: p.pos.clone().set(p.pos.x + Math.sin(p.yaw) * 1.1, p.pos.y, p.pos.z + Math.cos(p.yaw) * 1.1),
+      radius: 0.3,
+      getInteractions: () => [
+        {
+          id: 'smoke_shop',
+          label: '買い物をする',
+          icon: 'cart',
+          priority: 90,
+          action: () => {
+            window.__smokeSel = 0;
+            G.ui.listPanel({
+              title: 'テスト商店',
+              items: Array.from({ length: 16 }, (_, i) => ({ id: 'i' + i, label: '商品 ' + (i + 1), desc: '説明', price: 120 })),
+              onSelect: () => window.__smokeSel++,
+            });
+          },
+        },
+      ],
+    };
+    G.entities.add(e);
+    window.__smokeCounter = e;
+  });
+  const tt = [];
+  for (let k = 0; k < 5; k++) {
+    const at = await h.evalG((G) => {
+      if (G.ui.panelOpen) G.ui.closePanel();
+      G.interaction.refresh();
+      G.debug.advance(0.1, { render: false });
+      const n = G.touch.button('interact');
+      const r = n.getBoundingClientRect();
+      return { label: G.interaction.current && G.interaction.current.label, x: r.left + r.width / 2, y: r.top + r.height / 2, shown: !n.classList.contains('mg-hidden') };
+    });
+    await down(14, at.x, at.y);
+    const mid = await h.evalG((G, a) => {
+      for (let i = 0; i < 6 && !G.ui.panelOpen; i++) G.debug.advance(1 / 60, { render: false });
+      const under = document.elementFromPoint(a.x, a.y);
+      return { open: G.ui.panelOpen, row: !!(under && under.closest('.mg-row,.mg-card')) };
+    }, at);
+    await up(14);
+    await page.waitForTimeout(60);
+    const res = await h.evalG((G) => {
+      G.debug.advance(2 / 60, { render: false });
+      return { open: G.ui.panelOpen, detail: !!document.querySelector('.mg-lp-detail'), sel: window.__smokeSel || 0 };
+    });
+    tt.push({ label: at.label, shown: at.shown, ...mid, ...res });
+  }
+  h.assert(
+    tt.every((r) => r.shown && r.label === '買い物をする' && r.open === 'list' && r.row && !r.detail && r.sel === 0),
+    'tap-through: 5/5 real taps on the pill open the sheet on its list page (row under the finger untouched) ' + JSON.stringify(tt)
+  );
+  const rowTap = await h.evalG(() => {
+    const r = document.querySelectorAll('.mg-lp .mg-row')[1].getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await down(15, rowTap.x, rowTap.y);
+  await up(15);
+  await page.waitForTimeout(60);
+  const rowOk = await h.evalG((G) => {
+    G.debug.advance(2 / 60, { render: false });
+    const touchDetail = !!document.querySelector('.mg-lp-detail');
+    G.ui.closePanel();
+    G.ui.listPanel({ title: 'クリック', items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], onSelect: () => (window.__smokeSel = 'click') });
+    document.querySelectorAll('.mg-lp .mg-row')[1].click();
+    const out = { touchDetail, click: window.__smokeSel };
+    if (G.ui.panelOpen) G.ui.closePanel();
+    G.entities.remove(window.__smokeCounter);
+    window.__smokeCounter = null;
+    G.interaction.refresh();
+    return out;
+  });
+  h.assert(rowOk.touchDetail && rowOk.click === 'click', 'after the guard a real row tap opens the detail and a scripted el.click() selects ' + JSON.stringify(rowOk));
+  // 44 px touch targets: list tabs, quantity -/+, segmented buttons, settings action buttons
+  const tgt = await h.evalG((G) => {
+    const lp = G.ui.listPanel({ title: 'T', tabs: [{ id: 'a', label: '車' }, { id: 'b', label: 'バイク' }], items: [{ id: 'q', label: 'Q', desc: 'd', price: 10, maxQty: 5 }] });
+    const tabH = [...document.querySelectorAll('.mg-lp .mg-tab')].map((n) => n.getBoundingClientRect().height);
+    if (lp && lp.showDetail) lp.showDetail('q');
+    const seg = G.ui.c.segmented([{ value: 1, label: '低' }, { value: 2, label: '高' }], { value: 1 });
+    const act = document.createElement('div');
+    act.className = 'mg-set-act';
+    act.appendChild(G.ui.c.button('削除', { size: 'sm' }));
+    G.ui.panelContainer.appendChild(seg.node);
+    G.ui.panelContainer.appendChild(act);
+    const hmin = (sel) => {
+      const l = [...document.querySelectorAll(sel)].map((n) => n.getBoundingClientRect().height);
+      return l.length ? Math.round(Math.min(...l)) : 0;
+    };
+    const out = { tab: tabH.length ? Math.round(Math.min(...tabH)) : 0, step: hmin('.mg-stepper .mg-icon-btn'), seg: hmin('.mg-seg-btn'), act: hmin('.mg-set-act .mg-btn') };
+    G.ui.closePanel();
+    return out;
+  });
+  h.assert(tgt.tab >= 44 && tgt.step >= 44 && tgt.seg >= 44 && tgt.act >= 44, 'touch targets >= 44 px: tabs, quantity -/+, segmented, settings buttons ' + JSON.stringify(tgt));
+
   // ---- full map: tap = waypoint, pinch = zoom, route ----------------------------------------------
   await h.evalG((G) => {
     G.ui.minimap.setWaypoint(null);
@@ -287,6 +516,12 @@ export default async (page, h) => {
     return { wp: !!G.ui.minimap.waypoint, marker: G.ui.marker.markers.has('waypoint'), card: !!document.querySelector('.mg-mv-card:not(.mg-hidden)') };
   });
   h.assert(wp.wp && wp.marker && wp.card, 'tapping the full map sets a waypoint (+ 3D marker, card) ' + JSON.stringify(wp));
+  const mapT = await h.evalG(() => {
+    const chips = [...document.querySelectorAll('.mg-mv-chip')].map((n) => n.getBoundingClientRect().height);
+    const x = document.querySelector('.mg-mv-card .mg-mv-ch .mg-icon-btn');
+    return { chip: chips.length ? Math.round(Math.min(...chips)) : 0, x: x ? Math.round(x.getBoundingClientRect().height) : 0 };
+  });
+  h.assert(mapT.chip >= 44 && mapT.x >= 44, 'map filter chips and the card close X are 44 px targets ' + JSON.stringify(mapT));
   const mx = frame.x + frame.w / 2;
   const my = frame.y + frame.h / 2;
   await down(11, mx - 30, my);

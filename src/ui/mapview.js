@@ -23,7 +23,7 @@ const CSS = `
 .mg-mv-chips.fr{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
 .mg-mv-chips.fl{-webkit-mask-image:linear-gradient(90deg,transparent,#000 36px);mask-image:linear-gradient(90deg,transparent,#000 36px)}
 .mg-mv-chips.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent,#000 36px,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,transparent,#000 36px,#000 calc(100% - 44px),transparent)}
-.mg-mv-chip{flex:none;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:17px;background:rgba(14,17,30,.72);
+.mg-mv-chip{flex:none;display:inline-flex;align-items:center;gap:6px;height:44px;padding:0 13px;border-radius:22px;background:rgba(14,17,30,.72);
   border:1px solid var(--mg-line);font-weight:800;font-size:13px;color:var(--mg-text);white-space:nowrap;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
   transition:background .15s,border-color .15s,transform .1s}
 .mg-mv-chip:active{transform:scale(.95)}
@@ -61,6 +61,8 @@ const CSS = `
 .mg-mv-legend.mg-hidden{display:none}
 .mg-mv-lh{display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;padding:8px 0;background:rgba(20,24,40,.98);z-index:1}
 .mg-mv-lh b{font-size:16px;font-weight:900}
+/* close X: 44 px target in the 36 px footprint */
+.mg-mv-lh .mg-icon-btn.sm,.mg-mv-ch .mg-icon-btn.sm{width:44px;height:44px;margin:-4px}
 .mg-mv-lg{font-size:11.5px;font-weight:800;color:var(--mg-dim);letter-spacing:.08em;margin:10px 0 6px}
 .mg-mv-li{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px}
 .mg-mv-lr{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;min-width:0}

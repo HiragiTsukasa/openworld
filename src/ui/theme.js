@@ -269,6 +269,20 @@ export function tabs(defs, opts) {
     node.appendChild(t);
   });
   if (items.length) h.select(o.active > 0 ? o.active : 0, true);
+  // overflow cue: fade the cut side(s) of a row wider than its sheet
+  const fade = () => {
+    const max = node.scrollWidth - node.clientWidth;
+    node.classList.toggle('mg-more-l', max > 2 && node.scrollLeft > 2);
+    node.classList.toggle('mg-more-r', max > 2 && node.scrollLeft < max - 2);
+  };
+  node.addEventListener('scroll', fade, { passive: true });
+  if (typeof ResizeObserver !== 'undefined') {
+    try {
+      new ResizeObserver(fade).observe(node);
+    } catch (_) {
+      /* ignore */
+    }
+  }
   return h;
 }
 
@@ -616,17 +630,21 @@ const BASE_CSS = `
 .mg-card-price{font:800 13px var(--mg-num);color:var(--mg-money)}
 .mg-card .mg-badge.corner{position:absolute;top:6px;right:6px}
 /* tabs / segmented */
-.mg-tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;pointer-events:auto;padding:2px 0 4px;flex:none}
+.mg-tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;pointer-events:auto;padding:0 0 2px;flex:none}
 .mg-tabs::-webkit-scrollbar{display:none}
-.mg-tab{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 15px;border-radius:19px;
+/* overflow cue (classes kept up to date by tabs(); same look as the phone's rows) */
+.mg-tabs.mg-more-r{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),rgba(0,0,0,.08));mask-image:linear-gradient(90deg,#000 calc(100% - 44px),rgba(0,0,0,.08))}
+.mg-tabs.mg-more-l{-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px);mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px)}
+.mg-tabs.mg-more-l.mg-more-r{-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px,#000 calc(100% - 44px),rgba(0,0,0,.08));mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px,#000 calc(100% - 44px),rgba(0,0,0,.08))}
+.mg-tab{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 15px;border-radius:22px;
   border:1px solid var(--mg-line);background:rgba(255,255,255,.04);color:var(--mg-dim);font:700 13.5px var(--mg-font);
   pointer-events:auto;cursor:pointer;touch-action:manipulation;transition:background .15s,color .15s,border-color .15s}
 .mg-tab.active{background:linear-gradient(180deg,rgba(255,61,113,.28),rgba(255,61,113,.14));border-color:rgba(255,61,113,.7);color:#fff;
   box-shadow:0 0 14px rgba(255,61,113,.22)}
-.mg-seg{display:flex;padding:3px;gap:3px;border-radius:13px;background:rgba(255,255,255,.06);border:1px solid var(--mg-line);pointer-events:auto}
-.mg-seg-btn{flex:1;min-height:38px;border:0;border-radius:10px;background:transparent;color:var(--mg-dim);font:700 13px var(--mg-font);
+.mg-seg{display:flex;padding:0;gap:0;border-radius:13px;background:rgba(255,255,255,.06);border:1px solid var(--mg-line);pointer-events:auto}
+.mg-seg-btn{flex:1;min-height:44px;border:3px solid transparent;background-clip:padding-box;border-radius:13px;background-color:transparent;color:var(--mg-dim);font:700 13px var(--mg-font);
   cursor:pointer;pointer-events:auto;touch-action:manipulation;transition:background .15s,color .15s}
-.mg-seg-btn.active{background:rgba(45,226,230,.2);color:#fff;box-shadow:inset 0 0 0 1px rgba(45,226,230,.55)}
+.mg-seg-btn.active{background-color:rgba(45,226,230,.2);color:#fff;box-shadow:inset 0 0 0 1px rgba(45,226,230,.55)}
 /* slider / toggle / stepper / progress */
 .mg-slider{display:flex;flex-direction:column;gap:2px;pointer-events:auto}
 .mg-slider-head{display:flex;justify-content:space-between;font-size:14px;font-weight:700}
@@ -646,6 +664,7 @@ const BASE_CSS = `
 .mg-toggle-row.on .mg-switch{background:var(--mg-coral)}
 .mg-toggle-row.on .mg-switch i{transform:translateX(20px)}
 .mg-stepper{display:flex;align-items:center;gap:8px;min-height:52px;pointer-events:auto}
+.mg-stepper .mg-icon-btn.sm{width:44px;height:44px;border-radius:13px}
 .mg-stepper-val{min-width:56px;text-align:center;font:800 16px var(--mg-num);font-variant-numeric:tabular-nums}
 .mg-progress{display:flex;flex-direction:column;gap:4px}
 .mg-progress-label{font-size:12px;color:var(--mg-dim)}
