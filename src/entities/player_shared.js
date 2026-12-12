@@ -59,6 +59,9 @@ export const S = {
   superJumping: false,
   fallSpeed: 0,
   fallStartY: 0,
+  downBlocked: 0, // consecutive ticks a downward move achieved (almost) nothing without KCC ground
+  edgeGround: false, // grounded by the edge / support fallback, not by the KCC
+  swimLift: 0, // visual lift of the swimming body (m), player.update
   fallGrace: 0,
   stateTime: 0,
   // stamina
