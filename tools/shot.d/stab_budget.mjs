@@ -135,6 +135,14 @@ export default async (page, h) => {
         bodies: s.bodies, npcs: s.npcs, vehicles: s.vehicles, chunks: s.chunks, heapMB: mem ? mem.used : s.heapMB, heapTotalMB: mem ? mem.total : null,
         sceneGeoMB: Math.round(geoB / 1048576), sceneTexMB: Math.round(texB / 1048576), sceneGeos: seenG.size, sceneTex: seenT.size, top,
         radii: Object.assign({}, G.chunks && G.chunks.radii), sys,
+        // sun / moon shadow pass running (off deep into the night), road pool vertex slots / grows
+        shadowPass: !!(G.sky && G.sky.sunLight && G.sky.sunLight.castShadow && G.sky.sunLight.shadow.autoUpdate),
+        roadPools: (() => {
+          const st = G.roadmesh && G.roadmesh.stats ? G.roadmesh.stats() : null;
+          const r = { slots: 0, used: 0, grows: 0 };
+          if (st && st.batches) for (const b of Object.values(st.batches)) { r.slots += b.maxVerts; r.used += b.verts; r.grows = Math.max(r.grows, b.grows); }
+          return r;
+        })(),
       };
     });
     // rendered cost per scene child: hide it, render, diff (draw calls include shadow passes)
@@ -163,6 +171,7 @@ export default async (page, h) => {
     rows.push(row);
     console.log('BUDGET ' + q + ' ' + view + '  draws ' + m.draws + '/' + b.draws + '  tris ' + Math.round(m.tris / 1000) + 'k/' + Math.round(b.tris / 1000) + 'k  heap ' + m.heapMB + ' MB  sceneGeo ' + m.sceneGeoMB + ' MB  tex ' + m.sceneTexMB + ' MB  npcs ' + m.npcs + ' veh ' + m.vehicles + (row.ok ? '  OK' : '  OVER'));
     console.log('   top ' + m.top.join(' '));
+    console.log('   shadowPass ' + m.shadowPass + '  roadPools ' + JSON.stringify(m.roadPools));
     console.log('   cost ' + m.cost.join(', '));
     await h.evalG((G) => G.debug.camRelease());
   }
