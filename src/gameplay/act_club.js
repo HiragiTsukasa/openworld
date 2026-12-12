@@ -254,7 +254,13 @@ const dance = {
     });
     countdown('READY', 'ダンスバトル vs ' + name);
     if (G.audio && G.audio.duck) safe(() => G.audio.duck(0.45, d.dur + 3), 'duck');
-    if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_dance', '落ちてくるノートが白いラインに重なった瞬間にパッドをタップ!(キーボード: ← ↑ ↓ → / D F J K)'), 'hint');
+    // tutorial hint tied to this battle (dropped when it ends); keys only on a keyboard device
+    if (G.ui && G.ui.hint) {
+      const touch = !!(G.input && G.input.isTouch);
+      const text = touch ? '落ちてくるノートが白いラインに重なった瞬間にパッドをタップ!' : '落ちてくるノートが白いラインに重なった瞬間にパッドをタップ!(キーボード: ← ↑ ↓ → / D F J K)';
+      safe(() => G.ui.hint('act_dance', text, { context: 'act_dance', while: () => !!(G.activities && G.activities.session === s) }), 'hint');
+      s.defer(() => G.ui && G.ui.clearHints && safe(() => G.ui.clearHints('act_dance'), 'clearHints'));
+    }
     return true;
   },
   update(s, dt) {

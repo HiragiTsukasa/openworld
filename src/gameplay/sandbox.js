@@ -459,6 +459,12 @@ export const sandbox = registerSystem({
     } catch (err) {
       reportError(err, 'sandbox', 'clearAll');
     }
+    // 全消去 also puts out every fire (napalm / explosions / burning cars would keep spreading)
+    try {
+      if (G.fire && G.fire.clear) G.fire.clear(false);
+    } catch (err) {
+      reportError(err, 'sandbox', 'clearAll:fire');
+    }
     if (G.particles && G.player) G.particles.emit('confetti', G.player.pos, { count: 20 });
     G.events.emit('sandbox:clearAll', { count: n });
     return n;

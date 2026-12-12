@@ -369,6 +369,9 @@ const basejump = {
         d.dist = Math.round(dist * 10) / 10;
         return { ok: P.state !== 'swim', dist: d.dist, hard: P.state === 'ragdoll', water: P.state === 'swim' };
       }
+      // gliding on far below the target (down the mountain / out to sea): it cannot be reached any
+      // more — score it now instead of running into the time limit (the canopy flies on)
+      if (d.air > 3 && P.pos.y < d.ty - 40) return { ok: false, reason: '的から大きく外れた' };
     }
     return undefined;
   },
