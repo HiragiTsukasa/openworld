@@ -179,20 +179,40 @@ export default async (page, h) => {
     out.atMap = st.stepType === 'map';
     out.enterText = '';
     const e0 = G.debug.errors.length;
-    G.minimap.open();
+    const goal = M.run && M.run.pos ? M.run.pos.shop : null;
+    out.goal = !!goal;
+    out.blip = !!G.ui.minimap.getBlip('mis_mapgoal');
+    G.minimap.open(); // the radar tap: framed on the target store, its card selected
+    G.debug.advance(0.3, { render: false });
+    const v = G.minimap.view || {};
+    const gx = goal && goal.poi ? goal.poi.x : goal ? goal.x : 0;
+    const gz = goal && goal.poi ? goal.poi.z : goal ? goal.z : 0;
+    out.framed = !!goal && Math.hypot((v.cx || 0) - gx, (v.cz || 0) - gz) < 40;
+    // a pin anywhere else does not count
     const p = G.player.pos;
     G.ui.minimap.setWaypoint(p.x + 60, p.z + 60);
+    G.debug.advance(0.5, { render: false });
+    G.minimap.close();
+    G.debug.advance(0.6, { render: false });
+    out.wrongHeld = M.state().stepType === 'map';
+    // the target's pin (the card's ここへ向かう sets it at the store)
+    G.minimap.open();
+    G.ui.minimap.setWaypoint(gx, gz);
     G.debug.advance(1, { render: false });
     out.open = G.minimap.isOpen === true;
     out.held = M.state().stepType === 'map'; // the step waits for the map to close
     G.minimap.close();
     G.debug.advance(0.6, { render: false });
     out.next = M.state().stepType;
+    out.blipAfter = !!G.ui.minimap.getBlip('mis_mapgoal');
+    out.openRestored = !Object.prototype.hasOwnProperty.call(G.minimap, 'open') || String(G.minimap.open).indexOf('mapFrame') < 0;
     out.errors = G.debug.errors.slice(e0).map((e) => String(e.msg || e).slice(0, 80));
     M.abort();
     return out;
   });
   h.assert(mp.started && mp.atMap && mp.open && mp.held && mp.next === 'goto', 's01 map step: holds while the map is open, goes on once it closes (' + mp.next + ')');
+  h.assert(mp.goal && mp.blip && mp.framed && !mp.blipAfter && mp.openRestored, 's01 map step: the target store blinks and the map opens framed on it ' + JSON.stringify(mp));
+  h.assert(mp.wrongHeld, 's01 map step: a pin away from the target store does not complete it ' + JSON.stringify(mp));
   h.assert(mp.errors.length === 0, 's01 map step with the map open logs no errors ' + JSON.stringify(mp.errors));
 
   // ---- s01 (release fix): 乗る never carjacks, the police look away, pocket money at ¥0 --------------

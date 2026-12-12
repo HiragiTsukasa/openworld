@@ -535,7 +535,7 @@ function fitPill(rec) {
 
 /**
  * round button label (パラシュート on the jump button): tighter tracking, then a smaller font
- * (≥ 7.5 px), then a horizontal condense — never clipped. Measured on label change / show only.
+ * (≥ 8.5 px), then a horizontal condense — never clipped. Measured on label change / show only.
  */
 function fitRound(rec) {
   const lb = rec.body && rec.body.querySelector('.lb');
@@ -556,7 +556,7 @@ function fitRound(rec) {
   let sw = lb.scrollWidth;
   if (sw <= cw + 1) return;
   const fs = parseFloat(getComputedStyle(lb).fontSize) || 10;
-  const f = Math.max(7.5, Math.floor(((fs * cw) / sw) * 2) / 2);
+  const f = Math.max(Math.min(fs, 8.5), Math.floor(((fs * cw) / sw) * 2) / 2);
   if (f < fs) lb.style.fontSize = f + 'px';
   sw = lb.scrollWidth;
   if (sw <= lb.clientWidth + 1) return;

@@ -1043,21 +1043,18 @@ OBJ.map = {
   start(run, st, step) {
     st.ok = false;
     st.goal = mapGoal(run, step);
-    st.missT = -99;
+    st.wrong = false;
     const goal = st.goal;
     const radius = Math.max(60, (step && step.radius) || 0);
     const fn = (w) => {
       if (!w || !Number.isFinite(w.x)) return;
       // with a target only a pin at it (or its route: the map card's ここへ向かう) counts
       if (goal && Math.hypot(w.x - goal.x, w.z - goal.z) > radius) {
-        const now = G.time ? G.time.now : 0;
-        if (now - st.missT > 2.5 && G.ui && G.ui.notify) {
-          st.missT = now;
-          safe(() => G.ui.notify('そこじゃない。光っている' + (goal.name || '目的地') + 'にピンを立てよう', { type: 'bad', icon: 'pin', duration: 2.5 }), 'mapMiss');
-        }
+        st.wrong = true; // said once the map closes (toasts are hidden under the map)
         return;
       }
       st.ok = true;
+      st.wrong = false;
     };
     st.off = G.events.on('ui:waypoint', fn);
     if (!goal) return;
@@ -1075,7 +1072,14 @@ OBJ.map = {
     }
   },
   update(run, st) {
-    if (!st.ok) return undefined;
+    if (!st.ok) {
+      if (st.wrong && !mapOpen()) {
+        st.wrong = false;
+        const g = st.goal;
+        if (G.ui && G.ui.notify) safe(() => G.ui.notify('そこじゃない! 光っている' + ((g && g.name) || '目的地') + 'にピンを立てよう', { type: 'bad', icon: 'pin', duration: 3 }), 'mapMiss');
+      }
+      return undefined;
+    }
     return mapOpen() ? undefined : true;
   },
   progress(run, st) {

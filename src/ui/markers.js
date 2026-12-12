@@ -39,7 +39,7 @@ const CSS = `
 .mg-marker.crowd{opacity:.5}
 .mg-marker.crowd .mk-lbl,.mg-marker.crowd .mk-dst{visibility:hidden}
 .mg-bubble{position:absolute;left:0;top:0;max-width:200px;padding:7px 11px;border-radius:14px;background:#fbfcff;color:#141722;
-  font:700 13px/1.4 var(--mg-font);box-shadow:0 4px 14px rgba(0,0,0,.35);text-align:center;white-space:normal;word-break:break-word;
+  font:700 13px/1.4 var(--mg-font);box-shadow:0 4px 14px rgba(0,0,0,.35);text-align:center;white-space:normal;word-break:auto-phrase;overflow-wrap:anywhere;line-break:strict;text-wrap:balance;
   will-change:transform,opacity;transform-origin:50% 100%}
 .mg-bubble::after{content:"";position:absolute;left:50%;bottom:-7px;margin-left:-7px;border:7px solid transparent;border-top:8px solid #fbfcff;border-bottom:0}
 .mg-bubble.shout{background:#ffd23f;color:#2a1600;font-weight:900}
@@ -586,12 +586,24 @@ function frame() {
     // never over a marker chip's text (the mission giver's name / distance): lift above it, or hide
     const hit = boxHit(b.x - hw + 6, b.y - bh, b.x + hw - 6, b.y, 2);
     if (hit >= 0) {
-      const ny = boxes[hit * 4 + 1] - 4;
-      if (ny - bh < bTop || boxHit(b.x - hw + 6, ny - bh, b.x + hw - 6, ny, 2) >= 0) {
-        show(b, false);
-        continue;
+      const k = hit * 4;
+      const ny = boxes[k + 1] - 4;
+      if (ny - bh >= bTop && boxHit(b.x - hw + 6, ny - bh, b.x + hw - 6, ny, 2) < 0) b.y = ny;
+      else {
+        // no room above: beside the chip (the side with more room), else hidden this frame
+        const right = boxes[k + 2] + hw - 2;
+        const left = boxes[k] - hw + 2;
+        const first = b.x >= (boxes[k] + boxes[k + 2]) / 2 ? right : left;
+        const second = first === right ? left : right;
+        let nx = NaN;
+        if (first - hw >= 0 && first + hw <= view.w && boxHit(first - hw + 6, b.y - bh, first + hw - 6, b.y, 2) < 0) nx = first;
+        else if (second - hw >= 0 && second + hw <= view.w && boxHit(second - hw + 6, b.y - bh, second + hw - 6, b.y, 2) < 0) nx = second;
+        if (!Number.isFinite(nx)) {
+          show(b, false);
+          continue;
+        }
+        b.x = nx;
       }
-      b.y = ny;
     }
     place(b.node, b, b.x, b.y, 'translate(-50%,-100%) scale(' + b.s.toFixed(2) + ')');
     const left = b.expire - now;
@@ -669,7 +681,7 @@ function declutter() {
       const hw = m.bw / 2;
       const top = edge ? m.bh / 2 : m.bh;
       const bot = edge ? m.bh / 2 : 0;
-      const pad = m.isCrowd ? 6 : 2; // hysteresis: a crowded chip needs a little more room to come back
+      const pad = m.isCrowd ? 4 : 2; // hysteresis: a crowded chip needs a little more room to come back
       if (boxHit(x - hw, y - top, x + hw, y + bot, pad) >= 0) {
         crowd = true;
         if (edge) {
@@ -678,7 +690,7 @@ function declutter() {
           for (let k = 1; k <= 4 && crowd; k++) {
             const ny = y + (k & 1 ? 1 : -1) * Math.ceil(k / 2) * step;
             if (ny < yMin || ny > yMax) continue;
-            if (boxHit(x - hw, ny - top, x + hw, ny + bot, pad) < 0) {
+            if (boxHit(x - hw, ny - top, x + hw, ny + bot, 2) < 0) {
               y = ny;
               crowd = false;
             }
