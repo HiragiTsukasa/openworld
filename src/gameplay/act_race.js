@@ -686,11 +686,12 @@ const raceActivity = {
     if (!v || v !== d.vehicle) {
       d.offT += dt;
       if (d.offT > 10) return { failed: true, reason: 'マシンを降りた' };
-      // out of the race machine: a centre countdown of the 10 s grace ('マシンに戻れ')
+      // out of the race machine: a 'マシンに戻れ' banner + a centre countdown of the 10 s grace
       const left = Math.ceil(10 - d.offT);
       if (left !== d.offShown && left > 0) {
+        if (!d.offShown && G.ui && G.ui.banner) safe(() => G.ui.banner('マシンに戻れ', null, { style: 'fail', kicker: 'レース', duration: Math.max(1, 10 - d.offT) }), 'offBanner');
         d.offShown = left;
-        countdown(String(left), 'マシンに戻れ');
+        countdown(String(left), 'あと ' + left + ' 秒で失格');
         sfx('ui_tap', { volume: 0.7, pitch: 0.7 });
       }
     } else {
@@ -698,6 +699,7 @@ const raceActivity = {
       if (d.offShown) {
         d.offShown = 0;
         countdown(null);
+        if (G.ui && G.ui.banner) safe(() => G.ui.banner(null), 'offBanner');
       }
     }
     if (d.vehicle && (d.vehicle.wrecked || d.vehicle.alive === false)) return { failed: true, reason: 'マシンが大破した' };
