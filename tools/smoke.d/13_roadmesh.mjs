@@ -163,6 +163,10 @@ export default async (page, h) => {
       G.roadmesh.resetStats();
       // per-frame stepping state kept on window between the eval calls
       window.__rmRun = { pts, i: 1, t: 0, frames: 0, notReady: 0, frameMax: 0, src: { pos: { x: pts[0][0], z: pts[0][2] }, velocity: { x: 0, z: 0 } } };
+      // pool grows are counted over the run (earlier scenarios may have visited bigger districts)
+      const g0 = {};
+      for (const [n, b] of Object.entries(G.roadmesh.stats().batches)) g0[n] = b.grows;
+      window.__rmRun.g0 = g0;
       // a traveller the streaming follows (the player stays put)
       G.chunks.follow(window.__rmRun.src);
     }, route.pts);
@@ -207,8 +211,17 @@ export default async (page, h) => {
       G.chunks.follow(null);
       const st = G.roadmesh.stats();
       let maxV = 0;
-      for (const b of Object.values(st.batches)) maxV += b.maxVerts;
-      return { frames: S.frames, notReady: S.notReady, frameMax: S.frameMax, slice: st.sliceMax, item: st.itemMax, what: st.itemWhat, slices: st.slices, long: st.slicesLong, add: st.addMs, col: st.colliderMs, maxV };
+      let grows = 0;
+      let comp = 0;
+      const growBy = {};
+      for (const [n, b] of Object.entries(st.batches)) {
+        maxV += b.maxVerts;
+        const g = b.grows - ((S.g0 && S.g0[n]) || 0);
+        grows = Math.max(grows, g);
+        comp += b.compactions;
+        if (g) growBy[n] = g;
+      }
+      return { frames: S.frames, notReady: S.notReady, frameMax: S.frameMax, slice: st.sliceMax, item: st.itemMax, what: st.itemWhat, slices: st.slices, long: st.slicesLong, add: st.addMs, col: st.colliderMs, maxV, grows, comp, growBy };
     });
     return run;
   };
@@ -227,5 +240,8 @@ export default async (page, h) => {
   h.assert(run.notReady <= run.frames * 0.04, 'road meshes are ready under the traveller (' + run.notReady + ' of ' + run.frames + ' frames without the near mesh)');
   h.log('build slices ' + run.slices + ', over 6 ms ' + run.long + ', max ' + run.slice + ' ms, longest item ' + run.item + ' ms (' + run.what + '), frame max ' + run.frameMax + ' ms');
   h.assert(!overBudget(run), 'road build slices stay short (' + run.long + ' of ' + run.slices + ' slices over 6 ms, max ' + run.slice + ' ms, item ' + run.item + ' ms ' + run.what + ', add ' + run.add + ' ms, collider piece ' + run.col + ' ms)');
-  h.assert(run.maxV < 4.5e6, 'road pools stay bounded (' + run.maxV + ' vertex slots)');
+  h.log('road pools ' + run.maxV + ' vertex slots, grows during the run ' + JSON.stringify(run.growBy) + ', compactions ' + run.comp);
+  h.assert(run.maxV < 1.6e6, 'road pools stay bounded (' + run.maxV + ' vertex slots)');
+  // start sizes are the measured steady state: the pools compact instead of growing while streaming
+  h.assert(run.grows <= 2, 'road pools rarely grow (' + JSON.stringify(run.growBy) + ')');
 };

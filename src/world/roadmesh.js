@@ -679,19 +679,26 @@ function createBatches() {
   mats[PART.FAR] = far;
 
   const opts = [];
-  // initial capacities sized for a dense downtown near ring (scaled by its area) so that the
-  // pools rarely grow while streaming
+  // start capacities = measured peak of a 2.3 km downtown → neon district → harbour drive at the
+  // phone rings (lod0 160-180 m; verts, indices per vertex) × 1.15; VarBatch compacts before it
+  // grows, so a session stays at these sizes (the old ×1.6 growth reached 1.4 M vertices / 84 MB
+  // after the same drive). Larger near rings (desktop presets) scale as measured: the same drive
+  // at lod0 280 m peaks at 1.72× the 180 m vertex count ≈ (280 / 180)^1.25. Bridges / elevated
+  // roads (structures, metal), the airport (concrete) and the far field depend on the district more
+  // than on the ring: generous, small pools (the full smoke tour of the island grew them otherwise).
   const r0 = (G.chunks.radii && G.chunks.radii.lod0) || CONFIG.LOD0_RADIUS;
-  const k = Math.min(1.6, Math.max(0.3, (r0 * r0) / (320 * 320)));
-  const cap = (v) => Math.ceil(v * k);
-  opts[PART.ASPHALT] = { verts: cap(260000) };
-  opts[PART.WORN] = { verts: cap(120000) };
-  opts[PART.SIDEWALK] = { verts: cap(200000) };
-  opts[PART.CURB] = { verts: cap(110000) };
-  opts[PART.MARK] = { verts: cap(110000), renderOrder: 1 };
-  opts[PART.STRUCT] = { verts: 100000, castShadow: true };
-  opts[PART.METAL] = { verts: 70000, castShadow: true };
-  opts[PART.FAR] = { verts: 60000, instances: 256 };
+  const k = 1.15 * Math.min(2.6, Math.max(1, Math.pow(r0 / 180, 1.25)));
+  const cap = (v, ipv, extra) => Object.assign({ verts: Math.ceil(v * k), indices: Math.ceil(v * k * ipv) }, extra);
+  opts[PART.ASPHALT] = cap(216000, 1.25);
+  opts[PART.WORN] = cap(66000, 1.2);
+  opts[PART.CONCRETE] = cap(40000, 2);
+  opts[PART.GRAVEL] = cap(16000, 2);
+  opts[PART.SIDEWALK] = cap(157000, 1.3);
+  opts[PART.CURB] = cap(119000, 1.9);
+  opts[PART.MARK] = cap(68000, 1.45, { renderOrder: 1 });
+  opts[PART.STRUCT] = cap(60000, 2.5, { castShadow: true });
+  opts[PART.METAL] = cap(45000, 1.7, { castShadow: true });
+  opts[PART.FAR] = cap(24000, 1.55, { instances: 256 });
   const names = ['asphalt', 'worn', 'concrete', 'gravel', 'sidewalk', 'curb', 'markings', 'structures', 'metal', 'far'];
   batches = [];
   for (let i = 0; i < PART_COUNT; i++) batches.push(new VarBatch(names[i], mats[i], root, opts[i] || {}));

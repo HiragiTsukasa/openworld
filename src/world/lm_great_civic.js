@@ -422,7 +422,7 @@ function* train_station(ctx) {
   const hd = rec.d * 0.5;
   const zf = hd - 6;
   const zb = zf - 34;
-  const fac = ctx.facade('office_2');
+  const fac = ctx.facade('facade_office_2');
   // concourse building (front), two storeys, glass front with a curved canopy
   B.flat('asphalt', -hw + 0.3, -hd + 0.3, hw - 0.3, hd - 0.3, 0.02, { col: WHITE, tile: 4 });
   B.boxC('plaster', -hw + 2, 0, zb, hw - 2, 16, zf - 2, { col: col(0xe6e2da), tile: 3 });
