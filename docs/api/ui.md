@@ -281,6 +281,9 @@ outside the flow (bottom stack) and hidden while a non-area banner shows.
   `objBottom` and `stackTop`; the job chip and the activity widgets read `free`. `rev` is the
   layout revision (bumped on every re-measure): free-floating owners re-place themselves when it
   changes (the job chip does, so a subtitle that lifts the radio popup never leaves them overlapping).
+  Every re-measure also emits `hud:layout` (payload: `stage`), synchronously: the job chip re-places
+  itself in a microtask right after it, so a block shown by a system that runs after missions in the
+  frame (or by a timer between frames) never sits under a stale chip until the next frame.
 * `G.hud.hideRadio()` → bool: dismisses the radio popup now. It is the lowest-priority block of the
   bottom stack; an owner that finds no room next to it (job chip over a subtitle under tall heli
   controls) asks it to yield. With no slot at all the job chip itself waits out of sight
@@ -386,7 +389,7 @@ transforms once per frame; bubbles (8) and float texts (24) are pooled.
 
 ## Events emitted
 
-`ui:open {panel}`, `ui:close {panel}`, `ui:hudmode {mode}`, `ui:controls {height}`,
+`ui:open {panel}`, `ui:close {panel}`, `ui:hudmode {mode}`, `hud:layout` (G.hud.stage), `ui:controls {height}`,
 `ui:controlsmode {touch}`, `ui:waypoint {x, z} | null`, `ui:phoneapp`, `ui:notify {text, sub,
 type, icon}` (every `G.ui.notify`), `phone:app {app}` (an app page opened), `title:shown`,
 `title:closed {newGame}`, `game:new` (new game confirmed, before the world is re-entered),

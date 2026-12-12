@@ -905,6 +905,21 @@ export const jobs = {
       if (id) showChip(sys, id);
     });
     G.events.on('player:exitVehicle', () => hideChip());
+    // the HUD re-measured its layout (a subtitle / radio popup / prompt came or went — from any
+    // system, at any point of the frame, or from a timer between frames): re-place the chip as soon
+    // as the current task ends. Placing it only from frame() left it over a block that appeared
+    // later in the same frame (systems after missions, async lines) until the next frame.
+    let replaceQueued = false;
+    G.events.on('hud:layout', () => {
+      if (replaceQueued || chipT <= 0 || !chip) return;
+      replaceQueued = true;
+      queueMicrotask(() => {
+        replaceQueued = false;
+        if (chipT <= 0 || !chip) return;
+        placeChip();
+        chipRev = G.hud && G.hud.stage ? G.hud.stage.rev | 0 : 0;
+      });
+    });
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', (e) => {
         if (e.repeat || (e.key !== 'j' && e.key !== 'J')) return;

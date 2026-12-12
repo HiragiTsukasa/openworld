@@ -796,6 +796,8 @@ function layoutStage() {
   } catch (_) {
     /* ignore */
   }
+  // free-floating owners (the job chip) re-place themselves against the new layout
+  if (G.events && G.events.emit) G.events.emit('hud:layout', stage);
 }
 
 /**
