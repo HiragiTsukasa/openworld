@@ -403,7 +403,7 @@ export const missions = registerSystem({
     const prevDlg = this._dialogOpen;
     this._dialogOpen = true;
     const opts = job
-      ? { title: 'シフトを終える', text: this.abortName() + 'のシフトを終えます。ここまでの稼ぎはそのまま受け取れます。', ok: '終える', cancel: '続ける', danger: true, icon: 'stop' }
+      ? { title: 'シフトを終える', text: (this.work.def.name || '仕事') + 'のシフトを終えます。ここまでの稼ぎはそのまま受け取れます。', ok: '終える', cancel: '続ける', danger: true, icon: 'stop' }
       : { title: 'ミッションを中断', text: this.abortName() + 'を中断します。進行状況は失われます。', ok: '中断する', cancel: '続ける', danger: true, icon: 'warning' };
     let p;
     try {

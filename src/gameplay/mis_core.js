@@ -507,6 +507,12 @@ export class Run {
       v = sp.ref;
       v.locked = false;
       if (v.onFire || (Number.isFinite(sp.health) && Number.isFinite(v.health) && v.health < sp.health)) safe(() => v.repair(), 'cpRepair');
+      // a mission vehicle released at the failure (the player sat in it) is this run's again
+      if (sp.vehicle) {
+        v.persistent = true;
+        v.missionKey = sp.vehicle;
+        this.track(sp.vehicle, v, 'vehicle');
+      }
     }
     // nothing may stand on the pose: wrecks / leftovers are removed, parked cars pushed aside
     if (sp.vehDef || v) this._clearSpot(sp, v);
@@ -520,13 +526,13 @@ export class Run {
     }
   }
 
-  /** _clearSpot(sp, keep) — frees ~4.5 m around a checkpoint pose before a vehicle is put there */
+  /** _clearSpot(sp, keep) — frees 5.5 m (a car length + margin) around a checkpoint pose before a vehicle is put there */
   _clearSpot(sp, keep) {
     const V = G.vehicles;
     const L = V && V.list;
     if (!L || !L.length) return;
     const P = G.player;
-    const R = 4.5;
+    const R = 5.5;
     const hit = [];
     for (let i = 0; i < L.length; i++) {
       const u = L[i];
@@ -543,7 +549,7 @@ export class Run {
     let side = 0;
     for (const u of hit) {
       const busy = !!u.driver || (Array.isArray(u.passengers) && u.passengers.some((x) => !!x));
-      if (busy && !u.wrecked) continue;
+      if (busy) continue;
       let own = null;
       for (const r of this.ents.values()) if (r.e === u) own = r;
       const dead = u.wrecked || u.alive === false;
@@ -556,7 +562,7 @@ export class Run {
       } else {
         // a persistent / mission car: parked beside the pose, never deleted
         const n = side++;
-        const k = (n % 2 === 0 ? 1 : -1) * (5.5 + 2 * Math.floor(n / 2));
+        const k = (n % 2 === 0 ? 1 : -1) * (6.5 + 2 * Math.floor(n / 2));
         const x = sp.x + sx * k;
         const z = sp.z + sz * k;
         safe(() => u.setTransform(x, groundY(x, z) + 0.4, z, yaw), 'cpAside');
