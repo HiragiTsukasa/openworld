@@ -12,7 +12,8 @@
 //
 //   G.missions.register(def), get(id), list, story (ordered story defs), completed (Set),
 //   isCompleted(id), isAvailable(id), available() → defs, start(id, {replay, checkpoint, force,
-//   teleport}) → bool, complete(), fail(reason), abort(), retry(fromCheckpoint = true) → bool,
+//   teleport}) → bool, complete(), fail(reason), abort(), askAbort() (confirm → abort: pause row
+//   「ミッションを中断」 + ミッション app), retry(fromCheckpoint = true) → bool (run totals carried),
 //   active (def | null), run (Run | null), elapsed, setObjective(text), best(id) → {medal, time},
 //   flags (story variables, e.g. ending), offer(id) (giver dialog), objectives (OBJ table),
 //   jobs (G.missions.jobs: see mis_jobs.js), bot() (debug: performs the current step)
@@ -279,6 +280,13 @@ export const missions = registerSystem({
         run.cpSnap = o.cpSnap;
         run.checkpoint = o.checkpoint;
         if (o.cpSnap.vars) Object.assign(run.vars, o.cpSnap.vars);
+        // run totals: time / damage / shots … keep adding up over checkpoint retries
+        const c = o.carry;
+        if (c && typeof c === 'object') {
+          if (Number.isFinite(c.elapsed) && c.elapsed > 0) run.elapsed = c.elapsed;
+          if (c.metrics) for (const k of Object.keys(run.metrics)) if (Number.isFinite(c.metrics[k])) run.metrics[k] = c.metrics[k];
+          run.retries = (Number(c.retries) || 0) + 1;
+        }
       }
       run.begin(Number.isInteger(o.checkpoint) ? o.checkpoint : 0);
     }
@@ -344,7 +352,7 @@ export const missions = registerSystem({
     this.active = null;
     const why = reason || '';
     const steps = Array.isArray(def.steps);
-    if (steps) lastFail = { id: def.id, checkpoint: run.checkpoint, cpSnap: run.cpSnap, replay: run.replay, botChoice: run.botChoice };
+    if (steps) lastFail = { id: def.id, checkpoint: run.checkpoint, cpSnap: run.cpSnap, replay: run.replay, botChoice: run.botChoice, totals: { elapsed: run.elapsed, metrics: Object.assign({}, run.metrics), retries: run.retries } };
     run.cleanup();
     restoreAmbient();
     if (G.ui && G.ui.objective) G.ui.objective(null);
@@ -372,6 +380,69 @@ export const missions = registerSystem({
     return ok;
   },
 
+  /** label of what abort() would end: '第2話「…」' / job name (pause row sub text) */
+  abortName() {
+    if (this.work) return (this.work.def.name || '仕事') + '(勤務中)';
+    const d = this.active;
+    if (!d) return '';
+    return d.chapter ? '第' + d.chapter + '話「' + (d.name || '') + '」' : d.name || 'ミッション';
+  },
+
+  /**
+   * askAbort() → Promise<bool>: danger confirm, then abort(). Used by the pause row
+   * 「ミッションを中断」 and the ミッション phone app. The mission clock / guards wait while the
+   * player decides; an open pause menu closes once the abort is confirmed.
+   */
+  askAbort() {
+    if (!this.run && !this.work) return Promise.resolve(false);
+    if (this._abortAsk) return this._abortAsk;
+    const ui = G.ui;
+    if (!ui || typeof ui.confirm !== 'function') return Promise.resolve(this.abort());
+    const job = !!this.work;
+    const run = this.run;
+    const prevDlg = this._dialogOpen;
+    this._dialogOpen = true;
+    const opts = job
+      ? { title: 'シフトを終える', text: (this.work.def.name || '仕事') + 'のシフトを終えます。ここまでの稼ぎはそのまま受け取れます。', ok: '終える', cancel: '続ける', danger: true, icon: 'stop' }
+      : { title: 'ミッションを中断', text: this.abortName() + 'を中断します。進行状況は失われます。', ok: '中断する', cancel: '続ける', danger: true, icon: 'warning' };
+    let p;
+    try {
+      p = Promise.resolve(ui.confirm(opts));
+    } catch (err) {
+      reportError(err, 'missions', 'askAbort');
+      p = Promise.resolve(false);
+    }
+    const done = (ok) => {
+      this._abortAsk = null;
+      this._dialogOpen = prevDlg;
+      if (!ok || this.run !== run) return false;
+      const M = G.menus;
+      if (M && M.pauseShown && typeof M.closePause === 'function') safe(() => M.closePause(), 'abortClosePause');
+      return !!this.abort();
+    };
+    this._abortAsk = p.then(done, () => done(false));
+    return this._abortAsk;
+  },
+
+  _abortRow() {
+    const M = G.menus;
+    if (!M || typeof M.addPauseRow !== 'function') return false;
+    safe(() =>
+      M.addPauseRow({
+        id: 'mission_abort',
+        icon: 'stop',
+        label: this.work ? 'シフトを終える' : 'ミッションを中断',
+        sub: () => this.abortName(),
+        order: 12,
+        when: () => !!(this.run || this.work),
+        closePause: false,
+        action: () => {
+          this.askAbort();
+        },
+      }), 'abortRow');
+    return true;
+  },
+
   /** startJob(id, {vehicle, spawn}) → true when a job shift began (see mis_jobs.js) */
   startJob(id, opts) {
     return jobs.start(this, id, opts);
@@ -387,7 +458,8 @@ export const missions = registerSystem({
     const f = lastFail;
     if (!f || this.run) return false;
     const useCp = fromCheckpoint !== false && f.checkpoint > 0;
-    return this.start(f.id, { force: true, replay: f.replay, checkpoint: useCp ? f.checkpoint : undefined, cpSnap: useCp ? f.cpSnap : undefined, botChoice: f.botChoice, teleport: !useCp });
+    // only a checkpoint retry carries the run totals (time, damage, retries); 最初から resets them
+    return this.start(f.id, { force: true, replay: f.replay, checkpoint: useCp ? f.checkpoint : undefined, cpSnap: useCp ? f.cpSnap : undefined, carry: useCp ? f.totals : undefined, botChoice: f.botChoice, teleport: !useCp });
   },
 
   get lastFail() {
@@ -430,6 +502,7 @@ export const missions = registerSystem({
     if (run.metrics.shots >= 5) stats.push({ label: '命中率', value: Math.round((run.metrics.hits / Math.max(1, run.metrics.shots)) * 100) + '%' });
     if (run.metrics.kills > 0) stats.push({ label: '撃破', value: String(run.metrics.kills) });
     stats.push({ label: '被ダメージ', value: String(Math.round(run.metrics.damage)) });
+    if (run.retries > 0) stats.push({ label: 'リトライ', value: String(run.retries) });
     stats.push({ label: 'メダル', value: MEDALS[r.medal] });
     for (const b of r.bonusRows) stats.push(b);
     const rewards = [];
@@ -497,6 +570,7 @@ export const missions = registerSystem({
       checkpoint: r ? r.checkpoint : -1,
       entities: r ? r.ents.size : 0,
       elapsed: r ? r.elapsed : 0,
+      retries: r ? r.retries : 0,
       completed: Array.from(completed),
       objective: r ? r.objText : '',
       sub: r ? r.objSub : '',
@@ -585,6 +659,10 @@ export const missions = registerSystem({
     });
     initWorld(this);
     registerApp(this);
+    // pause menu row 「ミッションを中断」 / 「シフトを終える」 (label follows what is running)
+    if (!this._abortRow()) G.events.once('game:ready', () => this._abortRow());
+    G.events.on('mission:start', () => this._abortRow());
+    G.events.on('work:start', () => this._abortRow());
     if (G.debug && G.debug.register) {
       G.debug.register('missionBot', () => this.bot());
       G.debug.register('missionState', () => this.state());

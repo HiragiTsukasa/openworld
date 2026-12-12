@@ -29,6 +29,16 @@ import { CHARS } from './content/mis_chars.js';
 
 let runId = 0;
 
+/** a vehicle a checkpoint restore may move back and enter (alive, not burning out, not driven) */
+function cpUsable(v) {
+  if (!v || v.wrecked || v.alive === false || v._despawned) return false;
+  const L = G.vehicles && G.vehicles.list;
+  if (L && L.indexOf(v) < 0) return false;
+  const P = G.player;
+  if (v.driver && v.driver !== P) return false;
+  return typeof v.setTransform === 'function';
+}
+
 export class Run {
   constructor(def, sys, opts) {
     const o = opts || {};
@@ -59,6 +69,8 @@ export class Run {
     this.checkpoint = -1;
     this.cpSnap = null;
     this.metrics = { damage: 0, vdamage: 0, shots: 0, hits: 0, kills: 0, crashes: 0 };
+    // checkpoint retries of this run (elapsed / metrics are carried over by G.missions.retry)
+    this.retries = 0;
     this.objText = '';
     this.objSub = '';
     this.subT = 0;
@@ -472,6 +484,9 @@ export class Run {
       yaw: v ? Number(v.yaw) || 0 : P ? Number(P.yaw) || 0 : 0,
       vehKey: v && v.missionKey && v._misRun === this.id ? v.missionKey : null,
       vehDef: v && v.def ? v.def.id : null,
+      // the vehicle itself (any vehicle, e.g. the starter car): reused on retry while it is usable
+      veh: v || null,
+      vehHealth: v && Number.isFinite(v.health) ? v.health : null,
       vars: JSON.parse(JSON.stringify(this.vars, (k, val) => (val && typeof val === 'object' && (val.isVector3 || val.type) ? undefined : val))),
     };
   }
@@ -482,17 +497,76 @@ export class Run {
     if (!P) return;
     let sp = typeof step.respawn === 'function' ? safe(step.respawn, 'respawn', this) : null;
     const snap = this.cpSnap;
-    if (!sp && snap) sp = { x: snap.x, z: snap.z, y: snap.y, yaw: snap.yaw, vehicle: snap.vehKey, vehDef: snap.vehDef };
+    if (!sp && snap) sp = { x: snap.x, z: snap.z, y: snap.y, yaw: snap.yaw, vehicle: snap.vehKey, vehDef: snap.vehDef, ref: snap.veh, health: snap.vehHealth };
     if (!sp) return;
     if (P.vehicle) safe(() => P.exitVehicle({ instant: true }), 'cpExit');
     let v = sp.vehicle ? this._alive(sp.vehicle) : null;
+    // the vehicle the player sat in at the checkpoint (not a mission vehicle, e.g. the starter
+    // car): move it back instead of spawning a second one on top of it
+    if (!v && sp.ref && cpUsable(sp.ref)) {
+      v = sp.ref;
+      v.locked = false;
+      if (v.onFire || (Number.isFinite(sp.health) && Number.isFinite(v.health) && v.health < sp.health)) safe(() => v.repair(), 'cpRepair');
+      // a mission vehicle released at the failure (the player sat in it) is this run's again
+      if (sp.vehicle) {
+        v.persistent = true;
+        v.missionKey = sp.vehicle;
+        this.track(sp.vehicle, v, 'vehicle');
+      }
+    }
+    // nothing may stand on the pose: wrecks / leftovers are removed, parked cars pushed aside
+    if (sp.vehDef || v) this._clearSpot(sp, v);
     if (!v && sp.vehDef) v = this.vehicle(sp.vehicle || '_cpveh', sp.vehDef, { x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw });
     if (G.chunks && G.chunks.ensureLoadedAround) safe(() => G.chunks.ensureLoadedAround(sp.x, sp.z), 'cpLoad');
     if (v) {
       safe(() => v.setTransform(sp.x, (Number.isFinite(sp.y) ? sp.y : groundY(sp.x, sp.z)) + 0.4, sp.z, sp.yaw || 0), 'cpMove');
-      safe(() => P.enterVehicle(v, 0, { instant: true }), 'cpEnter');
+      safe(() => P.enterVehicle(v, 0, { instant: true, force: true }), 'cpEnter');
     } else {
       safe(() => P.teleport(sp.x, NaN, sp.z, sp.yaw || 0), 'cpTeleport');
+    }
+  }
+
+  /** _clearSpot(sp, keep) — frees 5.5 m (a car length + margin) around a checkpoint pose before a vehicle is put there */
+  _clearSpot(sp, keep) {
+    const V = G.vehicles;
+    const L = V && V.list;
+    if (!L || !L.length) return;
+    const P = G.player;
+    const R = 5.5;
+    const hit = [];
+    for (let i = 0; i < L.length; i++) {
+      const u = L[i];
+      if (!u || u === keep || u === (P && P.vehicle) || !u.pos) continue;
+      const dx = u.pos.x - sp.x;
+      const dz = u.pos.z - sp.z;
+      if (dx * dx + dz * dz < R * R) hit.push(u);
+    }
+    if (!hit.length) return;
+    const yaw = Number(sp.yaw) || 0;
+    // sideways (perpendicular to the checkpoint heading)
+    const sx = Math.cos(yaw);
+    const sz = -Math.sin(yaw);
+    let side = 0;
+    for (const u of hit) {
+      const busy = !!u.driver || (Array.isArray(u.passengers) && u.passengers.some((x) => !!x));
+      if (busy) continue;
+      let own = null;
+      for (const r of this.ents.values()) if (r.e === u) own = r;
+      const dead = u.wrecked || u.alive === false;
+      if (own && (dead || own.key === '_cpveh')) {
+        this.ents.delete(own.key);
+        this._dispose(own);
+      } else if (!own && (dead || !u.persistent)) {
+        safe(() => V.despawn(u), 'cpClear');
+        u._despawned = true;
+      } else {
+        // a persistent / mission car: parked beside the pose, never deleted
+        const n = side++;
+        const k = (n % 2 === 0 ? 1 : -1) * (6.5 + 2 * Math.floor(n / 2));
+        const x = sp.x + sx * k;
+        const z = sp.z + sz * k;
+        safe(() => u.setTransform(x, groundY(x, z) + 0.4, z, yaw), 'cpAside');
+      }
     }
   }
 

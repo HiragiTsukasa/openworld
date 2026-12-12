@@ -5,7 +5,11 @@
 // a mission spawned is gone afterwards; three jobs (taxi, firefighter, courier flight) run tasks
 // with pay / combo, survive a failed task and clean up when the shift ends; a mid-arc save / load
 // round-trip; the ミッション phone app lists story / jobs / records; givers appear at their POI;
-// news headlines are generated on triggers and rate limited.
+// news headlines are generated on triggers and rate limited. Release fixes: the s01 map step
+// logs no errors with the map open; a checkpoint retry reuses the player's car (one upright car
+// at the pose, a parked car there is cleared) and carries the run totals (time, リトライ n on the
+// result card); mission 2 is abandoned from the pause row 「ミッションを中断」 through a confirm
+// (no fail card, entities / objective gone, the giver offers it again).
 //
 // Places come from POIs / world sites (the bot teleports), never hard-coded coordinates.
 
@@ -157,11 +161,173 @@ export default async (page, h) => {
     await window.__misBot((s) => !s.active, 600);
     out.replayMoney = G.economy.money - money0;
     out.resultShown = !!G.ui.activeDialog;
+    const host = document.querySelector('.mg-result-host');
+    // a clean run (no checkpoint retry) has no リトライ row
+    out.noRetryRow = !!host && /タイム/.test(host.textContent) && !/リトライ/.test(host.textContent);
     if (G.ui.activeDialog) G.ui.activeDialog.choose(0);
     M.results = false;
     return out;
   });
   h.assert(base.replayRefused && rep.replay && rep.replayMoney > 0 && rep.resultShown, 'replay of a completed mission pays a reduced reward and shows the results screen ' + JSON.stringify(rep));
+  h.assert(rep.noRetryRow, 'a clean run shows no リトライ row on the result card');
+
+  // ---- s01: the map step with the map open logs no errors ---------------------------------------------
+  const mp = await h.evalG(async (G) => {
+    const M = G.missions;
+    const out = { started: M.start('s01', { force: true, teleport: true }) };
+    let st = await window.__misBot((s) => s.stepType === 'map' && !s.waiting, 300);
+    out.atMap = st.stepType === 'map';
+    out.enterText = '';
+    const e0 = G.debug.errors.length;
+    G.minimap.open();
+    const p = G.player.pos;
+    G.ui.minimap.setWaypoint(p.x + 60, p.z + 60);
+    G.debug.advance(1, { render: false });
+    out.open = G.minimap.isOpen === true;
+    out.held = M.state().stepType === 'map'; // the step waits for the map to close
+    G.minimap.close();
+    G.debug.advance(0.6, { render: false });
+    out.next = M.state().stepType;
+    out.errors = G.debug.errors.slice(e0).map((e) => String(e.msg || e).slice(0, 80));
+    M.abort();
+    return out;
+  });
+  h.assert(mp.started && mp.atMap && mp.open && mp.held && mp.next === 'goto', 's01 map step: holds while the map is open, goes on once it closes (' + mp.next + ')');
+  h.assert(mp.errors.length === 0, 's01 map step with the map open logs no errors ' + JSON.stringify(mp.errors));
+
+  // ---- s01: checkpoint retries — one upright car at the checkpoint, run totals carried ----------------
+  const cr = await h.evalG(async (G) => {
+    const M = G.missions;
+    const P = G.player;
+    const near = (r) => {
+      const c = P.vehicle ? P.vehicle.pos : P.pos;
+      return G.vehicles.list.filter((v) => v && v.pos && Math.hypot(v.pos.x - c.x, v.pos.z - c.z) < r);
+    };
+    const out = { started: M.start('s01', { force: true, teleport: true }) };
+    // the enter step reads as a sentence
+    let st = await window.__misBot((s) => s.stepType === 'enter' && !s.waiting, 300);
+    G.debug.advance(0.3, { render: false });
+    out.enterText = M.state().objective;
+    // drive the player's own car (like the starter car: not a mission vehicle) to the checkpoint
+    st = await window.__misBot((s) => s.stepType === 'map', 300);
+    if (P.vehicle) P.exitVehicle({ instant: true });
+    const own = G.vehicles.spawn('compact', { pos: { x: P.pos.x + 3, y: P.pos.y + 0.5, z: P.pos.z + 3 }, yaw: 0, persistent: true });
+    P.enterVehicle(own, 0, { instant: true, force: true });
+    st = await window.__misBot((s) => s.checkpoint > 0 && s.step >= s.checkpoint && !s.waiting && G.player.vehicle, 400);
+    out.cp = st.checkpoint;
+    const car = P.vehicle;
+    out.own = car === own;
+    G.debug.advance(1, { render: false });
+    // leave the car at the checkpoint, walk off, fail on foot
+    P.exitVehicle({ instant: true });
+    G.debug.teleport(P.pos.x + 40, P.pos.z + 25);
+    G.debug.advance(0.5, { render: false });
+    const e1 = M.run.elapsed;
+    M.fail('スモークテスト');
+    out.retry1 = M.retry(true);
+    out.carried = M.state().elapsed >= e1 - 1e-6 && M.state().retries === 1;
+    let cars = near(5);
+    out.n1 = cars.length;
+    out.inCar = !!P.vehicle && cars.includes(P.vehicle);
+    out.reused = P.vehicle === car;
+    const v = P.vehicle;
+    const h0 = v ? v.health : 0;
+    G.debug.advance(3, { render: false });
+    // traffic may legitimately pass within 5 m by now: report it, but only an overlap (< 2.2 m) fails
+    const others = v ? near(5).filter((u) => u !== v).map((u) => ({ d: +Math.hypot(u.pos.x - v.pos.x, u.pos.z - v.pos.z).toFixed(1), v: +(u.speed || 0).toFixed(1), drv: !!u.driver })) : [];
+    out.after3 = v ? { upright: !v.upsideDown, fire: !!v.onFire, wrecked: !!v.wrecked, dmg: Math.round(h0 - v.health), others, overlap: others.filter((o) => o.d < 2.2).length } : null;
+    // second failure; a parked car left on the checkpoint pose is cleared before the restore
+    const e2 = M.run.elapsed;
+    P.exitVehicle({ instant: true });
+    const snap = M.run.cpSnap;
+    G.debug.teleport(P.pos.x + 40, P.pos.z - 30);
+    M.fail('スモークテスト');
+    const extra = G.vehicles.spawn('sedan', { pos: { x: snap.x + 0.6, y: snap.y + 0.5, z: snap.z + 0.4 }, yaw: snap.yaw });
+    out.retry2 = M.retry(true);
+    cars = near(5);
+    out.n2 = cars.length;
+    out.extraGone = !G.vehicles.list.includes(extra);
+    out.retries = M.state().retries;
+    // finish with the results screen on: totals + リトライ row
+    M.results = true;
+    let done = null;
+    const off = G.events.on('mission:complete', (e) => (done = e));
+    st = await window.__misBot((s) => !s.active, 900);
+    if (typeof off === 'function') off();
+    out.time = done ? done.time : -1;
+    out.sumAttempts = e2;
+    if (own && G.vehicles.list.includes(own) && P.vehicle !== own) G.vehicles.despawn(own);
+    const host = document.querySelector('.mg-result-host');
+    const txt = host ? host.textContent : '';
+    out.retryRow = /リトライ\s*2/.test(txt);
+    if (G.ui.activeDialog) G.ui.activeDialog.choose(0);
+    M.results = false;
+    return out;
+  });
+  h.log('checkpoint retries: ' + JSON.stringify(cr));
+  h.assert(/ケンの車に乗ろう/.test(cr.enterText), 's01 enter step objective reads as a sentence (' + cr.enterText + ')');
+  h.assert(cr.started && cr.cp > 0 && cr.retry1 && cr.n1 === 1 && cr.inCar, 'checkpoint retry: exactly one vehicle within 5 m, the player in it (' + cr.n1 + ')');
+  h.assert(cr.own && cr.reused, 'checkpoint retry reuses the (non-mission) car the player sat in at the checkpoint');
+  h.assert(cr.after3 && cr.after3.upright && !cr.after3.fire && !cr.after3.wrecked && cr.after3.dmg <= 0 && cr.after3.overlap === 0, 'the restored car is upright and undamaged after 3 s ' + JSON.stringify(cr.after3));
+  h.assert(cr.retry2 && cr.n2 === 1 && cr.extraGone, 'a parked car on the checkpoint pose is cleared before the restore (' + cr.n2 + ')');
+  h.assert(cr.carried && cr.retries === 2, 'run totals carry over checkpoint retries (retries ' + cr.retries + ')');
+  h.assert(cr.time >= cr.sumAttempts && cr.retryRow, 'result: total time ' + cr.time.toFixed(1) + ' s >= attempts ' + cr.sumAttempts.toFixed(1) + ' s and リトライ 2 on the card');
+
+  // ---- mission 2: abort from the pause row (danger confirm) ---------------------------------------------
+  const ab = await h.evalG(async (G) => {
+    const M = G.missions;
+    const out = {};
+    M.completed.delete('s02');
+    M.results = true;
+    out.started = M.start('s02', { force: true, teleport: true });
+    await window.__misBot((s) => s.step >= 1 && !s.waiting, 200);
+    const tracked = window.__misTracked();
+    out.tracked = tracked.length;
+    G.debug.advance(3.5, { render: false });
+    out.objBefore = M.state().objective;
+    G.menus.openPause();
+    const row = document.querySelector('[data-act="mission_abort"]');
+    out.row = !!row;
+    out.rowText = row ? row.textContent : '';
+    out.order = Array.from(document.querySelectorAll('.mg-ps-menu [data-act]')).map((n) => n.dataset.act).slice(0, 3).join(',');
+    if (row) row.click();
+    await new Promise((r) => setTimeout(r, 0));
+    out.confirm = G.ui.panelOpen === 'confirm' && !!G.ui.activeDialog;
+    out.stillRunning = !!M.run; // nothing happens before the confirm
+    if (G.ui.activeDialog) G.ui.activeDialog.choose(0);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    G.debug.advance(0.5, { render: false });
+    out.run = !!M.run;
+    out.active = M.active;
+    out.noCard = G.ui.panelOpen !== 'result';
+    out.panel = G.ui.panelOpen;
+    out.pause = !!G.menus.pauseShown;
+    out.left = window.__misLeft(tracked);
+    out.obj = M.state().objective;
+    const hudObj = document.querySelector('.mg-objective');
+    out.hudObjHidden = !hudObj || hudObj.classList.contains('mg-hidden');
+    out.avail = M.isAvailable('s02');
+    // the giver offers it again
+    const p = G.world.pois.find((q) => q.type === 'mission_giver' && q.data && q.data.npc === 'racer');
+    G.debug.teleport(p.x + Math.sin(p.yaw || 0) * 8, p.z + Math.cos(p.yaw || 0) * 8);
+    G.debug.advance(3, { render: false });
+    out.giver = M.state().givers.racer;
+    // the row hides again without a mission
+    G.menus.openPause();
+    out.rowGone = !document.querySelector('[data-act="mission_abort"]');
+    G.menus.closePause();
+    M.results = false;
+    M.completed.add('s02');
+    return out;
+  });
+  h.log('abort: ' + JSON.stringify(ab));
+  h.assert(ab.started && ab.row && /ミッションを中断/.test(ab.rowText) && /ストリートデビュー/.test(ab.rowText), 'pause menu shows 「ミッションを中断」 with the mission name (' + ab.rowText + ')');
+  h.assert(ab.order.startsWith('resume,mission_abort'), 'the row sits right after 再開 (' + ab.order + ')');
+  h.assert(ab.confirm && ab.stillRunning, 'the row asks with a confirm dialog first');
+  h.assert(!ab.run && ab.active === null && ab.noCard && !ab.pause && ab.panel !== 'result', 'confirmed: the mission ends without a fail card and the pause menu closes (' + ab.panel + ')');
+  h.assert(ab.tracked > 0 && ab.left === 0 && ab.obj === '' && ab.hudObjHidden, 'abort removes the mission entities and the objective (' + ab.left + ' of ' + ab.tracked + ' left)');
+  h.assert(ab.avail && ab.giver && ab.giver.mission === 's02', 'the giver offers mission 2 again ' + JSON.stringify(ab.giver));
+  h.assert(ab.rowGone, 'the abort row is hidden while no mission runs');
 
   // ---- jobs: taxi, firefighter, courier flight ----------------------------------------------------------
   for (const id of ['taxi', 'fire', 'courier']) {
