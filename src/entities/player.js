@@ -501,9 +501,10 @@ export const player = registerSystem({
    */
   enterVehicle(v, seat, opts) {
     try {
-      // a mission step that forbids carjacking (step.noJack, e.g. the s01 tutorial's 乗る step):
-      // a driver is never pulled out, whichever button / pill / tap asked for it
-      if (v && !(seat > 0) && !(opts && (opts.passenger || opts.force)) && this.wouldJack(v) && this.jackBlocked()) {
+      // a mission step that forbids carjacking (step.noJack, e.g. the s01 tutorial's 乗る step): the
+      // player never gets into a car someone else drives (no carjack, no ride-along), whichever
+      // button / pill / tap asked for it; scripted `force` entries pass
+      if (v && !(opts && opts.force) && this.wouldJack(v) && this.jackBlocked()) {
         jackRefused(this);
         return false;
       }
@@ -856,7 +857,8 @@ export const player = registerSystem({
 
   /**
    * jackBlocked() → true while the running mission step forbids carjacking (`step.noJack`; the
-   * s01 tutorial's 乗る step). enterVehicle then refuses to pull a driver out.
+   * s01 tutorial's 乗る step). enterVehicle then refuses vehicles driven by someone else (no
+   * carjack, no ride-along) unless `force` is passed; interaction drops their 奪う / 助手席 pills.
    */
   jackBlocked() {
     const M = G.missions;

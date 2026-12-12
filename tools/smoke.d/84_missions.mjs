@@ -195,6 +195,101 @@ export default async (page, h) => {
   h.assert(mp.started && mp.atMap && mp.open && mp.held && mp.next === 'goto', 's01 map step: holds while the map is open, goes on once it closes (' + mp.next + ')');
   h.assert(mp.errors.length === 0, 's01 map step with the map open logs no errors ' + JSON.stringify(mp.errors));
 
+  // ---- s01 (release fix): 乗る never carjacks, the police look away, pocket money at ¥0 --------------
+  const tj = await h.evalG(async (G) => {
+    const M = G.missions;
+    const P = G.player;
+    G.economy.set(5000);
+    const out = { started: M.start('s01', { force: true, teleport: true }) };
+    out.ignore = G.police.ignorePlayer === true;
+    let st = await window.__misBot((s) => s.stepType === 'enter' && !s.waiting, 300);
+    out.atEnter = st.stepType === 'enter';
+    const ken = M.run && M.run.st ? M.run.st.v : null;
+    out.blocked = P.jackBlocked() === true;
+    // a driven car on a lane, the player 3.2 m beside it (~2 m to its body), Ken's car out of reach
+    const spot = G.debug.findDriveSpot ? G.debug.findDriveSpot(P.pos.x, P.pos.z, { length: 60, left: 1.2, right: 1.4 }) : null;
+    let L = null;
+    let yaw = 0;
+    for (const ds of [20, 40, 8]) {
+      const r = spot || G.roads.nearestLane(P.pos.x, P.pos.z, 300);
+      if (!r || !r.lane) break;
+      const lp = G.roads.lanePoint(r.lane, r.s + ds, {});
+      L = { x: lp.x, z: lp.z };
+      yaw = Math.atan2(lp.dx, lp.dz);
+      if (!ken || Math.hypot(ken.pos.x - L.x, ken.pos.z - L.z) > 12) break;
+    }
+    const occ = G.vehicles.spawn('sedan', { pos: L, yaw });
+    G.debug.advance(0.5, { render: false });
+    const drv = G.npcs.spawn({ pos: { x: L.x + Math.sin(yaw) * 8, z: L.z + Math.cos(yaw) * 8 } });
+    drv.enterVehicle(occ, 0);
+    P.teleport(L.x - Math.cos(yaw) * 3.2, NaN, L.z + Math.sin(yaw) * 3.2, yaw);
+    G.debug.settle();
+    G.debug.advance(0.5, { render: false });
+    out.drv = occ.driver === drv;
+    out.kenD = ken ? +Math.hypot(ken.pos.x - P.pos.x, ken.pos.z - P.pos.z).toFixed(1) : -1;
+    out.inReach = P.nearestVehicle(3.6) === occ;
+    out.target = P.enterExitTarget();
+    const l = G.input.getActionLabel('enterExit');
+    out.label = l ? { visible: l.visible, label: l.label === undefined ? null : l.label } : null;
+    out.pill = G.interaction.current ? G.interaction.current.id : null;
+    // every button the player could tap here, then a direct call and a tap on the car
+    for (const b of ['enterExit', 'interact', 'enterExit']) {
+      G.input.simulate({ buttons: { [b]: true } });
+      G.debug.advance(0.1, { render: false });
+      G.input.simulate(null);
+      G.debug.advance(0.6, { render: false });
+    }
+    out.direct = P.enterVehicle(occ) === false && P.enterVehicle(occ, 1, { passenger: true }) === false;
+    G.events.emit('tap:world', { entity: occ, point: occ.pos.clone() });
+    G.debug.advance(0.6, { render: false });
+    out.notIn = P.vehicle !== occ && occ.driver === drv;
+    // crimes while the police look away (a punched NPC, a theft report)
+    G.police.reportCrime('assault', P.pos, { severity: 1 });
+    G.police.reportCrime('carjack', P.pos, { severity: 1 });
+    G.debug.advance(1, { render: false });
+    out.level = G.police.level;
+    G.vehicles.despawn(occ);
+    if (G.npcs.despawn && drv.alive !== false) G.npcs.despawn(drv);
+    // Ken's car still completes the step
+    st = await window.__misBot((s) => s.stepType !== 'enter', 60);
+    out.next = st.stepType;
+    // the shop step: no grant with ¥5,000, pocket money once when broke
+    st = await window.__misBot((s) => s.stepType === 'shop' && !s.waiting, 600);
+    out.atShop = st.stepType === 'shop';
+    G.economy.set(5000);
+    G.debug.advance(0.4, { render: false });
+    const grants = () => G.economy.ledger(30).filter((r) => r.reason === 'ケンのおごり');
+    out.noGrantRich = grants().length === 0;
+    G.economy.set(0);
+    G.debug.advance(0.4, { render: false });
+    out.money = G.economy.money;
+    out.grants = grants().length;
+    out.ledgerLabel = grants().length ? grants()[0].label : '';
+    G.economy.set(0);
+    G.debug.advance(0.4, { render: false });
+    out.once = grants().length === 1 && G.economy.money === 0;
+    G.economy.set(out.money);
+    out.buy = G.shops.buy('convenience_store', 'onigiri', {});
+    G.debug.advance(0.4, { render: false });
+    out.after = M.state().stepType;
+    M.abort();
+    G.debug.advance(0.2, { render: false });
+    out.unignored = G.police.ignorePlayer === false;
+    return out;
+  });
+  h.log('s01 no-jack / police / pocket money: ' + JSON.stringify(tj));
+  h.assert(tj.started && tj.ignore && tj.atEnter && tj.blocked, 's01 runs with the police looking away; the 乗る step blocks carjacking');
+  h.assert(tj.drv && tj.inReach && tj.target === null && tj.kenD > 3.6, 'a driven car in reach is no enterExit target on the s01 乗る step (Ken\'s car ' + tj.kenD + ' m)');
+  h.assert(!tj.label || tj.label.visible === false || tj.label.label === '奪う', 'the enterExit button never reads 乗る for the driven car ' + JSON.stringify(tj.label));
+  h.assert(tj.pill !== 'jack' && tj.pill !== 'passenger', 'no 奪う / 助手席 pill on the s01 乗る step (' + tj.pill + ')');
+  h.assert(tj.direct && tj.notIn, 'buttons, a direct enterVehicle and a tap never put the player into the driven car');
+  h.assert(tj.level === 0, 'crimes during s01 leave the wanted level at 0 (' + tj.level + ')');
+  h.assert(tj.next === 'map', 'Ken\'s car still completes the 乗る step (' + tj.next + ')');
+  h.assert(tj.atShop && tj.noGrantRich, 'shop step with ¥5,000: no pocket money');
+  h.assert(tj.grants === 1 && tj.money >= 500 && tj.ledgerLabel === 'ケンのおごり' && tj.once, 'shop step at ¥0: Ken grants ¥' + tj.money + ' once (ledger ' + tj.ledgerLabel + ')');
+  h.assert(tj.buy && tj.after !== 'shop', 'the pocket money buys an item and completes the shop step (' + tj.after + ')');
+  h.assert(tj.unignored, 'aborting s01 restores the police');
+
   // ---- s01: checkpoint retries — one upright car at the checkpoint, run totals carried ----------------
   const cr = await h.evalG(async (G) => {
     const M = G.missions;

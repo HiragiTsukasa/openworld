@@ -23,7 +23,7 @@
 // * The `enterExit` touch button is only shown on foot while a vehicle is within reach
 //   (player.enterExitTarget: a free vehicle first). It reads 奪う when it would carjack and is
 //   hidden when the interact pill already offers 乗る / 奪う for it. A mission step with `noJack`
-//   (player.jackBlocked) drops 奪う pills and never carjacks.
+//   (player.jackBlocked) drops the 奪う / 助手席に乗る pills of cars someone else drives.
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
@@ -142,7 +142,11 @@ function interactionsOf(entity, player) {
 }
 
 function run(entity, it, player) {
-  if (it && it.id === 'jack' && player && player.jackBlocked && player.jackBlocked()) it = null;
+  if (it && (it.id === 'jack' || it.id === 'passenger') && player && player.jackBlocked && player.jackBlocked()) {
+    // noJack mission step: enterVehicle refuses with the step's hint toast
+    if (typeof player.enterVehicle === 'function') player.enterVehicle(entity);
+    return false;
+  }
   if (!it || it.enabled === false) {
     if (G.audio) G.audio.play('ui_error');
     return false;
@@ -702,7 +706,7 @@ export const interaction = registerSystem({
       const facing = dl > 0.05 ? (dx * fx + dz * fz) / dl : 1;
       for (let k = 0; k < list.length; k++) {
         const it = list[k];
-        if (noJack && it.id === 'jack') continue;
+        if (noJack && (it.id === 'jack' || it.id === 'passenger')) continue;
         if (dist > (it.range > 0 ? it.range : this.range) * sc) continue;
         let score = (it.priority || 0) * 10 - dist * 1.2 + facing * 1.2 - (it.enabled === false ? 50 : 0);
         if (e === tapped && now < tappedUntil) score += 100;
@@ -837,6 +841,11 @@ export const interaction = registerSystem({
     if (!list || list.length === 0) return;
     const dist = Math.sqrt(e.pos.distanceToSquared(player.pos)) - (e.radius || 0);
     if (dist > TAP_RANGE * (player.scale || 1)) return;
+    // noJack mission step: a tap on a car someone else drives only shows the step's hint
+    if (e.type === 'vehicle' && player.wouldJack && player.wouldJack(e) && player.jackBlocked && player.jackBlocked()) {
+      player.enterVehicle(e);
+      return;
+    }
     if (list.length === 1) run(e, list[0], player);
     else this.menu(e);
   },
