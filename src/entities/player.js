@@ -560,7 +560,10 @@ export const player = registerSystem({
       // tumbling into deep water (bailing out of a boat, off a pier) hurts far less
       const wl = waterAt(this.pos.x, this.pos.z);
       const bed = G.world && G.world.heightAt ? G.world.heightAt(this.pos.x, this.pos.z) : NaN;
-      if (Number.isFinite(wl) && (!Number.isFinite(bed) || wl - bed > C.SWIM_ENTER * this.scale)) dmg = 15;
+      const src = info && info.source;
+      // only at the surface or bailing out of a boat (a pier / a bridge deck over the sea is no cushion)
+      const low = this.pos.y < wl + 0.3 || (src && src.type === 'vehicle' && src.pos && src.pos.y < wl + 2);
+      if (low && Number.isFinite(wl) && (!Number.isFinite(bed) || wl - bed > C.SWIM_ENTER * this.scale)) dmg = 15;
     }
     if (this.armor > 0 && type !== 'fall' && type !== 'drown') {
       const absorbed = Math.min(this.armor, dmg * 0.7);

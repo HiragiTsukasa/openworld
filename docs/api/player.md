@@ -77,7 +77,8 @@ something on top). Set the character animation yourself (`player.character.setSt
 * Landing impact = `min(-fallSpeed, sqrt(2·|g|·max(0, fallStartY − y)) + 1)` (m/s; g includes
   the gravity scale): a 0 m drop never hurts. Thresholds unchanged: > 13.5 hurts (roll ×0.45),
   > 24.5 knocks down (`(impact − 13) × 5.5`): 12 m ≈ 35 HP, 30 m ≈ 92 HP (g = 14.7).
-* `'fall'` damage while over deep water is capped at 15 HP (boat bail-outs). A ragdoll that
+* `'fall'` damage over deep water is capped at 15 HP when the player is at the surface or the
+  `info.source` vehicle sits at water level (boat bail-outs; piers / bridge decks are no cushion). A ragdoll that
   floats hands over to `swim` at swimming depth (never on the sea bed, ≤ 3 m under the surface).
 * Jump: low gravity (`moonGravity` ×0.28 or `G.physics.gravityScale` < 1) keeps the normal
   take-off speed, so the apex grows ×1/scale (max ×6; no short-press jump cut then). Measured
