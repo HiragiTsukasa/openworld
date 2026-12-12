@@ -115,6 +115,10 @@ const R = {
   shakeScale: 1,
   scoped: false,
   indoor: false,
+  /** rail car cabin the player stands in (G.transit.rail.cabinAt; null elsewhere): a tight room */
+  cabin: null,
+  /** the character hidden because the follow lens is almost inside the head (null = none) */
+  closeHid: null,
   ceilY: NaN,
   ceilT: 0,
   whiskT: 0,
@@ -129,17 +133,24 @@ const WHISK = [0.6, -0.6, 1.2, -1.2, 1.8, -1.8];
  * c, s} + bounds {x0, x1, z0, z1} in the lot frame (src/world/interiors.js header).
  */
 function roomExit(from, dir) {
+  // a rail car cabin wins (same rectangle maths in the car frame)
+  const cab = R.cabin;
+  if (cab) return rectExit(from, dir, cab.x, cab.z, cab.c, cab.s, cab);
   const I = G.interiors;
   const d = I && I.current;
   const f = d && d.frame;
   const b = d && d.bounds;
   if (!f || !b || !Number.isFinite(f.c)) return Infinity;
-  const dx = from.x - f.cx;
-  const dz = from.z - f.cz;
-  const lx = dx * f.c - dz * f.s;
-  const lz = dx * f.s + dz * f.c;
-  const ux = dir.x * f.c - dir.z * f.s;
-  const uz = dir.x * f.s + dir.z * f.c;
+  return rectExit(from, dir, f.cx, f.cz, f.c, f.s, b);
+}
+
+function rectExit(from, dir, cx, cz, c, s, b) {
+  const dx = from.x - cx;
+  const dz = from.z - cz;
+  const lx = dx * c - dz * s;
+  const lz = dx * s + dz * c;
+  const ux = dir.x * c - dir.z * s;
+  const uz = dir.x * s + dir.z * c;
   const m = 0.3;
   let t = Infinity;
   if (ux > 1e-6) t = Math.min(t, (b.x1 - m - lx) / ux);
@@ -536,6 +547,29 @@ function restoreHead() {
   }
 }
 
+/**
+ * follow camera squeezed against the character (tight rooms, back to a wall): below 0.8 m of boom
+ * the player's character is hidden (shown again above 0.95 m, or in any other mode), so the
+ * view shows the room instead of the back of the head. Only undoes its own hiding.
+ */
+function closeHide(rig, mode) {
+  const p = G.player;
+  const ch = p && p.character;
+  const sc = p && p.scale > 0 ? p.scale : 1;
+  const lim = (R.closeHid ? 0.95 : 0.8) * sc;
+  const on = !!(ch && ch.group && ch.setVisible) && mode === 'follow' && !rig.target && !p.vehicle && !R.scoped && rig.distance > 0 && rig.distance < lim;
+  if (on) {
+    if (!R.closeHid && ch.group.visible) {
+      ch.setVisible(false);
+      R.closeHid = ch;
+    }
+  } else if (R.closeHid) {
+    const c = R.closeHid;
+    R.closeHid = null;
+    if (c.group && !c.group.visible) c.setVisible(true);
+  }
+}
+
 export const cameraRig = registerSystem({
   name: 'cameraRig',
   order: 65,
@@ -849,6 +883,7 @@ export const cameraRig = registerSystem({
     want.near = 0.12;
     if (mode === 'free' || mode === 'photo') this._poseFree();
     else if (!this._poseOrbit(dt)) return;
+    closeHide(this, mode);
 
     // blend from the previous mode's pose
     if (blend.t < 1 && dt > 0) {
@@ -1042,6 +1077,13 @@ export const cameraRig = registerSystem({
     let minDist = 0.5;
     let roll = 0;
     let lagY = 10;
+    // inside a monorail car: a tight room (short boom kept inside the car, under its roof)
+    R.cabin = null;
+    if (!v && mode !== 'cinematic' && p && p === G.player) {
+      const rail = G.transit && G.transit.rail;
+      if (rail && rail.cabinAt) R.cabin = rail.cabinAt(t.pos) || null;
+    }
+    const tight = this.indoors || !!R.cabin;
 
     if (mode === 'cinematic') {
       R.cineT += dt;
@@ -1091,7 +1133,7 @@ export const cameraRig = registerSystem({
       } else if (p && (p.state === 'glide' || p.state === 'jetpack')) dWant = 6.5;
       let fWant = BASE_FOV + (p && p.sprinting ? 4 : 0);
       let frWant = FOOT_FRAME;
-      const indoor = this.indoors && !aim;
+      const indoor = tight && !aim;
       if (indoor) {
         // rooms: a shorter, lower boom and a wider lens (walls / ceiling handled below)
         dWant = Math.min(dWant, crouch ? 2.6 : 3.0);
@@ -1106,7 +1148,7 @@ export const cameraRig = registerSystem({
         const aspect = cam && cam.aspect > 0 ? cam.aspect : 0.46;
         fWant = 60;
         const halfW = Math.tan((fWant * Math.PI) / 360) * aspect; // visible half-width per metre
-        dWant = clamp(0.5 / (0.235 * 2 * halfW), 2.5, 4.6) * (this.indoors ? 0.8 : 1);
+        dWant = clamp(0.5 / (0.235 * 2 * halfW), 2.5, 4.6) * (tight ? 0.8 : 1);
         sWant = clamp(0.5 * dWant * halfW, 0.22, 0.75);
         hWant = crouch ? 1.15 : 1.58;
         frWant = 0.04;
@@ -1181,7 +1223,7 @@ export const cameraRig = registerSystem({
     // indoors so the lens never grazes a wall or shelf)
     _back.copy(_fwd).multiplyScalar(-1);
     let allowed = dist;
-    const indoorNow = this.indoors && !v && mode !== 'cinematic';
+    const indoorNow = tight && !v && mode !== 'cinematic';
     const hit = G.physics.spherecast(_shoulder, _back, indoorNow ? 0.26 : 0.2, dist, castOpts);
     if (hit) allowed = Math.max(minDist, hit.distance - 0.05);
     // indoors the lens stays inside the room (windows / open doors are not walls to the sweep)
@@ -1231,7 +1273,8 @@ export const cameraRig = registerSystem({
     // indoors: stay under the ceiling (probed straight up from the pivot a few times a second)
     if (indoorNow) {
       R.ceilT -= dt;
-      if (R.ceilT <= 0 || !Number.isFinite(R.ceilY)) {
+      if (R.cabin) R.ceilY = R.cabin.ceilY;
+      else if (R.ceilT <= 0 || !Number.isFinite(R.ceilY)) {
         R.ceilT = 0.25;
         _v.set(0, 1, 0);
         castOpts.excludeBody = t.body;

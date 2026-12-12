@@ -214,7 +214,7 @@ export const photo = registerSystem({
       if (opts && opts.selfie) this.setLook({ selfie: true });
       if (opts && opts.gallery && this.gallery.length && S.ui.showGallery) S.ui.showGallery();
       G.events.emit('photo:enter', {});
-      if (G.ui && G.ui.hint) G.ui.hint('photo_intro', 'ドラッグで向きを変え、左下のスティックで移動。下のタブでフィルター・ポーズ・装飾を選んでシャッター!', { title: 'フォトモード', icon: 'camera' });
+      if (G.ui && G.ui.hint) G.ui.hint('photo_intro', 'ドラッグで向きを変え、左下のスティックで移動。下のタブでフィルター・ポーズ・装飾を選んでシャッター!', { title: 'フォトモード', icon: 'camera', context: 'photo', while: () => !!(G.photo && G.photo.active) });
       return true;
     } catch (err) {
       reportError(err, 'photo', 'enter');
@@ -227,6 +227,12 @@ export const photo = registerSystem({
   exit() {
     if (!this.active) return;
     this.active = false;
+    // the intro hint belongs to photo mode: never left queued / visible over the gameplay HUD
+    try {
+      if (G.ui && G.ui.clearHints) G.ui.clearHints('photo');
+    } catch (err) {
+      reportError(err, 'photo', 'exit:hints');
+    }
     const p = G.player;
     const ch = p && p.character;
     const safe = (fn, what) => {

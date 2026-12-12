@@ -201,16 +201,21 @@ export default async (page, h) => {
     if (t.state !== 'dwell') return { ok: false, state: t.state };
     t.t = 3;
     const ok = R.board(t, false);
+    // the first camera pose after boarding is already inside the car (no lens in the gangway / roof)
+    const cp = G.camera.position;
+    const cam0 = { inCar: !!(R.cabinAt && R.cabinAt(cp)), dist: +G.cameraRig.distance.toFixed(2) };
     G.debug.advance(0.5, { render: false });
+    const cam1 = { inCar: !!(R.cabinAt && R.cabinAt(cp)), dist: +G.cameraRig.distance.toFixed(2) };
     window.__trn.rail = { t, st, arrived: null };
     G.events.on('rail:arrive', (e) => {
       if (e && e.train === t && !window.__trn.rail.arrived) window.__trn.rail.arrived = e.station ? e.station.name : '?';
     });
-    return { ok, riding: R.riding(t), stations: R.stations.length, len: Math.round(R.line.path.length) };
+    return { ok, riding: R.riding(t), stations: R.stations.length, len: Math.round(R.line.path.length), cam0, cam1 };
   });
   h.log('rail', JSON.stringify(rail));
   h.assert(rail.ok && rail.stations >= 4, 'monorail line with ' + rail.stations + ' stations (' + rail.len + ' m)');
   h.assert(rail.riding === 'inside', 'player boards the train');
+  h.assert(rail.cam0 && rail.cam0.inCar && rail.cam0.dist >= 1.2 && rail.cam1.inCar && rail.cam1.dist >= 1.2, 'the camera is inside the car from the first frame after boarding ' + JSON.stringify([rail.cam0, rail.cam1]));
   let railRun = null;
   for (let i = 0; i < 8 && !railRun; i++) {
     railRun = await h.evalG((G) => {

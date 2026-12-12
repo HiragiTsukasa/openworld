@@ -567,7 +567,7 @@ const raceActivity = {
     const d = (s.data = {
       def, course, T, mode, tier, bet: mode === 'race' ? Math.max(0, opts.bet | 0) : 0,
       phase: 'count', t: 0, cd: 3.4, lap: 0, i: 0, time: 0, place: 1, rivals: [], splits: [], finished: false,
-      samples: [], sampleT: 0, sampleDt: course.length / T.vRef > 150 ? 0.4 : 0.25, ghost: null, offT: 0, flipT: 0, lastBeep: 4,
+      samples: [], sampleT: 0, sampleDt: course.length / T.vRef > 150 ? 0.4 : 0.25, ghost: null, offT: 0, offShown: 0, flipT: 0, lastBeep: 4,
       lastCp: { x: course.start.x, y: course.start.y, z: course.start.z, yaw: course.start.yaw }, vehicle: null, policeIgnored: false,
       state: () => ({ phase: d.phase, mode: d.mode, lap: d.lap, cp: d.i, cps: course.pts.length, laps: course.laps, place: d.place, total: d.rivals.length + 1, time: d.time, rivals: d.rivals.length, finished: d.finished, length: course.length }),
     });
@@ -686,7 +686,22 @@ const raceActivity = {
     if (!v || v !== d.vehicle) {
       d.offT += dt;
       if (d.offT > 10) return { failed: true, reason: 'マシンを降りた' };
-    } else d.offT = 0;
+      // out of the race machine: a 'マシンに戻れ' banner + a centre countdown of the 10 s grace
+      const left = Math.ceil(10 - d.offT);
+      if (left !== d.offShown && left > 0) {
+        if (!d.offShown && G.ui && G.ui.banner) safe(() => G.ui.banner('マシンに戻れ', null, { style: 'fail', kicker: 'レース', duration: Math.max(1, 10 - d.offT) }), 'offBanner');
+        d.offShown = left;
+        countdown(String(left), 'あと ' + left + ' 秒で失格');
+        sfx('ui_tap', { volume: 0.7, pitch: 0.7 });
+      }
+    } else {
+      d.offT = 0;
+      if (d.offShown) {
+        d.offShown = 0;
+        countdown(null);
+        if (G.ui && G.ui.banner) safe(() => G.ui.banner(null), 'offBanner');
+      }
+    }
     if (d.vehicle && (d.vehicle.wrecked || d.vehicle.alive === false)) return { failed: true, reason: 'マシンが大破した' };
     if (v && v === d.vehicle && (v.upsideDown || (v.inWater && d.def.rtype !== 'boat' && v.def.class !== 'boat')) && Math.abs(v.speed || 0) < 3) {
       d.flipT += dt;

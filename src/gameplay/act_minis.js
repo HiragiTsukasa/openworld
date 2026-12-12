@@ -17,6 +17,7 @@ import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { safe, groundY, yen, toast, sfx, pay, reward, medalOf, CORAL, CYAN, GOLD, pick, districtAt, makeGlow, particles, news, fmtMs, fmtDist } from './act_util.js';
 import { panel, resultCard, splash, countdown } from './act_hud.js';
+import { mgControls, mgPressed } from './act_mg.js';
 
 const S = { safari: {}, chests: 0, bounties: 0, hitch: 0, rampages: 0, outlaws: {} };
 
@@ -224,6 +225,47 @@ function shakeSmall() {
 }
 
 // ---- base jump ---------------------------------------------------------------------------------------------------
+// ready (frozen on the edge, staged camera, やめる) → launch() exactly once → fall (free fall / chute, やめる still
+// offered) → ends on landing. A retry only happens while the player is really still standing up top (never in the
+// air, under the canopy or swimming): at most BJ_RETRIES, and the whole run is capped at BJ_LIMIT seconds.
+const BJ_LIMIT = 120;
+const BJ_RETRIES = 3;
+
+function bjLabelQuit(on) {
+  const I = G.input;
+  if (I && I.setActionLabel) safe(() => I.setActionLabel('enterExit', on ? { label: 'やめる', icon: 'close', visible: true, enabled: true } : null), 'quitLabel');
+}
+
+/** staged countdown shot: from above the open side of the edge, looking along the jump towards the target */
+function bjReadyCam(s, d) {
+  const P = G.player;
+  const J = d.J;
+  if (!d.cam || !d.cam.active) d.cam = s.cam(0);
+  const fx = Math.sin(d.yaw);
+  const fz = Math.cos(d.yaw);
+  const sx = Math.cos(d.yaw) * d.side;
+  const sz = -Math.sin(d.yaw) * d.side;
+  const px = P ? P.pos.x : J.x;
+  const py = P ? P.pos.y : J.y;
+  const pz = P ? P.pos.z : J.z;
+  // the jumper in the upper half of the portrait frame (the hint card and the touch cluster take the lower half)
+  const cx = px - fx * 4.4 + sx * 0.9;
+  const cz = pz - fz * 4.4 + sz * 0.9;
+  const cy = Math.max(py + 3, groundY(cx, cz) + 1.4);
+  d.cam.look(cx, cy, cz, px + fx * 9 - sx * 0.4, py - 8.6, pz + fz * 9 - sz * 0.4, 1, 70);
+}
+
+function bjReady(s, d, go) {
+  d.phase = 'ready';
+  d.go = go;
+  d.air = 0;
+  if (!d.ctl) {
+    d.ctl = mgControls({ primary: '', quit: 'やめる' });
+    d.ctl.label('attack', '', 'check', false);
+  }
+  bjReadyCam(s, d);
+}
+
 const basejump = {
   start(s, opts) {
     const P = G.player;
@@ -241,9 +283,16 @@ const basejump = {
     P.teleport(J.x, J.y + 0.3, J.z, yaw);
     P.yaw = yaw;
     s.data = {
-      phase: 'ready', go: 2.6, air: 0, ty, yaw, dist: null, chute: false, J,
-      state: () => ({ phase: s.data.phase, air: s.data.air, dist: s.data.dist, chute: s.data.chute }),
+      phase: 'ready', go: 2.6, air: 0, ty, yaw, dist: null, chute: false, J, launches: 0, retries: 0, side: J.side ? Math.sign(J.side) : 1, jumpWas: true, cam: null, ctl: null,
+      state: () => ({ phase: s.data.phase, air: s.data.air, dist: s.data.dist, chute: s.data.chute, launches: s.data.launches, retries: s.data.retries, t: s.t }),
     };
+    const d = s.data;
+    bjReady(s, d, 2.6);
+    s.defer(() => {
+      if (d.ctl) d.ctl.release();
+      d.ctl = null;
+      bjLabelQuit(false);
+    });
     countdown('3', s.def.name);
     // tutorial hint tied to this jump: dropped (queued or visible) when it ends
     if (G.ui && G.ui.hint) safe(() => G.ui.hint('act_bj', '飛び出したら「パラシュート」(ジャンプ)で開傘。スティックで方向を合わせて、的の中心に着地しよう!', { context: 'act_bj', while: () => !!(G.activities && G.activities.session === s) }), 'hint');
@@ -255,13 +304,30 @@ const basejump = {
     const P = G.player;
     const J = d.J;
     if (P.state === 'dead') return { ok: false, reason: 'ダウン' };
+    if (mgPressed('q')) return { failed: true, quiet: true, quit: true, reason: 'やめた' };
+    if (s.t > BJ_LIMIT) return { ok: false, reason: '時間切れ' };
     if (d.phase === 'ready') {
       const b = Math.ceil(d.go);
       d.go -= dt;
       if (Math.ceil(d.go) !== b && d.go > 0) countdown(String(Math.ceil(d.go)), s.def.name);
+      if (d.cam && d.cam.active) bjReadyCam(s, d);
       if (d.go <= 0) {
         countdown('JUMP!', '', true);
-        launch(d);
+        // hand the camera and the controls back (behind the jumper, looking down the drop)
+        if (d.ctl) d.ctl.release();
+        d.ctl = null;
+        const R = G.cameraRig;
+        if (R) {
+          R.yaw = d.yaw;
+          R.pitch = 0.42;
+        }
+        if (d.cam) d.cam.release();
+        d.cam = null;
+        bjLabelQuit(true);
+        d.jumpWas = true;
+        // only ever launched from the ground; already airborne (walked off, knocked off) = just fall
+        if (P.state === 'foot' && P.grounded) launch(d);
+        else d.phase = 'fall';
       }
     } else if (d.phase === 'fall') {
       d.air += dt;
@@ -269,26 +335,50 @@ const basejump = {
       const h = P.pos.y - d.ty;
       const dist = Math.hypot(P.pos.x - J.tx, P.pos.z - J.tz);
       panel.set({ title: 'ベースジャンプ', icon: 'skydive', rows: [['高度', Math.max(0, h).toFixed(0) + 'm'], ['的まで', fmtDist(dist)]], bar: null });
-      const down = P.state === 'foot' || P.state === 'swim' || P.state === 'ragdoll';
-      // still up top (did not clear the edge): try again
-      if (down && d.air > 1.5 && P.pos.y > J.y - 12) {
-        d.phase = 'ready';
-        d.go = 1.6;
-        d.air = 0;
+      // parachute on the jump button as soon as the jumper is clear of the edge (the player's own
+      // check waits for a fast descent; a press right after the launch must not be lost)
+      const I = G.input;
+      const jb = I && I.btn ? I.btn('jump') : null;
+      const jd = !!(jb && jb.down);
+      const inv = G.inventory;
+      if (jd && !d.jumpWas && P.state === 'foot' && !P.grounded && P.controlEnabled !== false && d.air > 0.25 && P.pos.y - groundY(P.pos.x, P.pos.z) > 14 && (!inv || !inv.has || inv.has('parachute')) && P.setState) {
+        safe(() => P.setState('parachute'), 'chute');
+        if (P.state === 'parachute') d.chute = true;
+      }
+      d.jumpWas = jd;
+      const foot = P.state === 'foot' && P.grounded;
+      // still up top (did not clear the edge): try again from the edge — never while airborne
+      if (foot && d.air > 1.5 && P.pos.y > J.y - 3) {
+        d.retries++;
+        if (d.retries > BJ_RETRIES) return { ok: false, reason: '飛び出せなかった' };
+        bjLabelQuit(false);
+        P.teleport(J.x, J.y + 0.3, J.z, d.yaw);
+        P.yaw = d.yaw;
+        bjReady(s, d, 1.6);
         countdown('もう一度', '端から飛び出そう');
         return undefined;
       }
-      const landed = d.air > 1.2 && down && P.pos.y < J.y - 12;
+      // landed: on the ground below the edge, in the water, or a settled tumble
+      if (P.state === 'ragdoll') {
+        const agl = P.pos.y - groundY(P.pos.x, P.pos.z);
+        const vy = P.velocity ? Math.abs(P.velocity.y) : 0;
+        d.rag = agl < 1.6 || (vy < 0.8 && P.pos.y < J.y - 3) ? (d.rag || 0) + dt : 0;
+      } else d.rag = 0;
+      const landed = d.air > 1.2 && P.pos.y < J.y - 3 && (foot || P.state === 'swim' || d.rag > 0.4);
       if (landed) {
         d.dist = Math.round(dist * 10) / 10;
         return { ok: P.state !== 'swim', dist: d.dist, hard: P.state === 'ragdoll', water: P.state === 'swim' };
       }
-      if (d.air > 120) return { ok: false, reason: '時間切れ' };
+      // gliding on far below the target (down the mountain / out to sea): it cannot be reached any
+      // more — score it now instead of running into the time limit (the canopy flies on)
+      if (d.air > 3 && P.pos.y < d.ty - 40) return { ok: false, reason: '的から大きく外れた' };
     }
     return undefined;
   },
   end(s, res) {
     panel.hide();
+    countdown('');
+    if (res && res.quit) toast('ベースジャンプをやめた', 'info', 'skydive');
     if (!res || res.failed) return;
     if (!res.ok) {
       finishCard('BASE JUMP', res.water ? '着水…' : 'ジャンプ失敗', 0, [['理由', res.water ? '水に落ちた' : res.reason || '']], 0);
@@ -313,9 +403,12 @@ const basejump = {
   },
 };
 
+/** the one push off the edge (only ever called from the ready phase with the jumper on their feet) */
 function launch(d) {
   const P = G.player;
   d.phase = 'fall';
+  d.air = 0;
+  d.launches++;
   const sx = Math.sin(d.yaw);
   const sz = Math.cos(d.yaw);
   const k = d.J.clear || 3.5;
@@ -326,6 +419,14 @@ function launch(d) {
     m.vx = sx * 6;
     m.vz = sz * 6;
     m.vy = 3;
+  }
+  if (G.cameraRig && G.cameraRig.snap && G.cameraRig.mode !== 'free') {
+    const R = G.cameraRig;
+    safe(() => {
+      R.snap();
+      R.yaw = d.yaw;
+      R.pitch = 0.42;
+    }, 'snap');
   }
   sfx('whoosh', { volume: 0.9 });
 }
@@ -357,7 +458,8 @@ function findJumps() {
   for (const p of W.pois) {
     if (p.type === 'radio_tower') {
       const yaw = Math.PI + (p.yaw || 0);
-      const j = { poi: p, kind: 'tower', name: (p.name || '電波塔') + ' ベースジャンプ', x: p.x + Math.sin(yaw) * 2.6, z: p.z + Math.cos(yaw) * 2.6, y: groundY(p.x, p.z) + 120.3, out: yaw, clear: 4.2 };
+      // on the open corner of the top deck (clear of the mast and the equipment cabinet at the edge)
+      const j = { poi: p, kind: 'tower', name: (p.name || '電波塔') + ' ベースジャンプ', x: p.x + Math.sin(yaw) * 2.45 + Math.cos(yaw) * 1.25, z: p.z + Math.cos(yaw) * 2.45 - Math.sin(yaw) * 1.25, y: groundY(p.x, p.z) + 120.3, out: yaw, clear: 4.2, side: 1 };
       if (addTarget(j, 70, 150)) out.push(j);
     }
   }
