@@ -20,7 +20,10 @@
 //   walking over them (`pickupRadius`, default radius + 0.9 m).
 // * Markers (`type: 'marker'` with `onEnter(player)` / `onExit(player)`, `triggerRadius`) are told
 //   when the player (on foot or in a vehicle) enters / leaves them.
-// * The `enterExit` touch button is only shown on foot while a vehicle is within reach.
+// * The `enterExit` touch button is only shown on foot while a vehicle is within reach
+//   (player.enterExitTarget: a free vehicle first). It reads 奪う when it would carjack and is
+//   hidden when the interact pill already offers 乗る / 奪う for it. A mission step with `noJack`
+//   (player.jackBlocked) drops 奪う pills and never carjacks.
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
@@ -59,7 +62,10 @@ const standLabel = { label: '立つ', icon: 'interact', visible: true, enabled: 
 const markersInside = [];
 let scanTimer = 0;
 let shownKey = null; // null = force a refresh on the next scan ("" means "nothing shown")
-let enterShown = null;
+let enterShown = null; // null (layout default) | false (hidden) | true (乗る) | 'jack' (奪う)
+const enterOn = { visible: true };
+const enterOff = { visible: false };
+const jackBtn = { visible: true, label: '奪う', icon: 'person' };
 let holdDone = false;
 let holdArmed = false;
 let tapped = null;
@@ -136,6 +142,7 @@ function interactionsOf(entity, player) {
 }
 
 function run(entity, it, player) {
+  if (it && it.id === 'jack' && player && player.jackBlocked && player.jackBlocked()) it = null;
   if (!it || it.enabled === false) {
     if (G.audio) G.audio.play('ui_error');
     return false;
@@ -660,6 +667,7 @@ export const interaction = registerSystem({
     const fz = Math.cos(player.yaw);
     const IN = G.interiors;
     const room = active && IN && IN.current && typeof IN.at === 'function' ? IN.current : null;
+    const noJack = active && typeof player.jackBlocked === 'function' && player.jackBlocked();
     // markers / pickups work in vehicles as well
     const queryR = (active ? 7 : 4) * Math.max(1, sc) + (player.vehicle ? 6 : 0);
     G.entities.query(player.vehicle ? player.vehicle.pos : player.pos, queryR, hasInteractions, _near);
@@ -694,6 +702,7 @@ export const interaction = registerSystem({
       const facing = dl > 0.05 ? (dx * fx + dz * fz) / dl : 1;
       for (let k = 0; k < list.length; k++) {
         const it = list[k];
+        if (noJack && it.id === 'jack') continue;
         if (dist > (it.range > 0 ? it.range : this.range) * sc) continue;
         let score = (it.priority || 0) * 10 - dist * 1.2 + facing * 1.2 - (it.enabled === false ? 50 : 0);
         if (e === tapped && now < tappedUntil) score += 100;
@@ -761,13 +770,20 @@ export const interaction = registerSystem({
     }
     // enter / exit button: on foot only while a vehicle is in reach; default layout otherwise
     // (hidden too while the interact button already offers 乗る for a vehicle — one button is enough)
+    // The button acts on player.enterExitTarget (a free vehicle first): when that would carjack it
+    // reads 奪う — never 乗る — and it is hidden when the pill already offers 奪う for that vehicle.
     let wantEnter = null;
     if (st === 'foot' && !player.vehicle) {
-      wantEnter = !player.carrying && !!(player.nearestVehicle && player.nearestVehicle()) && !(best && best.id === 'enter' && bestEntity.type === 'vehicle');
+      const ev = player.carrying ? null : player.enterExitTarget ? player.enterExitTarget() : player.nearestVehicle ? player.nearestVehicle() : null;
+      const jack = !!ev && (player.wouldJack ? player.wouldJack(ev) : !!(ev.driver && ev.driver !== player));
+      if (!ev || (best && bestEntity && bestEntity.type === 'vehicle' && (best.id === 'enter' || (best.id === 'jack' && bestEntity === ev)))) wantEnter = false;
+      else wantEnter = jack ? 'jack' : true;
     } else if (st !== 'vehicle') wantEnter = false;
     if (wantEnter !== enterShown) {
+      // leaving the 奪う label: back to the layout default (乗る) before applying visibility
+      if (enterShown === 'jack') G.input.setActionLabel('enterExit', null);
       enterShown = wantEnter;
-      G.input.setActionLabel('enterExit', wantEnter === null ? null : { visible: wantEnter });
+      G.input.setActionLabel('enterExit', wantEnter === null ? null : wantEnter === 'jack' ? jackBtn : wantEnter ? enterOn : enterOff);
     }
   },
 

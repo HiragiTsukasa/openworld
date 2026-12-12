@@ -84,7 +84,8 @@ export const STORY = [
     passText: 'ケン「スマホにうちの番号入れといたぜ。仕事の話はそっちでな」',
     reward: { minutes: 2, unlock: { text: ['連絡先: 情報屋ケン', 'ミッションアプリ解放'] } },
     medals: { time: [300, 480] },
-    ambient: { traffic: 0.55 },
+    // the tutorial never ends in a chase / arrest (police look away for the whole of s01)
+    ambient: { traffic: 0.55, ignorePolice: true },
     setup(run) {
       const h = home();
       const sh = poiNear('safehouse', h.x, h.z, { max: 120 });
@@ -122,6 +123,8 @@ export const STORY = [
       {
         type: 'enter',
         label: '車',
+        // 乗る / 奪う never pull a driver out of a passing car here (player.jackBlocked)
+        noJack: '人の車はダメ! 印の付いたケンの車に乗ろう',
         text: () => 'ケンの車に乗ろう' + (G.input && G.input.isTouch === false ? '(F キー)' : '(「乗る」をタップ)'),
         talk: [['ken', 'そこの車、乗っていいぞ。鍵? この島じゃ細かいことは気にすんな。…いや、本当はあんたの引っ越し祝いだ。']],
         vehicle(run) {
@@ -154,6 +157,8 @@ export const STORY = [
         type: 'shop',
         target: 'shop',
         label: 'コンビニで何か買おう',
+        // broke (hospital fees…)? Ken tops the wallet up once so the step never dead-ends at ¥0
+        pocketMoney: { who: 'ken', text: '金がない? 今回は俺のおごりだ。', reason: 'ケンのおごり' },
         talk: [['ken', '車を降りて店に入れ。おにぎりでも何でもいい。島の経済を回すのも住民の務めだ!']],
       },
       {

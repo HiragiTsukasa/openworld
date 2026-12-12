@@ -754,6 +754,46 @@ export default async (page, h) => {
     G.police.clear();
     G.vehicles.clear();
     G.npcs.clear();
+    // enterExit (乗る button) prefers a free car in reach over a driven one; its label never says 乗る
+    // when it would carjack (hidden while the 奪う pill covers that car, else it reads 奪う)
+    reset();
+    {
+      const occ = G.vehicles.spawn('sedan', { pos: at(-1.0), yaw });
+      const free = G.vehicles.spawn('sedan', { pos: at(-3.2, 5.6), yaw });
+      G.debug.advance(0.5, { render: false });
+      const drv = G.npcs.spawn({ pos: side(8) });
+      drv.enterVehicle(occ, 0);
+      G.debug.advance(0.4, { render: false });
+      const lab = () => {
+        const l = G.input.getActionLabel('enterExit');
+        return l ? { visible: l.visible, label: l.label === undefined ? null : l.label } : null;
+      };
+      const ee = {
+        drv: occ.driver === drv,
+        nearest: p.nearestVehicle(3.6) === occ,
+        nearestFree: p.nearestVehicle(3.6, { free: true }) === free,
+        jackOcc: p.wouldJack(occ) && !p.wouldJack(free),
+        target: p.enterExitTarget() === free,
+        both: lab(),
+      };
+      G.input.simulate({ buttons: { enterExit: true } });
+      G.debug.advance(0.1, { render: false });
+      G.input.simulate(null);
+      G.debug.advance(1.2, { render: false });
+      ee.inFree = p.vehicle === free;
+      ee.occKept = occ.driver === drv;
+      p.exitVehicle({ instant: true });
+      G.vehicles.despawn(free);
+      reset();
+      G.debug.advance(0.4, { render: false });
+      ee.onlyOcc = p.enterExitTarget() === occ;
+      ee.occLabel = lab();
+      ee.pill = G.interaction.current ? G.interaction.current.id : null;
+      out.enterExit = ee;
+    }
+    G.police.clear();
+    G.vehicles.clear();
+    G.npcs.clear();
     // car surfing: stand on the roof of a bus that drives off
     reset();
     const bus = G.vehicles.spawn('bus', { pos: at(0), yaw });
@@ -820,6 +860,15 @@ export default async (page, h) => {
   h.assert(veh.bailSpeed > 8 && veh.bailState === 'ragdoll' && veh.bailUp === 'foot', 'bailing out at ' + veh.bailSpeed.toFixed(1) + ' m/s knocks the player down, gets up');
   h.assert(veh.npcDrives && veh.passenger && veh.passCtx === 'passenger', 'rides as a passenger in seat 1 (' + veh.passCtx + ' context: look, drive-by, exit)');
   h.assert(veh.jack && veh.jackDriver && veh.npcOut && veh.stolenFrom && /carjack/.test(veh.crimes), 'carjack: driver pulled out, vehicle:stolen + crime (' + veh.crimes + ')');
+  {
+    const ee = veh.enterExit || {};
+    const noRide = (l) => !l || l.visible === false || l.label === '奪う';
+    h.log('enterExit choice: ' + JSON.stringify(ee));
+    h.assert(ee.drv && ee.nearest && ee.nearestFree && ee.jackOcc && ee.target, 'nearestVehicle({free}) skips the driven car; enterExitTarget prefers the free car in reach');
+    h.assert(ee.both && ee.both.visible === true && ee.both.label !== '奪う', 'a free car in reach: the enterExit button stays 乗る ' + JSON.stringify(ee.both));
+    h.assert(ee.inFree && ee.occKept, 'pressing enterExit with a free car at ~3 m and a driven car at ~1.5 m enters the free car (no carjack)');
+    h.assert(ee.onlyOcc && noRide(ee.occLabel), 'only a driven car in reach: the enterExit button is hidden or reads 奪う, never 乗る ' + JSON.stringify(ee.occLabel) + ' pill ' + ee.pill);
+  }
   h.assert(veh.onRoof && veh.busMoved > 5 && veh.ride.state === 'foot' && veh.ride.dy > 2 && veh.ride.drift < 1.2 && veh.jumpOnCar > 0, 'rides on a moving bus roof ' + JSON.stringify(veh.ride) + ' bus ' + veh.busMoved.toFixed(1) + ' m');
   h.assert(/ragdoll/.test(veh.hit.seen) && veh.hit.dmg > 5 && veh.hitUp === 'foot', 'a car hit knocks the player down ' + JSON.stringify(veh.hit));
 

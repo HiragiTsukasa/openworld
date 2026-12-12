@@ -1063,6 +1063,53 @@ OBJ.look = {
   },
 };
 
+/** shop items of `type` as a flat array (items | items(poi) | tabs[].items) or null */
+function shopItems(type, poi) {
+  const S = G.shops;
+  const def = S && S.get ? S.get(type) : null;
+  let items = def && def.items;
+  if (typeof items === 'function') items = safe(items, 'shopItems', poi || null);
+  if (!Array.isArray(items) && def && Array.isArray(def.tabs)) items = def.tabs.flatMap((t) => (t && Array.isArray(t.items) ? t.items : []));
+  return Array.isArray(items) ? items : null;
+}
+
+/** cheapest buyable item of shop `type` at `poi`, priced as the counter shows it (¥, 0 = unknown) */
+function cheapestPrice(type, poi) {
+  const items = shopItems(type, poi);
+  if (!items) return 0;
+  const E = G.economy;
+  let min = Infinity;
+  for (const it of items) {
+    if (!it || !(it.price > 0) || it.disabled || it.owned) continue;
+    let p = it.price;
+    if (E && typeof E.price === 'function') p = Number(safe(() => E.price(it.price, { poi: poi && typeof poi === 'object' ? poi : null }), 'shopPrice')) || it.price;
+    // no POI known: allow for the dearest district (wealth ×1.3, reputation +15 %)
+    if (!poi) p = Math.ceil(p * 1.5);
+    if (p < min) min = p;
+  }
+  return Number.isFinite(min) ? min : 0;
+}
+
+/**
+ * step.pocketMoney (true | {who, text, reason}): when the player cannot afford the cheapest item of
+ * the target shop, the giver tops the wallet up (difference + margin, at least ¥500) — once per step.
+ */
+function pocketMoney(run, st, step) {
+  const pm = step.pocketMoney;
+  const E = G.economy;
+  if (!pm || st.pmDone || !E || typeof E.add !== 'function') return;
+  if (!(st.pmMin > 0)) st.pmMin = cheapestPrice(step.shop || 'convenience_store', st.poi);
+  const money = Number(E.money) || 0;
+  if (!(st.pmMin > 0) || money >= st.pmMin) return;
+  st.pmDone = true;
+  const o = typeof pm === 'object' ? pm : {};
+  const grant = Math.max(500, Math.ceil((st.pmMin - money + 100) / 100) * 100);
+  safe(() => E.add(grant, o.reason || 'gift'), 'pocketMoney');
+  const text = (o.text || '金がない? 今回はおごりだ。') + ' ¥' + grant.toLocaleString('ja-JP') + ' 渡しとくぜ';
+  if (typeof run.say === 'function') run.say(o.who || (run.def && run.def.who) || '', text, 5);
+  if (G.ui && G.ui.notify) safe(() => G.ui.notify((o.reason || 'おこづかい') + ' +¥' + grant.toLocaleString('ja-JP'), { type: 'good', icon: 'yen', duration: 4 }), 'pocketToast');
+}
+
 OBJ.shop = {
   text(run, st, step) {
     return step.label || 'お店で何か買おう';
@@ -1076,10 +1123,16 @@ OBJ.shop = {
     };
     st.off = G.events.on('shop:purchase', st.fn);
     const pos = resolve(run, step.target);
+    st.poi = pos && pos.poi && typeof pos.poi === 'object' ? pos.poi : null;
+    st.pmDone = false;
+    st.pmMin = 0;
     if (pos) run.dest(pos, { label: step.where || '', radius: 3, icon: 'cart' });
+    pocketMoney(run, st, step);
   },
   update(run, st) {
-    return st.ok ? true : undefined;
+    if (st.ok) return true;
+    if (st.step.pocketMoney && !st.pmDone && G.economy && G.economy.money < st.pmMin) pocketMoney(run, st, st.step);
+    return undefined;
   },
   end(run, st) {
     if (typeof st.off === 'function') st.off();
@@ -1091,11 +1144,8 @@ OBJ.shop = {
     const S = G.shops;
     let done = false;
     if (S && S.get) {
-      const def = S.get(type);
-      let items = def && def.items;
-      if (typeof items === 'function') items = safe(items, 'shopItems', null);
-      if (!Array.isArray(items) && def && Array.isArray(def.tabs)) items = def.tabs.flatMap((t) => (Array.isArray(t.items) ? t.items : []));
-      const it = Array.isArray(items) ? items.find((x) => x && x.price > 0 && x.price < 2000) : null;
+      const items = shopItems(type, null);
+      const it = items ? items.find((x) => x && x.price > 0 && x.price < 2000) : null;
       if (it) {
         if (G.economy && G.economy.money < 5000) G.economy.add(5000, 'debug');
         done = !!S.buy(type, it.id, {});

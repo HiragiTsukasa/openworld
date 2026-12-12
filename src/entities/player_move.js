@@ -1001,7 +1001,8 @@ export function footTick(p, dt) {
   // ---- buttons ---------------------------------------------------------------------------------
   if (can) {
     if (input.btn('enterExit').pressed && !p.carrying) {
-      const v = p.nearestVehicle(3.6);
+      // a free vehicle in reach wins over a driven one (never carjack when 乗る was meant)
+      const v = p.enterExitTarget ? p.enterExitTarget(3.6) : p.nearestVehicle(3.6);
       if (v) p.enterVehicle(v);
     }
   }
@@ -1149,7 +1150,7 @@ export function swimTick(p, dt) {
     }
   }
   if (can && input.btn('enterExit').pressed) {
-    const v = p.nearestVehicle(3.2);
+    const v = p.enterExitTarget ? p.enterExitTarget(3.2) : p.nearestVehicle(3.2);
     if (v) p.enterVehicle(v);
   }
   checkVehicles(p, dt);

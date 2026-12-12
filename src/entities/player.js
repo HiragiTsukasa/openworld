@@ -38,6 +38,19 @@ const districtEvent = { district: null };
 const charParams = { speed: 0, lookAt: null };
 const _near = [];
 const warned = new Set();
+const FREE_ONLY = { free: true };
+let jackMsgAt = -1e9;
+
+/** feedback when a noJack mission step refused a carjack (rate-limited) */
+function jackRefused(p) {
+  const now = G.time ? G.time.now : 0;
+  if (now - jackMsgAt < 2.5) return;
+  jackMsgAt = now;
+  const r = G.missions && G.missions.run;
+  const t = r && r.step && typeof r.step.noJack === 'string' ? r.step.noJack : '今は人の車を奪えない';
+  if (G.ui && G.ui.notify) G.ui.notify(t, { type: 'bad', icon: 'car', duration: 2.5 });
+  if (G.audio) G.audio.play('ui_error', { volume: 0.5 });
+}
 
 const EMOTES = [
   { id: 'wave', label: '手を振る', icon: 'hand' },
@@ -488,6 +501,12 @@ export const player = registerSystem({
    */
   enterVehicle(v, seat, opts) {
     try {
+      // a mission step that forbids carjacking (step.noJack, e.g. the s01 tutorial's 乗る step):
+      // a driver is never pulled out, whichever button / pill / tap asked for it
+      if (v && !(seat > 0) && !(opts && (opts.passenger || opts.force)) && this.wouldJack(v) && this.jackBlocked()) {
+        jackRefused(this);
+        return false;
+      }
       return enterV(this, v, seat, opts);
     } catch (err) {
       reportError(err, 'player', 'enterVehicle');
@@ -794,16 +813,23 @@ export const player = registerSystem({
     return getAim(this, origin || new THREE.Vector3(), dir || new THREE.Vector3());
   },
 
-  /** nearestVehicle(maxDist=3.2) → closest enterable vehicle (distance to its body box), or null. */
-  nearestVehicle(maxDist = 3.2) {
+  /**
+   * nearestVehicle(maxDist=3.2, {free}) → closest enterable vehicle (distance to its body box), or
+   * null. By default a vehicle driven by someone else counts (entering it is a carjack, see
+   * wouldJack); with `free: true` only vehicles without another driver are returned.
+   */
+  nearestVehicle(maxDist = 3.2, opts) {
     if (!G.vehicles || !G.entities) return null;
+    const free = !!(opts && opts.free === true);
     G.entities.query(this.pos, maxDist + 8, 'vehicle', _near);
     let best = null;
     let bestD = maxDist;
     for (let i = 0; i < _near.length; i++) {
       const v = _near[i];
       if (v.wrecked || v.alive === false || !v.seatsFree || !v.def) continue;
-      if (v.seatsFree() === 0 && !(v.driver && v.driver !== this)) continue;
+      const jack = !!(v.driver && v.driver !== this);
+      if (free && jack) continue;
+      if (v.seatsFree() === 0 && !jack) continue;
       let d;
       if (v.quat) {
         T.q1.copy(v.quat).invert();
@@ -821,6 +847,32 @@ export const player = registerSystem({
     }
     _near.length = 0;
     return best;
+  },
+
+  /** wouldJack(vehicle) → true when entering it (driver seat) pulls another driver out (carjack). */
+  wouldJack(v) {
+    return !!(v && v.driver && v.driver !== this);
+  },
+
+  /**
+   * jackBlocked() → true while the running mission step forbids carjacking (`step.noJack`; the
+   * s01 tutorial's 乗る step). enterVehicle then refuses to pull a driver out.
+   */
+  jackBlocked() {
+    const M = G.missions;
+    const r = M && M.run;
+    return !!(r && !r.ended && r.step && r.step.noJack);
+  },
+
+  /**
+   * enterExitTarget(maxDist=3.6) → the vehicle the enterExit button acts on: the nearest free
+   * vehicle in reach, else the nearest occupied one (a carjack — wouldJack(v)) unless
+   * jackBlocked(), else null. player_move's button and interaction's 乗る / 奪う label use it.
+   */
+  enterExitTarget(maxDist = 3.6) {
+    const v = this.nearestVehicle(maxDist, FREE_ONLY);
+    if (v || this.jackBlocked()) return v;
+    return this.nearestVehicle(maxDist);
   },
 
   // ---- internals -----------------------------------------------------------------------------
