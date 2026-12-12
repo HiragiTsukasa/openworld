@@ -114,6 +114,37 @@ detailItem, node}`. One sheet for shops, garages, menus and inventories.
 * Preview: with `onPreview` the sheet shrinks to the lower part of the screen and the 3D object is
   shown above it on a turntable (drag to rotate); the HUD hides while it is up. `onPreview` runs on
   open (first item), on tab change and on every selection; return `null` to clear.
+* Reopen where the player was: `startTab` (tab id or index) selects that tab first, `startDetail`
+  (item id or label) opens that item's detail pane (the dealer's confirm / refusal flow reopens on
+  the same car this way).
+* Shortfall: when the total is not affordable the detail pane's note reads
+  「お金が足りません(所持 ¥X・あと ¥Y)」 and the action button is disabled.
+* Detail layout: the price, stepper and action button (`.mg-lp-buy`) and the note sit in a fixed
+  foot (`.mg-lp-foot`, border on top) below the scrolling description / stats, so price and
+  購入する are on screen without scrolling at 360×640. Stat rows share one grid (subgrid): the value
+  column grows to its widest text (「135km/h」) and the bars stay aligned.
+* Title: a long shop name shrinks to 14 px, then the head gets class `tight` (slim wallet chip
+  without its icon, like the ≤ 380 px layout), then the name takes two lines — never 「…」.
+
+### Text fit (named exports of listpanel.js)
+
+Japanese labels are never cut with 「…」 in the phone, list panels and HUD cards; these helpers
+measure once (never per frame):
+
+* `overflowPx(node)` → css px a single-line box's text is wider than its content box (0 when it
+  fits). `scrollWidth` / `clientWidth` are whole px, so a text 0.2 px too wide reads as fitting
+  while Chromium still draws 「…」: when they tie the text run is measured exactly with a Range.
+* `fitText(node, minPx = 10, wrap)` → bool: shrinks the font (0.5 px steps) down to `minPx`; with
+  `wrap` a text still too long gets `mg-fit-wrap` (two lines).
+* `fitOverflow(root, {min = 11, ratio, skip, wrap})` → count: every visible box under `root` cut by
+  `text-overflow: ellipsis` (exact test above) or a line clamp is shrunk to max(min, 0.8 × size),
+  else condensed (`mg-fit-sq` + inner `.mg-fit-in` scaleX, ≤ 20 % too wide, not list-row text),
+  else wrapped (`mg-fit-w`: phrase-aware breaks, `word-break: auto-phrase`, `line-break: strict`).
+* `fitSoon(node, opts)` — `fitOverflow` now when laid out and again on the next frame.
+
+Phone refit: the open phone page is watched by a MutationObserver; any DOM / text change marks it
+dirty and `fitOverflow(page, {skip: '.mg-ph-app .nm'})` runs at most every 0.12 s while the phone
+is open (app tabs, async lists and live text are refitted without per-app code).
 
 ## 3D preview (`G.ui.preview3D`, preview3d.js)
 
@@ -144,7 +175,10 @@ turns a node into a rotate handle with inertia.
   time, queued (max 6); held while a panel, the title, pause, loading or a cinematic hides the HUD.
   `place: 'top'` docks the card at the top of the centre stage instead (activities whose panel
   sits at the bottom, e.g. fishing). Text breaks at phrase boundaries (`line-break: strict`,
-  `word-break: auto-phrase`, spans after 。、!?).
+  `word-break: auto-phrase`, spans after 。、!?). Its OK button is a 52 × 44 px touch target.
+* Title tagline: screens.js styles `.mg-ts .mg-ts-tag` (menus.js markup) as a dark blurred pill
+  (white text, faded gradient edges) so 「無限島で、なんでもできる。」 stays readable over any
+  city backdrop.
 * Hint context: `context` is a string id or `{id, while}`; `while()` (or the top-level `while`) is
   polled and a hint whose situation ended is dropped, queued or visible. `G.ui.clearHints(id?)` →
   number dropped (no id: all). A hint dropped before it was ever shown is not marked as seen, so
@@ -238,9 +272,9 @@ context to `'menu'`; the `phone` button toggles it (not during title / loading /
 | `holdAreaBanners(key, on)` | keeps area banners waiting while any key is held (activity countdowns use `'act-countdown'`) |
 | `holdFeed(key, on)` | the toast feed steps aside while any key is held, as during a banner (fishing bite `!`) |
 | `bannerShown` / `bannerStyle` | read-only: a banner is up / its style (`''` when none) |
-| `objective(text \| null, {sub})` | card under the radar; shows in full for 9 s, then folds to a one-line strip (sub as a yellow chip, tap to unfold). Changing only `sub` (countdowns) updates in place without the flash |
+| `objective(text \| null, {sub})` | card under the radar; shows in full for 9 s, then folds to a compact strip (sub as a yellow chip, tap to unfold) whose text wraps onto a second line instead of 「…」 (phrase-aware, 360 / 390 / 412 px). Changing only `sub` (countdowns) updates in place without the flash |
 | `prompt(text \| null, {icon, key = 'E'})` | interaction prompt above the controls (touch: hidden while the action pill shows) |
-| `subtitle(text \| null, {speaker, duration})` | dialogue line above the controls / prompt |
+| `subtitle(text \| null, {speaker, duration})` | dialogue line above the controls / prompt; a line that needs two rows is balanced (`text-wrap: balance`, phrase-aware breaks), so no single orphan character ends up on row 2 |
 | `hint(id, text, opts)` → bool | one-time tutorial hint card (see screens.js above: `context`, `while`, `place`); `clearHints(id?)` |
 | `loading({title, text, progress} \| false)` → `{set(p, text), hide()}` | full-screen loader with rotating `G.ui.tips` |
 | `setHudMode(mode)` / `hudMode` | `foot vehicle aircraft boat cinematic photo hidden`; emits `ui:hudmode {mode}` (hud also switches automatically from the input context) |
@@ -321,6 +355,16 @@ button of any layout may intersect it or another button at 360 / 390 / 412 px, e
 (63_ui asserts this). The action pill is driven only by `G.interaction` (interaction.js clears it
 whenever nothing is offered, re-sends on every `input:context` / `player:state` change).
 
+Round-button labels (`.lb`, e.g. 「パラシュート」 on `jump` while falling) fit their button: letter
+spacing first, then the font down to 8.5 px, then a horizontal condense (scaleX ≥ 0.6); a hidden
+button is refitted when shown.
+
+Stick: `G.touch.noStick(reason)` → `release()` — reentrant token that hides (and ignores) the
+movement stick while the buttons stay (button-only mini-games: fishing, dance / arm battles; the
+activities HUD calls it through `mgControls({stick: false})`). A finger on the stick is released;
+`release()` is idempotent. `G.touch.stickShown` → true while the stick is shown and usable (also
+false in menu / photo / passenger contexts, with buttons steering, or while the HUD is hidden).
+
 API: `layouts` (edit + `rebuild()`), `joystick {active, x, y, sprint}`, `prefs`, `visible`,
 `enabled`, `context`, `clusterHeight` (css px from the bottom covered by the controls),
 `setVisible(b)`, `relayout()`, `button(id)` → element, `openWeaponWheel()`, `openRadioWheel()`.
@@ -363,7 +407,7 @@ exit vehicle → teleport in front of the door → `fasttravel:done {poi}` → f
 
 ```js
 G.ui.marker.add({ id, pos | entity, icon = 'pin', color, label, beam, ring, radius, height = 2.4,
-  distance = true, edge = true, minDist, maxDist, keepDead });   // → id; replaces same id
+  distance = true, edge = true, minDist, maxDist, keepDead, priority });   // → id; replaces same id
 G.ui.marker.remove(id); G.ui.marker.get(id);
 G.markers.destination(pos | null, { label, color, radius, icon });  // beam + ring + pin + GPS blip
 G.markers.clear(prefix?); G.markers.waypoint = false;   // hide the automatic waypoint marker
@@ -381,6 +425,20 @@ transforms once per frame; bubbles (8) and float texts (24) are pooled.
   (default true).
 * Near a marker (player closer than its `minDist`) the pin dims and its 3D label / distance hide,
   so only the context button (action pill / prompt) names the place.
+* Distance text: flat distance from the player (or the vehicle they drive) to the target,
+  formatted by `distText(d)` (named export: `'85m'`, `'1.2km'`) — the same numbers as the
+  objective card, so a chip and the objective never disagree.
+* `.occ` (covers the player): a pin that would sit on the player character moves up above the
+  head; the one the player stands at (or one with no room above) gets class `occ` (opacity .16,
+  label + distance hidden). An edge chip over the player slides sideways off them, else gets `occ`.
+* Declutter (`.crowd`): every frame the visible pins / chips are sorted by priority (destination
+  3, beam markers 2, `priority` option, else 1; nearer first) and placed in that order. A chip
+  that would overlap an earlier one: edge chips slide up / down (±(height + 4) px, up to 4 tries,
+  kept between the HUD's top and bottom stacks); otherwise it gets class `crowd` (opacity .5,
+  label + distance hidden). Small hysteresis pads stop flicker.
+* Speech bubbles never cover a marker chip: a bubble that would overlap one is lifted above it,
+  else placed beside it (right, then left), else hidden for that frame. Bubble text uses
+  phrase-aware, balanced wrapping.
 * Speech bubbles: only the nearest two on screen are shown; when they would overlap the farther
   one stacks above the nearer. They stay inside the screen width and below the objective card,
   and all fade while a banner shows.

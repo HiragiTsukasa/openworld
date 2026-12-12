@@ -145,6 +145,11 @@ water surface avoidance, near / far per mode (far ≥ `CONFIG.CAMERA_FAR`), `G.a
   m boom), the player in the lower third left of centre, aimed at the best visible landmark
   (200–2600 m, LOS-checked) or the skyline, else the most open street heading; re-validated
   every 2 s (`title` = its state: `{ok, target, tx, ty, tz, …}`), never through a wall.
+- **Start pose** (`startPose()` → bool, run on `title:closed {newGame}`): a new game turns the
+  player toward the parked starter car (`G.traffic.starter`, 1.5–40 m away) a little off-axis
+  (first of ±0.45 / ±0.75 / ±0.3 / ±1.05 rad whose camera spot has `shotClear` to the head), so
+  the first frame shows the character in front of the car with nothing between them and the
+  camera. No-op in a vehicle, off foot, or without a free starter car.
 - `shotClear(from, to, {margin=1.5, skipEnd=2.5, excludeBody, veg=true})` → bool: the shared
   line-of-sight probe for scripted cameras (stunt cinematic, title): ground check, a 0.25 m
   spherecast (TERRAIN | STATIC | PROP), 9 rays at `margin` around the line, and the vegetation

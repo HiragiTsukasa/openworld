@@ -174,6 +174,13 @@ side buttons 回転 / 拡大 / 縮小 / 上へ / 下へ / スナップ. Keys: En
 Delete remove the piece under the cross, T snap, + / − scale, PageUp / PageDown height,
 1–9 pick a piece, Backspace leave.
 
+Build-mode layout: the tool bar (`.sbx-bar`) is docked into the HUD's bottom slot
+(`G.hud.dock(bar, {slot: 'bottom', order: -10})`, undocked on stop), so it sits right above the
+touch controls and the HUD stacks toasts / subtitles above it; chip labels are fitted with
+`fitSoon`, never cut. While build mode runs it holds `G.interaction.suspend('sbx_place')` (released
+with `resume('sbx_place')` on stop): the door / car action pill is paused so 設置 taps never enter a
+car or open a door. 90_polish checks bar / tools / controls do not overlap at 360 / 390 / 412.
+
 ### Events
 
 `cheat:change {name, on}`, `sandbox:used {}`, `sandbox:spawn {kind, id, entity}`,
@@ -186,13 +193,16 @@ Delete remove the piece under the cross, T snap, + / − scale, PageUp / PageDow
 ## `G.gadgets`
 
 ```js
-G.gadgets.list                // catalogue [{id, name, icon, color, price, kind, state?, desc, hint}] (do not mutate)
+G.gadgets.list                // catalogue [{id, name, shortName, icon, color, price, kind, state?, desc, hint}] (do not mutate)
+                              // shortName ≤ 5 chars (ジェット, フック, ラジカセ …): touch button, HUD chip, wheel
 G.gadgets.owned               // Set of owned ids (starter: parachute, jetpack, scanner, flashlight)
 G.gadgets.current             // equipped id | null
 G.gadgets.active              // the equipped gadget is running (its state, magnet on, bullet time …)
 G.gadgets.fuel                // jetpack / rocket-boot fuel 0..1 (regenerates after 1 s idle)
 G.gadgets.get(id) / has(id) / itemId(id) → 'gadget_<id>'
 G.gadgets.shopItems()         // [{id: 'gadget_<id>', gadget, name, icon, price, desc, owned}]
+                              // gun shop ガジェット tab: owned rows read 所持中・タップで装備 and their
+                              // 装備する calls equip(gadget); the equipped one shows 装備中 (disabled)
 G.gadgets.unlock(id, {silent}) / unlockAll() / lock(id)
 G.gadgets.equip(id, {grant}) → bool   // grant = unlock first (the creative app does this)
 G.gadgets.unequip() / next() / openWheel()
@@ -263,6 +273,11 @@ G.photo.shoot() → count | 0      // the shutter; the shot is G.photo.lastShot
 G.photo.capture() → shot | null // {id, url (JPEG data URL), thumb, w, h, time, day, hour, filter, frame, mean, std, subjects}
 G.photo.gallery / lastShot / count            // ≤ 10 shots in memory, 3 thumbnails saved
 G.photo.subjectsInFrame({range, minCoverage, types}) → [{entity, poi, type, kind, name, dist, coverage, screen, centered}]
+                              // only subjects whose centre is on screen; indoors (G.interiors.at(camera))
+                              // only entities in the same room and that room's own POI (no street
+                              // NPCs / signs through the walls). The review sheet shows each name
+                              // once (通行人 ×3 → one 通行人 tag), at most 6 tags.
+                              // Entry hint names the real move control: touch 左の「移動」スティック, desktop WASD.
   // visible people / animals / vehicles / props / toys / POIs, occlusion-tested (missions: 'photograph X')
 G.photo.setAutoCinema(on) / autoCinema        // = director.enable
 G.photo.replay.play({seconds = 10, speed = 1}) → bool / stop() / playing / available / stats()

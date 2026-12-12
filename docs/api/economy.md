@@ -191,9 +191,21 @@ camera roll / sway + blur, stumbles above 1.25), `luck`, `calm`. Emits `buff:cha
 | `openWardrobe({home})`, `style` (`buyOutfit(partial, {poi})`, `haircut({style, color, beard})`, `owned`, `look`) | clothing / barber / home wardrobe with 3D preview; the look persists in the player save (`player.look`) and is re-applied after load / respawn |
 
 Gun shop: a ガジェット tab lists `G.gadgets.shopItems()` as `gadget_<id>` items (buying one gives the
-inventory item, which unlocks the gadget); owned gadgets stay listed as 所持中 and cannot be bought
-again. Car dealer: short tabs (車 / 二輪 / トラック / バス, bicycles under 二輪), karts listed after
+inventory item, which unlocks the gadget); owned gadgets stay listed and cannot be bought again:
+their sub reads 所持中・タップで装備 and the detail button 装備する equips it
+(`G.gadgets.equip(gadget)`, toast, list refresh); the equipped one reads 所持中 / 装備中 (disabled).
+Car dealer: short tabs (車 / 二輪 / トラック / バス, bicycles under 二輪), karts listed after
 the cars; the 3D preview frames the model's bounding box.
+
+`openDealer(poi, kind = 'road', start)` (eco_vehicle.js; `G.shops.open` of a car_dealer / hangar /
+helipad / marina calls it): `start = {id}` reopens on that vehicle's class tab and detail pane
+(listPanel `startTab` / `startDetail`). 購入する never spends at once: it asks with
+`G.ui.confirm({title: name, text: 購入しますか? 価格 ¥X / 購入後の残高 ¥Y, ok: 購入する, cancel:
+やめる})`; OK buys (`buyVehicle`), やめる reopens the dealer on the same car. A purchase that cannot
+be made opens a refusal dialog instead (`G.ui.dialog` 「<name>は購入できません」 + OK, `ui_error`):
+no free garage / helipad / pier slot, or お金が足りません with price, 所持金 and あと ¥N; OK reopens on
+the same car. The detail pane itself shows the shortfall note and keeps price + 購入する on screen
+(ui.md, List panel). Re-entrant taps while a dialog is up are ignored.
 | `vehicles` — `price(id, poi)`, `buy(id, {poi, color})`, `upgrade(v, kind)`, `respray(v, paintId, {paintShop})`, `repair(v)`, `repairCost(v)` | dealer / mod garage / paint shop actions without UI |
 | `games` — `slots.spin(bet, {instant, reels})`, `blackjack.deal(bet, rig?) / hit / stand / double`, `roulette.spin(bet, {type: 'num'|'red'|'black'|'odd'|'even'|'low'|'high', n}, {instant, result})`, `arcade.finish(reactionMs[], misses)`, `gym.finish(kind, good, reps)`, `stayAt(poi, 'rest'|'night'|'suite')`, `openCasino(poi, {tab})`, `house` → `{day, net, cap}` | in-game currency only; daily house limit ¥3M |
 | `robbery` → `{poi, paid, total, t, bank, alarm}` or null, `startRobbery(npc, {scripted})`, `stopRobbery()` | |

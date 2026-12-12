@@ -38,7 +38,11 @@ needs none), mag (magazine, 0 = belt / none), maxAmmo (reserve cap), reloadTime 
 m), price (¥), ammoPrice (¥ per `ammo` pack), icon ('w_<id>'), sound, anim, aim ('aim1h'|'aim2h'),
 two (two-handed), heavy, tracer (every nth shot), casing, zoomFov, autoAimCone (rad), projectile
 ('rocket'|'grenade'|'molotov'|'sticky'), explosive {radius, damage, force}, fuse (s), fire, stun (s),
-paint, water, extinguish, arc (melee, rad), spinUp (s), speed (projectile m/s)`.
+paint, water, extinguish, arc (melee, rad), spinUp (s), speed (projectile m/s), shortName`.
+
+`shortName` (≤ 5 characters, e.g. `flamethrower` 火炎放射, `rpg` ロケラン, `sniper` スナイパー;
+otherwise = `name`): what the HUD weapon chip and the touch weapon wheel show
+(`def.shortName || def.name`, 素手 for none). Full names stay in shops and menus.
 
 Vehicle guns (vspecial) call `G.combat.fire(vehicleOrGunner, 'minigun', …)`; unknown ids fall back
 to a generic 20-damage gun.

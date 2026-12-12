@@ -8,9 +8,19 @@
 
 export const timeout = 420;
 
-// cut text inside `sel` roots: an ellipsis box narrower than its text, or a clamped box
+// cut text inside `sel` roots: an ellipsis box narrower than its text, or a clamped box.
+// scrollWidth / clientWidth are rounded to whole px, so a text 0.4 px too wide (still drawn with
+// "…") reads as fitting: when they tie, the text run is measured exactly with a Range.
 const CUT = `window.__cut = (sel) => {
   const out = [];
+  const rg = document.createRange();
+  const over = (n, cs) => {
+    if (n.scrollWidth > n.clientWidth) return n.scrollWidth - n.clientWidth;
+    rg.selectNodeContents(n);
+    const w = rg.getBoundingClientRect().width;
+    const cw = n.getBoundingClientRect().width - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0);
+    return Math.round((w - cw) * 100) / 100;
+  };
   for (const root of document.querySelectorAll(sel)) {
     for (const n of root.querySelectorAll('*')) {
       if (!n.firstChild || !n.clientWidth) continue;
@@ -19,7 +29,10 @@ const CUT = `window.__cut = (sel) => {
       const r = n.getBoundingClientRect();
       if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight) continue;
       const clamp = cs.webkitLineClamp && cs.webkitLineClamp !== 'none';
-      if (cs.textOverflow === 'ellipsis' && n.scrollWidth > n.clientWidth + 1) out.push(n.className + '|' + n.textContent.trim().slice(0, 24) + ' ' + n.scrollWidth + '/' + n.clientWidth);
+      if (cs.textOverflow === 'ellipsis' && n.scrollWidth >= n.clientWidth && cs.overflow !== 'visible') {
+        const d = over(n, cs);
+        if (d > 0.05) out.push(n.className + '|' + n.textContent.trim().slice(0, 24) + ' +' + d + 'px');
+      }
       else if (clamp && n.scrollHeight > n.clientHeight + 2) out.push(n.className + '|' + n.textContent.trim().slice(0, 24) + ' h');
     }
   }
@@ -47,7 +60,9 @@ export default async (page, h) => {
     await page.waitForTimeout(40);
   };
 
-  // ---- 1-3: phone home + apps + tabs, shop lists — no "…" at 360 / 390 / 412 -----------------------
+  // ---- 1-3: phone home + apps + tabs, shop lists, settings — no "…" at 360 / 390 / 412 -------------
+  // chapter 1 done: the missions app lists 「第2話 ストリートデビュー」 beside its NEW chip
+  await h.evalG((G) => G.missions.completed.add('s01'));
   const cuts = [];
   let homeInfo = null;
   for (const [vw, vh] of SIZES) {
@@ -91,19 +106,40 @@ export default async (page, h) => {
       const opened = await h.evalG((G, type) => {
         const poi = (G.world.pois || []).find((p) => p.type === type);
         if (!poi) return false;
-        return !!G.shops.open(poi);
+        return !!G.shops.open(poi, {});
       }, type);
       if (!opened) continue;
       await frame();
       for (const c of await h.evalG(() => window.__cut('.mg-lp-host, .mg-panel'))) cuts.push(vw + ' ' + type + ' ' + c);
+      if (type === 'car_dealer') {
+        // the detail page: title / stats uncut, price + 購入する on screen without scrolling
+        await h.evalG(() => {
+          const row = document.querySelector('.mg-lp .mg-row, .mg-lp .mg-card');
+          if (row) row.click();
+        });
+        await frame();
+        for (const c of await h.evalG(() => window.__cut('.mg-lp-host, .mg-panel'))) cuts.push(vw + ' dealer-detail ' + c);
+        const foot = await h.evalG(() => {
+          const f = document.querySelector('.mg-lp-foot');
+          const b = f && [...f.querySelectorAll('button,.mg-btn')].find((n) => /購入する/.test(n.textContent));
+          return b ? Math.round(b.getBoundingClientRect().bottom) : -1;
+        });
+        if (foot < 0 || foot > vh) cuts.push(vw + ' dealer-detail 購入する off screen (' + foot + '/' + vh + ')');
+      }
       await h.evalG((G) => G.ui.closePanel && G.ui.closePanel());
       await h.advance(0.2);
     }
+    await h.evalG((G) => G.ui.openPanel('settings'));
+    await frame();
+    for (const c of await h.evalG(() => window.__cut('.mg-panel'))) cuts.push(vw + ' settings ' + c);
+    await h.evalG((G) => G.ui.closePanel && G.ui.closePanel());
+    await h.advance(0.2);
   }
+  await h.evalG((G) => G.missions.completed.delete('s01'));
   await page.setViewportSize(vp0);
   await page.waitForTimeout(150);
   h.assert(homeInfo && homeInfo.n >= 12 && homeInfo.bad.length === 0, 'phone home at 360x640 shows every app icon + name ' + JSON.stringify(homeInfo));
-  h.assert(cuts.length === 0, 'no ellipsis-cut label in the phone / shop lists at 360/390/412: ' + cuts.slice(0, 8).join(' ; '));
+  h.assert(cuts.length === 0, 'no ellipsis-cut label in the phone / shop lists / dealer detail / settings at 360/390/412: ' + cuts.slice(0, 8).join(' ; '));
 
   // ---- 2: short names for buttons / chips -------------------------------------------------------------
   const names = await h.evalG((G) => {

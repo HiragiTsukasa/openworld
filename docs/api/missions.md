@@ -106,12 +106,21 @@ Targets (`target`, `dest`, …): `fn(run)` → `{x, y?, z}` | entity, a tracked 
 | `race` / `rings` | `checkpoints, rivals, grid, place, rings, ringRadius, in` | all checkpoints (place ≤ place) / rings flown through |
 | `hold` | `target, radius, duration, stop, reset` | stayed in the zone |
 | `choice` | `prompt, who, choices, key` | picked (`run.vars[key]`) |
-| `phone`, `map`, `look`, `shop`, `save` | tutorial steps; `shop`: `target, shop (type, default any), where, pocketMoney` | phone / map opened, camera turned, bought, saved |
+| `phone`, `map`, `look`, `shop`, `save` | tutorial steps; `map`: `target` (a run position with a `poi`), `radius`; `shop`: `target, shop (type, default any), where, pocketMoney` | phone opened, map: a pin on the target (see below), camera turned, bought, saved |
 | `extinguish` | `fire, radius` | fire out |
 | `tow` | `car, dest, radius` | car towed to dest |
 | `lift` | `cargo, dest, radius` | cargo carried under a helicopter (magnet) and set down |
 | `suspect` | — | police vigilante target taken down |
 | `custom` | `onStart, update, onEnd, progress, bot` | `update` returns true |
+
+`map` with a `target` (s01: the konbini's run position, whose `poi` names the store): the step
+text names the store; the target gets a big blinking cart blip (`mis_mapgoal`, radar + map,
+removed at step end); while the step runs a no-argument `G.minimap.open()` (radar tap, phone
+マップ) opens framed on the player → target midpoint with the store's card selected (`select:
+poi.id`, zoom in px/m clamped 0.05–1.2; the original `open` is restored at step end). Only a
+waypoint within max(60 m, `step.radius`) of the target — a pin on it or the card's ここへ向かう —
+completes the step (then: close the map); a pin elsewhere does not count and, once the map is
+closed, notifies 「そこじゃない! 光っている<店名>にピンを立てよう」. Without a target any pin counts.
 
 `shop.pocketMoney` (`true` | `{who, text, reason}`, default off): when the player cannot afford the
 cheapest item of the target shop (`step.shop` or `convenience_store`, priced with
@@ -249,8 +258,10 @@ update(session, dt) → result, end(session, result), bot(session), appHidden}`.
 **Session** (act_util.js) tracks vehicles / NPCs / objects / entities / markers / blips / FX /
 listeners / disposers and the camera (`s.cam(blend)` → `{look(px,py,pz, tx,ty,tz, k, fov),
 release()}`) and removes all of it in `cleanup()`. `act_mg.js` `mgControls({primary, secondary,
-quit})` relabels the on-screen attack / jump / enter buttons and hides the rest while a minigame
-runs (player control off); `mgPressed('a'|'b'|'q')`.
+quit, stick})` relabels the on-screen attack / jump / enter buttons and hides the rest while a minigame
+runs (player control off); `stick: false` also hides the movement stick through
+`G.touch.noStick('minigame')` for button-only games (fishing, dance / arm battles), released by
+`release()`; `mgPressed('a'|'b'|'q')`.
 
 **Activity HUD and banners.** Intro / completion banners use `G.ui.banner(title, sub, {style:
 'activity', kicker})` (cyan kicker, default アクティビティ; races pass `レース ・ <tier>` or

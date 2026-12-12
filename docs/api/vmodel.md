@@ -25,7 +25,7 @@ Exports: `VEHICLE_DEFS`, `VEHICLE_IDS` (drivable), `ROAD_IDS`, `EXTRA_IDS` (`tra
 
 | member | |
 |---|---|
-| `create(id, {color, color2, color3, seed, lod})` / `createVehicleModel` | model (below); unknown id → `sedan` + one warning per id |
+| `create(id, {color, color2, color3, seed, lod})` / `createVehicleModel` | model (below); unknown string id → `sedan` + one warning per id; a missing / non-string id (a bad save record) → `sedan` with one `G.debug.log` line, no warning |
 | `defs`, `ids`, `roadIds`, `extraIds` | data |
 | `pickId(random, ctx)`, `spawnWeight(def, ctx)` | ambient spawning |
 | `prewarm(ids?, lods?)` | builds blueprints in `G.jobs` (auto at boot outside test mode) |
