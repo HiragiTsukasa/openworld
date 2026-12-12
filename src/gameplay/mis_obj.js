@@ -175,7 +175,8 @@ OBJ.goto = {
 OBJ.enter = {
   text(run, st, step) {
     const v = entityOf(run, step.vehicle);
-    return (step.steal ? '盗め: ' : '乗れ: ') + (step.label || (v && v.def ? v.def.name : '車'));
+    const name = step.label || (v && v.def ? v.def.name : '車');
+    return step.steal ? '盗め: ' + name : name + 'に乗ろう';
   },
   start(run, st, step) {
     const v = entityOf(run, step.vehicle);
@@ -996,6 +997,14 @@ OBJ.phone = {
   },
 };
 
+/** the full map is open (G.minimap.isOpen is a getter; a method form is accepted too) */
+function mapOpen() {
+  const M = G.minimap;
+  if (!M) return false;
+  const o = M.isOpen;
+  return typeof o === 'function' ? !!o.call(M) : !!o;
+}
+
 OBJ.map = {
   text() {
     return '地図を開いてピンを立てよう(左上のレーダーをタップ)';
@@ -1009,7 +1018,7 @@ OBJ.map = {
   },
   update(run, st) {
     if (!st.ok) return undefined;
-    return G.minimap && G.minimap.isOpen && G.minimap.isOpen() ? undefined : true;
+    return mapOpen() ? undefined : true;
   },
   progress(run, st) {
     return st.ok ? '地図を閉じよう' : '';
@@ -1019,7 +1028,7 @@ OBJ.map = {
     st.off = null;
   },
   bot(run, st, step) {
-    if (G.minimap && G.minimap.isOpen && G.minimap.isOpen()) {
+    if (mapOpen()) {
       G.minimap.close();
       return;
     }

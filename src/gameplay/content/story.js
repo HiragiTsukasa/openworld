@@ -122,6 +122,7 @@ export const STORY = [
       {
         type: 'enter',
         label: '車',
+        text: () => 'ケンの車に乗ろう' + (G.input && G.input.isTouch === false ? '(F キー)' : '(「乗る」をタップ)'),
         talk: [['ken', 'そこの車、乗っていいぞ。鍵? この島じゃ細かいことは気にすんな。…いや、本当はあんたの引っ越し祝いだ。']],
         vehicle(run) {
           const s = G.traffic && G.traffic.starter;

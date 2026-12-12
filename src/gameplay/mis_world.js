@@ -191,6 +191,7 @@ function storyItems(sys) {
   for (const d of sys.story) {
     const done = sys.isCompleted(d.id);
     const avail = sys.isAvailable(d.id);
+    const running = sys.active === d;
     const b = sys.best(d.id);
     const c = CHARS[d.who] || charOf(d.giver);
     out.push({
@@ -199,8 +200,8 @@ function storyItems(sys) {
       icon: done ? 'medal' : avail ? 'mission' : 'lock',
       iconColor: done ? MEDAL_COL[b ? b.medal : 0] : avail ? '#FF3D71' : '#5c6478',
       label: '第' + d.chapter + '話 ' + d.name,
-      sub: done ? (b ? sys.medalName(b.medal) + ' ・ ベスト ' + fmtTime(b.time) : 'クリア') : avail ? (c ? c.name + 'から依頼' : '依頼あり') : '未解放',
-      badge: avail ? 'NEW' : undefined,
+      sub: running ? '進行中' + (sys.run && sys.run.replay ? '(リプレイ)' : '') : done ? (b ? sys.medalName(b.medal) + ' ・ ベスト ' + fmtTime(b.time) : 'クリア') : avail ? (c ? c.name + 'から依頼' : '依頼あり') : '未解放',
+      badge: running ? '進行中' : avail ? 'NEW' : undefined,
       locked: !done && !avail,
     });
   }
@@ -223,7 +224,9 @@ function storyDetail(sys, it) {
     stats.push({ label: 'ベストタイム', value: fmtTime(b.time) });
   }
   if (d.medals && d.medals.time) stats.push({ label: 'ゴールド条件', value: fmtTime(d.medals.time[0]) + ' 以内' });
+  const running = sys.active === d;
   const actions = [];
+  if (running) actions.push(abortAction(sys));
   if (avail && !sys.run) {
     actions.push({
       label: '依頼人のところへ案内',
@@ -252,11 +255,24 @@ function storyDetail(sys, it) {
     color: c ? c.color : '#FF3D71',
     title: '第' + d.chapter + '話「' + d.name + '」',
     sub: d.subtitle || '',
-    chips: [done ? 'クリア済み' : avail ? '受注可能' : '未解放'].concat(req.length ? ['必要: ' + req.join('、')] : []),
+    chips: [running ? '進行中' : done ? 'クリア済み' : avail ? '受注可能' : '未解放'].concat(req.length && !running ? ['必要: ' + req.join('、')] : []),
     text: (d.intro || d.description || '') + (d.passText && done ? '\n\n' + d.passText : ''),
     stats,
     actions,
   };
+}
+
+/** detail action: 中断 the running mission (danger confirm, G.missions.askAbort) */
+function abortAction(sys) {
+  return { label: 'ミッションを中断', icon: 'stop', style: 'danger', action: () => askAbortFromPhone(sys) };
+}
+
+/** confirm (closes the phone), abort; 続ける reopens the ミッション app */
+function askAbortFromPhone(sys) {
+  safe(() =>
+    Promise.resolve(sys.askAbort()).then((ok) => {
+      if (!ok && (sys.run || sys.work) && G.phone && G.phone.open && !(G.ui && G.ui.panelOpen)) safe(() => G.phone.open('missions'), 'reopenPhone');
+    }), 'askAbortPhone');
 }
 
 function jobItems(sys) {
@@ -281,10 +297,7 @@ function jobDetail(sys, it) {
   const w = sys.work;
   const actions = [];
   if (w && w.def === j) {
-    actions.push({ label: 'シフトを終える', icon: 'stop', style: 'primary', action: () => {
-      jobs.end(sys, 'abort');
-      if (G.phone) G.phone.close();
-    } });
+    actions.push({ label: 'シフトを終える', icon: 'stop', style: 'danger', action: () => askAbortFromPhone(sys) });
   } else if (!sys.run) {
     const cls = G.vehicleModels && G.vehicleModels.defs && G.vehicleModels.defs[j.vehicles[0]] ? G.vehicleModels.defs[j.vehicles[0]].class : '';
     const road = cls === 'car' || cls === 'truck' || cls === 'bike' || cls === 'bus';
@@ -369,6 +382,16 @@ export function registerApp(sys) {
           const node = G.ui.c.card({ icon: sys.work ? sys.work.def.icon : 'mission', title: '進行中: ' + name, sub: r.objText || '', color: '#FF3D71' });
           if (node) {
             node.style.marginBottom = '10px';
+            node.dataset.mis = 'running';
+            // 中断 / シフト終了 (danger confirm first)
+            if (G.ui.c.button) {
+              const b = G.ui.c.button(sys.work ? 'シフトを終える' : '中断', { icon: 'stop', variant: 'danger', size: 'sm', onTap: () => askAbortFromPhone(sys) });
+              if (b) {
+                b.dataset.act = 'mission_abort';
+                b.style.marginTop = '4px';
+                node.appendChild(b);
+              }
+            }
             c.appendChild(node);
           }
         },
