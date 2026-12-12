@@ -26,7 +26,7 @@ Built-in holders: `'down'` — held from `player:state` dead / busted (ダウン
 ## Layout changes
 
 * `special2` (`特殊`, coral, hidden until labelled): ground vehicles (util slot 3) and aircraft
-  (ring 2, angle 84). Shown when the controller labels it — UFO ステルス (cloak), jet afterburner.
+  (left column, top row above `attack`). Shown when the controller labels it — UFO ステルス (cloak), jet afterburner.
   Visible util buttons are packed side by side, so a hidden one leaves no gap.
 * There is no `photo` layout: the `photo` and `menu` contexts show no controls (photo mode has its
   own UI in pho_ui.js).
@@ -36,6 +36,11 @@ Built-in holders: `'down'` — held from `player:state` dead / busted (ダウン
 * Small buttons always carry a short Japanese label under the icon (武器, しゃがむ, ガジェット,
   エモート, 視点 …; 8 px, weight 800). The joystick base is an outlined ring (2 px light border,
   dark radial backdrop, dashed inner ring) so it reads over bright daytime ground.
+* Release QA (rel-touch): bicycle layout (こぐ / ブレーキ / ベル / 降りる / 視点); ring-2 angles
+  13–89° and the aircraft two-column cluster keep every button clear of the idle stick ring (ring
+  edge 18 px from the screen edge); `.mg-tb` has a dark translucent base + 1 px dark outline +
+  glyph / label shadows so buttons stay readable on fog and white sky (opacity slider still
+  applies to the whole button).
 * Gadget button: a 0.4 s hold opens the gadget wheel in every gadget state, not only on foot
   (`G.gadgets.wheelStates`: foot, jetpack, glide, skate, hoverboard, parachute).
 
@@ -71,7 +76,9 @@ Photo mode registers its row this way (no HTML injection on `game:pause`).
   (9 px); phone page titles (13 px). Locked list rows use an icon-only lock chip so the price column
   keeps its width.
 * Horizontal tab rows (`.mg-tabs`) inside panels get a scroll cue: a fading mask on the side
-  that has more tabs (`mg-more-r` / `mg-more-l`), updated on scroll and at 4 Hz while a panel is open.
+  that has more tabs (`mg-more-r` / `mg-more-l`), updated on scroll and at 4 Hz while a panel is open;
+  `theme.tabs()` also keeps the classes current itself (scroll + ResizeObserver) and theme.js
+  carries the mask CSS, so every tab row shows the cue.
 
 Smoke `64_menus` asserts `scrollWidth ≤ clientWidth` for phone home names and list panel
 title / labels at 390 px.

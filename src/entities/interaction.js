@@ -658,6 +658,8 @@ export const interaction = registerSystem({
     const now = G.time.now;
     const fx = Math.sin(player.yaw);
     const fz = Math.cos(player.yaw);
+    const IN = G.interiors;
+    const room = active && IN && IN.current && typeof IN.at === 'function' ? IN.current : null;
     // markers / pickups work in vehicles as well
     const queryR = (active ? 7 : 4) * Math.max(1, sc) + (player.vehicle ? 6 : 0);
     G.entities.query(player.vehicle ? player.vehicle.pos : player.pos, queryR, hasInteractions, _near);
@@ -680,6 +682,9 @@ export const interaction = registerSystem({
       }
       if (e.type === 'marker') this._marker(e, player);
       if (!active) continue;
+      // indoors: a car parked against the shop front is behind the wall — it never outranks the
+      // counter (vehicles inside the same interior, e.g. a showroom, still count)
+      if (room && e.type === 'vehicle' && G.interiors.at(e.pos) !== room) continue;
       const list = interactionsOf(e, player);
       if (!list) continue;
       // facing: things in front win over things behind

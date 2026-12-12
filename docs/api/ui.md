@@ -59,6 +59,8 @@ button('購入', { icon: 'cart', variant: 'primary' | 'cyan' | 'danger' | 'ghost
 iconButton('close', { label: '閉じる', variant: 'glass', round: true, onTap });
 list(items, { onSelect, empty: '何もありません' });      // items: {label, sub, icon, iconColor, price, value, badge, chevron, disabled, selected, locked, action}
 tabs([{ id, label, icon, badge }], { active: 0, onChange(def, i) });  // → {node, select(i), index}
+// tabs: 44 px pills; a row wider than its sheet fades on the cut side(s) (classes mg-more-l / -r)
+// segmented buttons, stepper -/+ and settings action buttons are 44 px targets too
 slider({ label, min, max, step, value, format, onChange });          // → {node, value, set(v)}
 toggle({ label, sub, value, onChange }); stepper({ label, min, max, step, value, onChange });
 progress({ value, color, label });  // transform-driven, no layout
@@ -71,6 +73,10 @@ const s = sheet({ title, sub, icon, onBack }); s.body.appendChild(...);   // ins
   `'sheet'` (default, bottom sheet) | `'center'` | `'full'` | `'overlay'`. `openPanel(name, data)` →
   bool (closes the open one, pushes input context `'menu'`, emits `ui:open {panel}`);
   `closePanel()` (emits `ui:close {panel}`); `panelOpen` = name or null; `hasPanel(name)`.
+  Tap-through guard: a panel opened while a pointer is down (the action pill fires on touch
+  start) swallows the first click that reaches it before a fresh pointerdown inside it (expires
+  700 ms after the finger lifts), so the row under the finger is not activated. Panels opened from
+  a click and scripted `el.click()` are unaffected.
 * `listPanel(opts)` → handle — see *List panel* below.
 * `dialog({title, speaker, text, icon, portrait, color, speed = 48, choices:[{label, sub, icon,
   action, style, disabled}]})` → `Promise<index>` (-1 when closed programmatically). `portrait` is
@@ -299,11 +305,18 @@ slider top in aircraft), and the contextual action pill (`G.input.setActionLabel
 |---|---|
 | foot | `attack` (weapon icon), `jump`, `aim`, `sprint`, `crouch`, `weapon` (tap = next, hold = weapon wheel), `reload` (ranged only), `enterExit`, `interact` pill, util `camera emote gadget` |
 | car / bike / boat | `throttle` (axis), `brake`, `handbrake`, `nitro` (when the vehicle has boost), `attack` (drive-by, shown by its label), `horn`, `radio` (hold = radio wheel), `enterExit`, util `camera lights siren` |
+| bicycle | layout `bicycle`, used in the `bike` context while `G.player.vehicle.def.class === 'bicycle'` (def flags `noBoost noLights noRadio noHandbrake`): `throttle` こぐ, `brake`, `horn` ベル, `enterExit`, `attack` (drive-by, by its label), util `camera`; the HUD speed card drops the gear chip and nitro bar (`.mg-hud[data-vclass=bicycle]`) |
 | tank | `attack` 砲撃, `throttle` 前進, `brake` 後退, `aim` ズーム, `special1` 機銃, `horn`, `radio`, `enterExit` |
 | passenger | riding along (seat ≥ 1: taxi / bus / ferry rides, NPC-driven cars): `enterExit` 降りる (primary), `attack` (drive-by, shown by its label), `radio`, `interact` pill, util `camera`; no joystick — the whole left half is camera look |
-| heli / plane | slider `lift` (heli collective, springs to 0) / throttle (plane, latched), `yawR` `yawL`, `airbrake` (plane), `attack` / `special1` (hidden until labelled), `enterExit`, util `camera radio`; joystick = pitch / roll |
+| heli / plane | slider `lift` (heli collective, springs to 0) / throttle (plane, latched), `yawR` `yawL`, `airbrake` (plane), `attack` / `special1` / `special2` (hidden until labelled), `enterExit` — two columns above the yaw pair; util `camera radio` beside the slider top; joystick = pitch / roll |
 | photo | `shutter` (attack), `camera`, `exitPhoto` |
 | menu | none |
+
+Geometry: slot `{ring: 1|2, a}` (degrees, 0 = left of the primary, 90 = above) or `{ring, a, r}`
+(explicit radius, css px × scale). The idle joystick ring sits 18 px from the screen edge; no
+button of any layout may intersect it or another button at 360 / 390 / 412 px, either hand
+(63_ui asserts this). The action pill is driven only by `G.interaction` (interaction.js clears it
+whenever nothing is offered, re-sends on every `input:context` / `player:state` change).
 
 API: `layouts` (edit + `rebuild()`), `joystick {active, x, y, sprint}`, `prefs`, `visible`,
 `enabled`, `context`, `clusterHeight` (css px from the bottom covered by the controls),
