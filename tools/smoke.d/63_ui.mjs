@@ -744,12 +744,19 @@ export default async (page, h) => {
     const v = G.debug.spawnVehicle('helicopter', { pos: { x: P.pos.x + 6, y: G.world.heightAt(P.pos.x + 6, P.pos.z) + 1, z: P.pos.z } });
     if (v) G.debug.enterVehicle(v);
     G.debug.advance(0.6, { render: false });
-    // police radio chatter (wanted 2) arrives at random: the plain heli layout is measured without
-    // it, then a police line is shown on purpose (below)
+    // spoken lines arrive at random: police radio chatter (wanted 2), and in a vehicle the news
+    // bulletins (ムゲンFM ニュース, read whenever a radio-category headline is posted — how many are
+    // pending depends on what the session did before). Either lifts the radio popup / makes it
+    // yield, so the plain heli layout is measured without any of them; a police line is then shown
+    // on purpose (below)
     const sub0 = G.ui.subtitle;
     window.__uiSub0 = sub0;
+    window.__uiDropped = [];
     G.ui.subtitle = function (t, o) {
-      if (o && o.speaker === '警察無線') return undefined;
+      if (t && o && o.speaker) {
+        window.__uiDropped.push(o.speaker);
+        return undefined;
+      }
       return sub0.apply(this, arguments);
     };
     G.ui.subtitle(null);
@@ -764,13 +771,17 @@ export default async (page, h) => {
     h.evalG((G) => {
       if (window.__uiSub0) G.ui.subtitle = window.__uiSub0;
       delete window.__uiSub0;
+      const d = window.__uiDropped || [];
+      delete window.__uiDropped;
+      return d;
     });
   let hs;
   try {
     h.assert(heli.chip && !heli.kbd && heli.lift, 'heli on touch: job chip without [J], collective slider shown ' + JSON.stringify(heli));
     hs = await sample('heli', [0, 1, 1.5]);
   } finally {
-    await unwrapSub();
+    const dropped = await unwrapSub();
+    if (dropped.length) h.log('heli: spoken lines held back during the plain layout: ' + dropped.join(', '));
   }
   h.assert(hs.hits.length === 0, 'heli: job chip, radio, banner, wanted 2, activity panel clear of each other and the touch buttons ' + hs.hits.join(' || '));
   h.assert(has(hs.blocks, ['jobchip', 'radio', 'banner', 'wanted', 'actpanel', 'ctl']), 'heli layout check saw every block (' + [...hs.blocks].join(',') + ' | banners ' + hs.styles.join(',') + ' | ' + hs.shots.map((r) => r.items.join(' ')).join(' || ') + ' | diag ' + JSON.stringify(hs.diag || null) + ')');
