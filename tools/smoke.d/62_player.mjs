@@ -498,16 +498,38 @@ export default async (page, h) => {
     const wl = w.waterLevelAt(p.pos.x, p.pos.z);
     out.state = p.state;
     out.depth = wl - p.pos.y;
+    // the swimmer is visible: bones vs the rendered surface (waves included)
+    const bv = new G.renderer.THREE.Vector3();
+    const above = (bone) => {
+      const ch = p.character;
+      const b = ch && ch.bone(bone);
+      if (!b) return NaN;
+      ch.group.updateMatrixWorld(true);
+      const lv = G.water && G.water.levelAt ? G.water.levelAt(p.pos.x, p.pos.z) : NaN;
+      const surf = Number.isFinite(lv) && Math.abs(lv - wl) < 3 ? lv : wl;
+      return +(b.getWorldPosition(bv).y - surf).toFixed(2);
+    };
+    out.idleHead = above('head');
+    out.idleShoulder = Math.min(above('upperArmL'), above('upperArmR'));
     G.cameraRig.yaw = p.yaw;
     G.cameraRig.pitch = 0.2;
     const x0 = p.pos.x;
     G.input.simulate({ move: { x: 0, y: 1 } });
-    G.debug.advance(2, { render: false });
+    let chestMin = 9;
+    let handMax = -9;
+    for (let i = 0; i < 12; i++) {
+      G.debug.advance(1 / 6, { render: false });
+      if (i < 4) continue;
+      chestMin = Math.min(chestMin, above('chest'));
+      handMax = Math.max(handMax, above('handL'), above('handR'));
+    }
+    out.crawl = { chestMin, handMax, anim: G.debug.playerState().anim };
     out.swam = Math.abs(p.pos.x - x0);
     // dive with crouch held
     G.input.simulate({ move: { x: 0, y: 0.3 }, buttons: { crouch: true } });
     G.debug.advance(2.5, { render: false });
     out.diveDepth = wl - p.pos.y;
+    out.diveHead = above('head');
     out.oxygen = p.oxygen;
     G.input.simulate(null);
     G.debug.advance(6, { render: false });
@@ -551,9 +573,66 @@ export default async (page, h) => {
   h.log('swim: ' + JSON.stringify(swim));
   h.assert(swim.state === 'swim' && swim.depth > 0.9 && swim.depth < 1.8, 'deep water → swimming at the surface (' + swim.depth + ')');
   h.assert(swim.swam > 3, 'swims forward (' + swim.swam + ' m)');
+  h.assert(swim.idleHead > 0.05 && swim.idleShoulder > -0.15, 'treading water: head and shoulders out (head ' + swim.idleHead + ' m, shoulders ' + swim.idleShoulder + ' m)');
+  h.assert(swim.crawl.anim === 'swim' && swim.crawl.chestMin > -0.25 && swim.crawl.handMax > 0.15, 'crawl: back at the surface, arm recovers over the water ' + JSON.stringify(swim.crawl));
+  h.assert(swim.diveHead < -1, 'diving stays under water (head ' + swim.diveHead + ' m)');
   h.assert(swim.diveDepth > 2 && swim.oxygen < 1 && swim.surfaced < 1.8 && swim.oxygenBack > swim.oxygen, 'dives with crouch (oxygen ' + swim.oxygen + '), surfaces again');
   h.assert(swim.climbOut.state === 'foot' && swim.climbOut.height > 0.5 && /climb/.test(swim.climbOut.seen), 'climbs out of the water onto a jetty ' + JSON.stringify(swim.climbOut));
   h.assert(swim.drown > 3, 'drowning hurts (' + swim.drown + ')');
+
+  // ---- kerb edges: standing on a road / sidewalk / grass lip never leaves the player falling ---------------
+  const kerb = await h.evalG((G) => {
+    const W = G.world;
+    const p = G.player;
+    const sp = W.spawnPoint;
+    // two lips from the release QA + lips found from groundAt steps around the spawn
+    const pts = [[1206, 1274.7, 0], [635, 1433, 0]].filter((q) => Number.isFinite(W.groundAt(q[0], q[1])));
+    const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    const found = [];
+    for (let i = 0; i < 4000 && found.length < 10; i++) {
+      const a = i * 2.39996;
+      const rad = 6 + i * 0.05;
+      const x = sp.x + Math.cos(a) * rad;
+      const z = sp.z + Math.sin(a) * rad;
+      for (const [dx, dz] of dirs) {
+        const d = W.groundAt(x + dx * 0.12, z + dz * 0.12) - W.groundAt(x, z);
+        if (d > 0.08 && d < 0.25 && !found.some((q) => Math.hypot(q[0] - x, q[1] - z) < 25)) {
+          // low side, the capsule overlapping the lip
+          found.push([x - dx * 0.12, z - dz * 0.12, d]);
+          break;
+        }
+      }
+    }
+    const out = { found: found.length, bad: [] };
+    for (const [x, z, d] of pts.concat(found)) {
+      p.teleport(x, NaN, z, 0);
+      G.debug.settle(8000);
+      const hp0 = p.health;
+      let maxVy = 0;
+      let air = '';
+      for (let i = 0; i < 18; i++) {
+        G.debug.advance(1 / 6, { render: false });
+        const s = G.debug.playerState();
+        maxVy = Math.max(maxVy, Math.abs(s.vy));
+        if (s.anim === 'fall' || s.anim === 'skydive') air = s.anim;
+      }
+      const grounded = p.grounded;
+      // walk across the lip
+      G.input.simulate({ move: { x: 0, y: 1 } });
+      G.debug.advance(0.5, { render: false });
+      G.input.simulate(null);
+      G.debug.advance(0.3, { render: false });
+      if (!grounded || maxVy > 1 || air || p.health < hp0 || p.state !== 'foot') out.bad.push({ x: +x.toFixed(2), z: +z.toFixed(2), d: +d.toFixed(3), grounded, maxVy: +maxVy.toFixed(1), air, hp: +p.health.toFixed(1), state: p.state });
+      if (p.state !== 'foot') p.setState('foot');
+      p.health = p.maxHealth;
+    }
+    out.n = pts.length + found.length;
+    p.teleport(sp.x, NaN, sp.z, sp.yaw);
+    G.debug.advance(0.5, { render: false });
+    return out;
+  });
+  h.log('kerb: ' + JSON.stringify(kerb));
+  h.assert(kerb.n >= 10 && kerb.bad.length === 0, 'kerb edges: standing 3 s on ' + kerb.n + ' road / sidewalk / grass lips stays grounded, no fall, no damage ' + JSON.stringify(kerb.bad));
 
   // ---- vehicles: enter / drive / exit / bail / passenger / carjack / ride on a bus / get hit --------------------
   const veh = await h.evalG((G) => {

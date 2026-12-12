@@ -162,7 +162,9 @@ export function sweep(p, dx, dy, dz, dt) {
   const cur = body.translation(_cur);
   // resting on a collider edge (kerb lip) the KCC may report no ground: keep pressing down a
   // little so the blocked test below still sees the support, and drops off when it ends
-  if (S.edgeGround && dy <= 0 && dy > -EDGE_PRESS * dt) dy = -EDGE_PRESS * dt;
+  // (built-in on-foot states only: custom states own their vertical motion)
+  const onFoot = p.state === 'foot' || p.state === 'busted';
+  if (S.edgeGround && onFoot && dy <= 0 && dy > -EDGE_PRESS * dt) dy = -EDGE_PRESS * dt;
   _move.x = dx;
   _move.y = dy;
   _move.z = dz;
@@ -181,7 +183,7 @@ export function sweep(p, dx, dy, dz, dt) {
     if (S.vy < vyGot) S.vy = vyGot;
     if (S.downBlocked >= 6) grounded = true;
   } else S.downBlocked = 0;
-  if (!grounded && wasGrounded && dy <= 0 && supportBelow(p, cur.x + m.x, cur.y + m.y, cur.z + m.z, 0.2 * p.scale)) {
+  if (!grounded && onFoot && wasGrounded && dy <= 0 && supportBelow(p, cur.x + m.x, cur.y + m.y, cur.z + m.z, 0.2 * p.scale)) {
     // (c) was standing and solid ground is still within 20 cm under the feet: stay grounded (the
     // edge press above lowers the capsule onto it)
     grounded = true;
