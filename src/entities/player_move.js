@@ -124,6 +124,28 @@ function syncColliders() {
 // sweep
 // ---------------------------------------------------------------------------------------------
 
+/** downward speed (m/s) used to keep contact while standing on an edge the KCC does not report */
+const EDGE_PRESS = 1.5;
+
+/**
+ * supportBelow(p, x, bodyY, z, tol) → true when a collider lies within `tol` m under the feet of
+ * a capsule whose body is at (x, bodyY, z): a slim sphere swept down from the lower hemisphere.
+ */
+function supportBelow(p, x, bodyY, z, tol) {
+  const P = G.physics;
+  if (!P || !P.spherecast) return false;
+  const sc = p.scale;
+  const r = C.RADIUS * sc;
+  const rr = r * 0.8;
+  const lift = C.SKIN + r; // hemisphere centre above the feet
+  const feet = bodyY - S.centerY - C.SKIN;
+  castOpts.groups = S.queryGroups;
+  castOpts.excludeBody = p.body;
+  T.v1.set(x, feet + lift, z);
+  const hit = P.spherecast(T.v1, DOWN, rr, lift - rr + tol, castOpts);
+  return !!hit && hit.normal.y > 0.35;
+}
+
 /** KCC filter: ignores the colliders of the carried object */
 function notCarried(c) {
   const b = c.parent();
@@ -138,6 +160,9 @@ export function sweep(p, dx, dy, dz, dt) {
   const body = p.body;
   const col = S.collider;
   const cur = body.translation(_cur);
+  // resting on a collider edge (kerb lip) the KCC may report no ground: keep pressing down a
+  // little so the blocked test below still sees the support, and drops off when it ends
+  if (S.edgeGround && dy <= 0 && dy > -EDGE_PRESS * dt) dy = -EDGE_PRESS * dt;
   _move.x = dx;
   _move.y = dy;
   _move.z = dz;
@@ -145,7 +170,23 @@ export function sweep(p, dx, dy, dz, dt) {
   ctl.computeColliderMovement(col, _move, G.physics.RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, S.queryGroups, S.carryBody ? notCarried : undefined);
   const m = ctl.computedMovement(_out);
   const wasGrounded = p.grounded;
-  let grounded = ctl.computedGrounded();
+  const kccGrounded = ctl.computedGrounded();
+  let grounded = kccGrounded;
+  if (!grounded && dy < 0 && m.y > dy * 0.15) {
+    // (a) asked to move down, (almost) nothing achieved, no ground reported: the capsule rests on
+    // an edge. Gravity must not pile up (a stale -60 m/s became a deadly 'landing'); a few
+    // blocked ticks count as ground.
+    S.downBlocked++;
+    const vyGot = m.y < 0 ? m.y / dt : 0;
+    if (S.vy < vyGot) S.vy = vyGot;
+    if (S.downBlocked >= 6) grounded = true;
+  } else S.downBlocked = 0;
+  if (!grounded && wasGrounded && dy <= 0 && supportBelow(p, cur.x + m.x, cur.y + m.y, cur.z + m.z, 0.2 * p.scale)) {
+    // (c) was standing and solid ground is still within 20 cm under the feet: stay grounded (the
+    // edge press above lowers the capsule onto it)
+    grounded = true;
+  }
+  S.edgeGround = grounded && !kccGrounded;
   let nx = cur.x + m.x;
   let ny = cur.y + m.y;
   let nz = cur.z + m.z;
@@ -608,8 +649,10 @@ export function tryLedge(p, mode) {
 // ---------------------------------------------------------------------------------------------
 
 function land(p) {
-  const impact = -S.fallSpeed;
   const drop = S.fallStartY - p.pos.y;
+  // the impact can never exceed what the real drop allows (a capsule stuck on an edge must not
+  // turn accumulated gravity into a lethal landing on flat ground)
+  const impact = Math.min(-S.fallSpeed, Math.sqrt(2 * -C.GRAVITY * gravityScale(p) * Math.max(0, drop)) + 1);
   const ab = p.abilities;
   const hs = Math.hypot(S.vx, S.vz);
   const safe = ab.noFallDamage || S.superJumping || S.fallGrace > 0 || p.invincible;
@@ -852,7 +895,9 @@ export function footTick(p, dt) {
     if (p.crouching && !setCrouch(p, false)) {
       /* low ceiling: stay crouched, no jump */
     } else {
-      let v = Math.sqrt(2 * -g * C.JUMP * sc);
+      // low gravity raises the jump: the take-off speed stays the normal one (apex x 1/scale, max 6x)
+      const lowG = gravityScale(p);
+      let v = Math.sqrt(2 * -g * C.JUMP * sc * (lowG < 1 ? Math.min(6, 1 / Math.max(lowG, 1e-3)) : 1));
       if (ab.superJump) {
         v *= 2.8;
         S.superJumping = true;
@@ -887,7 +932,7 @@ export function footTick(p, dt) {
     S.jumping = false;
   } else {
     let gg = g;
-    if (S.vy > 0 && !S.jumpHeld && S.jumping && !S.superJumping) gg *= 2.3; // variable jump height
+    if (S.vy > 0 && !S.jumpHeld && S.jumping && !S.superJumping && gravityScale(p) >= 1) gg *= 2.3; // variable jump height
     S.vy += gg * dt;
     if (S.vy < -60) S.vy = -60;
   }
@@ -901,7 +946,7 @@ export function footTick(p, dt) {
     }
   }
   // falling far: parachute / skydive
-  if (!p.grounded && S.vy < -14 && p.state === 'foot' && G.player._checkParachute && G.player._checkParachute(dt)) return;
+  if (!p.grounded && S.vy < -14 && S.downBlocked === 0 && p.state === 'foot' && G.player._checkParachute && G.player._checkParachute(dt)) return;
 
   // ---- move ------------------------------------------------------------------------------------
   if (!p.grounded && S.vy < S.fallSpeed) S.fallSpeed = S.vy;
