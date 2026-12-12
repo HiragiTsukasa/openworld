@@ -642,7 +642,7 @@ const BASE_CSS = `
 .mg-tab.active{background:linear-gradient(180deg,rgba(255,61,113,.28),rgba(255,61,113,.14));border-color:rgba(255,61,113,.7);color:#fff;
   box-shadow:0 0 14px rgba(255,61,113,.22)}
 .mg-seg{display:flex;padding:0;gap:0;border-radius:13px;background:rgba(255,255,255,.06);border:1px solid var(--mg-line);pointer-events:auto}
-.mg-seg-btn{flex:1;min-height:44px;border:3px solid transparent;background-clip:padding-box;border-radius:13px;background-color:transparent;color:var(--mg-dim);font:700 13px var(--mg-font);
+.mg-seg-btn{flex:1;min-width:0;min-height:44px;padding:0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:3px solid transparent;background-clip:padding-box;border-radius:13px;background-color:transparent;color:var(--mg-dim);font:700 13px var(--mg-font);
   cursor:pointer;pointer-events:auto;touch-action:manipulation;transition:background .15s,color .15s}
 .mg-seg-btn.active{background-color:rgba(45,226,230,.2);color:#fff;box-shadow:inset 0 0 0 1px rgba(45,226,230,.55)}
 /* slider / toggle / stepper / progress */
