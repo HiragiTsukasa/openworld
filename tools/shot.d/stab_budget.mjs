@@ -3,6 +3,7 @@
 //   node tools/shot.mjs --gc --q high --script tools/shot.d/stab_budget.mjs
 //   node tools/shot.mjs --gc --q low  --script tools/shot.d/stab_budget.mjs
 //   env: STAB_OUT=/abs/dir (screenshots + budget-<q>.json; default shots/stab), STAB_VIEWS=day,night,heli
+//        (also: dnight = downtown at 22:00). Phone numbers: add --release --touch 1 --w 390 --h 844.
 //
 // Three views with ambient traffic / pedestrians on: downtown day (findDriveSpot(-20, 120) at
 // 13:00, street level), neon night (findDriveSpot(774, 236) at 22:00) and a helicopter view 240 m
@@ -29,6 +30,7 @@ export default async (page, h) => {
       const V = {
         day: { x: -20, z: 120, hour: 13 },
         night: { x: 774, z: 236, hour: 22 },
+        dnight: { x: -20, z: 120, hour: 22 },
         heli: { x: -20, z: 120, hour: 13 },
       }[view];
       if (!V) return null;
@@ -66,6 +68,9 @@ export default async (page, h) => {
     }
     const file = await h.shot(path.join(out, 'budget_' + q + '_' + view + '.png'));
     const m = await h.evalG((G) => {
+      // steady state: finish a sky environment refresh (capture + prefilter, 2 frames every 20 s,
+      // ~23 small offscreen draws) that the first render after the sim jump starts
+      if (G.renderer && typeof G.renderer.render === 'function') for (let i = 0; i < 3; i++) G.renderer.render(0);
       if (typeof window.gc === 'function') {
         window.gc();
         window.gc();
@@ -163,8 +168,68 @@ export default async (page, h) => {
         a.draws += base.drawCalls - i.drawCalls;
         a.tris += base.tris - i.tris;
       }
+      // shadow pass alone: freeze the shadow map for one render
+      const sun = G.sky && G.sky.sunLight;
+      if (sun && sun.castShadow && sun.shadow.autoUpdate) {
+        sun.shadow.autoUpdate = false;
+        sun.shadow.needsUpdate = false;
+        R.render(0);
+        const i = R.info();
+        sun.shadow.autoUpdate = true;
+        acc['(shadow pass)'] = { k: '(shadow pass)', draws: base.drawCalls - i.drawCalls, tris: base.tris - i.tris };
+      }
+      // inside the chunk groups: per mesh-name category (main + shadow pass)
+      const chunks = G.scene.getObjectByName('chunks');
+      if (chunks) {
+        const cats = {};
+        chunks.traverse((o) => {
+          if (!o.isMesh || !o.visible) return;
+          const k = 'chunks/' + String(o.name || (o.material && o.material.name) || o.type).split(/[:#@]/)[0];
+          (cats[k] || (cats[k] = [])).push(o);
+        });
+        for (const k in cats) {
+          for (const o of cats[k]) o.visible = false;
+          R.render(0);
+          const i = R.info();
+          for (const o of cats[k]) o.visible = true;
+          acc[k] = { k: k + '(' + cats[k].length + ')', draws: base.drawCalls - i.drawCalls, tris: base.tris - i.tris };
+        }
+        // the shadow-pass share of each category (and of the other scene children)
+        if (sun && sun.castShadow && sun.shadow.autoUpdate) {
+          const sh = (hide, show) => {
+            sun.shadow.autoUpdate = false;
+            sun.shadow.needsUpdate = false;
+            R.render(0);
+            const a = Object.assign({}, R.info());
+            hide();
+            R.render(0);
+            const b = R.info();
+            show();
+            sun.shadow.autoUpdate = true;
+            return { draws: a.drawCalls - b.drawCalls, tris: a.tris - b.tris };
+          };
+          const list = Object.keys(cats).map((k) => [k, cats[k]]);
+          for (const c of G.scene.children) if (c.visible && c !== chunks) list.push([c.name || c.type, [c]]);
+          const shadowOf = [];
+          for (const [k, objs] of list) {
+            const main = sh(() => { for (const o of objs) o.visible = false; }, () => { for (const o of objs) o.visible = true; });
+            const tot = acc[k] || (() => {
+              for (const o of objs) o.visible = false;
+              R.render(0);
+              const i = R.info();
+              for (const o of objs) o.visible = true;
+              return { draws: base.drawCalls - i.drawCalls, tris: base.tris - i.tris };
+            })();
+            const d = tot.draws - main.draws;
+            const t = tot.tris - main.tris;
+            if (d > 0 || t > 1000) shadowOf.push(k + ' ' + d + 'd/' + Math.round(t / 1000) + 'k');
+          }
+          acc['(shadow by cat: ' + shadowOf.join(', ') + ')'] = { k: '(shadow by cat: ' + shadowOf.join(', ') + ')', draws: 0, tris: 1e9 };
+        }
+      }
       R.render(0);
-      return Object.values(acc).filter((a) => a.draws > 0 || a.tris > 1000).sort((x, y) => y.tris - x.tris).slice(0, 14).map((a) => a.k + ' ' + a.draws + 'd/' + Math.round(a.tris / 1000) + 'k');
+      return Object.values(acc).filter((a) => a.draws > 0 || a.tris > 1000).sort((x, y) => y.tris - x.tris)
+        .slice(0, 24).map((a) => a.k + ' ' + a.draws + 'd/' + Math.round(a.tris / 1000) + 'k');
     });
     const b = BUDGET[q] || BUDGET.high;
     const row = Object.assign({ q, view, ok: m.tris <= b.tris && m.draws <= b.draws, file }, m);
