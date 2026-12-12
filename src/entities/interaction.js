@@ -58,7 +58,7 @@ const throwLabel = { label: '投げる', icon: 'throw', visible: true, enabled: 
 const standLabel = { label: '立つ', icon: 'interact', visible: true, enabled: true };
 const markersInside = [];
 let scanTimer = 0;
-let shownKey = '';
+let shownKey = null; // null = force a refresh on the next scan ("" means "nothing shown")
 let enterShown = null;
 let holdDone = false;
 let holdArmed = false;
@@ -149,7 +149,7 @@ function run(entity, it, player) {
   interactionEvent.id = it.id;
   G.events.emit('interaction', interactionEvent);
   scanTimer = 0;
-  shownKey = '';
+  shownKey = null;
   return true;
 }
 
@@ -413,7 +413,7 @@ export const interaction = registerSystem({
   /** refresh() — re-evaluates the nearby interactions immediately. */
   refresh() {
     scanTimer = 0;
-    shownKey = '';
+    shownKey = null;
     // an explicit refresh re-ranks from scratch (no hysteresis bonus)
     this.current = null;
     this.target = null;
@@ -495,7 +495,7 @@ export const interaction = registerSystem({
     if (player.character) player.character.playOneShot('pickUp', { duration: 0.45 });
     if (G.audio) G.audio.play('pickup', { pos: player.pos, volume: 0.5 });
     scanTimer = 0;
-    shownKey = '';
+    shownKey = null;
     return true;
   },
 
@@ -525,7 +525,7 @@ export const interaction = registerSystem({
     }
     carriedType = -1;
     scanTimer = 0;
-    shownKey = '';
+    shownKey = null;
   },
 
   /** drop() — puts the carried entity down in front of the player. */
@@ -723,6 +723,9 @@ export const interaction = registerSystem({
     if (player.carrying) key = 'carry';
     else if (st === 'sit') key = 'sit';
     else key = best ? (bestEntity.id || 0) + ':' + best.id + ':' + best.label + ':' + (best.enabled === false ? 0 : 1) : '';
+    // nothing to offer but somebody left the pill on (e.g. a dismount that forced it visible):
+    // clear it again — the interact pill belongs to this module
+    if (key === '' && shownKey === '' && G.input.getActionLabel && G.input.getActionLabel('interact')) shownKey = null;
     if (key !== shownKey) {
       shownKey = key;
       if (key === 'carry') {
@@ -824,8 +827,15 @@ export const interaction = registerSystem({
       holds.clear();
       baseEnabled = true;
     });
+    // a state / control-set change (enter / exit a vehicle, ride, swim) re-sends the true prompt
+    // state on the next scan, so no stale 乗る / 奪う pill survives into the vehicle layout
     G.events.on('player:state', () => {
       scanTimer = 0;
+      shownKey = null;
+    });
+    G.events.on('input:context', () => {
+      scanTimer = 0;
+      shownKey = null;
     });
     G.events.on('game:new', () => {
       tapped = null;

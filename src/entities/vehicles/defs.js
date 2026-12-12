@@ -332,7 +332,9 @@ const list = [
     name: 'サクラ ママチャリ', wheelbase: 1.12, overhangF: 0.34, wheelRadius: 0.33, tyreW: 0.045, clearance: 0.27, drive: 'rwd', engine: 'none', gears: 3, braking: 5.5,
     axles: [axle(0.56, 0, 0.33, 0.045, 1, false), axle(-0.56, 0, 0.33, 0.045, 0, true)],
     seats: [{ x: 0, y: 0.34, z: -0.24, role: 'driver', h: 0.9 }], doors: 0, price: 28000, rarity: 0.7, spawn: { traffic: 0.3, parked: 1.4 },
-    colors: [0xf4f4f2, 0x111114, 0xd8231c, 0x9fc7a8, 0xc9d7ea, 0xf2c6c2, 0x7b8a99], districts: CITY.concat(['rural', 'farm']), flags: { noDoors: true, openTop: true, silent: true, basket: true },
+    colors: [0xf4f4f2, 0x111114, 0xd8231c, 0x9fc7a8, 0xc9d7ea, 0xf2c6c2, 0x7b8a99], districts: CITY.concat(['rural', 'farm']),
+    // pedal power: no nitro, lights, radio or handbrake (the touch layout / HUD read these)
+    flags: { noDoors: true, openTop: true, silent: true, basket: true, noBoost: true, noLights: true, noRadio: true, noHandbrake: true },
   }),
 
   // ---- boats (models: models_special.js) ----------------------------------------------------

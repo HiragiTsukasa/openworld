@@ -76,6 +76,58 @@ let container = null;
 const warned = new Set();
 const phoneApps = [];
 
+// ------------------------------------------------------------------------------------------------
+// Tap-through guard. A panel opened while a finger is still down (the action pill fires on touch
+// start) appears under that finger; the click the browser synthesises when it lifts would land on
+// whatever row now sits there. Pointers are tracked on window (capture); when a panel opens with a
+// pointer down, the first click reaching the panel before a fresh pointerdown inside it is
+// swallowed (expires 700 ms after the finger lifts). Panels opened from a click and scripted
+// el.click() are unaffected (no pointer down at open time).
+// ------------------------------------------------------------------------------------------------
+
+const ptrDown = new Set();
+const tapGuard = { on: false, until: 0, hard: 0 };
+let ptrTracking = false;
+
+function nowMs() {
+  return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+}
+
+function trackPointers() {
+  if (ptrTracking || typeof window === 'undefined') return;
+  ptrTracking = true;
+  const up = (e) => {
+    ptrDown.delete(e.pointerId);
+    if (tapGuard.on && ptrDown.size === 0 && !tapGuard.until) tapGuard.until = nowMs() + 700;
+  };
+  window.addEventListener('pointerdown', (e) => ptrDown.add(e.pointerId), true);
+  window.addEventListener('pointerup', up, true);
+  window.addEventListener('pointercancel', up, true);
+  window.addEventListener('blur', () => ptrDown.clear());
+}
+
+function armTapGuard() {
+  if (!ptrDown.size) return;
+  tapGuard.on = true;
+  tapGuard.until = 0;
+  tapGuard.hard = nowMs() + 4000;
+}
+
+function guardPanel(node) {
+  // a fresh touch inside the panel is a real tap: disarm
+  node.addEventListener('pointerdown', () => {
+    tapGuard.on = false;
+  }, true);
+  node.addEventListener('click', (e) => {
+    if (!tapGuard.on) return;
+    const t = nowMs();
+    tapGuard.on = false;
+    if (t > tapGuard.hard || (tapGuard.until && t > tapGuard.until)) return;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+}
+
 function host(layout) {
   if (hosts[layout]) return hosts[layout];
   let h;
@@ -99,6 +151,7 @@ function host(layout) {
     h.base = 'mg-sheet mg-panel';
   }
   h.layout = layout;
+  guardPanel(h.node);
   h.node.addEventListener('pointerdown', (e) => {
     if (e.target === h.node && panelDef && panelDef.modal !== true && h.body !== h.node) ui.closePanel();
   });
@@ -260,6 +313,9 @@ const api = {
     }
     if (ui.panelOpen) ui.closePanel();
     const h = host(d.layout || 'sheet');
+    trackPointers();
+    tapGuard.on = false;
+    armTapGuard();
     panelDef = d;
     ui.panelOpen = name;
     container = h.body;
@@ -660,6 +716,7 @@ function cancelWheel() {
 
 export function initPanels() {
   injectCSS('panels', CSS);
+  trackPointers();
   registerListPanel();
 }
 

@@ -20,6 +20,7 @@ import { ui, el, icon, esc, injectCSS, weaponIcon } from './theme.js';
 const SIZE = { xl: 80, lg: 62, md: 52, sm: 46 };
 const ICON_PX = { xl: 34, lg: 27, md: 23, sm: 21 };
 const JOY_R = 52; // stick travel radius (css px, scaled)
+const JOY_EDGE = 18; // idle ring: gap between the screen edge and the ring (css px)
 const DEAD = 0.12;
 const HOLD_MS = 320;
 
@@ -34,7 +35,7 @@ export const TOUCH_SETTINGS = {
 
 // ------------------------------------------------------------------------------------------------
 // Layouts. Slots: p = primary (corner), {ring: 1|2, a: degrees (0 = left of the primary, 90 =
-// above)}, util: i (row above the cluster, below the action pill; beside the slider in aircraft),
+// above), r: explicit radius (css px, scaled) instead of the ring's}, util: i (row above the cluster, below the action pill; beside the slider in aircraft),
 // pill (contextual action), slider (aircraft).
 // Button kinds: btn (G.input button), axis + value (G.input.feedAxis while held), hold (tap = btn,
 // hold = wheel 'weapon' | 'radio'). `when` = dynamic default visibility.
@@ -47,10 +48,10 @@ const FOOT = [
   { id: 'jump', btn: 'jump', label: 'ジャンプ', icon: 'jump', size: 'lg', ring: 1, a: 4 },
   { id: 'aim', btn: 'aim', label: '構える', icon: 'aim', size: 'md', ring: 1, a: 48 },
   { id: 'sprint', btn: 'sprint', label: 'ダッシュ', icon: 'sprint', size: 'md', ring: 1, a: 90 },
-  { id: 'crouch', btn: 'crouch', label: 'しゃがむ', icon: 'crouch', size: 'sm', ring: 2, a: 9 },
-  { id: 'weapon', btn: 'weaponNext', wheel: 'weapon', label: '武器', icon: 'weapon', size: 'sm', ring: 2, a: 35, weaponIcon: true },
-  { id: 'reload', btn: 'reload', label: 'リロード', icon: 'reload', size: 'sm', ring: 2, a: 61, when: 'ranged' },
-  { id: 'enterExit', btn: 'enterExit', label: '乗る', icon: 'car_enter', size: 'md', ring: 2, a: 88, hidden: true, tone: 'cyan' },
+  { id: 'crouch', btn: 'crouch', label: 'しゃがむ', icon: 'crouch', size: 'sm', ring: 2, a: 13 },
+  { id: 'weapon', btn: 'weaponNext', wheel: 'weapon', label: '武器', icon: 'weapon', size: 'sm', ring: 2, a: 38, weaponIcon: true },
+  { id: 'reload', btn: 'reload', label: 'リロード', icon: 'reload', size: 'sm', ring: 2, a: 63, when: 'ranged' },
+  { id: 'enterExit', btn: 'enterExit', label: '乗る', icon: 'car_enter', size: 'md', ring: 2, a: 89, hidden: true, tone: 'cyan' },
   PILL,
   { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
   { id: 'emote', btn: 'emote', label: 'エモート', icon: 'emote', size: 'sm', util: 1 },
@@ -62,16 +63,28 @@ const GROUND = (o) => [
   { id: 'brake', axis: 'brake', value: 1, label: o.brake || 'ブレーキ', icon: 'brake', size: 'lg', ring: 1, a: 4 },
   { id: 'handbrake', btn: 'handbrake', label: 'ドリフト', icon: 'handbrake', size: 'md', ring: 1, a: 50, hidden: !!o.noHandbrake },
   { id: 'nitro', btn: 'sprint', label: 'ニトロ', icon: 'nitro', size: 'md', ring: 1, a: 90, tone: 'coral', when: 'nitro' },
-  { id: 'attack', btn: 'attack', label: '撃つ', icon: 'aim', size: 'md', ring: 2, a: 10, hidden: true, tone: 'coral' },
-  { id: 'horn', btn: 'horn', label: 'ホーン', icon: 'horn', size: 'sm', ring: 2, a: 36 },
-  { id: 'radio', btn: 'radio', wheel: 'radio', label: 'ラジオ', icon: 'radio', size: 'sm', ring: 2, a: 62 },
-  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 88 },
+  { id: 'attack', btn: 'attack', label: '撃つ', icon: 'aim', size: 'md', ring: 2, a: 14, hidden: true, tone: 'coral' },
+  { id: 'horn', btn: 'horn', label: 'ホーン', icon: 'horn', size: 'sm', ring: 2, a: 39 },
+  { id: 'radio', btn: 'radio', wheel: 'radio', label: 'ラジオ', icon: 'radio', size: 'sm', ring: 2, a: 64 },
+  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 89 },
   PILL,
   { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
   { id: 'lights', btn: 'lights', label: 'ライト', icon: 'lights', size: 'sm', util: 1, hidden: !!o.noLights },
   { id: 'siren', btn: 'special1', label: 'サイレン', icon: 'siren', size: 'sm', util: 2, when: 'siren' },
   // vehicle-specific second action (hover boost …): hidden until the controller labels special2
   { id: 'special2', btn: 'special2', label: '特殊', icon: 'bolt', size: 'sm', util: 3, hidden: true, tone: 'coral' },
+];
+
+// bicycle (class 'bicycle', input context 'bike'): pedal, brake, bell, get off — no nitro, drift,
+// radio or lights (vehicle flags noBoost / noHandbrake / noRadio / noLights)
+const BICYCLE = [
+  { id: 'throttle', axis: 'throttle', value: 1, label: 'こぐ', icon: 'bike', size: 'xl', slot: 'p', tone: 'cyan' },
+  { id: 'brake', axis: 'brake', value: 1, label: 'ブレーキ', icon: 'brake', size: 'lg', ring: 1, a: 4 },
+  { id: 'horn', btn: 'horn', label: 'ベル', icon: 'bell', size: 'md', ring: 1, a: 50 },
+  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 1, a: 92 },
+  { id: 'attack', btn: 'attack', label: '撃つ', icon: 'aim', size: 'md', ring: 2, a: 40, hidden: true, tone: 'coral' },
+  PILL,
+  { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
 ];
 
 // riding along (taxi / bus / ferry, passenger seats): no pedals — look around, drive-by, get out
@@ -88,10 +101,10 @@ const TANK = [
   { id: 'throttle', axis: 'throttle', value: 1, label: '前進', icon: 'gas', size: 'lg', ring: 1, a: 4, tone: 'cyan' },
   { id: 'brake', axis: 'brake', value: 1, label: '後退', icon: 'brake', size: 'md', ring: 1, a: 50 },
   { id: 'aim', btn: 'aim', label: 'ズーム', icon: 'zoom_in', size: 'md', ring: 1, a: 90 },
-  { id: 'special1', btn: 'special1', label: '機銃', icon: 'w_minigun', size: 'md', ring: 2, a: 12 },
+  { id: 'special1', btn: 'special1', label: '機銃', icon: 'w_minigun', size: 'md', ring: 2, a: 14 },
   { id: 'horn', btn: 'horn', label: 'ホーン', icon: 'horn', size: 'sm', ring: 2, a: 40 },
   { id: 'radio', btn: 'radio', wheel: 'radio', label: 'ラジオ', icon: 'radio', size: 'sm', ring: 2, a: 64 },
-  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 88 },
+  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 89 },
   PILL,
   { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
 ];
@@ -100,13 +113,14 @@ const AIR = (plane) => [
   { id: 'lift', slot: 'slider', axis: plane ? 'throttle' : 'lift', spring: !plane, label: plane ? 'スロットル' : '高度' },
   { id: 'yawR', axis: 'yaw', value: 1, label: '右旋回', icon: 'yaw_right', size: 'md', slot: 'p' },
   { id: 'yawL', axis: 'yaw', value: -1, label: '左旋回', icon: 'yaw_left', size: 'md', ring: 1, a: 0 },
-  { id: 'attack', btn: 'attack', label: '攻撃', icon: 'target', size: 'lg', ring: 1, a: 62, hidden: true, tone: 'coral' },
+  // two columns above the yaw pair (explicit radius r): clear of the stick ring and the slider
+  { id: 'attack', btn: 'attack', label: '攻撃', icon: 'target', size: 'lg', ring: 1, a: 90, r: 74, hidden: true, tone: 'coral' },
   plane
-    ? { id: 'airbrake', axis: 'brake', value: 1, label: 'ブレーキ', icon: 'brake', size: 'md', ring: 2, a: 22 }
-    : { id: 'special1', btn: 'special1', label: '特殊', icon: 'bolt', size: 'md', ring: 2, a: 22, hidden: true },
-  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 58 },
+    ? { id: 'airbrake', axis: 'brake', value: 1, label: 'ブレーキ', icon: 'brake', size: 'md', ring: 2, a: 42, r: 105 }
+    : { id: 'special1', btn: 'special1', label: '特殊', icon: 'bolt', size: 'md', ring: 2, a: 42, r: 105, hidden: true },
+  { id: 'enterExit', btn: 'enterExit', label: '降りる', icon: 'exit', size: 'md', ring: 2, a: 60, r: 157 },
   // UFO cloak / jet afterburner: hidden until the controller labels special2
-  { id: 'special2', btn: 'special2', label: '特殊', icon: 'bolt', size: 'sm', ring: 2, a: 84, hidden: true, tone: 'coral' },
+  { id: 'special2', btn: 'special2', label: '特殊', icon: 'bolt', size: 'sm', ring: 2, a: 90, r: 136, hidden: true, tone: 'coral' },
   PILL,
   { id: 'camera', btn: 'camera', label: '視点', icon: 'camera', size: 'sm', util: 0 },
   { id: 'radio', btn: 'radio', wheel: 'radio', label: 'ラジオ', icon: 'radio', size: 'sm', util: 1 },
@@ -117,6 +131,7 @@ const LAYOUTS = {
   foot: FOOT,
   car: GROUND({}),
   bike: GROUND({ noLights: false }),
+  bicycle: BICYCLE,
   boat: GROUND({ brake: '後退', noHandbrake: true }),
   tank: TANK,
   passenger: PASSENGER,
@@ -126,7 +141,17 @@ const LAYOUTS = {
   menu: [],
 };
 
-const STEER_CTX = { car: 1, bike: 1, boat: 1, tank: 1 };
+const STEER_CTX = { car: 1, bike: 1, boat: 1, tank: 1, bicycle: 1 };
+
+/** layout set for an input context: the 'bike' context on a bicycle uses the reduced cluster */
+function layoutKey(context) {
+  if (context === 'bike') {
+    const v = G.player && G.player.vehicle;
+    const d = v && v.def;
+    if (d && (d.class === 'bicycle' || (d.flags && d.flags.noBoost && d.flags.noRadio && d.flags.noLights))) return 'bicycle';
+  }
+  return context;
+}
 
 const CSS = `
 .mg-controls{position:absolute;inset:0;pointer-events:none;--o:.85}
@@ -288,7 +313,8 @@ function setStickAxes(nx, ny) {
 
 function joyHome(out) {
   const jr = geo.jr;
-  const x = prefs.leftHanded ? geo.W - (geo.sar + 30 + jr + 10) : geo.sal + 30 + jr + 10;
+  // ring edge 18 px from the screen edge: keeps the idle ring clear of the far side of the cluster
+  const x = prefs.leftHanded ? geo.W - (geo.sar + JOY_EDGE + jr + 10) : geo.sal + JOY_EDGE + jr + 10;
   out.x = x;
   out.y = geo.H - (geo.sab + 52 + jr + 10);
   return out;
@@ -756,7 +782,7 @@ function layoutSet(set) {
     let cy = pcy;
     if (d.ring) {
       const a = (d.a * Math.PI) / 180;
-      const r = d.ring === 1 ? r1 : r2;
+      const r = d.r > 0 ? d.r * S : d.ring === 1 ? r1 : r2;
       cx = pcx + Math.cos(a) * r;
       cy = pcy + Math.sin(a) * r;
     }
@@ -780,7 +806,7 @@ function layoutSet(set) {
   set.recs.forEach((rec) => {
     const d = rec.def;
     if (d.util === undefined) return;
-    if (sideUtil) anchor(rec.node, 14 * S + sliderW + 12 + d.util * (uSz + 10), 30 * S + set.slider.h - uSz, uSz, uSz);
+    if (sideUtil) anchor(rec.node, 14 * S + sliderW + 12 + d.util * (uSz + 10), 30 * S + set.slider.h - uSz + 12 * S, uSz, uSz);
     else nUtil++;
   });
   set.utilB = utilB;
@@ -848,9 +874,10 @@ function showContext(context) {
     if (joy.id !== -1) resetJoy();
     look.id = -1;
   }
-  let set = sets.get(context);
-  if (!set && LAYOUTS[context]) {
-    set = buildSet(context);
+  const lk = layoutKey(context);
+  let set = sets.get(lk);
+  if (!set && LAYOUTS[lk]) {
+    set = buildSet(lk);
     layoutSet(set);
   }
   if (cur && cur !== set) cur.node.classList.add('mg-hidden');
@@ -1306,6 +1333,8 @@ export const touch = registerSystem({
         if (joy.sprint && joy.y < 0.5) setSprintLatch(false);
       }
     } else if (joy.sprint) setSprintLatch(false);
+    // bicycle ↔ motorbike within the same 'bike' context (spawned straight into another ride)
+    if (ctxName === 'bike' && cur && cur.ctx !== layoutKey('bike')) showContext('bike');
     trackSlider();
     // keyboard / gamepad weapon wheel (T) — unless another module owns it
     const inp = G.input;

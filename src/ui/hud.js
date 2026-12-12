@@ -60,6 +60,8 @@ const CSS = `
 .mg-air{display:none;align-items:center;gap:8px}
 .mg-hud[data-mode=aircraft] .mg-air{display:flex}
 .mg-hud[data-mode=aircraft] .mg-gear,.mg-hud[data-mode=aircraft] .mg-vrow.nz,.mg-hud[data-mode=boat] .mg-gear{display:none}
+/* bicycle: no gearbox, no nitro */
+.mg-hud[data-vclass=bicycle] .mg-gear,.mg-hud[data-vclass=bicycle] .mg-vrow.nz{display:none}
 .mg-hz{position:relative;width:40px;height:40px;border-radius:50%;overflow:hidden;flex:none;box-shadow:0 0 0 1.5px rgba(255,255,255,.35),inset 0 0 8px rgba(0,0,0,.5)}
 .mg-hz i{position:absolute;left:-50%;top:-50%;width:200%;height:200%;
   background:linear-gradient(180deg,#3a8fd8 0,#79c1f2 49.5%,#fff 49.5%,#fff 50.5%,#8a6a42 50.5%,#5a4128 100%)}
@@ -102,7 +104,7 @@ const CSS = `
 .mg-weapon{display:flex;align-items:center;gap:7px;height:34px;padding:0 10px 0 8px;border-radius:12px;visibility:hidden;opacity:0;
   background:linear-gradient(180deg,rgba(22,26,42,.72),rgba(8,10,20,.6));border:1px solid rgba(255,255,255,.1);transition:opacity .3s,visibility .3s}
 .mg-weapon.on{visibility:visible;opacity:1}
-.mg-weapon .wn{font:700 11px var(--mg-font);color:var(--mg-dim);max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mg-weapon .wn{font:700 11px var(--mg-font);color:var(--mg-dim);max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mg-weapon .wa{font:800 15px var(--mg-num);font-variant-numeric:tabular-nums;color:#fff}
 .mg-weapon .wa.empty{color:var(--mg-coral)}
 .mg-hud[data-mode=vehicle] .mg-weapon,.mg-hud[data-mode=aircraft] .mg-weapon,.mg-hud[data-mode=boat] .mg-weapon{display:none}
@@ -268,7 +270,7 @@ const S = {
   moneyTarget: NaN, moneyShown: NaN, moneyText: '', moneyTick: false,
   wanted: -1, wantedState: '', clock: '', weather: '', mode: 'foot', prompt: '', subtitle: '',
   weapon: '', ammo: '', weaponOn: null, weaponUntil: 0,
-  spd: '', gear: '', vh: -1, vhLow: null, nz: -1, nzOn: null, alt: '', vs: '', hz: '', stall: null, flaps: null, maxToasts: 2,
+  spd: '', gear: '', vclass: null, vh: -1, vhLow: null, nz: -1, nzOn: null, alt: '', vs: '', hz: '', stall: null, flaps: null, maxToasts: 2,
   xOn: null, xGap: -1, xLock: null, xMelee: null, vig: -1, vigOn: null, bloom: 0,
 };
 const toasts = [];
@@ -1029,6 +1031,11 @@ function vehicleHud() {
   const p = G.player;
   const v = p && p.vehicle;
   if (!v) return;
+  const vc = v.def && v.def.class === 'bicycle' ? 'bicycle' : '';
+  if (vc !== S.vclass) {
+    S.vclass = vc;
+    if (root) root.dataset.vclass = vc;
+  }
   const t = v.telemetry || null;
   const kmh = t && Number.isFinite(t.kmh) ? Math.abs(t.kmh) : Math.abs(v.speed || 0) * 3.6;
   const sp = String(Math.round(kmh));
