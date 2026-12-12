@@ -16,9 +16,11 @@ Every place comes from POIs / world sites / road queries at run time (`poiNear`,
 | `register(def)` | adds a mission definition (story defs are registered at init) |
 | `get(id)`, `list`, `story` | definition by id, every def, the 14 story defs in chapter order |
 | `completed` (Set), `isCompleted(id)`, `isAvailable(id)`, `available()` | story progress; a story mission is available when its `requires` are done and it is not done |
-| `start(id, {replay, force, teleport, checkpoint, cpSnap, botChoice, vars})` → bool | refused while a mission / shift runs, for unknown ids, for unavailable story missions (unless `force` / `replay`) and for replays of missions never completed. `teleport` / `replay` move the player to the start (`def.startAt` or the giver). |
-| `complete()`, `fail(reason)`, `abort()` → bool | `abort` quits quietly (no fail screen); with a shift running it ends the shift |
-| `retry(fromCheckpoint = true)` → bool | restarts the last failed mission (`lastFail = {id, checkpoint, …}`) from its last checkpoint (player + checkpoint vehicle are restored) or from the start |
+| `start(id, {replay, force, teleport, checkpoint, cpSnap, carry, botChoice, vars})` → bool | refused while a mission / shift runs, for unknown ids, for unavailable story missions (unless `force` / `replay`) and for replays of missions never completed. `teleport` / `replay` move the player to the start (`def.startAt` or the giver). `carry` (`lastFail.totals`, with a checkpoint restore only) continues the run totals |
+| `complete()`, `fail(reason)`, `abort()` → bool | `abort` quits quietly (no fail screen; same cleanup as the fail screen's やめる: entities, markers, objective, ambient; the mission is offered again); with a shift running it ends the shift |
+| `askAbort()` → Promise\<bool\> | danger confirm (「ミッションを中断」 / 「シフトを終える」, 続ける keeps playing; the mission clock and guards wait meanwhile), then `abort()`; closes an open pause menu when confirmed. Used by the pause row and the ミッション app |
+| `abortName()` | `'第2話「ストリートデビュー」'` / `'<job>(勤務中)'` / `''` |
+| `retry(fromCheckpoint = true)` → bool | restarts the last failed mission (`lastFail = {id, checkpoint, cpSnap, totals: {elapsed, metrics, retries}, …}`) from its last checkpoint or from the start. A checkpoint retry restores the player and the vehicle they sat in at the checkpoint: a live mission vehicle by key, else that same vehicle (any car, e.g. the starter car) is moved back (repaired if it lost health / burns), else one of its model is spawned (`_cpveh`); first the pose is cleared within 4.5 m (wrecks, leftovers and non-persistent cars removed, persistent / mission cars moved ~6 m aside). It also carries the run totals: `elapsed`, `metrics` and `retries` + 1 add up over checkpoint retries (the medal, best time and result card use them; the card shows 「リトライ n」 when n > 0); 最初からやり直す starts fresh |
 | `offer(id)` → Promise\<bool\> | giver dialog (intro + 引き受ける / あとで) → start |
 | `active` (def \| null), `run` (Run \| null), `work` (shift \| null) | running mission / job |
 | `best(id)` → `{medal 1..3, time}` \| null, `medalName(m)` | ブロンズ / シルバー / ゴールド |
@@ -28,7 +30,7 @@ Every place comes from POIs / world sites / road queries at run time (`poiNear`,
 | `jobs` | `G.missions.jobs` (below); `startJob(id, opts)`, `endJob(reason)` are shortcuts |
 | `setObjective(text)` | objective line of the running mission |
 | `bot()` | debug: performs the current step with debug helpers (teleport, instant entry, damage) — mission bots and smoke tests use it to exercise the real completion logic; with no run it answers the open dialog |
-| `state()` | `{active, work, step, stepType, stepId, waiting, checkpoint, entities, elapsed, completed, objective, sub, job: {id, tasks, streak, level, earned, fails, gap} \| null, givers: {role: {mission, spawned}}}` |
+| `state()` | `{active, work, step, stepType, stepId, waiting, checkpoint, entities, elapsed (run total), retries, completed, objective, sub, job: {id, tasks, streak, level, earned, fails, gap} \| null, givers: {role: {mission, spawned}}}` |
 
 Events: `mission:start {mission, replay}`, `mission:step {mission, index, step}`,
 `mission:complete {mission, medal, time, replay, money}`, `mission:fail {mission, reason}`,
@@ -87,7 +89,7 @@ Targets (`target`, `dest`, …): `fn(run)` → `{x, y?, z}` | entity, a tracked 
 |---|---|---|
 | `talk` / `wait` | `talk` / `duration` | dialog closed / time passed |
 | `goto` | `target, radius, in ('foot' \| 'vehicle' \| key \| {class, id}), stop, hold, air, marker, icon, color` | player there (in the required way) |
-| `enter` / `steal` | `vehicle (key), any (list of def ids), passenger, steal` | player seated in it |
+| `enter` / `steal` | `vehicle (key), any (list of def ids), passenger, steal` | player seated in it (default text `<label>に乗ろう`, steal `盗め: <label>`) |
 | `deliver` | `vehicle \| npc \| what, target, radius, stop, minHealth, dropOff` | thing brought there (vehicle intact) |
 | `board` | `npc, seat, greet, radius` | NPC rides in the player's vehicle |
 | `pickup` | `items: [keys], count, radius` | count items collected |
@@ -158,7 +160,13 @@ wreck end the shift, followed by a results screen.
 
 App ミッション (order 15): tabs ストーリー (chapters, medals, route to giver, replay), 仕事 (career
 stats, call the vehicle, route to depot, end shift), 記録 (totals). The news reader is the ui's
-ニュース app (`G.news.feed`).
+ニュース app (`G.news.feed`). While a mission / shift runs, the header card 「進行中: …」 has a
+中断 (シフトを終える) button (`data-act="mission_abort"`), the running chapter's row / detail show
+進行中 and the detail a 「ミッションを中断」 action; all go through `askAbort()` (続ける reopens the app).
+
+Pause menu: row `mission_abort` (`G.menus.addPauseRow`, order 12 = right after 再開, only while a
+mission / shift runs): 「ミッションを中断」 (or 「シフトを終える」) with `abortName()` as sub text;
+the pause menu stays under the confirm and closes once the abort is confirmed.
 
 ## G.news
 

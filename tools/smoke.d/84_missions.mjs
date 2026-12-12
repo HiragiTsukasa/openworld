@@ -5,7 +5,11 @@
 // a mission spawned is gone afterwards; three jobs (taxi, firefighter, courier flight) run tasks
 // with pay / combo, survive a failed task and clean up when the shift ends; a mid-arc save / load
 // round-trip; the ミッション phone app lists story / jobs / records; givers appear at their POI;
-// news headlines are generated on triggers and rate limited.
+// news headlines are generated on triggers and rate limited. Release fixes: the s01 map step
+// logs no errors with the map open; a checkpoint retry reuses the player's car (one upright car
+// at the pose, a parked car there is cleared) and carries the run totals (time, リトライ n on the
+// result card); mission 2 is abandoned from the pause row 「ミッションを中断」 through a confirm
+// (no fail card, entities / objective gone, the giver offers it again).
 //
 // Places come from POIs / world sites (the bot teleports), never hard-coded coordinates.
 

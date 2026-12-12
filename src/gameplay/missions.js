@@ -12,7 +12,8 @@
 //
 //   G.missions.register(def), get(id), list, story (ordered story defs), completed (Set),
 //   isCompleted(id), isAvailable(id), available() → defs, start(id, {replay, checkpoint, force,
-//   teleport}) → bool, complete(), fail(reason), abort(), retry(fromCheckpoint = true) → bool,
+//   teleport}) → bool, complete(), fail(reason), abort(), askAbort() (confirm → abort: pause row
+//   「ミッションを中断」 + ミッション app), retry(fromCheckpoint = true) → bool (run totals carried),
 //   active (def | null), run (Run | null), elapsed, setObjective(text), best(id) → {medal, time},
 //   flags (story variables, e.g. ending), offer(id) (giver dialog), objectives (OBJ table),
 //   jobs (G.missions.jobs: see mis_jobs.js), bot() (debug: performs the current step)
@@ -413,7 +414,7 @@ export const missions = registerSystem({
     }
     const done = (ok) => {
       this._abortAsk = null;
-      if (this.run === run) this._dialogOpen = prevDlg;
+      this._dialogOpen = prevDlg;
       if (!ok || this.run !== run) return false;
       const M = G.menus;
       if (M && M.pauseShown && typeof M.closePause === 'function') safe(() => M.closePause(), 'abortClosePause');
