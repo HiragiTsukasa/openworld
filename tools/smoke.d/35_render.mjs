@@ -421,6 +421,39 @@ export default async (page, h) => {
     h.assert(!ind.back && ind.after > 0, 'rain must come back outdoors: ' + JSON.stringify(ind));
   }
 
+  // ---- culled far layers (rel-final-perf): the whole-island far terrain and the far skyline are
+  // one multi-draw BatchedMesh each, culled per tile / chunk; at street level a portrait camera draws
+  // a fraction of them, and skyline chunks whose near buildings stand are not drawn at all
+  const far = await h.evalG((G) => {
+    const o = {};
+    G.debug.setTime(13);
+    G.weather.set('clear', { instant: true });
+    G.debug.camRelease();
+    const spot = G.debug.findDriveSpot(-20, 120, { length: 40 }) || { x: -20, z: 120, yaw: 0 };
+    G.debug.teleport(spot.x, spot.z);
+    G.player.teleport(spot.x, NaN, spot.z, spot.yaw || 0);
+    G.debug.settle(30000);
+    for (let i = 0; i < 60 && !(G.buildings && G.buildings.farReady); i++) G.debug.advance(0.5, { render: false });
+    G.renderer.render(0);
+    const t = G.scene.getObjectByName('terrain:far');
+    o.tBatched = !!(t && t.isBatchedMesh);
+    o.tAll = t && t._instanceInfo ? t._instanceInfo.length : 0;
+    o.tDrawn = t ? t._multiDrawCount : -1;
+    const g = G.scene.getObjectByName('buildings:far');
+    let b = null;
+    if (g) g.traverse((m) => { if (m.isBatchedMesh) b = m; });
+    o.bMeshes = g ? g.children.length : -1;
+    o.bAll = b && b._instanceInfo ? b._instanceInfo.length : 0;
+    let hidden = 0;
+    for (let i = 0; i < o.bAll; i++) if (!b.getVisibleAt(i)) hidden++;
+    o.bHidden = hidden;
+    o.bDrawn = b ? b._multiDrawCount : -1;
+    return o;
+  });
+  h.log('far layers ' + JSON.stringify(far));
+  h.assert(far.tBatched && far.tAll > 50 && far.tDrawn > 0 && far.tDrawn < far.tAll * 0.5, 'far terrain: tiles culled to the view (' + far.tDrawn + ' / ' + far.tAll + ' drawn)');
+  h.assert(far.bMeshes === 1 && far.bAll > 50 && far.bHidden > 0 && far.bDrawn > 0 && far.bDrawn < far.bAll - far.bHidden, 'far skyline: one draw call, near chunks left out, culled to the view (' + far.bDrawn + ' drawn, ' + far.bHidden + ' near of ' + far.bAll + ')');
+
   // leave a sane state for the next scenario
   await h.evalG((G) => {
     G.weather.set('clear', { instant: true });
