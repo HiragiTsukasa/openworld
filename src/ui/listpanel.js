@@ -44,6 +44,8 @@ const CSS = `
 /* narrow phones: a slimmer wallet chip leaves the shop name room for whole words */
 @media (max-width:380px){.mg-lp .mg-sheet-head{gap:8px}.mg-lp-wallet{height:32px;padding:0 9px;gap:4px;font-size:12.5px}.mg-lp-wallet .mg-icon{display:none}
   .mg-lp .mg-sheet-ic{width:32px;height:32px}}
+/* any width: a shop name that does not fit at 14 px first takes the slim wallet chip's room */
+.mg-lp .mg-sheet-head.tight{gap:8px}.mg-lp .tight .mg-lp-wallet{height:32px;padding:0 9px;gap:4px;font-size:12.5px}.mg-lp .tight .mg-lp-wallet .mg-icon{display:none}
 .mg-row-price.no,.mg-card-price.no{color:var(--mg-bad)}
 .mg-lp .mg-row.equipped{border-color:rgba(255,61,113,.6);background:linear-gradient(90deg,rgba(255,61,113,.14),rgba(255,61,113,.04))}
 .mg-lp .mg-row.poor .mg-row-icon{filter:saturate(.4);opacity:.8}
@@ -61,8 +63,8 @@ const CSS = `
 .mg-lp-hero .t{font-size:20px;font-weight:900;line-height:1.25;letter-spacing:.02em}
 .mg-lp-hero .s{font-size:13px;color:var(--mg-dim);margin-top:3px}
 .mg-lp-desc{font-size:14px;line-height:1.7;color:#d6dbe8}
-.mg-lp-stats{display:flex;flex-direction:column;gap:9px;padding:12px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
-.mg-lp-stat{display:grid;grid-template-columns:84px 1fr 44px;align-items:center;gap:10px;font-size:12.5px;color:var(--mg-dim);font-weight:700}
+.mg-lp-stats{display:grid;grid-template-columns:84px 1fr minmax(44px,auto);column-gap:10px;row-gap:9px;padding:12px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)}
+.mg-lp-stat{display:grid;grid-column:1/-1;grid-template-columns:84px 1fr minmax(44px,auto);grid-template-columns:subgrid;align-items:center;gap:10px;font-size:12.5px;color:var(--mg-dim);font-weight:700}
 .mg-lp-stat .bar{height:7px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden}
 .mg-lp-stat .bar i{display:block;height:100%;border-radius:inherit;transform-origin:left center;background:linear-gradient(90deg,var(--mg-cyan),var(--mg-coral))}
 .mg-lp-stat .v{text-align:right;color:var(--mg-text);font-family:var(--mg-num);font-variant-numeric:tabular-nums}
@@ -520,13 +522,16 @@ export function registerListPanel() {
           fitSoon(l);
         }
       }
-      // a long shop name shrinks to 14 px, then takes two lines (no clamp, never "…")
+      // a long shop name shrinks to 14 px, then slims the wallet chip (class `tight` on the head),
+      // then takes two lines (no clamp, never "…")
       const fitTitle = () => {
         titleNode.classList.remove('mg-fit-w');
-        if (!fitText(titleNode, 14, false) && titleNode.clientWidth) {
-          titleNode.style.fontSize = '14px';
-          titleNode.classList.add('mg-fit-w');
-        }
+        head.classList.remove('tight');
+        if (fitText(titleNode, 14, false) || !titleNode.clientWidth) return;
+        head.classList.add('tight');
+        if (fitText(titleNode, 14, false)) return;
+        titleNode.style.fontSize = '14px';
+        titleNode.classList.add('mg-fit-w');
       };
 
       function showList() {
