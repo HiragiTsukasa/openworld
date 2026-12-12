@@ -41,6 +41,8 @@ const FNX = (FAR.x1 - FAR.x0) / FAR.step + 1;
 const FNZ = (FAR.z1 - FAR.z0) / FAR.step + 1;
 /** far quads with all corners below this are not drawn (the ocean hides them) */
 const FAR_DEEP = -88;
+/** far mesh tile size in lattice quads (8 × 64 m = 512 m): the frustum culling unit */
+const FAR_TILE = 8;
 
 const _sp = new Float32Array(16);
 let mats = null;
@@ -460,36 +462,111 @@ function* buildFar() {
       quads++;
     }
   }
-  const index = new (total > 65535 ? Uint32Array : Uint16Array)(quads * 6);
-  let k = 0;
-  for (let j = 0; j < FNZ - 1; j++) {
-    for (let i = 0; i < FNX - 1; i++) {
-      const a = j * FNX + i;
-      const b = a + FNX;
-      if (nH[a] < FAR_DEEP && nH[a + 1] < FAR_DEEP && nH[b] < FAR_DEEP && nH[b + 1] < FAR_DEEP) continue;
-      index[k++] = a;
-      index[k++] = b;
-      index[k++] = a + 1;
-      index[k++] = a + 1;
-      index[k++] = b;
-      index[k++] = b + 1;
+  // 5. tiles of FAR_TILE × FAR_TILE quads in one BatchedMesh: one draw call, culled per tile
+  //    (the whole-island mesh was drawn in full every frame; a portrait phone camera sees ~1/10)
+  const T = FAR_TILE;
+  const tilesX = Math.ceil((FNX - 1) / T);
+  const tilesZ = Math.ceil((FNZ - 1) / T);
+  const tiles = [];
+  let tv = 0;
+  let ti = 0;
+  for (let tz = 0; tz < tilesZ; tz++) {
+    for (let tx = 0; tx < tilesX; tx++) {
+      const i0 = tx * T;
+      const j0 = tz * T;
+      const i1 = Math.min(i0 + T, FNX - 1);
+      const j1 = Math.min(j0 + T, FNZ - 1);
+      let n = 0;
+      for (let j = j0; j < j1; j++) {
+        for (let i = i0; i < i1; i++) {
+          const a = j * FNX + i;
+          if (nH[a] < FAR_DEEP && nH[a + 1] < FAR_DEEP && nH[a + FNX] < FAR_DEEP && nH[a + FNX + 1] < FAR_DEEP) continue;
+          n++;
+        }
+      }
+      if (!n) continue;
+      const nv = (i1 - i0 + 1) * (j1 - j0 + 1);
+      tiles.push({ i0, j0, i1, j1, quads: n, verts: nv });
+      tv += nv;
+      ti += n * 6;
     }
   }
-  const box = new THREE.Box3(new THREE.Vector3(FAR.x0, minY, FAR.z0), new THREE.Vector3(FAR.x1, maxY, FAR.z1));
-  const geo = makeGeometry(pos, nor, sa, sb, sc, tw, index, box);
-  geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
-  if (!farMesh) {
-    farMesh = new THREE.Mesh(geo, mats.far);
-    farMesh.name = 'terrain:far';
-    farMesh.matrixAutoUpdate = false;
-    farMesh.receiveShadow = false;
-    farMesh.castShadow = false;
-    root.add(farMesh);
-  } else {
-    const old = farMesh.geometry;
-    farMesh.geometry = geo;
-    old.dispose();
+  yield;
+  const batch = new THREE.BatchedMesh(Math.max(1, tiles.length), Math.max(3, tv), Math.max(3, ti), mats.far);
+  batch.name = 'terrain:far';
+  batch.frustumCulled = false;
+  batch.perObjectFrustumCulled = true;
+  batch.sortObjects = false;
+  batch.matrixAutoUpdate = false;
+  batch.receiveShadow = false;
+  batch.castShadow = false;
+  let k = 0;
+  for (const t of tiles) {
+    const w = t.i1 - t.i0 + 1;
+    const tp = new Float32Array(t.verts * 3);
+    const tn = new Int8Array(t.verts * 3);
+    const ta = new Uint8Array(t.verts * 4);
+    const tb = new Uint8Array(t.verts * 4);
+    const tc = new Uint8Array(t.verts * 4);
+    const tt = new Uint8Array(t.verts * 4);
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    let v = 0;
+    for (let j = t.j0; j <= t.j1; j++) {
+      for (let i = t.i0; i <= t.i1; i++, v++) {
+        const g = j * FNX + i;
+        tp[v * 3] = pos[g * 3];
+        tp[v * 3 + 1] = pos[g * 3 + 1];
+        tp[v * 3 + 2] = pos[g * 3 + 2];
+        const y = pos[g * 3 + 1];
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        tn[v * 3] = nor[g * 3];
+        tn[v * 3 + 1] = nor[g * 3 + 1];
+        tn[v * 3 + 2] = nor[g * 3 + 2];
+        for (let c = 0; c < 4; c++) {
+          ta[v * 4 + c] = sa[g * 4 + c];
+          tb[v * 4 + c] = sb[g * 4 + c];
+          tc[v * 4 + c] = sc[g * 4 + c];
+          tt[v * 4 + c] = tw[g * 4 + c];
+        }
+      }
+    }
+    const index = new (t.verts > 65535 ? Uint32Array : Uint16Array)(t.quads * 6);
+    let q = 0;
+    for (let j = t.j0; j < t.j1; j++) {
+      for (let i = t.i0; i < t.i1; i++) {
+        const a = j * FNX + i;
+        if (nH[a] < FAR_DEEP && nH[a + 1] < FAR_DEEP && nH[a + FNX] < FAR_DEEP && nH[a + FNX + 1] < FAR_DEEP) continue;
+        const la = (j - t.j0) * w + (i - t.i0);
+        const lb = la + w;
+        index[q++] = la;
+        index[q++] = lb;
+        index[q++] = la + 1;
+        index[q++] = la + 1;
+        index[q++] = lb;
+        index[q++] = lb + 1;
+      }
+    }
+    const box = new THREE.Box3(
+      new THREE.Vector3(FAR.x0 + t.i0 * step, y0, FAR.z0 + t.j0 * step),
+      new THREE.Vector3(FAR.x0 + t.i1 * step, y1, FAR.z0 + t.j1 * step)
+    );
+    const geo = makeGeometry(tp, tn, ta, tb, tc, tt, index, box);
+    batch.addInstance(batch.addGeometry(geo));
+    geo.dispose();
+    if ((++k & 31) === 0) {
+      tAcc += performance.now() - tMark;
+      yield;
+      tMark = performance.now();
+    }
   }
+  if (farMesh) {
+    if (farMesh.parent) farMesh.parent.remove(farMesh);
+    farMesh.dispose();
+  }
+  farMesh = batch;
+  root.add(farMesh);
   farH = nH;
   tAcc += performance.now() - tMark;
   stats.farBuilds++;
@@ -805,7 +882,7 @@ export const terrain = registerSystem({
       if (pool0) pool0.dispose();
       if (pool1) pool1.dispose();
       if (farMesh) {
-        farMesh.geometry.dispose();
+        farMesh.dispose();
         if (farMesh.parent) farMesh.parent.remove(farMesh);
         farMesh = null;
       }

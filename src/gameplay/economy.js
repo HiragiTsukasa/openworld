@@ -29,7 +29,9 @@ export const MONEY_MAX = 999999999999;
 /** death / arrest penalties (see docs/api/economy.md, balance table) */
 const PENALTY = {
   hospital: { rate: 0.06, min: 1000, max: 120000 },
-  arrest: { rate: 0.05, min: 2000, max: 200000, perLevel: 4000 },
+  // share: the most of the cash on hand the fine may take, by wanted level (0..5): a broke player
+  // keeps most of their pocket money at 1-2 stars, a 5-star arrest still costs most of it
+  arrest: { rate: 0.05, min: 2000, max: 200000, perLevel: 4000, share: [0.25, 0.25, 0.35, 0.5, 0.7, 0.85] },
 };
 
 function clampMoney(v) {
@@ -64,9 +66,15 @@ function record(delta, reason, money) {
 function penaltyOn(kind, cash, level) {
   const P = PENALTY[kind] || PENALTY.hospital;
   const c = Math.max(0, Number(cash) || 0);
-  let fee = c * P.rate + (P.perLevel ? P.perLevel * Math.max(0, Number.isFinite(level) ? level : G.police ? G.police.level | 0 : 0) : 0);
+  const lv = Math.max(0, Math.min(5, Math.floor(Number.isFinite(level) ? level : G.police ? G.police.level | 0 : 0)));
+  let fee = c * P.rate + (P.perLevel ? P.perLevel * lv : 0);
   fee = Math.max(P.min, Math.min(P.max, fee));
   fee = fee < 10000 ? Math.round(fee / 100) * 100 : Math.round(fee / 1000) * 1000;
+  if (P.share) {
+    // capped at a share of the cash (rounded down, so the cap really holds)
+    const cap = c * P.share[lv];
+    if (fee > cap) fee = cap < 10000 ? Math.floor(cap / 100) * 100 : Math.floor(cap / 1000) * 1000;
+  }
   return Math.min(c, fee);
 }
 
@@ -310,7 +318,9 @@ export const economy = registerSystem({
   /**
    * penaltyFor(kind: 'hospital' | 'arrest', level?) → yen the player would pay now: a share of the
    * cash on hand with a floor and a ceiling (never more than the cash; the bank is safe).
-   * Arrest adds ¥4,000 per wanted level (level defaults to G.police.level).
+   * Arrest adds ¥4,000 per wanted level (level defaults to G.police.level) and never takes more
+   * than a share of the cash that grows with the level: 25 % at 1 star, 35 % at 2, 50 % at 3,
+   * 70 % at 4, 85 % at 5.
    */
   penaltyFor(kind, level) {
     return penaltyOn(kind, this.money, level);

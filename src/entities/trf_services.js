@@ -88,8 +88,8 @@ function spawnPoint(kind, pos, station, from) {
     }
   }
   // out of sight, preferring the station's side
-  let best = null;
-  let bScore = Infinity;
+  const cand = _cand;
+  cand.length = 0;
   for (let i = 0; i < 10; i++) {
     const c = roads.randomLaneNear ? roads.randomLaneNear(pos.x, pos.z, 170, 300) : null;
     if (!c || !c.lane || c.lane.traffic === false) continue;
@@ -100,13 +100,36 @@ function spawnPoint(kind, pos, station, from) {
     const dd = Math.hypot(pos.x - c.x, pos.z - c.z) || 1;
     const toward = Number.isFinite(c.dx) ? (c.dx * (pos.x - c.x) + c.dz * (pos.z - c.z)) / dd : 0;
     score += (1 - toward) * 450;
-    if (score < bScore) {
-      bScore = score;
-      best = { lane: c.lane, s: c.s, x: c.x, y: c.y, z: c.z, yaw: c.yaw };
+    cand.push({ score, lane: c.lane, s: c.s, x: c.x, y: c.y, z: c.z, yaw: c.yaw });
+  }
+  if (!cand.length) return tryLane(pos.x + 150, pos.z);
+  cand.sort((a, b) => a.score - b.score);
+  // the drive that counts is the route, not the crow's flight: a lane whose one-way loop or
+  // missing turn means a 1.3 km detour kept the ambulance 'enroute' for minutes. Route the best
+  // few candidates (A*, a handful per dispatch) and take the shortest drive (the station's side
+  // still breaks near-ties).
+  let best = cand[0];
+  let bScore = Infinity;
+  const n = roads.findPath ? Math.min(4, cand.length) : 0;
+  for (let i = 0; i < n; i++) {
+    const c = cand[i];
+    if (c.score >= 5000 && i > 0) break; // only visible ones left
+    let r = null;
+    try {
+      r = roads.findPath(c.x, c.z, pos.x, pos.z);
+    } catch (err) {
+      reportError(err, 'traffic', 'dispatch route');
+    }
+    const len = r && Number.isFinite(r.length) ? r.length : 4000;
+    const sc = len + c.score * 0.15;
+    if (sc < bScore) {
+      bScore = sc;
+      best = c;
     }
   }
-  return best || tryLane(pos.x + 150, pos.z);
+  return best;
 }
+const _cand = [];
 
 /**
  * dispatch(kind, pos, opts) → job {id, kind, phase, vehicle, driver, pos, target, done} | null

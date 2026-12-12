@@ -120,6 +120,10 @@ class Driver {
     this.routeT = -99;
     this.pathPending = false;
     this.mandLC = null;
+    /** seconds stopped at a lane end for a mandatory change; the lane given up on (see _laneChange) */
+    this.lcWaitT = 0;
+    this._lcGiveUp = null;
+    this._cyc = false;
     this.goal = null;
     this.stopPoint = null;
     this.stopWait = 0;
@@ -515,6 +519,8 @@ class Driver {
             }
           }
         }
+        // (a change already given up on here: take what this lane offers and route again from there)
+        if (this.mandLC && this._lcGiveUp === lane) this.mandLC = null;
         if (this.mandLC) return null;
         // unreachable: fall back to a random choice and re-route
         this._needReroute = true;
@@ -1263,6 +1269,7 @@ class Driver {
     const cur = this.cur;
     if (cur.onConn || !cur.lane || this.lod === 'rail' && this.distP < 30) return;
     const lane = cur.lane;
+    if (this._lcGiveUp && this._lcGiveUp !== lane) this._lcGiveUp = null;
     if (this.mandLC) {
       if (!sameCarriageway(this.mandLC, lane)) {
         this.mandLC = null;
@@ -1270,6 +1277,18 @@ class Driver {
       }
       if (this.mandLC === lane) {
         this.mandLC = null;
+        cur.replan();
+        return;
+      }
+      // standing at the lane end for the change while the neighbour lane never clears (a bus
+      // too long to fit the last metres, the car alongside queued too): give the change up, drive
+      // on where this lane leads and route again from there — the queue behind waited for ever
+      this.lcWaitT = this.stopKind === 'lc' && Math.abs(speed) < 0.5 ? this.lcWaitT + dt : 0;
+      if (this.lcWaitT > 12) {
+        this.lcWaitT = 0;
+        this._lcGiveUp = lane;
+        this.mandLC = null;
+        if (this.dest) this._needReroute = true;
         cur.replan();
         return;
       }
@@ -1397,6 +1416,7 @@ class Driver {
     }
     const L = this.lead;
     let blocked = this.leadGap < 7 && speed < 0.6;
+    this._cyc = false;
     const hurry = this.mode === 'flee' || (this.emergency && v.sirenOn);
     // seconds standing right behind a stopped vehicle (a siren / flight passes a queue after 1.5 s)
     // (under a siren a leader creeping to the kerb at walking pace counts as stopped)
@@ -1408,7 +1428,7 @@ class Driver {
         // queued behind a driver that will move on (waiting at a light / stop line, or itself
         // queued behind such a car): not blocked — passing a queue at a red light is what
         // wedged cars in the oncoming lane and backed them into each other
-        blocked = Math.abs(L.speed) < slowL && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stillT > 10 && !la._queued()) || la.stillT > 75 || (la.stopPoint && la.stopHeld > 0) || (hurry && this.queueT > 1.5));
+        blocked = Math.abs(L.speed) < slowL && (!la || !!la.react || la.mode === 'stop' || la.mode === 'park' || la.hopeless || la.pullT > 0 || (la.stillT > 10 && !la._queued()) || la.stillT > 75 || (la.stopPoint && la.stopHeld > 0) || (hurry && this.queueT > 1.5) || (this._cyc = this.stillT > 6 && this._cycleYield()));
       } else blocked = this.leadKind === 2 || this.leadKind === 3;
     }
     if (!blocked || this.react) {
@@ -1436,7 +1456,8 @@ class Driver {
     const wait = (hurry ? 1.2 : 4 + P.patience * 0.35) + (this.leadKind === 2 ? 5 : 0);
     // blocked for long with no way round: back out towards the lane, finally give up (hazards on,
     // the others pass)
-    if (t > 22 && this.lod === 'physics' && this.recT <= 0 && this.leadKind !== 2 && !this._leadWaits()) {
+    // (in a gridlock the leader waits for us: we are the one that must make room)
+    if (t > 22 && this.lod === 'physics' && this.recT <= 0 && this.leadKind !== 2 && (this._cyc || !this._leadWaits())) {
       if (this._rearClear()) {
         this.recT = 1.8;
         this.recSteer = this.latErr < 0 ? 0.8 : -0.8;
@@ -1578,6 +1599,34 @@ class Driver {
     if (la.stopPoint && la.stopHeld < la.stopWait + 30) return true;
     const b = L._trfBus;
     return !!(b && b.phase !== 'drive' && la.stillT < 90);
+  }
+
+  /**
+   * gridlock: true when the chain of stopped leaders comes back to this driver (two cars nose to
+   * nose on crossing connectors, a bus swung into the oncoming queue, a bicycle and the car that
+   * waits for it) and this driver is the one that gives way: the member furthest off its path
+   * (ties: the highest vehicle id). Everybody else keeps queueing, so exactly one of them steers
+   * round / backs out (the blocked branch) and the knot unties.
+   */
+  _cycleYield() {
+    const me = this.vehicle;
+    let best = this;
+    let bestOff = Math.abs(this.latErr || 0);
+    let L = this.lead;
+    for (let i = 0; i < 6; i++) {
+      const a = L && L.ai && L.ai.active ? L.ai : null;
+      if (!a || a.hopeless || Math.abs(L.speed) > 0.6) return false;
+      if (a === this) return best === this;
+      const off = Math.abs(a.latErr || 0);
+      if (off > bestOff + 0.3 || (Math.abs(off - bestOff) <= 0.3 && (L.id || 0) > (best.vehicle.id || 0))) {
+        best = a;
+        bestOff = off;
+      }
+      if (a.leadKind !== 1 || a.leadGap > 9) return false;
+      L = a.lead;
+      if (L === me) return best === this;
+    }
+    return false;
   }
 
   /** true while this driver waits for a junction rule or queues behind a moving-on driver */

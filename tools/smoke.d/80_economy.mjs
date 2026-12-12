@@ -431,6 +431,28 @@ export default async (page, h) => {
   h.assert(wire.ownedRefused !== false && wire.tabs.includes('ガジェット'), 'gadget tab listed, owned gadgets are not sold again (' + wire.tabs.join('/') + ')');
   h.assert(wire.discOk && wire.badge, 'hero-district discount lowers prices and shows a 割引 badge (' + wire.disc + ')');
   h.assert(wire.ride === 500 && wire.rideToasts === 1 && wire.broke, 'ferris wheel ride charges ¥500 once with one toast (' + wire.ride + ', ' + wire.rideToasts + ')');
+  // ---- arrest fine scales with the cash on hand and the wanted level ---------------------------------
+  const fine = await h.evalG((G) => {
+    const E = G.economy;
+    const keep = E.money;
+    const o = {};
+    E.set(5000, 'test');
+    o.f = [1, 2, 3, 4, 5].map((l) => E.penaltyFor('arrest', l));
+    E.set(300, 'test');
+    o.broke = [1, 2].map((l) => E.penaltyFor('arrest', l));
+    E.set(1000000, 'test');
+    o.rich = [1, 5].map((l) => E.penaltyFor('arrest', l));
+    E.set(5000, 'test');
+    o.paid = E.chargePenalty('arrest', 1);
+    o.left = E.money;
+    E.set(keep, 'test');
+    return o;
+  });
+  h.log('arrest fines ' + JSON.stringify(fine));
+  const mono = fine.f.every((v, i) => i === 0 || v >= fine.f[i - 1]);
+  h.assert(fine.f[0] <= 1250 && fine.f[1] <= 1750 && fine.f[0] > 0 && mono && fine.f[4] >= 4000 && fine.f[4] <= 4250, 'arrest fine at ¥5,000 cash: ≤25 % at 1 star, ≤35 % at 2, grows with the level, ~85 % at 5 (' + fine.f.join('/') + ')');
+  h.assert(fine.broke.every((v) => v <= 105) && fine.rich[0] === 54000 && fine.rich[1] === 70000, 'a broke player keeps most of the cash; a rich player pays the full fine (' + fine.broke.join('/') + ', ' + fine.rich.join('/') + ')');
+  h.assert(fine.paid === fine.f[0] && fine.left === 5000 - fine.f[0], 'chargePenalty takes the capped fine (' + fine.paid + ')');
   h.assert(sv.errors === base.errors && (ent.skip || ent.errors === base.errors), 'no errors in economy scenario');
   h.log('economy: robbery ¥' + rob.gained + ', business ¥' + biz.got + '/10h, completion ' + sv.o.completion + '%');
 };
