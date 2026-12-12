@@ -50,6 +50,7 @@ const _m4b = new THREE.Matrix4();
 const _v3 = new THREE.Vector3();
 const _t = { x: 0, y: 0, z: 0 };
 const _r = { x: 0, y: 0, z: 0, w: 1 };
+const _cabin = { x: 0, y: 0, z: 0, yaw: 0, c: 1, s: 0, x0: 0, x1: 0, z0: 0, z1: 0, floorY: 0, ceilY: 0 };
 const _near = { s: 0, d: 0 };
 
 function chunkKey(x, z) {
@@ -951,6 +952,47 @@ export const Rail = {
       const ly = p.pos.y - c.y;
       if (ly > CAR.ROOF - 0.2 && ly < CAR.ROOF + 1.2) return 'roof';
       if (ly > CAR.FLOOR - 0.3 && ly < CAR.ROOF - 0.3) return 'inside';
+    }
+    return null;
+  },
+
+  /**
+   * cabinAt(pos) → the interior box of the car whose cabin holds `pos` (feet height), or null:
+   * `{x, y, z, yaw, c, s, x0, x1, z0, z1, floorY, ceilY}` — car frame (origin, yaw, cos / sin as
+   * in the interiors' lot frame: lx = dx·c − dz·s, lz = dx·s + dz·c), inner wall faces in car
+   * metres and the floor / ceiling heights in world metres. One reused object (read it now).
+   * The camera rig keeps a short boom inside it (no lens in the gangway / through the roof).
+   */
+  cabinAt(pos) {
+    if (!pos || !this.trains) return null;
+    for (const t of this.trains) {
+      if (!t.visible) continue;
+      for (const c of t.cars) {
+        const dx = pos.x - c.x;
+        const dz = pos.z - c.z;
+        const sy = Math.sin(c.yaw);
+        const cy = Math.cos(c.yaw);
+        const lz = dx * sy + dz * cy;
+        const lx = dx * cy - dz * sy;
+        if (Math.abs(lz) > CAR.LEN / 2 - 0.05 || Math.abs(lx) > CAR.HALF_W) continue;
+        const ly = pos.y - c.y;
+        if (ly < CAR.FLOOR - 0.3 || ly > CAR.ROOF - 0.3) continue;
+        const o = _cabin;
+        o.x = c.x;
+        o.y = c.y;
+        o.z = c.z;
+        o.yaw = c.yaw;
+        // lot-frame convention of the interiors (lx = dx·c − dz·s): c = cos(yaw), s = sin(yaw)
+        o.c = cy;
+        o.s = sy;
+        o.x0 = -(CAR.HALF_W - 0.09);
+        o.x1 = CAR.HALF_W - 0.09;
+        o.z0 = -(CAR.LEN / 2 - 0.1);
+        o.z1 = CAR.LEN / 2 - 0.1;
+        o.floorY = c.y + CAR.FLOOR;
+        o.ceilY = c.y + CAR.ROOF - 0.05;
+        return o;
+      }
     }
     return null;
   },
