@@ -359,6 +359,11 @@ export default async (page, h) => {
     const offE = G.events.on('crime', () => crimeEvents++);
     const heat0 = N.stats().heat;
     const tCrime = G.time.game;
+    // each lawful witness phones with p = 0.12 + 0.55 x lawful (0.67 here): the test page runs on a
+    // seeded random stream, so the five rolls are whatever the scenarios before left at this point —
+    // in the full-suite order that position gave five misses on every run (identical heat / distances
+    // / rolls). Fix the stream at the crime, as 78_fire does at ignition.
+    G.debug.seedRandom(6802);
     G.police.reportCrime('assault', P.pos.clone(), { severity: 1, instigator: P });
     offE();
     const heat1 = N.stats().heat;
@@ -394,7 +399,8 @@ export default async (page, h) => {
       for (const n of G.npcs.list || []) if (n.alive && n.faction === 'police' && Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z) < 60) near++;
       return {
         callers: G.npcs.stats().callers,
-        ws: w.map((n) => (n.alive ? n.act + '/' + n.prio + (n.call ? (n.call.started ? ' call*' : ' call+' + n.call.delay.toFixed(1) + 'w' + n.call.wait.toFixed(1)) : '') + (n.vehicle ? ' veh' : '') : 'dead')),
+        ws: w.map((n) => (n.alive ? n.act + '/' + n.prio + (n.call ? (n.call.started ? ' call*' : ' call+' + n.call.delay.toFixed(1) + 'w' + n.call.wait.toFixed(1)) : '') + (n.vehicle ? ' veh' : '') + ' ' + n.archetype + '/' + n.faction + '/L' + (n.traits && n.traits.lawful) + (n.hired ? ' hired' : '') : 'dead')),
+        rnd: [Math.random.name, ...[0, 1, 2, 3, 4, 5].map(() => Math.random().toFixed(3))],
         ignore: !!G.police.ignorePlayer,
         noWanted: !!(G.sandbox && G.sandbox.cheats && G.sandbox.cheats.noWanted),
         crimes: st.crimes, ignored: st.ignored, stale: st.stale || 0, incidents: st.incidents, units: st.units, officers: st.officers, copsNear: near, state: st.state,
