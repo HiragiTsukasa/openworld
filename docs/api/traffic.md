@@ -120,11 +120,12 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 
 **Lane changes**
 - Overtaking slow leaders; drifting back to the kerb lane on open roads.
-- Mandatory changes for the route, holding at the line if a change is not done in time.
+- Mandatory changes for the route, holding at the line if a change is not done in time. A car standing (< 0.5 m/s) at the lane end for a required change gives it up after 12 s: it drops the change, sets `_needReroute` (with a destination; the new route is requested once ≥ 3 s have passed since the last one) and calls `replan()`, driving on where its lane leads.
 - Every change is checked against gaps ahead and behind in the target lane.
 
 **Blocked**
 - A queue is not a blockage. A leader stopped at a red light, waiting for a lane change, queued behind an active car, or a bus dwelling at a stop does not count as blocking, however long it waits. Only a parked, stopped, hopeless or reacting leader, or one still for more than 10 s that is not queued (75 s in any case), lets the car pass or back out. An emergency vehicle under siren (or a fleeing car) treats a queue still (or creeping below 1.5 m/s) for 1.5 s as a blockage, so it overtakes queues. The swerve clears the leader where it actually stands across the lane (measured along the leader's heading), so a car pulled over to the kerb needs only half a swerve. Under a siren a car never overtakes on the kerb side.
+- Gridlock (`_cycleYield`): when the chain of stopped leaders (up to 6 cars) loops back to the car, the member furthest out of its lane (largest lateral error; ties: highest vehicle id) treats it as a blockage after being still for 6 s. Only that one steers round or backs out; the others keep queueing.
 - Honks, with an annoyed speech bubble at a player blocking the road.
 - Road rage: a reckless driver gets out and confronts the player.
 - After a delay based on patience (shorter in panic or under siren), the car backs up a little, passes on the free side, and returns once the obstacle is behind it.
@@ -237,7 +238,7 @@ Any other mode name warns once (`unknown mode`) and falls back to `cruise`.
 | `police` | `police_station` | Stays on scene for 12 s. |
 
 **Dispatch**
-- A vehicle starts at the station when it is 60–750 m away and the start is not in view; otherwise it starts on an unseen lane 170–300 m away.
+- A vehicle starts at the station when it is 60–750 m away and the start is not in view; otherwise it starts on an unseen lane 170–300 m away. Those candidate lanes are scored (station side, out of view, no expressway, heading towards the scene); the best 4 are routed with `roads.findPath` and the shortest drive wins (route length + 0.15 × score; no route counts as 4 km).
 - It drives with siren on, the `pro` persona and a queued route.
 - Phases are `enroute`, `onscene`, `return` and `leave`.
 - Dispatches to within 30 m of an active job are merged.

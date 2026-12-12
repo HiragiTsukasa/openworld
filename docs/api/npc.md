@@ -280,6 +280,12 @@ butterflies, fireflies and happy hearts are **instanced critters** (`G.animals.c
 draw calls in total). Budget: ≤ 14 quadrupeds (`AMBIENT_MAX` 7 ambient), far ones tick every 3rd
 step; `stats().ms` ≈ 0.05–0.1 ms with a full farm in headless.
 
+Perf follow-up (animal_inst.js owner, from rel-final-perf): every critter pool except
+butterflies, koi and fish casts shadows (`castShadow`), and all pools have `frustumCulled =
+false`, so the bird flock InstancedMesh (`critters_birds`, ≤ 140 birds) is drawn in every shadow
+pass while birds exist, about 13–20k tris measured. Suggest `castShadow = false` for birds, or
+only at the higher quality levels.
+
 ```js
 G.animals.spawn(kind, {pos:{x,y:NaN,z}, yaw, variant, home:{x,z,r}, radius, owner (npc), wild, tame, perch,
                        persistent, ambient, state, stateDur, count (birds), target (shark)}) → Animal | Flock | shark

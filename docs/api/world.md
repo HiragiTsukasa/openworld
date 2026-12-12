@@ -225,7 +225,9 @@ their district centre.
 * **LOD 0** 4 m lattice (= `heightAt`), **LOD 1** 16 m lattice, **far mesh**: one permanent mesh
   of the whole world on a 64 m lattice (≈ 90k tris, deep sea skipped) that is always drawn
   where a chunk has no near mesh (coverage mask) — the island silhouette and mountains are
-  visible from anywhere, and the ground never has holes whatever the streaming state.
+  visible from anywhere, and the ground never has holes whatever the streaming state. It is
+  the BatchedMesh `'terrain:far'` (one draw call) of 512 m tiles (8 × 8 lattice quads), each
+  frustum-culled on its own (`perObjectFrustumCulled`); no shadows.
 * **Geomorphing**: near vertices carry the next coarser level's height; the vertex shader blends
   to it near the outer edge of their ring (measured from `G.chunks.ring`), so LOD borders are
   seamless; short skirts only cover transitional states. Near meshes live in BatchedMesh pools

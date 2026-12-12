@@ -178,7 +178,8 @@ turns a node into a rotate handle with inertia.
   `word-break: auto-phrase`, spans after 。、!?). Its OK button is a 52 × 44 px touch target.
 * Title tagline: screens.js styles `.mg-ts .mg-ts-tag` (menus.js markup) as a dark blurred pill
   (white text, faded gradient edges) so 「無限島で、なんでもできる。」 stays readable over any
-  city backdrop.
+  city backdrop. The rule wins over menus.js's own `.mg-ts-tag` by specificity. Follow-up for the
+  menus.js owner: move it into menus.js's CSS, next to the base rule.
 * Hint context: `context` is a string id or `{id, while}`; `while()` (or the top-level `while`) is
   polled and a hint whose situation ended is dropped, queued or visible. `G.ui.clearHints(id?)` →
   number dropped (no id: all). A hint dropped before it was ever shown is not marked as seen, so
@@ -399,7 +400,10 @@ G.minimap.setZoom(level); G.minimap.view;  // {open, zoom, cx, cz, filter}
 
 Full map: north-up; pinch / drag / wheel; category chips
 (すべて 拠点 ショップ サービス 交通 観光 アクティビティ) with counts; legend; tap empty = waypoint,
-tap a POI / blip = card (ここへ向かう / 目的地を解除, safehouses ファストトラベル). Fast travel is refused while wanted, emits
+tap a POI / blip = card (ここへ向かう / 目的地を解除, safehouses ファストトラベル). The card title
+(`.mg-mv-ct b`, 17 px, one line) is still cut with 「…」 for long names (コンビニ ミナト24 南…).
+Follow-up for the mapview.js owner: run `fitText` (listpanel.js) on it after the card is filled,
+or let it wrap. Fast travel is refused while wanted, emits
 `fasttravel:request {poi, x, y, z, handled}` — set `handled = true` to take over; otherwise fade →
 exit vehicle → teleport in front of the door → `fasttravel:done {poi}` → fade in.
 

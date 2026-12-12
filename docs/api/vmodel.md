@@ -35,6 +35,12 @@ Exports: `VEHICLE_DEFS`, `VEHICLE_IDS` (drivable), `ROAD_IDS`, `EXTRA_IDS` (`tra
 Debug: `G.debug.showVehicle(id, {yaw, pitch, lod, lights, brake, siren, interior, doors, joints:{name: v}, damage, damageZone, dirt, distance})`,
 `G.debug.vehicleLineup(ids?, opts)`.
 
+Open (rel-final-ui item 13): some caller passes `createVehicleModel(undefined)` on つづきから; it
+was not found. `G.vehicles.spawn` passes `def.id` (every def has one), and economy garage records
+are already dropped on load when their id has no def (eco_property.js `load`). Left to check:
+the sbx_app.js previews (`vehicleGhost(id)`, catalog `it.id`), which do not check the id. Their
+owner should validate ids on load. Until then the sedan fallback above hides it.
+
 Blueprints are cached per `(id, lod)`; an instance owns a skeleton, its materials and (once
 damaged) deformed geometry copies. Cached create ≈ 0.1 ms (desktop).
 

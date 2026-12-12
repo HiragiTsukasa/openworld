@@ -64,7 +64,7 @@ G.buildings.setDistrictLights(id, on) → boolean   power cut (we_sky 停電): `
                                      whose centre lies in district `id` dark (unlit twin materials, now
                                      and for chunks loaded later) and drops their street spill; `true`
                                      restores. debug:resetState restores every district. The far
-                                     skyline (other regions) stays lit.
+                                     skyline stays lit.
 G.buildings.districtLightsOn(id) → false while the district's lights are cut
 G.buildings.stats()               → {plans, built, chunks0, chunks1, meshes, colliders, farMeshes, farReady,
                                      lights, atlasReady, broken, spill, darkChunks, darkDistricts}
@@ -97,7 +97,7 @@ by this module:
 | 0 (chunk LOD0) | full detail merged by material: ≤ 4 facade materials (module-owned clones of `G.materials.get('facade_*', {vertexColors: true})` that follow the shared originals' night emissive and add per-window occupancy), struct (concrete), tile roofs, corrugated metal (tiny tile / metal buckets fold into struct), one atlas mesh for shop glass + signs + neon (`aGlow` 2 / 0 / 1) | ≤ 8 per chunk |
 | 1 (chunk LOD1) | shells: walls, parapets, pitched / saw / vault roofs, shop bands, procedural windows | 1 per chunk |
 | ≥ 2 | nothing per chunk — the far skyline covers it | 0 |
-| far | whole-island skyline merged per 4 × 4-chunk region, built once at `start()`; a 64 × 64 mask texture hides the buildings of chunks that currently show LOD0 / LOD1 (no double drawing, no gaps) | ≤ (island regions) |
+| far | whole-island skyline built once at `start()` (`G.jobs`): the group `'buildings:far'` holds one BatchedMesh with one piece per chunk, each frustum-culled on its own; `setMask(chunk)` hides that chunk's piece (`setVisibleAt`) while it shows LOD0 / LOD1 (no double drawing, no gaps) | 1 |
 | lights | aircraft warning lights on structures ≥ 60 m and on crane jibs; one `THREE.Points`, blinking, night only | 1 |
 
 Facade UVs are in metres from the texture meta (`G.textures.meta(key)` bay / floor sizes); each

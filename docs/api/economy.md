@@ -48,8 +48,12 @@ Bounded exploits:
 | interest | 0.2 %/day on the bank balance (≈ nothing vs. jobs) |
 
 Penalties (`G.economy.penaltyFor(kind, level)` / `chargePenalty`): hospital 6 % of cash, min
-¥1,000, max ¥120,000; arrest 5 % + ¥4,000 per wanted level, min ¥2,000, max ¥200,000; never
-more than the cash on hand, rounded to ¥100 (¥1,000 above ¥10k). The respawn / busted flows in
+¥1,000, max ¥120,000. Arrest (`PENALTY.arrest = {rate 0.05, min 2000, max 200000, perLevel
+4000, share [.25, .25, .35, .5, .7, .85]}`): cash × rate + perLevel × level, clamped to
+min / max, then capped at `share[level]` of the cash on hand (so a broke player can pay less
+than the ¥2,000 floor). E.g. at ¥5,000 levels 1–5 cost ¥1,200 / 1,700 / 2,500 / 3,500 / 4,200;
+at ¥1M ¥54,000 … ¥70,000. Both never take more than the cash on hand and are rounded to ¥100
+(¥1,000 above ¥10k; the share cap rounds down). The respawn / busted flows in
 `player.js` call `chargePenalty('hospital' | 'arrest', level)` (the fine uses the wanted level at
 the moment of the arrest) and show one toast; no refund follows. A `hospital` / `fine` charge
 made any other way above the fair fee is still refunded at once (`refund`, 保険適用… toast).
