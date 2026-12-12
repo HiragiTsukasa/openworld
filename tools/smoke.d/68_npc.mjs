@@ -371,6 +371,21 @@ export default async (page, h) => {
     offC();
     G.police.reportCrime = rc;
     const out = { calls, witnessed, calling, marker, menu, level: G.police.level, stats: N.stats().calls };
+    if (!(calling > 0 && marker && calls > 0 && witnessed > 0)) out.diag = ((G, w) => {
+      // why nobody phoned (a failure report only): caller slots, each witness's act / priority /
+      // pending call, whether the police were looking away, units around the scene
+      const P = G.player;
+      const st = G.police.stats();
+      let near = 0;
+      for (const n of G.npcs.list || []) if (n.alive && n.faction === 'police' && Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z) < 60) near++;
+      return {
+        callers: G.npcs.stats().callers,
+        ws: w.map((n) => (n.alive ? n.act + '/' + n.prio + (n.call ? (n.call.started ? ' call*' : ' call+' + n.call.delay.toFixed(1) + 'w' + n.call.wait.toFixed(1)) : '') + (n.vehicle ? ' veh' : '') : 'dead')),
+        ignore: !!G.police.ignorePlayer,
+        noWanted: !!(G.sandbox && G.sandbox.cheats && G.sandbox.cheats.noWanted),
+        crimes: st.crimes, ignored: st.ignored, stale: st.stale || 0, incidents: st.incidents, units: st.units, officers: st.officers, copsNear: near, state: st.state,
+      };
+    })(G, w);
     G.police.clear();
     N.clear();
     return out;

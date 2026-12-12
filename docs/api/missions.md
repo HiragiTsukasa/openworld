@@ -165,7 +165,7 @@ stats, call the vehicle, route to depot, end shift), 記録 (totals). The news r
 進行中 and the detail a 「ミッションを中断」 action; all go through `askAbort()` (続ける reopens the app).
 
 Pause menu: row `mission_abort` (`G.menus.addPauseRow`, order 12 = right after 再開, only while a
-mission / shift runs): 「ミッションを中断」 (or 「シフトを終える」) with `abortName()` as sub text;
+mission / shift runs): 「ミッションを中断」 (or 「シフトを終える」) with `abortName()` as sub text, drawn in the coral destructive style (`cls: 'danger'`);
 the pause menu stays under the confirm and closes once the abort is confirmed.
 
 ## G.news

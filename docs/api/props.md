@@ -102,7 +102,11 @@ rest. Night: lamp heads, sign / vending / phone panels and lanterns glow (`G.sky
 soft light cones and warm ground pools (radius × 2.2 of the lamp's reach, ≤ 10 m, sodium-warm
 tint, soft wide falloff — the main light on night pavements); far lamps as points. A chunk in a
 district with its lights cut (`setDistrictLights`) swaps to unlit paint / sign materials and hides
-its glow bucket. Measured: ~12 draw calls and
+its glow bucket. Sun shadows: only the big-prop chunk mesh (catalogue `size: 'big'` paint: poles,
+lamps, shelters, vending machines, billboards…) has `castShadow`; the small, sign, glass, cloth and
+glow buckets never cast (they sit on / against surfaces, and each merged mesh would cost its whole
+256 m chunk again in the shadow pass). Moved props in the dynamic pool are few, so its paint and sign
+meshes cast (glass does not) until a prop is rebaked into its chunk. Measured: ~12 draw calls and
 ~100–160 k triangles added in dense downtown.
 
 ## Placement rules

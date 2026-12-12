@@ -73,6 +73,21 @@ export default async (page, h) => {
     if (G.police.level > 0) t = G.time.game - t0;
     const st = G.police.stats();
     const out = { immediate, level: G.police.level, t: Math.round(t * 10) / 10, by: st.witnessReports, state: G.police.state, search: !!st.search };
+    if (!(out.level === 1 && out.state === 'search' && out.search)) out.diag = ((G, w) => {
+      // why nobody phoned (a failure report only): caller slots, each witness's act / priority /
+      // pending call, whether the police were looking away, units around the scene
+      const P = G.player;
+      const st = G.police.stats();
+      let near = 0;
+      for (const n of G.npcs.list || []) if (n.alive && n.faction === 'police' && Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z) < 60) near++;
+      return {
+        callers: G.npcs.stats().callers,
+        ws: w.map((n) => (n.alive ? n.act + '/' + n.prio + (n.call ? (n.call.started ? ' call*' : ' call+' + n.call.delay.toFixed(1) + 'w' + n.call.wait.toFixed(1)) : '') + (n.vehicle ? ' veh' : '') : 'dead')),
+        ignore: !!G.police.ignorePlayer,
+        noWanted: !!(G.sandbox && G.sandbox.cheats && G.sandbox.cheats.noWanted),
+        crimes: st.crimes, ignored: st.ignored, stale: st.stale || 0, incidents: st.incidents, units: st.units, officers: st.officers, copsNear: near, state: st.state,
+      };
+    })(G, w);
     G.police.reset();
     G.npcs.clear();
     return out;

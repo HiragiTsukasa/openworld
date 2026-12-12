@@ -773,7 +773,7 @@ export default async (page, h) => {
     await unwrapSub();
   }
   h.assert(hs.hits.length === 0, 'heli: job chip, radio, banner, wanted 2, activity panel clear of each other and the touch buttons ' + hs.hits.join(' || '));
-  h.assert(has(hs.blocks, ['jobchip', 'radio', 'banner', 'wanted', 'actpanel', 'ctl']), 'heli layout check saw every block (' + [...hs.blocks].join(',') + ')');
+  h.assert(has(hs.blocks, ['jobchip', 'radio', 'banner', 'wanted', 'actpanel', 'ctl']), 'heli layout check saw every block (' + [...hs.blocks].join(',') + ' | banners ' + hs.styles.join(',') + ' | ' + hs.shots.map((r) => r.items.join(' ')).join(' || ') + ' | diag ' + JSON.stringify(hs.diag || null) + ')');
   // a police radio line lifts the radio popup: with the tall heli controls there is no room for
   // subtitle + radio popup + job chip under the stage, so the popup (lowest priority) yields and
   // the chip moves clear of the subtitle at once

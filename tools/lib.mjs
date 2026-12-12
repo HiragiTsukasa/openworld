@@ -292,19 +292,24 @@ const STANDARD_RESET = (G, a) => {
     for (const v of list) if (v && !v.persistent && v !== V.playerVehicle) V.despawn(v);
   });
   if (boot) {
-    step('flags', () => {
-      for (const key of Object.keys(boot.flags)) {
+    // each flag on its own (one failing flag never skips the others); a documented setter wins over
+    // a plain assignment: some flags are getter-only (police.ignorePlayer — a plain assignment is
+    // silently dropped, so a scenario that ended with the police looking away left every later
+    // scenario's crimes ignored)
+    for (const key of Object.keys(boot.flags)) {
+      step('flag ' + key, () => {
         const dot = key.indexOf('.');
         const sys = G[key.slice(0, dot)];
         const k = key.slice(dot + 1);
-        if (!sys) continue;
+        if (!sys) return;
         const v = boot.flags[key];
-        if (sys[k] === v) continue;
-        if (k === 'density' && typeof sys.setDensity === 'function') sys.setDensity(v);
-        else if (k === 'viewScale' && typeof sys.setViewScale === 'function') sys.setViewScale(v);
+        if (sys[k] === v) return;
+        const setter = 'set' + k.charAt(0).toUpperCase() + k.slice(1);
+        if (typeof sys[setter] === 'function') sys[setter](v);
         else sys[k] = v;
-      }
-    });
+        if (sys[k] !== v) throw new Error('not restored (' + sys[k] + ' != ' + v + ')');
+      });
+    }
     step('quality', () => {
       if (boot.quality && G.quality && G.quality.level !== boot.quality) G.debug.setQuality(boot.quality);
     });

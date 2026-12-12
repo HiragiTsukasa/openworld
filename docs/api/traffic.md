@@ -298,6 +298,12 @@ that keeps aircraft, boats and the ferry visible from afar at night.
   roof and is carried (moving-platform). `board(t, roof)` (¥180 inside), `alight(t)`,
   `riding(t)` → `'inside' | 'roof' | null`, `trainNear(pos, r)`, `stationNear(x, z)`,
   `trackDistance(x, z)`. Events `rail:arrive {train, station}`, `rail:board {train, car, roof}`.
+- `cabinAt(pos)` → the interior box of the visible car whose cabin holds `pos` (feet height:
+  floor − 0.3 … roof − 0.3 m), or `null`: `{x, y, z, yaw, c, s, x0, x1, z0, z1, floorY, ceilY}`.
+  `x, y, z, yaw` = car origin; `c = cos(yaw)`, `s = sin(yaw)` in the interiors' lot frame
+  (`lx = dx·c − dz·s`, `lz = dx·s + dz·c`); `x0..x1` / `z0..z1` = inner wall faces in car metres;
+  `floorY` / `ceilY` in world metres. **One reused object** — read it at once, do not keep it.
+  The camera rig uses it for its indoor branch (see player.md, camera rig).
 
 **Air** (`G.transit.air`)
 - Airliners (own model) cycle: 3° straight-in approach from the east with gear and landing

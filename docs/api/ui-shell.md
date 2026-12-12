@@ -52,9 +52,20 @@ const remove = G.menus.addPauseRow({
   order: 22,            // built-ins: resume 10, map 20, settings 30, save 40, title 50
   when: () => !G.photo.active, // evaluated each time the pause menu opens
   closePause: true,     // default: resume before action runs
+  cls: undefined,       // optional style: 'danger' = coral destructive row (see below)
   action: ({ node, id }) => G.photo.enter(),
 });
 ```
+
+Styles: the default row is the cyan icon tile. `cls: 'danger'` marks a destructive row (coral
+`--mg-coral` #FF3D71 icon, faint coral tile and border, pale coral label, coral border when
+pressed); it is used by the mission `mission_abort` row (「ミッションを中断」). Use it only for
+rows that throw away progress; the row still asks its own confirm.
+
+Fit: with all 7 rows (resume, mission abort, map, photo, settings, save, title) the menu fits a
+360×640 viewport. Under 700 px height a compact layout applies (rows ≥ 52 px tall, 38 px icon
+tiles, smaller title and chips), so every row stays a ≥ 44 px touch target (64_menus checks every
+row's rect is inside the viewport at 360×640).
 
 `removePauseRow(id)`, `pauseRows` (sorted ids). Rows are rebuilt live if the pause menu is open.
 Rows get `data-act=<id>` like the built-ins. Errors in `when` / `sub` / `action` are caught.

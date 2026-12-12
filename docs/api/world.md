@@ -382,9 +382,15 @@ profile (smoke 12: 0 ramp profile samples off the ground).
 * Materials come from `G.materials.get(key)` (`asphalt`, `asphalt_worn`, `concrete`, `gravel`,
   `sidewalk`, `curb`, `road_markings`, `metal`); UVs are world metres / `G.textures.meta(key).tile`.
   Large surfaces use a second rotated texture tap against visible tiling.
-* All parts live in ≈ 10 BatchedMesh pools (one per material) → **≈ 8–10 draw calls** for all
-  roads; pools grow ×1.6 or compact in place.
-* API: `stats()` → `{batches {name: {live, verts, maxVerts, …}}, builds [lod0, lod1, lod2],
+* All parts live in ≈ 10 BatchedMesh pools (one per material, `VarBatch` in rm_batch.js) →
+  **≈ 8–10 draw calls** for all roads. A pool that runs out first **compacts** in place; it
+  **grows** only when the live data plus the new part would fill more than 88 % of it (growth
+  ×1.25, with at least 15 % headroom over the need). Start capacities are measured peaks per
+  near-ring radius (roadmesh.js: the phone-ring drive peak × 1.15, scaled by
+  `(lod0 / 180 m)^1.25` up to 2.6× for larger rings), so a session normally never grows.
+  Normals are stored as normalized `Int8` (unit vectors). `VarBatch.stats()` →
+  `{live, verts, indices, maxVerts, maxIndices, grows, compactions}`.
+* API: `stats()` → `{batches {name: {live, verts, maxVerts, maxIndices, …}}, builds [lod0, lod1, lod2],
   sliceMax, slices, slicesLong, itemMax, itemWhat, colliders, colliderMs, sdfMs, sdfSize,
   drawCalls}`, `resetStats()`, `piecesInChunk(cx, cz)` → `{edges: [{seg, k}], nodes}`,
   debug timers `profileEdge(segId, k, reps)` / `profileNodes(lod, top)`, `dispose()`.
