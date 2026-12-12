@@ -1208,15 +1208,58 @@ function propSpec(P, p) {
   return stats;
 }
 
-function openPropertyCard(P, p) {
-  const isBiz = p.kind === 'business';
-  const choices = [];
-  if (!p.owned) choices.push({ label: '購入する ' + yen(p.price), icon: 'cart', style: 'primary', disabled: !G.economy.canAfford(p.price), action: () => {
+/**
+ * confirmPropBuy(P, p, back) — every property purchase asks first (G.ui.confirm: name, price,
+ * balance after the purchase); one that cannot be afforded says why (price, money, shortfall).
+ * `back()` reopens the screen the purchase started from (the confirm replaces the open panel).
+ */
+let propBuyBusy = false;
+function confirmPropBuy(P, p, back) {
+  if (!p || p.owned || propBuyBusy) return;
+  const E = G.economy;
+  const money = E && Number.isFinite(E.money) ? E.money : 0;
+  const reopen = () => {
+    try {
+      if (typeof back === 'function' && !G.ui.panelOpen) back();
+    } catch (err) {
+      reportError(err, 'economy', 'property.reopen');
+    }
+  };
+  const buyNow = () => {
     const r = P.buy(p.id);
     if (!r.ok) {
       sfx('ui_error');
       toast(r.text, 'bad', 'wallet');
     }
+    return r.ok;
+  };
+  if (!G.ui || typeof G.ui.confirm !== 'function') return void buyNow();
+  propBuyBusy = true;
+  const done = () => {
+    propBuyBusy = false;
+  };
+  if (!E.canAfford(p.price)) {
+    sfx('ui_error');
+    const t = 'お金が足りません。\n価格 ' + yen(p.price) + '\n所持金 ' + yen(money) + '(あと ' + yen(p.price - money) + ')';
+    const pr = G.ui.dialog ? G.ui.dialog({ title: p.name + 'は購入できません', text: t, icon: 'warning', choices: [{ label: 'OK' }] }) : null;
+    if (pr && pr.then) pr.then(() => (done(), reopen()), done);
+    else done();
+    return;
+  }
+  G.ui
+    .confirm({ title: p.name, text: 'この物件を購入しますか?\n価格 ' + yen(p.price) + '\n購入後の残高 ' + yen(money - p.price), ok: '購入する', cancel: 'やめる', icon: 'cart' })
+    .then((ok) => {
+      done();
+      if (!ok || !buyNow()) reopen();
+    }, done);
+}
+
+function openPropertyCard(P, p) {
+  const isBiz = p.kind === 'business';
+  const choices = [];
+  // the card's 購入する asks once more with the balance after the purchase (the dialog closes first)
+  if (!p.owned) choices.push({ label: '購入する ' + yen(p.price), icon: 'cart', style: 'primary', action: () => {
+    confirmPropBuy(P, p, () => openPropertyCard(P, p));
   } });
   choices.push({ label: 'やめる', icon: 'close' });
   const text = (isBiz ? p.biz.desc + '\n' : '') + propSpec(P, p).map((s) => s.label + ': ' + s.value).join('\n');
@@ -1229,13 +1272,12 @@ function registerApps(P) {
   const detail = (p, c, nav) => {
     const isBiz = p.kind === 'business';
     const actions = [];
-    if (!p.owned) actions.push({ label: '購入する ' + yen(p.price), icon: 'cart', disabled: !G.economy.canAfford(p.price), action: () => {
-      const r = P.buy(p.id);
-      if (!r.ok) {
-        sfx('ui_error');
-        toast(r.text, 'bad', 'wallet');
-      }
-      if (nav && nav.refresh) nav.refresh();
+    if (!p.owned) actions.push({ label: '購入する ' + yen(p.price), icon: 'cart', action: () => {
+      // the confirm replaces the phone; reopen the app on this property afterwards
+      confirmPropBuy(P, p, () => {
+        if (!G.phone || !G.phone.open || !G.phone.open('realestate')) return;
+        if (G.phone.push) G.phone.push({ title: p.name, render: (c2, n3) => detail(p, c2, n3) });
+      });
     } });
     if (isBiz && p.owned) actions.push({ label: '売上を送金(手数料5%)', icon: 'cash', disabled: p.pending < 1, action: () => {
       P.collectAll({ remote: true });

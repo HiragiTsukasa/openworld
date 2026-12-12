@@ -802,11 +802,51 @@ export const cameraRig = registerSystem({
     G.events.on('interior:exit', () => {
       R.indoor = false;
     });
+    G.events.on('title:closed', (e) => {
+      if (e && e.newGame) this.startPose();
+    });
   },
 
   start() {
     this.consumesFxShake = !!(G.fx && G.fx.shakeOffset && G.fx.shakeRot);
     this.snap();
+  },
+
+  /**
+   * startPose() — new game: turn the player toward the parked starter car, a little off-axis, so
+   * the follow camera sits on the far side of the character: the first frame shows the character
+   * in front of the car with nothing between them and the camera (the car never fills the frame).
+   * Picks the first off-axis angle whose camera spot has a clear shot to the head. → bool
+   */
+  startPose() {
+    const p = G.player;
+    const car = G.traffic && G.traffic.starter;
+    if (!p || !p.pos || p.vehicle || p.state !== 'foot' || !car || !car.pos || car.alive === false || car.driver) return false;
+    const dx = car.pos.x - p.pos.x;
+    const dz = car.pos.z - p.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 1.5 || d > 40) return false;
+    const base = Math.atan2(dx, dz);
+    const head = new THREE.Vector3(p.pos.x, p.pos.y + 1.5, p.pos.z);
+    const spot = new THREE.Vector3();
+    let yaw = base - 0.45;
+    // negative first: the car shows on the left of the character, clear of the right-hand action pill
+    const OFFS = [-0.45, 0.45, -0.75, 0.75, -0.3, 0.3, -1.05, 1.05];
+    for (let i = 0; i < OFFS.length; i++) {
+      const a = base + OFFS[i];
+      spot.set(p.pos.x - Math.sin(a) * 5, p.pos.y + 2.2, p.pos.z - Math.cos(a) * 5);
+      if (this.shotClear(spot, head, { margin: 0.5, skipEnd: 0.6 })) {
+        yaw = a;
+        break;
+      }
+    }
+    try {
+      if (typeof p.teleport === 'function') p.teleport(p.pos.x, p.pos.y, p.pos.z, wrap(yaw));
+    } catch (err) {
+      return false;
+    }
+    this.snap();
+    return true;
   },
 
   lateUpdate(dt) {

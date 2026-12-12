@@ -45,6 +45,9 @@ const CSS = `
 .sbx-tile:active{transform:scale(.95)}
 .sbx-tile .i{width:38px;height:38px;border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--c,#2DE2E6);background:var(--cb,rgba(45,226,230,.16))}
 .sbx-tile small{display:block;font-weight:600;font-size:10px;color:var(--mg-dim);margin-top:1px}
+/* one line per tile text; the phone's fitter shrinks / condenses a long name instead of breaking a word */
+.sbx-tile .tx{max-width:100%;min-width:0}
+.sbx-tile .nm,.sbx-tile small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sbx-tile.on{background:rgba(255,61,113,.15);box-shadow:inset 0 0 0 1.5px #FF3D71}
 .sbx-tile.on .i{background:#FF3D71;color:#fff}
 .sbx-tile .dot{position:absolute;top:8px;right:8px;width:8px;height:8px;border-radius:50%;background:#FF3D71;box-shadow:0 0 8px #FF3D71}
@@ -60,7 +63,8 @@ const CSS = `
 .sbx-line .sub{font-size:11px;font-weight:600;color:var(--mg-dim)}
 .sbx-line .grow{flex:1;min-width:0}
 .sbx-btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
-.sbx-btns .mg-btn{flex:1 1 0;min-width:0}
+.sbx-btns .mg-btn{flex:1 1 0;min-width:0;padding:0 8px;gap:5px}
+.sbx-btns .mg-btn .lb{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sbx-chaos{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:16px;background:rgba(255,255,255,.05);
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);cursor:pointer;user-select:none}
 .sbx-chaos+.sbx-chaos{margin-top:8px}
@@ -181,7 +185,7 @@ function tile(parent, o) {
   const col = o.color || CYAN;
   t.style.setProperty('--c', col);
   t.style.setProperty('--cb', hexA(col, 0.16));
-  t.innerHTML = '<div class="i">' + icon(o.icon || 'dot', o.small ? 18 : 22) + '</div><div>' + esc(o.label) + (o.sub ? '<small>' + esc(o.sub) + '</small>' : '') + '</div>' + (o.dot ? '<i class="dot"></i>' : '');
+  t.innerHTML = '<div class="i">' + icon(o.icon || 'dot', o.small ? 18 : 22) + '</div><div class="tx"><div class="nm">' + esc(o.label) + '</div>' + (o.sub ? '<small>' + esc(o.sub) + '</small>' : '') + '</div>' + (o.dot ? '<i class="dot"></i>' : '');
   onTap(t, () => {
     click();
     try {

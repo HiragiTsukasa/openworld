@@ -521,7 +521,7 @@ let cashGeo = null;
 let cashMat = null;
 
 function tint(g, r, gg, b) {
-  const geo = g.toNonIndexed();
+  const geo = g.index ? g.toNonIndexed() : g;
   const n = geo.attributes.position.count;
   const a = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {

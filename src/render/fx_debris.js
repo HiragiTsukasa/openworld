@@ -68,8 +68,9 @@ function makeChunkGeometry() {
     }
     pos.setXYZ(i, pos.getX(i) * k, pos.getY(i) * k, pos.getZ(i) * k);
   }
-  const ng = g.toNonIndexed();
-  g.dispose();
+  // PolyhedronGeometry is already non-indexed (toNonIndexed() would only warn)
+  const ng = g.index ? g.toNonIndexed() : g;
+  if (ng !== g) g.dispose();
   ng.computeVertexNormals();
   return ng;
 }

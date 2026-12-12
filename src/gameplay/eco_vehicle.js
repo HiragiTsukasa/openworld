@@ -191,7 +191,7 @@ function disposePreview() {
  * colour picked from the palette. Buying needs a free garage slot (G.economy.properties); the
  * car is delivered to the nearest road right away and lives in the garage afterwards.
  */
-export function openDealer(poi, kind) {
+export function openDealer(poi, kind, start) {
   const P = G.economy && G.economy.properties;
   if (!G.ui || !G.ui.listPanel) return false;
   const k = kind || 'road';
@@ -216,7 +216,7 @@ export function openDealer(poi, kind) {
       badge: d.flags && d.flags.nitro ? 'NITRO' : undefined,
       desc: (d.flags && d.flags.luxury ? '最高級の乗り心地。' : '') + '購入するとガレージに登録され、すぐ近くの道路に納車されます。色は購入後に塗装店で変更できます。',
       stats: perfStats(id),
-      action: () => buyVehicle(id, price, col, poi),
+      action: () => confirmBuy(id, price, colorOf[id] !== undefined ? colorOf[id] : col, poi, k),
     };
   };
   const tabs = classes.map((c) => ({ id: c, label: CLASS_LABEL[c] || c, icon: CLASS_ICON[c], items: ids.filter((id) => VEHICLE_DEFS[id].class === c).map(item) }));
@@ -230,7 +230,64 @@ export function openDealer(poi, kind) {
     onPreview: (it) => (it ? setPreview(it.id, colorOf[it.id]) : null),
     previewOpts: { yaw: 0.7, pitch: 0.16 },
     onClose: disposePreview,
+    startTab: start && start.id && VEHICLE_DEFS[start.id] ? VEHICLE_DEFS[start.id].class : undefined,
+    startDetail: start && start.id,
   });
+  return true;
+}
+
+const yenText = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('ja-JP');
+
+/** why a vehicle cannot be bought right now (no garage slot / not enough money) or '' */
+function cannotBuy(id, price) {
+  const P = G.economy && G.economy.properties;
+  const E = G.economy;
+  const d = VEHICLE_DEFS[id];
+  if (!P || !E || !d) return '今は購入できません';
+  if (P.freeSlots(d) <= 0) return d.class === 'heli' || d.class === 'plane' ? 'ヘリポート付きの物件が必要です。' : d.class === 'boat' ? '桟橋付きの物件が必要です。' : 'ガレージに空きがありません。物件を買うか、車を売ってください。';
+  const money = Number.isFinite(E.money) ? E.money : 0;
+  if (money < price) return 'お金が足りません。\n価格 ' + yenText(price) + '\n所持金 ' + yenText(money) + '(あと ' + yenText(price - money) + ')';
+  return '';
+}
+
+/**
+ * confirmBuy — the dealer's 購入する asks first (G.ui.confirm: name, price, balance after the
+ * purchase); a purchase that cannot be made says why. Cancel / OK on a refusal reopens the
+ * dealer on the same vehicle.
+ */
+let buyBusy = false;
+function confirmBuy(id, price, color, poi, kind) {
+  const d = VEHICLE_DEFS[id];
+  if (!d || buyBusy) return false;
+  const reopen = () => {
+    try {
+      if (!G.ui.panelOpen) openDealer(poi, kind, { id });
+    } catch (err) {
+      reportError(err, 'economy', 'dealer.reopen');
+    }
+  };
+  if (!G.ui || typeof G.ui.confirm !== 'function') return buyVehicle(id, price, color, poi);
+  const why = cannotBuy(id, price);
+  buyBusy = true;
+  const done = () => {
+    buyBusy = false;
+  };
+  if (why) {
+    sfx('ui_error');
+    const p = G.ui.dialog ? G.ui.dialog({ title: d.name + 'は購入できません', text: why, icon: 'warning', choices: [{ label: 'OK' }] }) : null;
+    if (p && p.then) p.then(() => (done(), reopen()), done);
+    else done();
+    return false;
+  }
+  const money = G.economy.money;
+  G.ui
+    .confirm({ title: d.name, text: '購入しますか?\n価格 ' + yenText(price) + '\n購入後の残高 ' + yenText(money - price), ok: '購入する', cancel: 'やめる', icon: 'cart' })
+    .then((ok) => {
+      done();
+      if (ok) {
+        if (!buyVehicle(id, price, color, poi)) reopen();
+      } else reopen();
+    }, done);
   return true;
 }
 

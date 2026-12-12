@@ -115,6 +115,7 @@ const DCSS = `
 .dncpads.on{opacity:1}.dncpads:not(.on){pointer-events:none}
 .dncpads button{flex:1;height:64px;border-radius:16px;border:2px solid var(--c);background:rgba(14,16,28,.7);color:var(--c);font:900 22px/1 sans-serif;box-shadow:0 0 14px rgba(0,0,0,.4),inset 0 0 12px var(--c);-webkit-tap-highlight-color:transparent}
 .dncpads button.p{background:var(--c);color:#0E0F1A}
+#ui.mg-touch .dnc,#ui.mg-touch .dncpads{left:calc(var(--sal,0px) + 12px);margin-left:0;width:min(300px,calc(100% - 104px))}
 `;
 
 let dui = null;
@@ -224,7 +225,7 @@ const dance = {
       riv: 0, rivSkill: 0.62 + level * 0.1, judgeT: 0, beatT: 0, cam: s.cam(0.8), dur: notes.length ? notes[notes.length - 1].t + 1.6 : 10, danceT: 0,
       state: () => ({ t: d.t, score: d.score, riv: Math.round(d.riv), combo: d.combo, perfect: d.perfect, good: d.good, miss: d.miss, notes: notes.length, next: d.next }),
     });
-    d.ctl = mgControls({ primary: '', quit: 'やめる' });
+    d.ctl = mgControls({ primary: '', quit: 'やめる', stick: false });
     d.ctl.label('attack', '', 'music', false);
     s.defer(() => d.ctl.release());
     ui.rivName.textContent = name;
@@ -501,7 +502,7 @@ const arm = {
       str: 1.6 + tier * 0.55,
       state: () => ({ x: d.x, t: d.t, taps: d.taps, go: d.go }),
     });
-    d.ctl = mgControls({ primary: '押す!', primaryIcon: 'arm', quit: 'やめる' });
+    d.ctl = mgControls({ primary: '押す!', primaryIcon: 'arm', quit: 'やめる', stick: false });
     s.defer(() => d.ctl.release());
     ui.rival.textContent = name + ' (強さ ' + '★'.repeat(tier) + ')';
     ui.n.classList.add('on');

@@ -184,7 +184,8 @@ const CSS = `
   border-color:rgba(45,226,230,.85);background:linear-gradient(180deg,rgba(18,40,52,.92),rgba(8,18,28,.9));box-shadow:0 8px 24px rgba(0,0,0,.45),0 0 18px rgba(45,226,230,.35)}
 .mg-tb.pill .ic{flex:none;width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--mg-cyan);color:#04181b}
 .mg-tb.pill .ic .mg-icon{filter:none}
-.mg-tb.pill .lb{font-size:15px;font-weight:900;max-width:none;overflow:hidden;text-overflow:ellipsis}
+.mg-tb.pill .lb{font-size:15px;font-weight:900;max-width:none;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.mg-tb.pill .lb.two{white-space:normal;text-overflow:clip;line-height:1.12;word-break:auto-phrase;line-break:strict;overflow-wrap:anywhere}
 .mg-tb.pill::after{content:'';position:absolute;inset:-4px;border-radius:32px;border:2px solid rgba(45,226,230,.6);animation:mg-pill-pulse 1.6s ease-out infinite;pointer-events:none}
 @keyframes mg-pill-pulse{0%{transform:scale(.96);opacity:.9}100%{transform:scale(1.12,1.3);opacity:0}}
 .mg-tb.pill.down{transform:scale(.95)}
@@ -350,7 +351,11 @@ function resetJoy() {
   joyKnob.classList.remove('on');
 }
 
+// noStick(reason) tokens: mini-games that only use buttons hide the stick while any is held
+const stickTokens = new Set();
+
 function joystickAllowed() {
+  if (stickTokens.size) return false;
   if (!touchUI || !visible || hudHidden || ctxName === 'menu' || ctxName === 'photo' || ctxName === 'passenger') return false;
   if (STEER_CTX[ctxName] && prefs.steeringMode === 'buttons') return false;
   return true;
@@ -504,6 +509,30 @@ function currentIcon(d, o) {
   return d.icon;
 }
 
+/** action pill label: shrink (min 12 px), then two lines — never "…" (話を聞く「ストリートデビュー」) */
+let pillRetry = null;
+let pillRetryT = 0;
+function fitPill(rec) {
+  const lb = rec.body && rec.body.querySelector('.lb');
+  if (!lb) return;
+  lb.classList.remove('two');
+  lb.style.fontSize = '';
+  const cw = lb.clientWidth;
+  if (!cw) {
+    rec.fitPending = true;
+    pillRetry = rec;
+    return;
+  }
+  rec.fitPending = false;
+  const sw = lb.scrollWidth;
+  if (sw <= cw + 1) return;
+  const f = Math.max(12, Math.floor(((15 * cw) / sw) * 2) / 2);
+  lb.style.fontSize = f + 'px';
+  if (lb.scrollWidth <= lb.clientWidth + 1) return;
+  lb.style.fontSize = '13px';
+  lb.classList.add('two');
+}
+
 function applyLabel(rec) {
   const d = rec.def;
   if (d.slot === 'slider') return;
@@ -516,13 +545,17 @@ function applyLabel(rec) {
   if (rec.key !== key) {
     rec.key = key;
     const px = d.slot === 'pill' ? 24 : ICON_PX[d.size] || 22;
-    if (d.slot === 'pill') rec.body.innerHTML = '<span class="ic">' + icon(ic, px) + '</span><span class="lb">' + esc(label || '') + '</span>';
+    if (d.slot === 'pill') {
+      rec.body.innerHTML = '<span class="ic">' + icon(ic, px) + '</span><span class="lb">' + esc(label || '') + '</span>';
+      fitPill(rec);
+    }
     else rec.body.innerHTML = icon(ic, Math.round(px * Math.min(1.15, geo.S))) + '<span class="lb">' + esc(label || '') + '</span>';
     rec.node.setAttribute('aria-label', label || d.id);
   }
   if (rec.shown !== show) {
     rec.shown = show;
     rec.node.classList.toggle('mg-hidden', !show);
+    if (show && rec.fitPending) fitPill(rec);
     if (d.slot === 'pill' && cur && cur.recs.get(d.id) === rec) syncActOn();
     if (d.util !== undefined && cur && cur.recs.get(d.id) === rec) layoutUtil(cur);
   }
@@ -1073,7 +1106,7 @@ function weaponItems() {
     const ammo = inv.ammo ? inv.ammo(id) : Infinity;
     out.push({
       id,
-      label: def && def.name ? def.name : id === 'fist' ? '素手' : id,
+      label: def ? def.shortName || def.name || id : id === 'fist' ? '素手' : id,
       icon: weaponIcon(id, 'weapon'),
       badge: Number.isFinite(ammo) ? String(ammo) : '',
       disabled: Number.isFinite(ammo) && ammo <= 0 && id !== 'fist',
@@ -1163,6 +1196,28 @@ export const touch = registerSystem({
    */
   hide(reason) {
     return addHide(reason);
+  },
+
+  /**
+   * noStick(reason) → release() — reentrant request to hide (and ignore) the movement stick while
+   * the buttons stay: mini-games driven by buttons only (fishing, dance / arm battles). A finger on
+   * the stick is released. release() is idempotent.
+   * @param {string} [reason]
+   * @returns {() => void}
+   */
+  noStick(reason) {
+    const tok = { reason: String(reason || 'script') };
+    stickTokens.add(tok);
+    applyVisible();
+    return () => {
+      if (!stickTokens.delete(tok)) return;
+      applyVisible();
+    };
+  },
+
+  /** true while the movement stick is shown and usable */
+  get stickShown() {
+    return joystickAllowed();
   },
 
   /** rebuild() — re-creates the controls of every context (after editing `layouts`). */
@@ -1336,6 +1391,12 @@ export const touch = registerSystem({
     // bicycle ↔ motorbike within the same 'bike' context (spawned straight into another ride)
     if (ctxName === 'bike' && cur && cur.ctx !== layoutKey('bike')) showContext('bike');
     trackSlider();
+    // a pill label set while the controls were hidden is fitted once they are laid out
+    if (pillRetry && (pillRetryT -= rdt) <= 0) {
+      pillRetryT = 0.2;
+      if (!pillRetry.fitPending || !pillRetry.node.isConnected) pillRetry = null;
+      else if (pillRetry.shown) fitPill(pillRetry);
+    }
     // keyboard / gamepad weapon wheel (T) — unless another module owns it
     const inp = G.input;
     if (ui.autoWeaponWheel !== false && inp.btn('weaponWheel').pressed && !ui.panelOpen && ctxName === 'foot') this.openWeaponWheel();

@@ -21,7 +21,8 @@ const CSS = `
 .mg-marker .mk-pin{position:relative;width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#0b0d16;
   background:var(--mk);box-shadow:0 0 0 2.5px rgba(10,12,22,.55),0 0 16px var(--mk)}
 .mg-marker .mk-pin::after{content:"";position:absolute;left:50%;bottom:-6px;margin-left:-5px;border:5px solid transparent;border-top:6px solid var(--mk);border-bottom:0}
-.mg-marker .mk-lbl{margin-top:6px;font:800 12px var(--mg-font);color:#fff;text-shadow:var(--mg-ts);white-space:nowrap;max-width:140px;overflow:hidden;text-overflow:ellipsis}
+.mg-marker .mk-lbl{margin-top:6px;font:800 12px/1.2 var(--mg-font);color:#fff;text-shadow:var(--mg-ts);width:max-content;max-width:150px;text-align:center;
+  word-break:auto-phrase;line-break:strict;overflow-wrap:anywhere}
 .mg-marker .mk-dst{font:700 11px var(--mg-num);color:#fff;padding:1px 7px;border-radius:8px;background:rgba(6,8,16,.6);font-variant-numeric:tabular-nums;white-space:nowrap}
 .mg-marker .mk-arw{position:absolute;left:50%;top:16px;width:0;height:0;display:none}
 .mg-marker .mk-arw i{position:absolute;left:-7px;top:-29px;border:7px solid transparent;border-bottom:10px solid var(--mk);border-top:0;filter:drop-shadow(0 0 4px rgba(0,0,0,.6))}
@@ -30,6 +31,9 @@ const CSS = `
 .mg-marker.edge .mk-pin::after{display:none}
 .mg-marker.near{opacity:.35}
 .mg-marker.near .mk-lbl,.mg-marker.near .mk-dst{display:none}
+/* the pin would sit on the player character (screen centre): faded, text hidden */
+.mg-marker.occ{opacity:.16}
+.mg-marker.occ .mk-lbl,.mg-marker.occ .mk-dst{visibility:hidden}
 .mg-bubble{position:absolute;left:0;top:0;max-width:200px;padding:7px 11px;border-radius:14px;background:#fbfcff;color:#141722;
   font:700 13px/1.4 var(--mg-font);box-shadow:0 4px 14px rgba(0,0,0,.35);text-align:center;white-space:normal;word-break:break-word;
   will-change:transform,opacity;transform-origin:50% 100%}
@@ -173,6 +177,9 @@ function targetPos(rec, out) {
   return false;
 }
 
+/** the player's screen box this frame (frame px), see update */
+const plBox = { on: false, x0: 0, x1: 0, y0: 0, y1: 0 };
+
 /** camera-space projection: fills scr {x, y, front, cx, cy} (frame px) */
 const scr = { x: 0, y: 0, front: false, onScreen: false, cx: 0, cy: 0 };
 function project(cam, x, y, z) {
@@ -212,8 +219,9 @@ function clampEdge() {
   scr.x = view.w / 2 + dx * s;
   scr.y = view.h / 2 + dy * s;
   // never above the objective card / below the bottom stack (small screens: the band is narrow)
-  if (scr.y < view.top) scr.y = view.top;
-  if (scr.y > view.h - view.bottom) scr.y = view.h - view.bottom;
+  // (the chip is centred on the point: keep its half height, ~26 px, inside the band too)
+  if (scr.y < view.top + 26) scr.y = view.top + 26;
+  if (scr.y > view.h - view.bottom - 26) scr.y = Math.max(view.top + 26, view.h - view.bottom - 26);
   return (Math.atan2(dx, -dy) * 180) / Math.PI;
 }
 
@@ -346,6 +354,29 @@ function frame() {
   _cam.setFromMatrixPosition(cam.matrixWorld);
   const now = G.time.now;
 
+  // the player's screen box (feet → head, or the vehicle): pins over it fade out
+  plBox.on = false;
+  const pe = G.player;
+  if (pe && pe.pos && !hidden) {
+    const veh = pe.vehicle && pe.vehicle.pos ? pe.vehicle : null;
+    const bp = veh ? veh.pos : pe.pos;
+    const hgt = veh ? 1.7 : (pe.height || 1.8) * (pe.scale || 1);
+    project(cam, bp.x, bp.y, bp.z);
+    if (scr.front) {
+      const fx = scr.x;
+      const fy = scr.y;
+      project(cam, bp.x, bp.y + hgt, bp.z);
+      if (scr.front) {
+        const hgtPx = Math.max(24, fy - scr.y);
+        plBox.on = true;
+        plBox.x0 = Math.min(fx, scr.x) - Math.max(20, hgtPx * (veh ? 0.95 : 0.32));
+        plBox.x1 = Math.max(fx, scr.x) + Math.max(20, hgtPx * (veh ? 0.95 : 0.32));
+        plBox.y0 = scr.y - 10;
+        plBox.y1 = fy + 6;
+      }
+    }
+  }
+
   // ---- markers
   markers.forEach((m) => {
     if (!targetPos(m, _p)) {
@@ -405,8 +436,42 @@ function frame() {
         m.ang = a;
         m.arrow.style.transform = 'rotate(' + a + 'deg)';
       }
-      place(m.node, m, scr.x, scr.y, 'translate(-50%,-50%)');
-    } else place(m.node, m, scr.x, scr.y, 'translate(-50%,-100%)');
+      // an edge arrow chip (~34 × 50 px, centred) clamped onto the player character (a target
+      // behind the camera lands centre-low on tall screens) slides sideways off it, else fades
+      let ex = scr.x;
+      let eocc = false;
+      if (plBox.on && ex + 20 > plBox.x0 && ex - 20 < plBox.x1 && scr.y + 28 > plBox.y0 && scr.y - 28 < plBox.y1) {
+        const lx = plBox.x0 - 24;
+        const rx = plBox.x1 + 24;
+        const first = ex < (plBox.x0 + plBox.x1) / 2 ? lx : rx;
+        const second = first === lx ? rx : lx;
+        if (first >= 24 && first <= view.w - 24) ex = first;
+        else if (second >= 24 && second <= view.w - 24) ex = second;
+        else eocc = true;
+      }
+      if (eocc !== m.isOcc) {
+        m.isOcc = eocc;
+        m.node.classList.toggle('occ', eocc);
+      }
+      place(m.node, m, ex, scr.y, 'translate(-50%,-50%)');
+    } else {
+      // a pin (anchored bottom-centre, ~44 × 70 px with label / distance) that would cover the
+      // player character: a far one moves up above the head, the one the player stands at (or one
+      // with no room above) fades out
+      let y = scr.y;
+      let occ = false;
+      if (plBox.on && scr.x + 22 > plBox.x0 && scr.x - 22 < plBox.x1 && y > plBox.y0 && y - 70 < plBox.y1) {
+        const pl0 = G.player && G.player.pos;
+        const atIt = pl0 ? Math.hypot(_p.x - pl0.x, _p.z - pl0.z) < Math.max(m.minDist, 6) : false;
+        if (!atIt && plBox.y0 - 70 > view.top) y = plBox.y0;
+        else occ = true;
+      }
+      if (occ !== m.isOcc) {
+        m.isOcc = occ;
+        m.node.classList.toggle('occ', occ);
+      }
+      place(m.node, m, scr.x, y, 'translate(-50%,-100%)');
+    }
     // near = the player stands at it (its contextual button names it): pin only, faded
     const pl = G.player && G.player.pos;
     const near = (pl ? Math.hypot(_p.x - pl.x, _p.z - pl.z) : dist) < m.minDist;
@@ -615,7 +680,7 @@ const markerApi = {
     worldLayer.appendChild(node);
     const rec = {
       id: marker.id, pos: marker.pos, entity: marker.entity, icon: marker.icon || 'pin', color, label: marker.label || '',
-      node, arrow, distNode, dtxt: '', vis: false, isEdge: false, isNear: false, ang: 9999, sx: -1e4, sy: -1e4, smode: '',
+      node, arrow, distNode, dtxt: '', vis: false, isEdge: false, isNear: false, isOcc: false, ang: 9999, sx: -1e4, sy: -1e4, smode: '',
       height: marker.height !== undefined ? marker.height : marker.entity ? 2.4 : 2.2,
       edge: marker.edge !== false, minDist: marker.minDist > 0 ? marker.minDist : 6, maxDist: marker.maxDist > 0 ? marker.maxDist : 6000,
       keepDead: marker.keepDead !== false, beam: null, ring: null, radius: 0, fxRange: marker.fxRange > 0 ? marker.fxRange : 1400,

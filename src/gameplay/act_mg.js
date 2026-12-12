@@ -1,9 +1,10 @@
 // MUGEN CITY — activities: shared mini-game controls (module `missions`, stage 2).
 //
-// mgControls({primary, secondary, quit}) → {label(btn, text, icon), release()}: keeps the current
-// input context (foot / boat) but freezes the player's own controls, relabels the on-screen buttons
-// (primary = `attack`, secondary = `jump`, quit = `enterExit`; desktop: J / E = primary,
+// mgControls({primary, secondary, quit, stick}) → {label(btn, text, icon), release()}: keeps the
+// current input context (foot / boat) but freezes the player's own controls, relabels the on-screen
+// buttons (primary = `attack`, secondary = `jump`, quit = `enterExit`; desktop: J / E = primary,
 // Space = secondary, F = quit), hides the other action buttons and restores everything on release.
+// `stick: false` also hides the touch movement stick (G.touch.noStick) for button-only games.
 // mgPressed(name) / mgDown(name) / mgReleased(name) read the mapped buttons ('a' | 'b' | 'q').
 
 import { G } from '../core/game.js';
@@ -23,6 +24,8 @@ export function mgControls(o) {
   label('attack', opts.primary || '決定', opts.primaryIcon || 'check');
   label('jump', opts.secondary || '', opts.secondaryIcon || 'jump', !!opts.secondary);
   label('enterExit', opts.quit || 'やめる', 'close');
+  let stickBack = null;
+  if (opts.stick === false && G.touch && typeof G.touch.noStick === 'function') safe(() => (stickBack = G.touch.noStick('minigame')), 'stick');
   if (I && I.setActionLabel) for (const b of HIDE) safe(() => I.setActionLabel(b, { visible: false }), 'hide');
   let done = false;
   return {
@@ -31,6 +34,8 @@ export function mgControls(o) {
       if (done) return;
       done = true;
       if (P && P.setControlEnabled && wasEnabled) safe(() => P.setControlEnabled(true), 'ctl');
+      if (stickBack) safe(stickBack, 'stick');
+      stickBack = null;
       if (I && I.setActionLabel) {
         for (const b of ['attack', 'jump', 'enterExit'].concat(HIDE)) safe(() => I.setActionLabel(b, null), 'label');
       }

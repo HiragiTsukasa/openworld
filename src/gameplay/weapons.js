@@ -60,6 +60,12 @@ export const WEAPON_DEFS = {
   water_gun: w('water_gun', 'ウォーターガン', 'spray', { cls: 'spray', damage: 0, range: 12, rate: 12, auto: true, ammo: 400, maxAmmo: 1200, water: true, extinguish: true, impulse: 25, noise: 10, price: 3000, ammoPrice: 0, sound: 'spray', anim: 'shoot', aim: 'aim2h', two: true, autoAimCone: 0.5 }),
   fire_extinguisher: w('fire_extinguisher', '消火器', 'spray', { cls: 'spray', damage: 0, range: 7, rate: 12, auto: true, ammo: 240, maxAmmo: 480, extinguish: true, impulse: 10, noise: 12, price: 4000, ammoPrice: 1500, sound: 'spray', anim: 'shoot', aim: 'aim2h', two: true, autoAimCone: 0.5 }),
 };
+// short HUD names (weapon chip, touch wheel; at most 5 characters): full names stay in shops / menus
+const SHORT = {
+  bat: 'バット', smg: 'SMG', shotgun: 'ショットガン', rifle: 'ライフル', sniper: 'スナイパー', rpg: 'ロケラン', sticky_bomb: '粘着爆弾',
+  flamethrower: '火炎放射', taser: 'テーザー', gravity_gun: 'グラビティ', paint_gun: 'ペイント', water_gun: '水鉄砲',
+};
+for (const k in WEAPON_DEFS) WEAPON_DEFS[k].shortName = SHORT[k] || WEAPON_DEFS[k].name;
 export const WEAPON_IDS = Object.keys(WEAPON_DEFS);
 
 /* ------------------------------------------- state ------------------------------------------- */

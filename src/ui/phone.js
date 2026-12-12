@@ -20,7 +20,7 @@ import { G, registerSystem, reportError } from '../core/game.js';
 import { ui, el, icon, esc, onTap, injectCSS, iconButton } from './theme.js';
 import { skylineSVG, emblemSVG } from './art.js';
 import { initPhoneApps, contacts, views, createApp, addContact, removeContact, CATEGORY_LABEL } from './phoneapps.js';
-import { fitText, fitAll } from './listpanel.js';
+import { fitText, fitOverflow } from './listpanel.js';
 
 const CSS = `
 .mg-phone-host{display:flex;align-items:flex-end;justify-content:center;padding:calc(var(--sat,0px) + 12px) 10px calc(var(--sab,0px) + 8px);
@@ -77,7 +77,8 @@ const CSS = `
 .mg-tabs.mg-more-l{-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px);mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px)}
 .mg-tabs.mg-more-l.mg-more-r{-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px,#000 calc(100% - 44px),rgba(0,0,0,.08));mask-image:linear-gradient(90deg,rgba(0,0,0,.08),#000 44px,#000 calc(100% - 44px),rgba(0,0,0,.08))}
 
-.mg-ph-app .nm{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.01em}
+.mg-ph-app .nm{width:100%;display:flex;justify-content:center;white-space:nowrap;letter-spacing:-.01em}
+.mg-ph-app .nm span{display:inline-block;flex:none;transform-origin:50% 50%}
 .mg-ph-app .mg-badge{position:absolute;top:-5px;right:calc(50% - 36px)}
 .mg-ph-page{flex:1;min-height:0;display:flex;flex-direction:column;animation:mg-ph-in .22s cubic-bezier(.2,.9,.3,1) both}
 .mg-ph-page.back{animation-name:mg-ph-back}
@@ -111,7 +112,13 @@ const CSS = `
 .mg-ph-ntf .tx small{display:block;font-size:11.5px;color:var(--mg-dim);margin-top:2px}
 .mg-ph-shade .grip{flex:none;height:40px;display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:none}
 .mg-ph-shade .grip i{width:44px;height:5px;border-radius:3px;background:rgba(255,255,255,.4)}
-@media (max-height:700px){.mg-ph-w{padding:6px 6px 12px}.mg-ph-w .tm{font-size:54px}.mg-ph-apps{gap:12px 4px}.mg-ph-app .ic{width:52px;height:52px;border-radius:15px}}
+@media (max-height:700px){.mg-ph-home{padding:4px 14px 6px}.mg-ph-w{display:grid;grid-template-columns:auto 1fr;column-gap:12px;align-items:center;padding:4px 6px 12px}
+  .mg-ph-w .tm{grid-row:1/3;font-size:44px}.mg-ph-w .dt{margin-top:0;font-size:13px}.mg-ph-w .lc{margin-top:2px;font-size:12px}
+  .mg-ph-note{margin-bottom:12px;padding:8px 11px}.mg-ph-apps{gap:10px 4px;padding-bottom:6px}.mg-ph-app{gap:5px}.mg-ph-app .ic{width:50px;height:50px;border-radius:15px}}
+@media (max-height:600px){.mg-ph-w{display:none}}
+/* narrow phones: the price / value column and the row icon give the label more room */
+@media (max-width:380px){.mg-ph-bd .mg-row{gap:9px;padding:8px 10px}.mg-ph-bd .mg-row-icon{width:34px;height:34px;border-radius:10px}
+  .mg-ph-bd .mg-row-price{font-size:13.5px}.mg-ph-bd .mg-row-value{font-size:13px}.mg-ph-bd{padding-left:12px;padding-right:12px}}
 `;
 
 const P = {
@@ -128,6 +135,8 @@ const P = {
   homeClock: null,
   homeDate: null,
   noteNode: null,
+  fitObs: null,
+  fitDirty: false,
 };
 const notifications = [];
 let unread = 0;
@@ -200,6 +209,9 @@ function build(body) {
   bindShadePull(sb);
   P.view = el('div', { class: 'mg-ph-view' });
   scr.appendChild(P.view);
+  if (P.fitObs) P.fitObs.disconnect();
+  P.fitObs = typeof MutationObserver === 'function' ? new MutationObserver(() => (P.fitDirty = true)) : null;
+  if (P.fitObs) P.fitObs.observe(P.view, { childList: true, subtree: true, characterData: true });
   // nav bar
   const nav = el('div', { class: 'mg-ph-nav' });
   const nb = (cls, html, label, fn) => {
@@ -315,7 +327,9 @@ function showHome(backAnim) {
     const ic = el('div', { class: 'ic', html: icon(app.icon || 'dot', 28) });
     ic.style.setProperty('--c', appColor(app, i));
     node.appendChild(ic);
-    node.appendChild(el('div', { class: 'nm', text: app.name || app.id }));
+    const nm = el('div', { class: 'nm' });
+    nm.appendChild(el('span', { text: app.name || app.id }));
+    node.appendChild(nm);
     const b = badgeOf(app);
     if (b) node.appendChild(el('span', { class: 'mg-badge', text: b }));
     onTap(node, () => openApp(app));
@@ -323,8 +337,49 @@ function showHome(backAnim) {
   });
   home.appendChild(grid);
   v.appendChild(home);
-  // long app names (アクティビティ, クリエイティブ …) shrink to fit their tile instead of "…"
-  fitAll(grid, '.nm', 9);
+  // long app names (アクティビティ, クリエイティブ …) shrink (min 11 px), then condense, never "…"
+  fitNames(grid);
+  requestAnimationFrame(() => fitNames(grid));
+}
+
+/** home grid names: font down to 11 px, then a horizontal squeeze down to 78 %, then two lines */
+function fitNames(grid) {
+  if (!grid || !grid.isConnected) return;
+  const list = grid.querySelectorAll('.nm span');
+  for (let i = 0; i < list.length; i++) {
+    const sp = list[i];
+    const box = sp.parentNode;
+    const cw = box.clientWidth;
+    if (!cw) continue;
+    sp.style.fontSize = '';
+    sp.style.transform = '';
+    sp.style.whiteSpace = '';
+    let w = sp.offsetWidth;
+    if (w <= cw) continue;
+    const fs = parseFloat(getComputedStyle(sp).fontSize) || 11.5;
+    const f = Math.max(11, Math.floor(((fs * cw) / w) * 2) / 2);
+    sp.style.fontSize = f + 'px';
+    w = sp.offsetWidth;
+    if (w <= cw) continue;
+    const k = cw / w;
+    if (k >= 0.78) sp.style.transform = 'scaleX(' + k.toFixed(3) + ')';
+    else {
+      sp.style.whiteSpace = 'normal';
+      sp.style.width = cw + 'px';
+      sp.style.wordBreak = 'auto-phrase';
+    }
+  }
+}
+
+/** every cut text inside the open phone page gets fitted (fitOverflow) once the DOM settles */
+function fitPage() {
+  P.fitDirty = false;
+  if (!P.view || !P.view.isConnected) return;
+  try {
+    fitOverflow(P.view, { skip: '.mg-ph-app .nm' });
+  } catch (err) {
+    reportError(err, 'phone', 'fit');
+  }
 }
 
 function navFor(app) {
@@ -363,7 +418,7 @@ function renderPage(backAnim) {
   const bd = el('div', { class: 'mg-ph-bd' + (pg.fill ? ' fill' : ' mg-scroll') });
   page.appendChild(bd);
   v.appendChild(page);
-  fitAll(hd, '.tt', 13);
+  fitText(hd.querySelector('.tt'), 13);
   try {
     pg.render(bd, navFor(app));
   } catch (err) {
@@ -371,6 +426,7 @@ function renderPage(backAnim) {
     bd.appendChild(el('div', { class: 'mg-empty', text: 'このアプリは開けませんでした' }));
   }
   if (pg.scroll) bd.scrollTop = pg.scroll;
+  fitPage();
   // tab rows get their scroll cue as soon as the page is laid out
   cueAllTabs();
   requestAnimationFrame(cueAllTabs);
@@ -481,6 +537,7 @@ function cueTabs(t) {
 }
 
 let cueT = 0;
+let fitT = 0;
 function cueAllTabs() {
   const root = ui.root;
   if (!root) return;
@@ -628,6 +685,9 @@ export const phone = registerSystem({
         closeCurrentApp();
         if (P.timeRelease) P.timeRelease();
         P.timeRelease = null;
+        if (P.fitObs) P.fitObs.disconnect();
+        P.fitObs = null;
+        P.fitDirty = false;
         P.view = P.shade = P.scr = P.host = P.sbClock = P.sbDot = P.homeClock = P.homeDate = null;
         if (G.audio) G.audio.play('ui_close', { volume: 0.4 });
       },
@@ -666,6 +726,13 @@ export const phone = registerSystem({
       if (cueT <= 0) {
         cueT = 0.25;
         cueAllTabs();
+      }
+      if (P.fitDirty && ui.panelOpen === 'phone') {
+        fitT -= (G.time && G.time.realDt) || dt || 0.016;
+        if (fitT <= 0) {
+          fitT = 0.12;
+          fitPage();
+        }
       }
     }
     if (ui.panelOpen === 'phone' && P.sbClock) {

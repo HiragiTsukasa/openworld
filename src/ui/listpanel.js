@@ -30,8 +30,20 @@ const CSS = `
 .mg-lp-chip.lock{background:rgba(255,255,255,.06);color:var(--mg-dim);border-color:var(--mg-line)}
 .mg-lp-chip.lock.ic{width:26px;height:26px;padding:0;justify-content:center;border-radius:13px}
 .mg-lp .mg-row-main{min-width:0}
-.mg-fit-wrap{white-space:normal!important;display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.18!important;line-break:strict}
+.mg-fit-wrap{white-space:normal!important;display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.18!important;line-break:strict;word-break:auto-phrase}
+/* fitOverflow(): a text that does not fit even at the minimum size wraps (no clamp, no "…"),
+   breaking between phrases where the browser can (word-break:auto-phrase) */
+.mg-fit-w{white-space:normal!important;text-overflow:clip!important;overflow:visible!important;line-height:1.25!important;line-break:strict;
+  word-break:auto-phrase;overflow-wrap:anywhere}
+.mg-fit-w.mg-fit-wrap{display:block!important;-webkit-line-clamp:none}
+.mg-fit-sq{text-overflow:clip!important}
+.mg-fit-sq>.mg-fit-in{display:inline-block;white-space:nowrap;transform-origin:0 50%;vertical-align:top;max-width:none!important;overflow:visible!important;text-overflow:clip!important}
+/* card titles never break inside a word: a too-long word is shrunk / condensed by fitOverflow */
+.mg-ph-bd .mg-card-title,.mg-lp .mg-card-title{word-break:keep-all;line-break:strict}
 .mg-lp .mg-sheet-titles .mg-title{line-height:1.2}
+/* narrow phones: a slimmer wallet chip leaves the shop name room for whole words */
+@media (max-width:380px){.mg-lp .mg-sheet-head{gap:8px}.mg-lp-wallet{height:32px;padding:0 9px;gap:4px;font-size:12.5px}.mg-lp-wallet .mg-icon{display:none}
+  .mg-lp .mg-sheet-ic{width:32px;height:32px}}
 .mg-row-price.no,.mg-card-price.no{color:var(--mg-bad)}
 .mg-lp .mg-row.equipped{border-color:rgba(255,61,113,.6);background:linear-gradient(90deg,rgba(255,61,113,.14),rgba(255,61,113,.04))}
 .mg-lp .mg-row.poor .mg-row-icon{filter:saturate(.4);opacity:.8}
@@ -152,7 +164,97 @@ export function fitText(node, minPx, wrap) {
   return false;
 }
 
-/** fitAll(root, selector, minPx, wrap) — fitText on every match (after the root is in the DOM) */
+const fitSeen = new WeakMap();
+const WRAP_SEL = '.mg-row-label,.mg-row-sub,.mg-row-main *';
+
+function unsqueeze(node) {
+  if (!node.classList.contains('mg-fit-sq')) return;
+  node.classList.remove('mg-fit-sq');
+  const inner = node.firstChild;
+  if (inner && inner.nodeType === 1 && inner.classList.contains('mg-fit-in') && node.childNodes.length === 1) node.textContent = inner.textContent;
+}
+
+/**
+ * fitOverflow(root, opts) — finds every visible text box under `root` that is cut with an
+ * ellipsis (computed text-overflow: ellipsis with content wider than the box, or a
+ * -webkit-line-clamp box with content taller than the box) and makes it fully readable:
+ * 1. shrinks the font down to max(opts.min = 11, 0.8 × its size) px;
+ * 2. a single-text box that is not a list-row text (opts.wrap selector) and is at most 20 % too
+ *    wide is condensed horizontally (inner span `.mg-fit-in`, scaleX);
+ * 3. otherwise wraps onto more lines (class `mg-fit-w`: no clamp, phrase-aware breaks).
+ * Measured once per call, never per frame; cheap when nothing is cut (layout reads only).
+ * Returns the number of boxes it changed.
+ * @param {Element} root
+ * @param {{min?:number, ratio?:number, skip?:string, wrap?:string}} [opts]  skip = selector of boxes to leave alone
+ * @returns {number}
+ */
+export function fitOverflow(root, opts) {
+  if (!root || !root.isConnected || !root.getElementsByTagName) return 0;
+  const minAbs = (opts && opts.min) || 11;
+  const ratio = (opts && opts.ratio) || 0.8;
+  const skip = opts && opts.skip;
+  const wrapSel = (opts && opts.wrap) || WRAP_SEL;
+  const all = root.getElementsByTagName('*');
+  let n = 0;
+  for (let i = 0; i < all.length; i++) {
+    const node = all[i];
+    const cw = node.clientWidth;
+    // the condensed inner span is never fitted again (a host rule like `.x span{max-width}` would
+    // otherwise match it and nest spans forever)
+    if (!cw || node.classList.contains('mg-fit-in')) continue;
+    const wide = node.scrollWidth > cw + 1;
+    const tall = !wide && node.scrollHeight > node.clientHeight + 2;
+    if (!wide && !tall) continue;
+    const cs = getComputedStyle(node);
+    const clamp = cs.webkitLineClamp && cs.webkitLineClamp !== 'none';
+    if (wide ? cs.textOverflow !== 'ellipsis' : !clamp) continue;
+    if (skip && node.matches(skip)) continue;
+    const txt = node.textContent;
+    if (fitSeen.get(node) === txt && (node.classList.contains('mg-fit-w') || node.classList.contains('mg-fit-sq'))) continue;
+    fitSeen.set(node, txt);
+    node.classList.remove('mg-fit-w');
+    unsqueeze(node);
+    n++;
+    if (!wide) {
+      node.classList.add('mg-fit-w');
+      continue;
+    }
+    const fs = parseFloat(cs.fontSize) || 14;
+    const min = Math.max(minAbs, Math.round(fs * ratio * 2) / 2);
+    if (fitText(node, min, false)) continue;
+    if (node.childNodes.length === 1 && node.firstChild.nodeType === 3 && !node.matches(wrapSel)) {
+      const k = node.clientWidth / node.scrollWidth;
+      if (k >= 0.8) {
+        const sp = document.createElement('span');
+        sp.className = 'mg-fit-in';
+        sp.textContent = txt;
+        node.textContent = '';
+        node.appendChild(sp);
+        node.classList.add('mg-fit-sq');
+        sp.style.transform = 'scaleX(' + Math.min(1, node.clientWidth / Math.max(1, sp.offsetWidth)).toFixed(3) + ')';
+        continue;
+      }
+    }
+    node.style.fontSize = min + 'px';
+    node.classList.add('mg-fit-w');
+  }
+  return n;
+}
+
+/** fitOverflow once the node is laid out (now when it is, else on the next frame) */
+export function fitSoon(node, opts) {
+  if (!node) return;
+  const run = () => {
+    try {
+      fitOverflow(node, opts);
+    } catch (err) {
+      reportError(err, 'ui', 'fitOverflow');
+    }
+  };
+  if (node.isConnected && node.clientWidth) run();
+  requestAnimationFrame(run);
+}
+
 export function fitAll(root, selector, minPx, wrap) {
   if (!root || !root.querySelectorAll) return;
   const run = () => {
@@ -376,14 +478,22 @@ export function registerListPanel() {
           g.style.gridTemplateColumns = 'repeat(auto-fill,minmax(' + (o.gridMin || 96) + 'px,1fr))';
           for (const it of arr) if (it) g.appendChild(renderCard(it));
           scroller.appendChild(g);
+          fitSoon(g);
         } else {
           const l = el('div', { class: 'mg-lp-list' });
           for (const it of arr) if (it) l.appendChild(renderRow(it));
           scroller.appendChild(l);
-          fitAll(l, '.mg-row-label', 12.5, true);
+          fitSoon(l);
         }
       }
-      const fitTitle = () => fitText(titleNode, 14, true);
+      // a long shop name shrinks to 14 px, then takes two lines (no clamp, never "…")
+      const fitTitle = () => {
+        titleNode.classList.remove('mg-fit-w');
+        if (!fitText(titleNode, 14, false) && titleNode.clientWidth) {
+          titleNode.style.fontSize = '14px';
+          titleNode.classList.add('mg-fit-w');
+        }
+      };
 
       function showList() {
         current = null;
@@ -441,6 +551,7 @@ export function registerListPanel() {
           totalNode.textContent = isPriced ? yen(total) : it.owned ? '' : it.price === 0 ? '無料' : typeof it.price === 'string' ? it.price : '';
           totalNode.classList.toggle('no', !ok);
           note.classList.toggle('mg-hidden', ok);
+          if (!ok) note.textContent = 'お金が足りません(所持 ' + yen(money()) + '・あと ' + yen(Math.max(0, total - money())) + ')';
           main.classList.toggle('disabled', !ok || !!it.disabled || !!it.locked || (!!it.equipped && !it.actionLabel));
         };
         if ((it.qty || maxQ > 1) && !it.owned) {
@@ -467,6 +578,7 @@ export function registerListPanel() {
         d.appendChild(note);
         refreshTotal();
         scroller.appendChild(d);
+        fitSoon(d);
         scroller.scrollTop = 0;
         if (!keepQty) preview(it);
         requestAnimationFrame(fitDrag);
@@ -504,10 +616,18 @@ export function registerListPanel() {
       handle.node = body;
       Object.defineProperty(handle, 'detailItem', { get: () => current, configurable: true });
 
-      if (tabsH) tabsH.select(0);
+      // opts.startTab (tab id or index) / opts.startDetail (item id): reopen where the player was
+      let t0 = 0;
+      if (tabsH && o.startTab !== undefined && o.startTab !== null) {
+        const ti = typeof o.startTab === 'number' ? o.startTab : o.tabs.findIndex((t) => t && t.id === o.startTab);
+        if (ti > 0 && ti < o.tabs.length) t0 = ti;
+      }
+      if (tabsH) tabsH.select(t0);
       else showList();
+      const startIt = o.startDetail !== undefined && o.startDetail !== null ? itemsNow().find((x) => x && (x.id === o.startDetail || x.label === o.startDetail)) : null;
+      if (startIt) showDetail(startIt);
       // first preview: the equipped / selected / first item
-      if (hasPreview) {
+      else if (hasPreview) {
         const arr = itemsNow();
         preview(arr.find((x) => x && x.equipped) || arr.find((x) => x && x.selected) || arr[0]);
       }

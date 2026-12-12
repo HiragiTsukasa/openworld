@@ -330,38 +330,75 @@ function drawIconCand(ctx, o, dpr) {
   ctx.globalAlpha = 1;
 }
 
-/** "屋内" caption + pill with the interior's name (lower half of the radar) */
+/** "屋内" caption + pill with the interior's name (lower half of the radar). A long name goes on
+ * two lines split at a space / ・ (balanced), and a line still too wide is condensed
+ * (fillText maxWidth) — never cut with "…". */
 let pillName = null;
-let pillText = '';
+const pillLines = ['', ''];
+let pillN = 1;
+function splitPill(ctx, name, maxW) {
+  pillLines[0] = name;
+  pillLines[1] = '';
+  pillN = 1;
+  if (ctx.measureText(name).width <= maxW) return;
+  let best = -1;
+  let bestW = Infinity;
+  for (let i = 1; i < name.length - 1; i++) {
+    const ch = name[i];
+    if (ch !== ' ' && ch !== '　' && ch !== '・' && ch !== '/') continue;
+    const a = name.slice(0, ch === '・' || ch === '/' ? i + 1 : i);
+    const b = name.slice(i + 1);
+    const w = Math.max(ctx.measureText(a).width, ctx.measureText(b).width);
+    if (w < bestW) {
+      bestW = w;
+      best = i;
+    }
+  }
+  if (best < 0) {
+    // no separator: split a long run in the middle only when condensing would go below ~70 %
+    if (ctx.measureText(name).width <= maxW / 0.7 || name.length < 6) return;
+    best = Math.ceil(name.length / 2);
+    pillLines[0] = name.slice(0, best);
+    pillLines[1] = name.slice(best);
+  } else {
+    const ch = name[best];
+    pillLines[0] = name.slice(0, ch === '・' || ch === '/' ? best + 1 : best);
+    pillLines[1] = name.slice(best + 1);
+  }
+  pillN = 2;
+}
 function drawInteriorPill(ctx, c, px, dpr) {
   const cur = G.interiors && G.interiors.current;
   const name = (cur && (cur.name || (cur.poi && cur.poi.name))) || '';
   RS.interior = name;
   const fs = Math.round(9.5 * dpr);
   ctx.font = '800 ' + fs + 'px "Hiragino Sans","Noto Sans JP",system-ui,sans-serif';
-  const maxW = px * 0.72;
+  // the pill sits at 0.26 r below the centre: the radar disc is ~0.85 px wide there
+  const maxW = px * 0.74;
   if (name !== pillName) {
     pillName = name;
-    let t = name || '屋内';
-    if (ctx.measureText(t).width > maxW) {
-      while (t.length > 1 && ctx.measureText(t + '…').width > maxW) t = t.slice(0, -1);
-      t += '…';
-    }
-    pillText = t;
+    splitPill(ctx, name || '屋内', maxW);
   }
-  const tw = ctx.measureText(pillText).width;
-  const h = fs + 8 * dpr;
+  let tw = ctx.measureText(pillLines[0]).width;
+  if (pillN > 1) tw = Math.max(tw, ctx.measureText(pillLines[1]).width);
+  tw = Math.min(tw, maxW);
+  const lh = fs * 1.18;
+  const h = lh * pillN + 7 * dpr;
   const w = tw + 14 * dpr;
-  const y = c + px * 0.26;
+  const y = c + px * 0.26 + (pillN > 1 ? lh * 0.3 : 0);
   const x0 = c - w / 2;
   const y0 = y - h / 2;
-  const rr = h / 2;
+  const rr = Math.min(h / 2, 11 * dpr);
   ctx.beginPath();
   ctx.moveTo(x0 + rr, y0);
   ctx.lineTo(x0 + w - rr, y0);
-  ctx.arc(x0 + w - rr, y, rr, -Math.PI / 2, Math.PI / 2);
+  ctx.arc(x0 + w - rr, y0 + rr, rr, -Math.PI / 2, 0);
+  ctx.lineTo(x0 + w, y0 + h - rr);
+  ctx.arc(x0 + w - rr, y0 + h - rr, rr, 0, Math.PI / 2);
   ctx.lineTo(x0 + rr, y0 + h);
-  ctx.arc(x0 + rr, y, rr, Math.PI / 2, Math.PI * 1.5);
+  ctx.arc(x0 + rr, y0 + h - rr, rr, Math.PI / 2, Math.PI);
+  ctx.lineTo(x0, y0 + rr);
+  ctx.arc(x0 + rr, y0 + rr, rr, Math.PI, Math.PI * 1.5);
   ctx.closePath();
   ctx.fillStyle = 'rgba(10,12,22,.92)';
   ctx.fill();
@@ -371,7 +408,10 @@ function drawInteriorPill(ctx, c, px, dpr) {
   ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(pillText, c, y + 0.5 * dpr);
+  if (pillN > 1) {
+    ctx.fillText(pillLines[0], c, y - lh / 2 + 0.5 * dpr, maxW);
+    ctx.fillText(pillLines[1], c, y + lh / 2 + 0.5 * dpr, maxW);
+  } else ctx.fillText(pillLines[0], c, y + 0.5 * dpr, maxW);
   if (name) {
     ctx.font = '800 ' + Math.round(8 * dpr) + 'px "Hiragino Sans","Noto Sans JP",system-ui,sans-serif';
     ctx.fillStyle = 'rgba(45,226,230,.95)';

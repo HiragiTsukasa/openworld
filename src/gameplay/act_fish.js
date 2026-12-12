@@ -56,8 +56,9 @@ const CSS = `
 .fsh-bang{position:absolute;left:0;top:0;display:none;font:900 italic 46px/1 var(--mg-font);color:#FF3D71;will-change:transform;pointer-events:none;
   text-shadow:0 0 18px rgba(255,61,113,.85),0 3px 0 rgba(0,0,0,.45);-webkit-text-stroke:1.5px #fff;animation:fshBlink .35s steps(2) infinite}
 .fsh-bang.on{display:block}
-.fsh .st{display:flex;align-items:center;gap:8px;font:800 12.5px/1.2 var(--mg-font);letter-spacing:.06em;white-space:nowrap}
-.fsh .st em{min-width:0;overflow:hidden;text-overflow:ellipsis;font-style:normal;color:rgba(255,255,255,.75)}
+.fsh .st{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;font:800 12.5px/1.2 var(--mg-font);letter-spacing:.04em;white-space:nowrap}
+.fsh .st em{font-style:normal;color:rgba(255,255,255,.75)}
+.fsh .st em:empty{display:none}
 .fsh .st b{color:#2DE2E6}.fsh .st span{margin-left:auto;font:700 12px/1 var(--mg-num,monospace);color:rgba(255,255,255,.7)}
 .fsh .meter{position:relative;height:10px;border-radius:5px;background:rgba(255,255,255,.1);margin-top:6px;overflow:hidden}
 .fsh .meter i{position:absolute;left:0;top:0;bottom:0;width:100%;transform-origin:0 50%;transform:scaleX(0);border-radius:7px;background:linear-gradient(90deg,#2DE2E6,#FFD23F 70%,#FF3D71)}
@@ -273,7 +274,7 @@ const fishing = {
     });
     d.rig = makeRig(s);
     d.cam = s.cam(0.7);
-    d.ctl = mgControls({ primary: 'キャスト', primaryIcon: 'fish', quit: 'やめる' });
+    d.ctl = mgControls({ primary: 'キャスト', primaryIcon: 'fish', quit: 'やめる', stick: false });
     s.defer(() => d.ctl.release());
     const p = panel();
     if (p) {

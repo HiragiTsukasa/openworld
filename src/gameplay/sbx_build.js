@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import { G, reportError } from '../core/game.js';
 import { el, onTap, injectCSS, icon, esc } from '../ui/theme.js';
+import { fitSoon } from '../ui/listpanel.js';
 import { PIECES, PIECE_IDS, pieceObject, pieceColliders, pieceRadius, applyGhost, restoreGhost, tickPieces } from './sbx_pieces.js';
 
 const MAX_PIECES = 160;
@@ -353,9 +354,9 @@ const CSS = `
 .sbx-strip{display:flex;gap:6px;overflow-x:auto;padding:2px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .sbx-strip::-webkit-scrollbar{display:none}
 .sbx-chip{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:64px;height:58px;border-radius:14px;
- background:rgba(10,12,22,.72);border:1px solid rgba(255,255,255,.1);color:#e9ecf5;font:700 10px var(--mg-font);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+ background:rgba(10,12,22,.72);border:1px solid rgba(255,255,255,.1);color:#e9ecf5;font:700 11px/1.15 var(--mg-font);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .sbx-chip.on{border-color:var(--mg-cyan);box-shadow:0 0 0 1px var(--mg-cyan) inset,0 0 14px rgba(45,226,230,.35);color:#fff}
-.sbx-chip span{max-width:60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sbx-chip>span{max-width:60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
 .sbx-row{display:flex;gap:6px;align-items:center}
 .sbx-btn{flex:1;min-width:44px;height:48px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:rgba(10,12,22,.74);color:#fff;
  display:flex;align-items:center;justify-content:center;gap:6px;font:800 13px var(--mg-font);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
@@ -363,8 +364,9 @@ const CSS = `
 .sbx-btn.cy{color:var(--mg-cyan)}
 .sbx-btn.on{border-color:var(--mg-cyan);color:var(--mg-cyan)}
 .sbx-btn.dim{opacity:.45}
-.sbx-tools{position:absolute;left:8px;top:calc(var(--sat,0px) + 178px);display:flex;flex-direction:column;gap:6px;pointer-events:auto;z-index:3}
+.sbx-tools{position:absolute;left:8px;top:calc(var(--sat,0px) + 178px);display:grid;grid-template-columns:repeat(var(--tc,1),48px);gap:6px;pointer-events:auto;z-index:3}
 .sbx-tools .sbx-btn{width:48px;flex:none;font-size:11px;flex-direction:column;gap:0;height:46px}
+.sbx-tools.lay{visibility:hidden}
 .sbx-info{align-self:center;padding:6px 14px;border-radius:999px;background:rgba(10,12,22,.72);color:#fff;font:700 12px var(--mg-font);
  border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:flex;gap:8px;align-items:center;pointer-events:none}
 .sbx-info b{color:var(--mg-cyan);font-weight:800}
@@ -374,9 +376,23 @@ const CSS = `
 .sbx-cross::after{content:"";position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:#fff}
 `;
 
+// chip labels: long piece names break at a word boundary (index) instead of being cut; 6-char
+// names are condensed by fitSoon()
+const CHIP_BR = { quarter: 5, boost_pad: 4, bounce_pad: 4, halfpipe: 3, funbox: 3, rail: 5 };
+const chipLabel = (id, name) => {
+  const k = CHIP_BR[id];
+  return k > 0 && k < name.length ? esc(name.slice(0, k)) + '<br>' + esc(name.slice(k)) : esc(name);
+};
+
 const castOpts = { groups: 0, excludeBody: null };
 const DOWN = { x: 0, y: -1, z: 0 };
-const AIM_NDC_Y = 0.32; // matches .sbx-cross top:34%
+// aim height in NDC; .sbx-cross sits at top:34% (= 0.32) until _layout() moves both into the free
+// band between the top HUD clusters and the tool bar
+let aimNdcY = 0.32;
+const TOOL_W = 48;
+const TOOL_H = 46;
+const TOOL_GAP = 6;
+const LAYOUT_DT = 0.25;
 const LOOK_DOWN = 0.36; // camera pitch while placing, so the cross lands on nearby ground
 
 function lookDown() {
@@ -405,6 +421,9 @@ export const placer = {
   dom: null,
   _keys: null,
   _onPlace: null,
+  _layoutT: 0,
+  _held: false,
+  _undock: null,
 
   /** begin build mode (pieces) */
   startBuild(kind) {
@@ -453,6 +472,11 @@ export const placer = {
       this.grid.material.dispose();
       this.grid = null;
     }
+    if (this._undock) {
+      this._undock();
+      this._undock = null;
+    }
+    this._holdInteract(false);
     if (this.dom && this.dom.parentNode) this.dom.parentNode.removeChild(this.dom);
     if (this.toolsDom && this.toolsDom.parentNode) this.toolsDom.parentNode.removeChild(this.toolsDom);
     if (this.crossDom && this.crossDom.parentNode) this.crossDom.parentNode.removeChild(this.crossDom);
@@ -553,7 +577,7 @@ export const placer = {
 
   // ---- per frame -------------------------------------------------------------------------------
 
-  update() {
+  update(dt) {
     if (!this.active) return;
     const cam = G.camera;
     const pl = G.player;
@@ -562,10 +586,15 @@ export const placer = {
       this.stop();
       return;
     }
+    this._layoutT -= Number.isFinite(dt) && dt > 0 ? dt : 1 / 60;
+    if (this._layoutT <= 0) {
+      this._layoutT = LAYOUT_DT;
+      this._layout();
+    }
     // ray from the camera through the cross (upper third: the tool bar covers the middle)
     cam.updateMatrixWorld();
     _v.setFromMatrixPosition(cam.matrixWorld);
-    _v2.set(0, AIM_NDC_Y, 0.5).unproject(cam).sub(_v).normalize();
+    _v2.set(0, aimNdcY, 0.5).unproject(cam).sub(_v).normalize();
     castOpts.groups = G.physics.GROUPS.TERRAIN | G.physics.GROUPS.STATIC;
     castOpts.excludeBody = pl.body || null;
     const maxD = this.mode === 'build' ? 70 : 45;
@@ -704,12 +733,13 @@ export const placer = {
       this._chips = {};
       for (const id of PIECE_IDS) {
         const d = PIECES[id];
-        const c = el('button', { class: 'sbx-chip', attrs: { type: 'button' }, html: icon(d.icon, 22) + '<span>' + esc(d.name) + '</span>' });
+        const c = el('button', { class: 'sbx-chip', attrs: { type: 'button' }, html: icon(d.icon, 22) + '<span>' + chipLabel(id, d.name) + '</span>' });
         onTap(c, () => this.select(id));
         this._chips[id] = c;
         strip.appendChild(c);
       }
       bar.appendChild(strip);
+      this._strip = strip;
       const row = el('div', { class: 'sbx-row' });
       row.appendChild(this._btn('削除', 'trash', () => this.deleteAt()));
       row.appendChild(this._btn('戻す', 'undo', () => this.undo()));
@@ -738,7 +768,102 @@ export const placer = {
     const cross = el('div', { class: 'sbx-cross' });
     layer.appendChild(cross);
     this.crossDom = cross;
+    // the bar sits on top of the touch controls in the HUD's bottom stack: prompt / subtitle /
+    // hint cards stack above it instead of covering it; the door / car pill is paused meanwhile
+    // (its slot would push the bar up into the aim area on short screens)
+    this._holdInteract(true);
+    if (G.hud && typeof G.hud.dock === 'function') this._undock = G.hud.dock(bar, { slot: 'bottom', order: -10 });
+    if (this.toolsDom) this.toolsDom.classList.add('lay');
+    this._layoutT = 0;
+    if (this._strip) fitSoon(this._strip);
+    this._strip = null;
     this._refreshDom();
+  },
+
+  _holdInteract(on) {
+    const I = G.interaction;
+    if (!I || typeof I.suspend !== 'function') return;
+    if (on && !this._held) {
+      I.suspend('sbx_place');
+      this._held = true;
+    } else if (!on && this._held) {
+      I.resume('sbx_place');
+      this._held = false;
+    }
+  },
+
+  /**
+   * _layout() — throttled (LAYOUT_DT, never per frame): the tool grid takes the first free spot of
+   * [2x3, 3x2, 6x1] under the bar (left of the util buttons, above the stick), else the left column
+   * / a grid above the bar (desktop); the aim cross centres in the band between the top HUD
+   * clusters and whatever sits on top of the bar.
+   */
+  _layout() {
+    const bar = this.dom;
+    const layer = bar && bar.parentNode;
+    if (!layer || typeof layer.getBoundingClientRect !== 'function') return;
+    const lr = layer.getBoundingClientRect();
+    const H = lr.height;
+    if (!(H > 0)) return;
+    const br = bar.getBoundingClientRect();
+    const barTop = br.top - lr.top;
+    const barBot = br.bottom - lr.top;
+    const x0 = Math.max(8, br.left - lr.left);
+    let topY = 150;
+    const hud = document.querySelector('.mg-hud');
+    if (hud) {
+      const v = parseFloat(getComputedStyle(hud).getPropertyValue('--mg-flow-top'));
+      if (v > 0) topY = Math.min(v, H * 0.3);
+    }
+    let bandBot = barTop;
+    const tools = this.toolsDom;
+    if (tools) {
+      const n = tools.children.length;
+      const ctl = G.ui && G.ui.layer ? G.ui.layer('controls') : null;
+      const nodes = ctl ? ctl.querySelectorAll('.mg-tb, .mg-sld, .mg-joy') : [];
+      const boxes = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const b = nodes[i].getBoundingClientRect();
+        if (b.width > 2 && b.height > 2 && !nodes[i].classList.contains('mg-hidden')) boxes.push(b.left - lr.left, b.top - lr.top, b.right - lr.left, b.bottom - lr.top);
+      }
+      const free = (l, t, r, b) => {
+        if (t < 0 || b > H - 4) return false;
+        for (let i = 0; i < boxes.length; i += 4) if (boxes[i] < r + 6 && boxes[i + 2] > l - 6 && boxes[i + 1] < b + 6 && boxes[i + 3] > t - 6) return false;
+        return true;
+      };
+      let cols = 0;
+      let top = 0;
+      for (const c of [2, 3, n]) {
+        const rows = Math.ceil(n / c);
+        const w = c * TOOL_W + (c - 1) * TOOL_GAP;
+        const h = rows * TOOL_H + (rows - 1) * TOOL_GAP;
+        if (free(x0, barBot + 8, x0 + w, barBot + 8 + h)) {
+          cols = c;
+          top = barBot + 8;
+          break;
+        }
+      }
+      if (!cols) {
+        // no room under the bar (no touch controls): a column left of the aim band, else a grid
+        for (const c of [1, 2, 3, n]) {
+          const rows = Math.ceil(n / c);
+          const h = rows * TOOL_H + (rows - 1) * TOOL_GAP;
+          if (barTop - 8 - h >= topY || c === n) {
+            cols = c;
+            top = Math.max(topY, barTop - 8 - h);
+            break;
+          }
+        }
+        if (cols >= 3) bandBot = Math.min(bandBot, top);
+      }
+      tools.style.setProperty('--tc', String(cols));
+      tools.style.left = Math.round(x0) + 'px';
+      tools.style.top = Math.round(top) + 'px';
+      tools.classList.remove('lay');
+    }
+    const y = Math.round(Math.max(H * 0.18, Math.min(H * 0.4, (topY + bandBot) / 2)));
+    if (this.crossDom) this.crossDom.style.top = y + 'px';
+    aimNdcY = 1 - (2 * y) / H;
   },
 
   _refreshDom() {

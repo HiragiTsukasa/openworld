@@ -52,6 +52,13 @@ export const GADGETS = [
   { id: 'balloongun', name: '風船ガン', icon: 'balloon', color: '#2DE2E6', price: 30000, kind: 'toy', desc: '狙った物・人・車に風船をつけて浮かせる', hint: '' },
   { id: 'fwlauncher', name: '花火ランチャー', icon: 'firework', color: '#FFD23F', price: 18000, kind: 'toy', desc: '照準の先で花火が開く', hint: '' },
 ];
+// short HUD names (touch button, HUD chip, wheel; at most 5 characters): full names stay in shops / menus
+const SHORT = {
+  jetpack: 'ジェット', grapple: 'フック', glider: 'ウイング', parachute: '落下傘', skates: 'ブーツ', hoverboard: 'ボード', drone: 'ドローン',
+  scanner: 'スキャン', megaphone: 'メガホン', boombox: 'ラジカセ', timewatch: 'ウォッチ', portal: 'ワープ', magnet: 'マグネット', flashlight: 'ライト',
+  rope: 'ロープ', paintgun: 'ペンキ', sizeray: 'サイズ', balloongun: '風船', fwlauncher: '花火',
+};
+for (const g of GADGETS) g.shortName = SHORT[g.id] || g.name;
 const STARTER = ['parachute', 'jetpack', 'scanner', 'flashlight'];
 const byId = new Map(GADGETS.map((g) => [g.id, g]));
 const owned = new Set(STARTER);
@@ -288,7 +295,7 @@ export const gadgets = registerSystem({
   /** gadget wheel (hold the gadget button) */
   openWheel() {
     if (!G.ui || !G.ui.wheel) return false;
-    const items = GADGETS.filter((g) => owned.has(g.id)).map((g) => ({ id: g.id, label: g.name, icon: g.icon }));
+    const items = GADGETS.filter((g) => owned.has(g.id)).map((g) => ({ id: g.id, label: g.shortName || g.name, icon: g.icon }));
     items.push({ id: 'none', label: '外す', icon: 'close' });
     G.ui.wheel({
       title: 'ガジェット',
@@ -315,8 +322,8 @@ export const gadgets = registerSystem({
   _label() {
     if (!G.input || !G.input.setActionLabel) return;
     const d = this.current ? byId.get(this.current) : null;
-    let label = d ? d.name : '';
-    if (d && d.id === 'paintgun') label = d.name + '(' + paintColor()[1] + ')';
+    // short name on the 46 px button (the paint colour shows in the gadget chip / toasts)
+    const label = d ? d.shortName || d.name : '';
     G.input.setActionLabel('gadget', d ? { label, icon: d.icon } : null);
   },
 
@@ -488,7 +495,7 @@ export const gadgets = registerSystem({
       } else if (id === 'magnet') {
         const m = toolsStats().magnet;
         if (m.on) val = m.held + ' 個';
-      }
+      } else if (id === 'paintgun') val = paintColor()[1] || '';
     }
     if (H.shown > 0) H.shown -= realDt;
     const show = !!id && p && p.state !== 'drone' && p.state !== 'vehicle' && (meter >= 0 || val !== '' || H.shown > 0);
@@ -502,7 +509,7 @@ export const gadgets = registerSystem({
         const d = byId.get(id);
         H.ic.innerHTML = icon(d.icon, 16);
         H.root.style.setProperty('--c', d.color);
-        H.name.innerHTML = esc(d.name);
+        H.name.innerHTML = esc(d.shortName || d.name);
       }
     }
     if (meter >= 0) {

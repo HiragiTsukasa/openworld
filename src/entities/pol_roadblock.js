@@ -105,6 +105,9 @@ function atlas(geo, x0, y0, x1, y1) {
   return geo;
 }
 
+/** non-indexed copy for mergeGeometries (only indexed geometry is converted: no three.js warning) */
+const flat = (g) => (g.index ? g.toNonIndexed() : g);
+
 function paint(geo, color, fn) {
   const n = geo.attributes.position.count;
   const col = new Float32Array(n * 3);
@@ -169,7 +172,7 @@ function coneGeometry() {
   base.translate(0, 0.02, 0);
   paint(base, 0x1a1a1a);
   // match attributes (cylinder has uv/normal/position/color; box too)
-  const g = mergeGeometries([body.toNonIndexed(), base.toNonIndexed()]);
+  const g = mergeGeometries([flat(body), flat(base)]);
   body.dispose();
   base.dispose();
   return g;
@@ -180,7 +183,7 @@ function spikeGeometry() {
   const base = new THREE.BoxGeometry(SPIKE_LEN, 0.03, 0.26);
   base.translate(0, 0.015, 0);
   paint(base, 0x22252a);
-  parts.push(base.toNonIndexed());
+  parts.push(flat(base));
   base.dispose();
   // accordion lattice bars
   for (let i = 0; i < 10; i++) {
@@ -188,7 +191,7 @@ function spikeGeometry() {
     b.rotateY(i % 2 ? 0.6 : -0.6);
     b.translate(-SPIKE_LEN / 2 + 0.1 + i * 0.2, 0.04, 0);
     paint(b, 0x3a3f46);
-    parts.push(b.toNonIndexed());
+    parts.push(flat(b));
     b.dispose();
   }
   for (let i = 0; i < 24; i++) {
@@ -196,7 +199,7 @@ function spikeGeometry() {
       const s = new THREE.ConeGeometry(0.016, 0.075, 4);
       s.translate(-SPIKE_LEN / 2 + 0.05 + i * (SPIKE_LEN - 0.1) / 23, 0.068, z + (i % 2 ? 0.02 : -0.02));
       paint(s, 0xc9ced6);
-      parts.push(s.toNonIndexed());
+      parts.push(flat(s));
       s.dispose();
     }
   }
