@@ -465,7 +465,10 @@ export class PropRender {
       mesh.position.set(ox, 0, oz);
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
-      mesh.castShadow = b === B_BIG || b === B_SMALL || b === B_SIGN;
+      // only the big bucket (poles, lights, shelters, vending machines, billboards…) casts into the
+      // sun map: small street furniture and signs sit on / against surfaces (no visible gap) and
+      // each merged chunk mesh would otherwise cost the whole 256 m chunk again in the shadow pass
+      mesh.castShadow = b === B_BIG;
       mesh.receiveShadow = b !== B_GLOW && b !== B_GLASS;
       if (b === B_GLOW) {
         mesh.renderOrder = 12;

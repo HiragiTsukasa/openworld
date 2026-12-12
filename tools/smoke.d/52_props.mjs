@@ -39,6 +39,24 @@ export default async (page, h) => {
   h.assert(api.kinds.length === 0, 'catalogue has every kind (missing ' + api.kinds.join(',') + ')');
   h.assert(start.stats.records > 200 && start.stats.chunks0 > 0, 'downtown has street furniture (' + start.stats.records + ')');
 
+  // shadow-pass budget: only the big bucket (poles, lights, shelters…) of the chunk meshes casts
+  const shad = await h.evalG((G) => {
+    const r = { big: 0, bigCast: 0, other: 0, otherCast: 0 };
+    G.scene.traverse((o) => {
+      const m = /^props:(\d)$/.exec(o.name || '');
+      if (!m || !o.isMesh) return;
+      if (m[1] === '0') {
+        r.big++;
+        if (o.castShadow) r.bigCast++;
+      } else {
+        r.other++;
+        if (o.castShadow) r.otherCast++;
+      }
+    });
+    return r;
+  });
+  h.assert(shad.big > 0 && shad.bigCast === shad.big && shad.other > 0 && shad.otherCast === 0, 'only big props cast sun shadows (' + JSON.stringify(shad) + ')');
+
   // ---- placement validity ------------------------------------------------------------------------
   const place = await h.evalG((G) => {
     const p = G.player.pos;

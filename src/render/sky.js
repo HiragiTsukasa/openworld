@@ -36,6 +36,8 @@ const DOME_RADIUS = 7600;
  */
 const NIGHT = { key: 0.55, keyBase: 0.55, keyOvercast: 0.45, shadowFill: 0.75, amb: 1.05, bounce: 0.05, env: 0.5, exposure: 0.85, toe: 1.4, toeK: 0.06, flash: 0.2 };
 
+/** night factor range over which the moon / sky-glow shadows fade out; above it no shadow pass */
+const NIGHT_SHADOW_FADE = [0.7, 0.92];
 /** the sun direction moves in steps of this many game hours (keeps shadow texels stable) */
 const HOUR_STEP = 1 / 90;
 const DEG = Math.PI / 180;
@@ -238,6 +240,8 @@ export const sky = registerSystem({
   /** @type {THREE.Mesh} sky dome (follows the camera) */
   dome: null,
   isNight: false,
+  /** false while the night fade has switched the sun / moon shadow pass off (or shadows are off) */
+  shadowPass: true,
   night: 0,
   ambient: 1,
   /** sun elevation in degrees (negative below the horizon) */
@@ -575,8 +579,18 @@ export const sky = registerSystem({
     }
     sun.color.copy(this.sunColor);
     // moon / sky-glow shadows are soft and filled by the city's light: streets in the shade of a
-    // tower stay readable at night
-    sun.shadow.intensity = 1 - NIGHT.shadowFill * this.night;
+    // tower stay readable at night. Deep into the night they fade out completely and the shadow
+    // pass is skipped (the whole shadow-caster set, ~0.5 M triangles at high, for a barely visible
+    // 25 % shade). The fade runs over dusk / dawn (night 0.7 → 0.92), so nothing pops; the map
+    // and the light's castShadow stay as they are (no program switch, no re-allocation).
+    const shadowK = 1 - smooth(NIGHT_SHADOW_FADE[0], NIGHT_SHADOW_FADE[1], this.night);
+    sun.shadow.intensity = (1 - NIGHT.shadowFill * this.night) * shadowK;
+    const pass = shadowK > 0;
+    if (sun.shadow.autoUpdate !== pass) {
+      sun.shadow.autoUpdate = pass;
+      sun.shadow.needsUpdate = pass;
+    }
+    this.shadowPass = pass && sun.castShadow;
 
     // ---- ambient ---------------------------------------------------------------------------------
     const hemi = this.hemiLight;
