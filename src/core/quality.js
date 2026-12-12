@@ -324,7 +324,7 @@ export const quality = registerSystem({
       }
       // automatic level fallback: the resolution is already at its floor and frames stay slow
       if (atMin && this.autoLevel) {
-        overMs += windowMs;
+        overMs = Math.min(LEVEL_OVER_MS * 2, overMs + windowMs);
         if (overMs >= LEVEL_OVER_MS && clockMs - lastLevelStepAt >= LEVEL_COOLDOWN_MS) this._stepLevelDown();
       }
       return;

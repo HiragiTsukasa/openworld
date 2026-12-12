@@ -178,10 +178,11 @@ Everything in the contract is implemented as written unless listed under **Devia
   with ≤ 2 cores). The result never exceeds the remembered ceiling (below).
 * **Touch profile** (`config.js` `TOUCH_CAPS`, `presetFor(level, touch)`): on touch devices
   `G.quality.get(key)` returns `min(preset, cap)` at every level, also for a manual 高 / 最高 —
-  `maxPixelRatio` 1.5, `shadowMapSize` 1024, `shadowDistance` 45, `npcCap` 22, `trafficCap` 16,
-  `parkedCap` 20, `viewDistance` 3800, `lod0Radius` 200, `lod1Radius` 760, `lod2Radius` 3800,
-  `propDensity` 0.7. A cap never goes below the low preset, so `low` is identical everywhere;
-  desktop presets are unchanged. Read presets only through `G.quality.get` (or `presetFor` with
+  `maxPixelRatio` 1.5, `shadowMapSize` 1024, `shadowDistance` 28, `npcCap` 22, `trafficCap` 16,
+  `parkedCap` 20, `viewDistance` 3000, `lod0Radius` 180, `lod1Radius` 600, `lod2Radius` 3000,
+  `propDensity` 0.65 (downtown at touch-medium: 166 draws / 639k tris by day, 147 / 695k at
+  night, `tools/shot.d/stab_budget.mjs --touch 1`). A cap never goes below the low preset, so
+  `low` is identical everywhere; desktop presets are unchanged. Read presets only through `G.quality.get` (or `presetFor` with
   `G.quality.touch` when a module must hold a whole table). `setTouchProfile(on)` forces the
   profile (tools / tests; emits `quality:change` reason `level`).
 * **Automatic level fallback** (inside `sampleFrame`): when `autoLevel` (level chosen

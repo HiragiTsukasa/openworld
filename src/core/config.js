@@ -220,22 +220,23 @@ export const QUALITY_PRESETS = {
  * Touch profile (coarse-pointer devices: phones / tablets). Upper bounds applied on top of every
  * preset by `G.quality.get(key)` — also when the player picks 高 / 最高 by hand — so a phone never
  * runs desktop budgets: pixel ratio, shadow map, crowd / traffic caps and the streaming rings stay
- * at most at the medium values (a few streaming / density keys a little below, tuned so that
- * downtown at touch-medium stays near 170 draws / 700k triangles). A cap never goes below the low
- * preset value, so `low` is identical on every device. Desktop presets are unchanged.
+ * at most at the medium values (shadow distance, streaming rings and prop density a little below,
+ * tuned so that downtown at touch-medium stays within 170 draws / 700k triangles). A cap never
+ * goes below the low preset value, so `low` is identical on every device. Desktop presets are
+ * unchanged.
  */
 export const TOUCH_CAPS = {
   maxPixelRatio: 1.5,
   shadowMapSize: 1024,
-  shadowDistance: 45,
+  shadowDistance: 28,
   npcCap: 22,
   trafficCap: 16,
   parkedCap: 20,
-  viewDistance: 3800,
-  lod0Radius: 200,
-  lod1Radius: 760,
-  lod2Radius: 3800,
-  propDensity: 0.7,
+  viewDistance: 3000,
+  lod0Radius: 180,
+  lod1Radius: 600,
+  lod2Radius: 3000,
+  propDensity: 0.65,
 };
 
 const touchPresets = {};
