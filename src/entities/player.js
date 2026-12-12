@@ -26,7 +26,7 @@ import { combatTick, combatVisual, onWeaponFire, setLockTarget, getAim, resetCom
 import { checkParachute, parachuteState, parachuteVisual, hideParachute, parachuteLabelOff } from './player_parachute.js';
 
 /** visual lift (m at scale 1) of the swimming body above the capsule feet: crawl / tread */
-const SWIM_LIFT_MOVE = 1.0;
+const SWIM_LIFT_MOVE = 1.1;
 const SWIM_LIFT_IDLE = 0.66;
 
 const stateEvent = { state: 'foot', prev: 'foot' };

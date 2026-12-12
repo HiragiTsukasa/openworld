@@ -70,7 +70,10 @@ the worst grade of time / damage taken / accuracy (≥ 5 shots).
 (dialog after it), `say: [who, text]`, `chatter: [[t, who, text], …]` (subtitles during the step),
 `time` (s or `fn(run)`) + `timeFail`, `optional` (skipped on time out), `checkpoint: true`,
 `respawn(run)` → spot (retry placement), `setup(run)` / `persist` (re-run on checkpoint restore),
-`when(run)` (skip when false), `guards`, `stealth`, `bonus` (¥ added to the reward), `onDone(run)`.
+`when(run)` (skip when false), `guards`, `stealth`, `bonus` (¥ added to the reward), `onDone(run)`,
+`noJack` (true or a hint string: while the step runs the player cannot get into a vehicle someone
+else drives — no carjack / ride-along via button, pill or tap; `G.player.jackBlocked()`; s01's
+乗る step).
 
 Guards (`def.guards` / `step.guards`): `fn(run)` → reason, or `{alive: key}` (entity must survive),
 `{near: key, dist = 150, time = 8, warn}`, `{wanted: level}`, `{inVehicle: key, time = 25, warn}`,
@@ -103,12 +106,19 @@ Targets (`target`, `dest`, …): `fn(run)` → `{x, y?, z}` | entity, a tracked 
 | `race` / `rings` | `checkpoints, rivals, grid, place, rings, ringRadius, in` | all checkpoints (place ≤ place) / rings flown through |
 | `hold` | `target, radius, duration, stop, reset` | stayed in the zone |
 | `choice` | `prompt, who, choices, key` | picked (`run.vars[key]`) |
-| `phone`, `map`, `look`, `shop`, `save` | tutorial steps | phone / map opened, camera turned, bought, saved |
+| `phone`, `map`, `look`, `shop`, `save` | tutorial steps; `shop`: `target, shop (type, default any), where, pocketMoney` | phone / map opened, camera turned, bought, saved |
 | `extinguish` | `fire, radius` | fire out |
 | `tow` | `car, dest, radius` | car towed to dest |
 | `lift` | `cargo, dest, radius` | cargo carried under a helicopter (magnet) and set down |
 | `suspect` | — | police vigilante target taken down |
 | `custom` | `onStart, update, onEnd, progress, bot` | `update` returns true |
+
+`shop.pocketMoney` (`true` | `{who, text, reason}`, default off): when the player cannot afford the
+cheapest item of the target shop (`step.shop` or `convenience_store`, priced with
+`G.economy.price` at the target POI, ×1.5 without one), the giver grants the difference + ¥100,
+at least ¥500 (`G.economy.add(n, reason)`, default reason `gift`), with a subtitle line from
+`who` (default the mission's `who`) and a toast — at step start or later in the step when money
+drops, at most once per step, never when an item is affordable. s01 uses it (ケンのおごり).
 
 `update` may return a string = fail reason. A type is `{text, start, update, end, progress, bot}`.
 
@@ -132,7 +142,10 @@ home, save) → street race → hot pizza delivery → tailing + photo → conta
 neon brawl (waves + boss) → mountain downhill chase → night smuggling by boat → helicopter
 magnet rescue → airport infiltration + ring flight + parachute → island base assault in a tank →
 bank job (choice of getaway) → festival defence + chase → finale with two endings
-(`flags.ending`). Rewards unlock vehicles, gadgets, weapons and properties.
+(`flags.ending`). Rewards unlock vehicles, gadgets, weapons and properties. s01 runs with
+`ambient.ignorePolice` (no wanted level / arrest in the tutorial), `noJack` on its 乗る step,
+`pocketMoney` on its shop step, and places Ken in the camera's view when the giver's door spot
+would sit between the camera and the player (restart / re-accept).
 
 Givers stand at their `mission_giver` POI while they have an available mission (minimap blip,
 3D marker with beam, speech bubble, interaction 「話を聞く」); phone contacts `mis_<char>` route

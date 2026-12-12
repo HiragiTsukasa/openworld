@@ -45,6 +45,15 @@ something on top). Set the character animation yourself (`player.character.setSt
   animation is visual (`player.entering`); pedals / steering skip it. Driver in seat 0 is pulled
   out unless `passenger` → `vehicle:stolen {vehicle, from}`, `G.police.reportCrime('carjack')`,
   `theft` stimulus. Passengers (seat ≥ 1) get the `'passenger'` input context (look, drive-by, radio, exit — no pedals; keyboard bindings of the ground group).
+  While `jackBlocked()` it refuses (→ false + the step's hint toast) any vehicle someone else
+  drives — carjack or ride-along — unless `force` is passed.
+* `nearestVehicle(maxDist = 3.2, {free})` → closest enterable vehicle by distance to its body box,
+  or null. Default: a vehicle driven by someone else counts (entering it is a carjack); `free:
+  true` returns only vehicles without another driver. `wouldJack(v)` → true when `v.driver` is
+  someone else. `enterExitTarget(maxDist = 3.6)` → what the enterExit button (F) acts on: the
+  nearest free vehicle in reach, else the nearest driven one (carjack) unless `jackBlocked()`,
+  else null (swimming uses 3.2 m). `jackBlocked()` → true while the running mission step has
+  `noJack` (missions.md; the s01 乗る step).
 * `exitVehicle({instant, eject})` — > 7 m/s or `eject` = bail (ragdoll, damage > 9 m/s); aircraft
   higher than 4 m = free fall (parachute if carried).
 * `ragdoll({impulse, duration, force})`, `takeDamage(n, info)` (armor absorbs 70 % except
@@ -148,7 +157,11 @@ water surface avoidance, near / far per mode (far ≥ `CONFIG.CAMERA_FAR`), `G.a
 Entity hooks: `getInteractions(player)` → `[{id, label, icon, priority, hold, enabled, range,
 action}]`, `onTap(hit)` → true when consumed. Built-ins when an entity offers none:
 `carryable` (≤ 40 kg 「持つ」, heavier 「押す」), `sittable` / `seats [{pos, yaw}]` /
-`getSeat(player)` 「座る」, `type:'shop'` with `shop` / `poi` 「店に入る」. Pickups:
+`getSeat(player)` 「座る」, `type:'shop'` with `shop` / `poi` 「店に入る」. The enterExit touch
+button (on foot) acts on `player.enterExitTarget()`: hidden when nothing is in reach or the pill
+already offers 乗る / 奪う for it, labelled 奪う (person icon) when it would carjack — it never
+reads 乗る for a carjack. While `player.jackBlocked()` the 奪う / 助手席に乗る pills are dropped and a
+tap on a driven car only shows the step's hint. Pickups:
 `type:'pickup'` + `collect(player)` (auto, `pickupRadius`, `autoCollect`). Markers:
 `type:'marker'` + `onEnter / onExit(player)` (`triggerRadius`, also in vehicles).
 Carried entities: `onCarry, onDrop, onThrow(player, vel)`; thrown ones get `thrownBy, thrownAt`.

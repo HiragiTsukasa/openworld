@@ -48,6 +48,27 @@ function sea(s, depth, maxR) {
   return w ? { x: w.x, y: 0, z: w.z, yaw: 0 } : null;
 }
 
+/**
+ * `s` moved where the camera sees it: a spot between the camera and the player (within 2 m of the
+ * camera-to-player line, e.g. the giver's door after a restart) becomes one in front of the player
+ * relative to the camera yaw, a step to the side. Other spots are returned unchanged.
+ */
+function inView(s) {
+  const P = G.player;
+  const rig = G.cameraRig;
+  if (!s || !P || P.vehicle || !P.pos || !rig || !Number.isFinite(rig.yaw)) return s;
+  const fx = Math.sin(rig.yaw);
+  const fz = Math.cos(rig.yaw);
+  const rx = s.x - P.pos.x;
+  const rz = s.z - P.pos.z;
+  const along = rx * fx + rz * fz;
+  if (along > 0.8 || along < -9 || Math.abs(rx * fz - rz * fx) >= 2) return s;
+  const want = { x: P.pos.x + fx * 3.4 + fz * 1.3, z: P.pos.z + fz * 3.4 - fx * 1.3 };
+  const c = clearSpot(want.x, want.z, 0.6);
+  if (!c || Math.hypot(c.x - want.x, c.z - want.z) > 1.5 || Math.abs(c.y - P.pos.y) > 1.5) return s;
+  return { x: c.x, y: c.y, z: c.z, yaw: s.yaw };
+}
+
 function npcAt(run, key, char, s, extra) {
   if (!s) return null;
   const yawTo = (() => {
@@ -90,7 +111,8 @@ export const STORY = [
       const h = home();
       const sh = poiNear('safehouse', h.x, h.z, { max: 120 });
       run.pos.home = sh ? poiFront(sh, 3.6) : h;
-      run.pos.ken = gspot('contact', 3);
+      // a restart / re-accept leaves the player at the door: Ken never stands in front of the camera
+      run.pos.ken = inView(gspot('contact', 3));
       const shop = poiSpot('convenience_store', h, 220, 1400, 3);
       run.pos.shop = shop || offset(h, 300, 0);
       run.vars.shopName = shop ? shop.name : 'コンビニ';
