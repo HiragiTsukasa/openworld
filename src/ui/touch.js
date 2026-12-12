@@ -35,8 +35,8 @@ export const TOUCH_SETTINGS = {
 
 // ------------------------------------------------------------------------------------------------
 // Layouts. Slots: p = primary (corner), {ring: 1|2, a: degrees (0 = left of the primary, 90 =
-// above), r: explicit radius (css px, scaled) instead of the ring's}, util: i (row above the cluster, below the action pill; beside the slider in aircraft),
-// pill (contextual action), slider (aircraft).
+// above), r: optional explicit radius (css px, scaled)}, util: i (row above the cluster, below the
+// action pill; beside the slider in aircraft), pill (contextual action), slider (aircraft).
 // Button kinds: btn (G.input button), axis + value (G.input.feedAxis while held), hold (tap = btn,
 // hold = wheel 'weapon' | 'radio'). `when` = dynamic default visibility.
 // ------------------------------------------------------------------------------------------------
