@@ -85,6 +85,8 @@ const CSS = `
   animation:mg-hint-in .38s cubic-bezier(.2,1.2,.4,1) both}
 .mg-hintcard.out{animation:mg-hint-out .25s both}
 .mg-hintcard.top{bottom:auto;top:var(--mg-flow-top,190px);transition:top .25s}
+/* photo mode's own hints: under its top bar, clear of the tool sheet / shutter at the bottom */
+.mg-hintcard.photo{bottom:auto;top:calc(var(--sat,0px) + 72px);z-index:2}
 .mg-hintcard .ic{width:40px;height:40px;flex:none;border-radius:13px;display:flex;align-items:center;justify-content:center;color:#04181b;
   background:linear-gradient(160deg,#7af7f9,#2DE2E6);box-shadow:0 4px 14px rgba(45,226,230,.35)}
 .mg-hintcard .bd{flex:1;min-width:0}
@@ -427,13 +429,26 @@ function dismissHint() {
   }
 }
 
-function hintBlocked() {
+/** photo mode is on (it hides the HUD; only its own hints — context 'photo' — show there) */
+function photoActive() {
+  return !!(G.photo && G.photo.active) || ui.hudMode === 'photo';
+}
+
+/** true while `spec` (or any card, when omitted) may not show: panel / menus / cinematic / photo */
+function hintBlocked(spec) {
   if (ui.panelOpen) return true;
   const m = G.menus;
   if (m && (m.titleShown || m.pauseShown || m.loading)) return true;
+  if (photoActive()) return !(spec && spec.context === 'photo');
   if (G.hud && G.hud.visible === false) return true;
   const mode = ui.hudMode;
-  return mode === 'cinematic' || mode === 'hidden' || mode === 'photo';
+  return mode === 'cinematic' || mode === 'hidden';
+}
+
+/** index of the first queued card that may show now, or -1 */
+function nextShowable() {
+  for (let i = 0; i < hintQ.length; i++) if (!hintBlocked(hintQ[i])) return i;
+  return -1;
 }
 
 /** false when the spec's context has ended (its while() says so, or throws) */
@@ -463,8 +478,8 @@ function hintMarkup(text) {
   return html;
 }
 
-function showNextHint() {
-  let h = hintQ.shift();
+function showNextHint(at) {
+  let h = hintQ.splice(at > 0 ? at : 0, 1)[0];
   while (h && !hintAlive(h)) {
     dropSpec(h);
     h = hintQ.shift();
@@ -485,7 +500,8 @@ function showNextHint() {
   ui.layer('hint', 34).appendChild(n);
   // place: 'top' — first in the top-centre stage (the objective / toasts move below it), for
   // activities whose panel and character fill the lower screen
-  if (h.place === 'top' && G.hud && typeof G.hud.dock === 'function') {
+  if (h.context === 'photo' && photoActive()) n.classList.add('photo');
+  else if (h.place === 'top' && G.hud && typeof G.hud.dock === 'function') {
     n.classList.add('top');
     G.hud.dock(n, { slot: 'top', order: 5 });
   }
@@ -534,7 +550,7 @@ export function tickScreens(rdt) {
       dropSpec(h);
       return;
     }
-    if (hintBlocked()) {
+    if (hintBlocked(h)) {
       // put it back for later (keeps its context and callbacks)
       if (h) {
         h.duration = Math.max(4, hint.left);
@@ -550,7 +566,10 @@ export function tickScreens(rdt) {
     hint.left -= rdt;
     if (hint.bar) hint.bar.style.transform = 'scaleX(' + Math.max(0, hint.left / hint.dur).toFixed(3) + ')';
     if (hint.left <= 0) dismissHint();
-  } else if (hintQ.length && !hintBlocked()) showNextHint();
+  } else if (hintQ.length) {
+    const at = nextShowable();
+    if (at >= 0) showNextHint(at);
+  }
 }
 
 /**

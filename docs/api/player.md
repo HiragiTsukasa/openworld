@@ -125,6 +125,13 @@ water surface avoidance, near / far per mode (far ≥ `CONFIG.CAMERA_FAR`), `G.a
   rectangle (glass fronts / open doors do not let it out), a ceiling probe keeps it 0.3 m under the
   ceiling, and after 1.5 s standing still without look input whisker probes swing it toward the
   open side of the room.
+- **Monorail car** (on foot inside a car: `G.transit.rail.cabinAt(player.pos)`, not in a vehicle,
+  not cinematic): the same indoor ("tight room") branch — boom ≤ 3 m, the lens kept inside the
+  car's interior box (no lens in the gangway / outside the walls) and under its roof (`ceilY`).
+- **Close hide** (follow mode on foot, not scoped): when the boom is squeezed below 0.8 m (× player
+  scale) — back to a wall, tight rooms — the player's character is hidden so the view shows the
+  room, not the back of the head; it is shown again above 0.95 m or in any other mode / in a
+  vehicle. The rig only undoes its own hiding (a character hidden by someone else stays hidden).
 - **Title** (`setMode('cinematic', {sub:'title'})`, menus): slow dolly (±0.06 rad yaw sway, 5.6–6.3
   m boom), the player in the lower third left of centre, aimed at the best visible landmark
   (200–2600 m, LOS-checked) or the skyline, else the most open street heading; re-validated

@@ -33,27 +33,52 @@ body{position:fixed;left:0;top:0;right:0;bottom:0;width:100%}
 #canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;outline:none;touch-action:none}
 #ui{position:absolute;left:0;top:0;width:100%;height:100%;overflow:hidden;pointer-events:none;z-index:2}
 
-/* ---- loading screen ---- */
+/* ---- loading screen ----
+   The logo block mirrors the title screen's logo (src/ui/menus.js .mg-ts / .mg-ts-logo and
+   emblemSVG in src/ui/art.js): same padding, sizes and art, so the title fades in under it with
+   the logo in the same place. Keep both in sync. */
 #boot{position:absolute;left:0;top:0;width:100%;height:100%;z-index:5;display:flex;flex-direction:column;
-  align-items:center;justify-content:center;gap:10px;text-align:center;opacity:1;transition:opacity .6s ease;
-  padding:calc(var(--sat) + 24px) 24px calc(var(--sab) + 24px);box-sizing:border-box;
+  align-items:center;text-align:center;opacity:1;transition:opacity .6s ease;overflow:hidden;
+  padding:calc(var(--sat) + 11vh) 22px calc(var(--sab) + 18px);box-sizing:border-box;
   background:
-    radial-gradient(80% 45% at 50% 108%,rgba(255,79,163,.34) 0%,rgba(255,79,163,0) 70%),
-    radial-gradient(90% 50% at 50% -10%,rgba(54,224,255,.26) 0%,rgba(54,224,255,0) 70%),
+    radial-gradient(90% 40% at 50% 26%,rgba(255,61,113,.14),transparent 70%),
+    radial-gradient(80% 45% at 50% 108%,rgba(255,61,113,.22) 0%,rgba(255,61,113,0) 70%),
+    radial-gradient(90% 50% at 50% -10%,rgba(45,226,230,.18) 0%,rgba(45,226,230,0) 70%),
     linear-gradient(180deg,#0a0e1c 0%,#0b0a18 55%,#12081a 100%)}
 #boot.done{opacity:0;pointer-events:none}
-#boot .logo{font-weight:900;font-size:44px;line-height:1.02;letter-spacing:.14em;margin-right:-.14em;
-  background:linear-gradient(92deg,#36e0ff 0%,#9c8cff 48%,#ff4fa3 100%);-webkit-background-clip:text;
-  background-clip:text;color:transparent;filter:drop-shadow(0 0 18px rgba(54,224,255,.35))}
-#boot .logo span{display:block}
-#boot .kana{font-weight:700;font-size:15px;letter-spacing:.62em;margin-right:-.62em;color:#dfe6ff;opacity:.9}
-#boot .tag{font-size:12px;letter-spacing:.2em;color:#8f99b3;margin-top:2px}
-#boot .skyline{width:78%;max-width:320px;height:54px;margin-top:18px;opacity:.9}
-#boot .bar{width:64%;max-width:260px;height:6px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:14px}
+#boot .logo{display:flex;flex-direction:column;align-items:center}
+#boot .em{display:block;overflow:visible;filter:drop-shadow(0 0 10px rgba(45,226,230,.55)) drop-shadow(0 0 18px rgba(255,61,113,.35))}
+#boot .em .run{stroke-dasharray:9 91;animation:mgBootRun 1.6s linear infinite;filter:drop-shadow(0 0 6px #fff)}
+@keyframes mgBootRun{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+#boot .w1{margin-top:6px;font:italic 900 clamp(54px,17.5vw,92px)/.92 "SF Pro Display","Roboto","Helvetica Neue","Noto Sans JP",system-ui,sans-serif;
+  letter-spacing:.02em;padding:0 .08em;
+  background:linear-gradient(180deg,#ffffff 0%,#e8fbff 38%,#7ef3f5 62%,#2DE2E6 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 0 1px rgba(255,255,255,.4)) drop-shadow(0 3px 0 #c0204f) drop-shadow(0 6px 0 rgba(90,10,40,.9)) drop-shadow(0 0 26px rgba(255,61,113,.45))}
+#boot .w2{display:flex;align-items:center;gap:14px;margin-top:12px;font:800 clamp(17px,5.2vw,24px)/1 "SF Pro Display","Roboto","Helvetica Neue","Noto Sans JP",system-ui,sans-serif;
+  letter-spacing:.78em;text-indent:.78em;color:#fff;text-shadow:0 0 14px rgba(45,226,230,.8)}
+#boot .w2 i{display:block;width:34px;height:2px;background:linear-gradient(90deg,transparent,#2DE2E6)}
+#boot .w2 i:last-child{background:linear-gradient(90deg,#FF3D71,transparent)}
+#boot .jp{margin-top:16px;padding:7px 16px 7px 20px;border-radius:999px;font:900 15px/1 "Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;
+  letter-spacing:.5em;color:#fff;background:linear-gradient(90deg,rgba(255,61,113,.9),rgba(255,61,113,.6));
+  box-shadow:0 6px 22px rgba(255,61,113,.45),inset 0 1px 0 rgba(255,255,255,.4)}
+#boot .tag{margin-top:14px;font-size:13px;color:rgba(255,255,255,.78);letter-spacing:.2em;text-indent:.2em;text-shadow:0 1px 3px #000}
+#boot .sp{flex:1;min-height:16px}
+#boot .low{width:min(330px,88%);display:flex;flex-direction:column;align-items:center;gap:12px;margin-bottom:6vh}
+#boot .skyline{width:100%;height:54px;opacity:.9}
+#boot .bar{width:78%;height:6px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.5)}
 #boot-bar{display:block;width:100%;height:100%;border-radius:3px;transform:scaleX(0);transform-origin:left center;
-  background:linear-gradient(90deg,#36e0ff,#ff4fa3);transition:transform .25s ease}
-#boot-status{min-height:18px;font-size:12px;color:#a3abbd;letter-spacing:.06em}
-#boot .ver{position:absolute;left:0;right:0;bottom:calc(var(--sab) + 14px);font-size:10px;color:#5d6578;letter-spacing:.12em}
+  background:linear-gradient(90deg,#2DE2E6,#fff 60%,#FF3D71);box-shadow:0 0 12px rgba(45,226,230,.7);transition:transform .25s ease}
+#boot-status{min-height:18px;font-size:12px;color:#a3abbd;letter-spacing:.08em}
+#boot .ver{font-size:10px;color:#5d6578;letter-spacing:.12em}
+@media (max-height:720px){
+  #boot{padding-top:calc(var(--sat) + 5vh)}
+  #boot .em{width:84px;height:42px}
+  #boot .w1{font-size:clamp(46px,14vw,70px)}
+  #boot .w2{margin-top:8px}
+  #boot .jp{margin-top:10px;padding:5px 14px 5px 18px;font-size:13px}
+  #boot .tag{margin-top:9px;font-size:12px}
+  #boot .low{margin-bottom:3vh}
+}
 
 /* ---- fatal error ---- */
 #fatal{position:absolute;left:0;top:0;width:100%;height:100%;z-index:6;display:none;flex-direction:column;
@@ -85,16 +110,28 @@ body{position:fixed;left:0;top:0;right:0;bottom:0;width:100%}
     <canvas id="canvas" tabindex="-1" aria-label="MUGEN CITY"></canvas>
     <div id="ui"></div>
     <div id="boot" role="status" aria-live="polite">
-      <div class="logo"><span>MUGEN</span><span>CITY</span></div>
-      <div class="kana">ムゲンシティ</div>
-      <div class="tag">無限島へようこそ</div>
-      <svg class="skyline" viewBox="0 0 320 54" fill="none" aria-hidden="true">
-        <defs><linearGradient id="bootSky" x1="0" y1="0" x2="320" y2="0" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stop-color="#36e0ff"/><stop offset="1" stop-color="#ff4fa3"/></linearGradient></defs>
-        <path d="M0 53h18V34h14v19h10V22h18v31h8V30h12v23h10V12h8V4h6v8h8v41h10V26h16v27h8V36h12v17h10V18h20v35h8V30h14v23h10V40h12v13h10V24h16v29h12" stroke="url(#bootSky)" stroke-width="1.6" stroke-linejoin="round"/>
-      </svg>
-      <div class="bar"><i id="boot-bar"></i></div>
-      <div id="boot-status">読み込み中</div>
+      <div class="logo">
+        <svg class="em" viewBox="0 0 128 64" width="112" height="56" aria-hidden="true">
+          <defs><linearGradient id="bootEm" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2DE2E6"/><stop offset=".5" stop-color="#ffffff"/><stop offset="1" stop-color="#FF3D71"/></linearGradient></defs>
+          <path d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="url(#bootEm)" stroke-width="14" stroke-linecap="round" opacity=".22"/>
+          <path d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="url(#bootEm)" stroke-width="8" stroke-linecap="round" pathLength="100"/>
+          <path class="run" d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" pathLength="100"/>
+        </svg>
+        <div class="w1">MUGEN</div>
+        <div class="w2"><i></i>CITY<i></i></div>
+        <div class="jp">ムゲンシティ</div>
+        <div class="tag">無限島で、なんでもできる。</div>
+      </div>
+      <div class="sp"></div>
+      <div class="low">
+        <svg class="skyline" viewBox="0 0 320 54" fill="none" aria-hidden="true">
+          <defs><linearGradient id="bootSky" x1="0" y1="0" x2="320" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#2DE2E6"/><stop offset="1" stop-color="#FF3D71"/></linearGradient></defs>
+          <path d="M0 53h18V34h14v19h10V22h18v31h8V30h12v23h10V12h8V4h6v8h8v41h10V26h16v27h8V36h12v17h10V18h20v35h8V30h14v23h10V40h12v13h10V24h16v29h12" stroke="url(#bootSky)" stroke-width="1.6" stroke-linejoin="round"/>
+        </svg>
+        <div class="bar"><i id="boot-bar"></i></div>
+        <div id="boot-status">読み込み中</div>
+      </div>
       <div class="ver">MUGEN CITY</div>
     </div>
     <div id="fatal" role="alert">

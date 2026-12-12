@@ -156,8 +156,13 @@ export default async (page, h) => {
     const a = gr.nodes[e.a];
     G.debug.teleport(a.x + 6, a.z + 6);
     G.debug.advance(0.2, { render: false });
-    // wait for the pedestrian light to turn red
+    // wait for the pedestrian light to TURN red: the signal phase at this point depends on the
+    // whole session's simulated time (scenario order), and a light found already red may be in its
+    // last quarter second (the walker then never waits) — so first let a red phase end, then catch
+    // the start of the next one
     let k = 0;
+    while (R.crossingState(e.node, e.segment) === 'wait' && k++ < 400) G.debug.advance(0.25, { render: false });
+    k = 0;
     while (R.crossingState(e.node, e.segment) !== 'wait' && k++ < 400) G.debug.advance(0.25, { render: false });
     const n = N.spawn({ pos: { x: a.x, y: NaN, z: a.z }, preset: 'business_m', behavior: 'wander', traits: { lawful: 1, drunk: 0, curious: 0 } });
     n.actDur = 1e9;
@@ -349,7 +354,20 @@ export default async (page, h) => {
     let calls = 0;
     let witnessed = 0;
     const offC = G.events.on('npc:witnessCall', () => calls++);
+    // failure report only: did the crime reach the NPC module (heat), and each witness (seen)?
+    let crimeEvents = 0;
+    const offE = G.events.on('crime', () => crimeEvents++);
+    const heat0 = N.stats().heat;
+    const tCrime = G.time.game;
+    // each lawful witness phones with p = 0.12 + 0.55 x lawful (0.67 here): the test page runs on a
+    // seeded random stream, so the five rolls are whatever the scenarios before left at this point —
+    // in the full-suite order that position gave five misses on every run (identical heat / distances
+    // / rolls). Fix the stream at the crime, as 78_fire does at ignition.
+    G.debug.seedRandom(6802);
     G.police.reportCrime('assault', P.pos.clone(), { severity: 1, instigator: P });
+    offE();
+    const heat1 = N.stats().heat;
+    const seen0 = w.map((n) => (n.mem && n.mem.seenCrimeT >= tCrime ? 1 : 0) + '@' + Math.round(Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z)) + (n.call ? 'c' : ''));
     const rc = G.police.reportCrime;
     G.police.reportCrime = function (type, pos, o) {
       if (o && o.witness && o.witness.type === 'npc') witnessed++;
@@ -371,6 +389,23 @@ export default async (page, h) => {
     offC();
     G.police.reportCrime = rc;
     const out = { calls, witnessed, calling, marker, menu, level: G.police.level, stats: N.stats().calls };
+    if (!(calling > 0 && marker && calls > 0 && witnessed > 0)) out.crime = { events: crimeEvents, heat: [heat0, heat1], seen: seen0 };
+    if (!(calling > 0 && marker && calls > 0 && witnessed > 0)) out.diag = ((G, w) => {
+      // why nobody phoned (a failure report only): caller slots, each witness's act / priority /
+      // pending call, whether the police were looking away, units around the scene
+      const P = G.player;
+      const st = G.police.stats();
+      let near = 0;
+      for (const n of G.npcs.list || []) if (n.alive && n.faction === 'police' && Math.hypot(n.pos.x - P.pos.x, n.pos.z - P.pos.z) < 60) near++;
+      return {
+        callers: G.npcs.stats().callers,
+        ws: w.map((n) => (n.alive ? n.act + '/' + n.prio + (n.call ? (n.call.started ? ' call*' : ' call+' + n.call.delay.toFixed(1) + 'w' + n.call.wait.toFixed(1)) : '') + (n.vehicle ? ' veh' : '') + ' ' + n.archetype + '/' + n.faction + '/L' + (n.traits && n.traits.lawful) + (n.hired ? ' hired' : '') : 'dead')),
+        rnd: [Math.random.name, ...[0, 1, 2, 3, 4, 5].map(() => Math.random().toFixed(3))],
+        ignore: !!G.police.ignorePlayer,
+        noWanted: !!(G.sandbox && G.sandbox.cheats && G.sandbox.cheats.noWanted),
+        crimes: st.crimes, ignored: st.ignored, stale: st.stale || 0, incidents: st.incidents, units: st.units, officers: st.officers, copsNear: near, state: st.state,
+      };
+    })(G, w);
     G.police.clear();
     N.clear();
     return out;

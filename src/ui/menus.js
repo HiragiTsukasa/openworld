@@ -7,8 +7,8 @@
 //   G.menus.openSettings(tab?)                            panel 'settings' (tabs graphics audio controls game data)
 //   G.menus.openCredits()                                 panel 'credits'
 //   G.menus.saveNow() → bool                              G.save.now() + feedback
-//   G.menus.addPauseRow({id, icon, label, sub, order, when, closePause, action}) → remove()
-//                                                         extra pause-menu rows (photo mode …)
+//   G.menus.addPauseRow({id, icon, label, sub, order, when, closePause, cls, action}) → remove()
+//                                                         extra pause-menu rows (photo mode …); cls 'danger'
 //   G.menus.pressStart()                                  title: reveal the menu buttons + unlock audio
 //
 // Also installs G.ui.preview3D, G.ui.result, the 'wardrobe' / 'result' / 'credits' panels and
@@ -62,7 +62,9 @@ const CSS = `
 .mg-ts-tag{margin-top:14px;font-size:13px;color:rgba(255,255,255,.78);letter-spacing:.2em;text-indent:.2em;text-shadow:0 1px 3px #000;animation:mg-ts-up .6s 1.75s both}
 .mg-ts-sp{flex:1;min-height:16px}
 .mg-ts-menu{width:min(330px,88%);display:flex;flex-direction:column;gap:11px}
-.mg-ts-menu>*{animation:mg-ts-up .45s both;animation-delay:calc(var(--d,0s) + var(--i,0) * 70ms)}
+.mg-ts-menu>*{animation:mg-ts-fade .45s both;animation-delay:calc(var(--d,0s) + var(--i,0) * 70ms)}
+/* coming straight from the boot splash (same logo, same place): no logo intro, only the menu fades in */
+.mg-ts.still .mg-ts-logo,.mg-ts.still .mg-ts-logo *{animation:none!important}
 .mg-ts-menu .mg-btn{min-height:56px;font-size:17px;letter-spacing:.22em;text-indent:.22em;border-radius:16px;justify-content:flex-start;padding:0 18px}
 .mg-ts-menu .mg-btn .lb{flex:1;text-align:center;margin-right:20px}
 .mg-ts-menu .mg-btn.glass{background:rgba(12,15,28,.62)}
@@ -87,6 +89,8 @@ const CSS = `
 @keyframes mg-ts-in{from{transform:translateY(18px) scale(1.12);opacity:0;filter:blur(6px)}to{transform:none;opacity:1}}
 @keyframes mg-ts-spread{from{letter-spacing:0;opacity:0}to{opacity:1}}
 @keyframes mg-ts-up{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
+/* the menu only fades (no slide): its buttons never move under the finger */
+@keyframes mg-ts-fade{from{opacity:0}to{opacity:1}}
 .mg-ts.out{animation:mg-ts-out .5s both;pointer-events:none}
 @keyframes mg-ts-out{to{opacity:0;transform:scale(1.04)}}
 /* ---------------- loading ---------------- */
@@ -141,7 +145,23 @@ const CSS = `
 .mg-ps-it.primary .tx span{color:rgba(255,255,255,.8)}
 .mg-ps-it .ch{color:var(--mg-dim)}
 .mg-ps-it.done .ic{color:var(--mg-good);border-color:rgba(61,220,151,.4);background:rgba(61,220,151,.12)}
+.mg-ps-it.danger .ic{color:var(--mg-coral,#FF3D71);background:rgba(255,61,113,.13);border-color:rgba(255,61,113,.45)}
+.mg-ps-it.danger{border-color:rgba(255,61,113,.3);background:linear-gradient(180deg,rgba(52,24,40,.8),rgba(24,13,24,.8))}
+.mg-ps-it.danger .tx b{color:#ffd0dc}
+.mg-ps-it.danger:active{border-color:var(--mg-coral,#FF3D71)}
 .mg-ps-keys{margin-top:16px;text-align:center;font-size:11.5px;color:rgba(255,255,255,.42)}
+/* short phones (360x640 and the like): 7 rows fit without scrolling, targets stay >= 48 px */
+@media (max-height:700px){
+  .mg-ps{padding-top:calc(var(--sat,0px) + 6vh)}
+  .mg-ps .t{margin-top:6px;font-size:27px}
+  .mg-ps .info{margin:10px 0 12px;gap:6px}
+  .mg-ps .info .mg-chip{height:28px}
+  .mg-ps-menu{gap:6px}
+  .mg-ps-it{min-height:52px;padding:5px 12px 5px 8px;border-radius:15px;gap:12px}
+  .mg-ps-it .ic{width:38px;height:38px;border-radius:12px}
+  .mg-ps-it .tx b{font-size:16px}
+  .mg-ps-it .tx span{font-size:11.5px;margin-top:1px}
+}
 .mg-touch .mg-ps-keys{display:none}
 /* ---------------- credits ---------------- */
 .mg-credits{text-align:center}
@@ -245,10 +265,14 @@ export const menus = registerSystem({
     if (ui.panelOpen) ui.closePanel();
     if (G.time.paused) G.setPaused(false);
     if (ui.dismissHint) ui.dismissHint();
-    const node = (titleNode = el('div', { class: 'mg-ts', attrs: { role: 'dialog', 'aria-label': 'タイトル' } }));
+    // first title right after the boot splash: the splash shows this same logo in the same place
+    // (src/index.html #boot), so the logo stays still and only the menu fades in
+    const bootEl = typeof document !== 'undefined' ? document.getElementById('boot') : null;
+    const fromBoot = !!bootEl && bootEl.style.display !== 'none' && !bootEl.classList.contains('done');
+    const node = (titleNode = el('div', { class: 'mg-ts' + (fromBoot ? ' still' : ''), attrs: { role: 'dialog', 'aria-label': 'タイトル' } }));
     const logo = el('div', { class: 'mg-ts-logo' });
     logo.innerHTML =
-      emblemSVG({ size: 112, stroke: 8, draw: true }) +
+      emblemSVG({ size: 112, stroke: 8, draw: !fromBoot }) +
       '<div class="mg-ts-w1">MUGEN</div><div class="mg-ts-w2"><i></i>CITY<i></i></div><div class="mg-ts-jp">ムゲンシティ</div>' +
       '<div class="mg-ts-tag">無限島で、なんでもできる。</div>';
     node.appendChild(logo);
@@ -261,10 +285,11 @@ export const menus = registerSystem({
     node.addEventListener('pointerdown', unlockAudio);
     ui.layer('title', 35).appendChild(node);
     this.titleMenuShown = false;
-    // the buttons slide in right away (staggered intro after the logo draws)
+    // menu delay (see _fillTitleMenu): 1.9 s after the logo intro, 0.5 s after the splash
+    titleAt = performance.now() - (fromBoot ? 1400 : 0);
+    // the buttons fade in right away (staggered intro after the logo draws)
     this.pressStart(true);
     titleRestore = G.input.pushContext('menu');
-    titleAt = performance.now();
     if (G.hud) G.hud.setVisible(false);
     if (G.player && G.player.setControlEnabled) G.player.setControlEnabled(false);
     if (G.cameraRig && G.cameraRig.setMode) {
@@ -507,12 +532,13 @@ export const menus = registerSystem({
   },
 
   /**
-   * addPauseRow({id, icon, label, sub, order = 25, when, closePause = true, action}) → remove()
+   * addPauseRow({id, icon, label, sub, order = 25, when, closePause = true, cls, action}) → remove()
    * Adds a row to the pause menu (built-in orders: 再開 10, マップ 20, 設定 30, セーブ 40,
    * タイトルへ 50). `sub` may be a function → string; `when()` → false hides the row for this
    * opening; with `closePause` (default) the pause menu closes before `action({node})` runs.
-   * Re-registering an id replaces the row; the open pause menu is rebuilt.
-   * @param {{id:string, icon?:string, label:string, sub?:string|Function, order?:number, when?:Function, closePause?:boolean, action:Function}} row
+   * `cls`: extra row class — 'danger' (coral #FF3D71 icon / border, for abandon / destructive
+   * rows). Re-registering an id replaces the row; the open pause menu is rebuilt.
+   * @param {{id:string, icon?:string, label:string, sub?:string|Function, order?:number, when?:Function, closePause?:boolean, cls?:string, action:Function}} row
    * @returns {() => void}
    */
   addPauseRow(row) {

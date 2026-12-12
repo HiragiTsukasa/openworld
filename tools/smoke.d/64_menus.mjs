@@ -323,6 +323,39 @@ export default async (page, h) => {
   });
   h.assert(Object.values(rows).every(Boolean), 'addPauseRow: listed / ordered / sub / action closes pause / when / remove (' + JSON.stringify(rows) + ')');
 
+  // ---- the 7-row pause menu (mission running) fits a 360x640 phone; danger row style ---------------------------------
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.waitForTimeout(300);
+  await h.evalG((G) => {
+    window.__smokeDanger = G.menus.addPauseRow({ id: 'smoke_danger', icon: 'stop', label: 'ミッションを中断', sub: '第2話「ストリートデビュー」', order: 12, cls: 'danger', action: () => {} });
+    G.menus.openPause();
+  });
+  await page.waitForTimeout(900); // rows slide in (.28 s + 45 ms stagger)
+  const psFit = await page.evaluate(() => {
+    const vw = innerWidth;
+    const vh = innerHeight;
+    const rows = [...document.querySelectorAll('.mg-ps-menu [data-act]')].map((n) => {
+      const b = n.getBoundingClientRect();
+      return { act: n.dataset.act, top: Math.round(b.top), bottom: Math.round(b.bottom), h: Math.round(b.height), in: b.left >= 0 && b.right <= vw && b.top >= 0 && b.bottom <= vh };
+    });
+    const row = document.querySelector('.mg-ps [data-act="smoke_danger"]');
+    const ic = row && row.querySelector('.ic');
+    return { vw, vh, rows, danger: !!row && row.classList.contains('danger'), icColor: ic ? getComputedStyle(ic).color : '' };
+  });
+  await h.evalG((G) => {
+    G.menus.closePause();
+    if (window.__smokeDanger) window.__smokeDanger();
+    delete window.__smokeDanger;
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
+  await step(0.2);
+  h.log('pause @360x640: ' + psFit.rows.map((r) => r.act + ' ' + r.top + '-' + r.bottom).join(', '));
+  h.assert(psFit.vw === 360 && psFit.vh === 640 && psFit.rows.length >= 7, 'pause menu at 360x640 has the 7 rows (' + psFit.rows.length + ')');
+  h.assert(psFit.rows.every((r) => r.in), 'every pause row is inside the 360x640 viewport (' + JSON.stringify(psFit.rows.filter((r) => !r.in)) + ')');
+  h.assert(psFit.rows.every((r) => r.h >= 44), 'pause rows keep >= 44 px touch targets (' + psFit.rows.map((r) => r.h).join(',') + ')');
+  h.assert(psFit.danger && psFit.icColor === 'rgb(255, 61, 113)', "addPauseRow cls 'danger' gives a coral row (" + psFit.icColor + ')');
+
   // ---- サンドボックス使用 badge on save slots ------------------------------------------------------------------
   const sbx = await h.evalG((G) => {
     const S = G.sandbox;

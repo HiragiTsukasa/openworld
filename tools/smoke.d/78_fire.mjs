@@ -61,6 +61,12 @@ export default async (page, h) => {
     // spreading is stochastic: fix the random sequence at the moment of ignition, whatever the
     // settle above (and earlier scenarios) consumed
     G.debug.seedRandom(7802);
+    // a steady 6 m/s breeze for the spread check (the clear-weather 3 m/s only tilts the odds a
+    // little — see the downwind assertion below); restored after the measurement
+    window.__fr.wind0 = G.weather.windBase;
+    G.weather.windBase = 6;
+    G.weather.windSpeed = 6;
+    window.__fr.wind = { x: 0, z: 0, n: 0, sp: 0, down: 0, up: 0 };
     // count the scorch decals per 8 m vegetation block while this fire burns
     const spy = (window.__fr.scorch = { n: 0, blocks: {}, orig: G.decals.add, burnt0: G.vegetation.burnGrid.count });
     G.decals.add = function (type, pos) {
@@ -79,25 +85,51 @@ export default async (page, h) => {
   h.assert(ign.same, 'a fire lit next to a burning one joins it');
   h.assert(ign.start === 1 && ign.payload, 'fire:start emitted once with {fire, pos}');
   h.assert(ign.at && !ign.far, 'G.fire.at() answers by distance');
-  await h.advance(14, { render: false });
+  // 14 s of burning, sampled every second: the wind keeps veering slowly (its direction depends on
+  // the whole session's simulated time, so on which scenarios ran before), so the front is measured
+  // along the time-averaged wind over every cell that burned, not along the last instant's wind
+  // over the cells still alight
+  const sampleWind = () =>
+    h.evalG((G) => {
+      const W = window.__fr.wind;
+      const wd = G.weather.windDir;
+      W.x += wd.x;
+      W.z += wd.z !== undefined ? wd.z : wd.y;
+      W.sp += G.weather.windSpeed;
+      W.n++;
+      W.cells = W.cells || new Map();
+      for (const c of G.fire.cells) W.cells.set(Math.round(c.x * 2) + ':' + Math.round(c.z * 2), [c.x, c.z]);
+    });
+  for (let i = 0; i < 14; i++) {
+    await h.advance(1, { render: false });
+    await sampleWind();
+  }
   const spread = await h.evalG((G, s) => {
     const st = G.fire.stats();
     let maxD = 0;
     for (const c of G.fire.cells) maxD = Math.max(maxD, Math.hypot(c.x - s.x, c.z - s.z));
     const hot = G.fire.cells.reduce((a, c) => (c.heat > a.heat ? c : a), G.fire.cells[0]);
-    // how far the burning front reaches down / up the wind from where it was lit
-    const wd = G.weather.windDir;
-    const wz = wd.z !== undefined ? wd.z : wd.y;
+    // how far the burning front reached down / up the (mean) wind from where it was lit
+    const W = window.__fr.wind;
+    const wl = Math.hypot(W.x, W.z) || 1;
+    const wx = W.x / wl;
+    const wz = W.z / wl;
     let down = 0;
     let up = 0;
-    for (const c of G.fire.cells) {
-      const a = (c.x - s.x) * wd.x + (c.z - s.z) * wz;
+    let nd = 0;
+    let nu = 0;
+    for (const [x, z] of W.cells.values()) {
+      const a = (x - s.x) * wx + (z - s.z) * wz;
       if (a > down) down = a;
       if (-a > up) up = -a;
+      if (a > 1) nd++;
+      else if (a < -1) nu++;
     }
-    return { st, maxD, down, up, wind: G.weather.windSpeed, heat: hot ? G.fire.heatAt({ x: hot.x, y: hot.y + 0.5, z: hot.z }) : 0, stim: window.__fr.stim, burntOrigin: G.fire.fuelAt(s.x, s.z) };
+    const out = { st, maxD, down, up, nd, nu, burnt: W.cells.size, wind: W.sp / Math.max(1, W.n), heat: hot ? G.fire.heatAt({ x: hot.x, y: hot.y + 0.5, z: hot.z }) : 0, stim: window.__fr.stim, burntOrigin: G.fire.fuelAt(s.x, s.z) };
+    G.weather.windBase = window.__fr.wind0;
+    return out;
   }, stage);
-  h.log('grass fire after 14 s: ' + JSON.stringify(spread.st) + ' downwind ' + spread.down.toFixed(1) + ' m / upwind ' + spread.up.toFixed(1) + ' m');
+  h.log('grass fire after 14 s: ' + JSON.stringify(spread.st) + ' downwind ' + spread.down.toFixed(1) + ' m / upwind ' + spread.up.toFixed(1) + ' m, cells ' + spread.nd + ' / ' + spread.nu + ' of ' + spread.burnt + ' at ' + spread.wind.toFixed(1) + ' m/s');
   h.assert(spread.st.cells >= 8, 'the grass fire spread (' + spread.st.cells + ' cells)');
   h.assert(spread.st.cells <= stage.cap, 'active cells stay under the quality cap (' + spread.st.cells + ' ≤ ' + stage.cap + ')');
   h.assert(spread.st.hearths === 1, 'one fire entity owns the whole burning area');
@@ -106,6 +138,10 @@ export default async (page, h) => {
   h.assert(spread.stim >= 3, "periodic 'fire' stimuli (" + spread.stim + ')');
   h.assert(spread.st.flames > 0 && spread.st.flames <= spread.st.flameCap, 'flame instances within their buffer');
   h.assert(spread.st.simMs < 2, 'fire simulation cost ' + spread.st.simMs.toFixed(3) + ' ms / tick');
+  // measured over 32 meadows / seeds / wind phases (14 s burns): at the clear-weather 3 m/s the
+  // furthest-cell comparison lost 2 / 32 (8.2 vs 10.0 m, 4.8 vs 5.5 m: the wind's slight bias drowns
+  // in the random spread timers); at 6 m/s it held 32 / 32 with ≥ 3 m to spare (downwind 6.5–26.6 m,
+  // upwind 0–12.9 m) and downwind cells outnumbered upwind ones 32 / 32 (worst 35 vs 27)
   h.assert(spread.wind < 1.5 || spread.down > spread.up, 'the front runs further downwind (' + spread.down.toFixed(1) + ' m) than upwind (' + spread.up.toFixed(1) + ' m) at ' + spread.wind.toFixed(1) + ' m/s');
 
   // ---- entity ignition + extinguish(entity) ---------------------------------------------------------
