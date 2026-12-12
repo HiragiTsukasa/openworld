@@ -16,7 +16,7 @@
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { C, S, T, lastSafe, prevPos, knock, emitStimulus, setAnim, spawnHeight, groundHeight, waterAt, clamp, wrap } from './player_shared.js';
+import { C, S, T, lastSafe, prevPos, knock, emitStimulus, setAnim, spawnHeight, groundHeight, waterAt, clamp, wrap, damp } from './player_shared.js';
 import {
   applyShape, setCrouch, placeBody, footEnter, footTick, swimEnter, swimExit, swimTick, climbEnter, climbTick, followPlatform, footsteps, sweep,
 } from './player_move.js';
@@ -24,6 +24,10 @@ import { enterVehicle as enterV, exitVehicle as exitV, vehicleTick, enterAnimUpd
 import { startRagdoll, ragdollTick, ragdollVisual, endRagdoll, removeRagdoll, ragdollActive } from './player_ragdoll.js';
 import { combatTick, combatVisual, onWeaponFire, setLockTarget, getAim, resetCombat } from './player_combat.js';
 import { checkParachute, parachuteState, parachuteVisual, hideParachute, parachuteLabelOff } from './player_parachute.js';
+
+/** visual lift (m at scale 1) of the swimming body above the capsule feet: crawl / tread */
+const SWIM_LIFT_MOVE = 1.0;
+const SWIM_LIFT_IDLE = 0.66;
 
 const stateEvent = { state: 'foot', prev: 'foot' };
 const hurtEvent = { amount: 0, dir: null, info: null };
@@ -1165,7 +1169,13 @@ export const player = registerSystem({
         ch.group.position.copy(this.renderPos);
         ch.group.rotation.set(0, this.yaw, 0);
         exitBlendUpdate(this, dt);
-      }
+        // swimming: the capsule floats deep (C.SWIM_DEPTH); lift the body so the crawl lies at the
+        // surface and the tread keeps head and shoulders out (diving stays under)
+        const lift = st === 'swim' && !S.diving ? (S.animState === 'swim' ? SWIM_LIFT_MOVE : SWIM_LIFT_IDLE) * this.scale : 0;
+        S.swimLift = damp(S.swimLift, lift, lift > 0 ? 6 : 10, rdt);
+        if (S.swimLift < 0.002) S.swimLift = 0;
+        ch.group.position.y += S.swimLift;
+      } else S.swimLift = 0;
       this._animate(dt);
     }
     if (ch.group.scale.x !== this.scale && st !== 'vehicle') ch.group.scale.setScalar(this.scale);
