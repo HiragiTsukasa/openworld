@@ -117,6 +117,8 @@ const R = {
   indoor: false,
   /** rail car cabin the player stands in (G.transit.rail.cabinAt; null elsewhere): a tight room */
   cabin: null,
+  /** the character hidden because the follow lens is almost inside the head (null = none) */
+  closeHid: null,
   ceilY: NaN,
   ceilT: 0,
   whiskT: 0,
@@ -545,6 +547,29 @@ function restoreHead() {
   }
 }
 
+/**
+ * follow camera squeezed against the character (tight rooms, back to a wall): below 0.8 m of boom
+ * the player's character is hidden (shown again above 0.95 m, or in any other mode), so the
+ * view shows the room instead of the back of the head. Only undoes its own hiding.
+ */
+function closeHide(rig, mode) {
+  const p = G.player;
+  const ch = p && p.character;
+  const sc = p && p.scale > 0 ? p.scale : 1;
+  const lim = (R.closeHid ? 0.95 : 0.8) * sc;
+  const on = !!(ch && ch.group && ch.setVisible) && mode === 'follow' && !rig.target && !p.vehicle && !R.scoped && rig.distance > 0 && rig.distance < lim;
+  if (on) {
+    if (!R.closeHid && ch.group.visible) {
+      ch.setVisible(false);
+      R.closeHid = ch;
+    }
+  } else if (R.closeHid) {
+    const c = R.closeHid;
+    R.closeHid = null;
+    if (c.group && !c.group.visible) c.setVisible(true);
+  }
+}
+
 export const cameraRig = registerSystem({
   name: 'cameraRig',
   order: 65,
@@ -858,6 +883,7 @@ export const cameraRig = registerSystem({
     want.near = 0.12;
     if (mode === 'free' || mode === 'photo') this._poseFree();
     else if (!this._poseOrbit(dt)) return;
+    closeHide(this, mode);
 
     // blend from the previous mode's pose
     if (blend.t < 1 && dt > 0) {
