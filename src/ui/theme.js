@@ -270,7 +270,15 @@ export function tabs(defs, opts) {
   });
   if (items.length) h.select(o.active > 0 ? o.active : 0, true);
   // overflow cue: fade the cut side(s) of a row wider than its sheet
+  let ro = null;
+  let seen = false;
   const fade = () => {
+    if (!node.isConnected) {
+      // removed with its panel: stop observing
+      if (seen && ro) ro.disconnect();
+      return;
+    }
+    seen = true;
     const max = node.scrollWidth - node.clientWidth;
     node.classList.toggle('mg-more-l', max > 2 && node.scrollLeft > 2);
     node.classList.toggle('mg-more-r', max > 2 && node.scrollLeft < max - 2);
@@ -278,7 +286,8 @@ export function tabs(defs, opts) {
   node.addEventListener('scroll', fade, { passive: true });
   if (typeof ResizeObserver !== 'undefined') {
     try {
-      new ResizeObserver(fade).observe(node);
+      ro = new ResizeObserver(fade);
+      ro.observe(node);
     } catch (_) {
       /* ignore */
     }
