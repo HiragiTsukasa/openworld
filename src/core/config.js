@@ -215,3 +215,53 @@ export const QUALITY_PRESETS = {
     envMapSize: 256,
   },
 };
+
+/**
+ * Touch profile (coarse-pointer devices: phones / tablets). Upper bounds applied on top of every
+ * preset by `G.quality.get(key)` — also when the player picks 高 / 最高 by hand — so a phone never
+ * runs desktop budgets: pixel ratio, shadow map, crowd / traffic caps and the streaming rings stay
+ * at most at the medium values (a few streaming / density keys a little below, tuned so that
+ * downtown at touch-medium stays near 170 draws / 700k triangles). A cap never goes below the low
+ * preset value, so `low` is identical on every device. Desktop presets are unchanged.
+ */
+export const TOUCH_CAPS = {
+  maxPixelRatio: 1.5,
+  shadowMapSize: 1024,
+  shadowDistance: 45,
+  npcCap: 22,
+  trafficCap: 16,
+  parkedCap: 20,
+  viewDistance: 3800,
+  lod0Radius: 200,
+  lod1Radius: 760,
+  lod2Radius: 3800,
+  propDensity: 0.7,
+};
+
+const touchPresets = {};
+
+/**
+ * presetFor(level, touch) → effective preset table for a level: `QUALITY_PRESETS[level]` itself on
+ * desktop, a cached copy with `TOUCH_CAPS` applied (never below the low preset) when `touch` is
+ * true. Unknown level → undefined. Shared by `G.quality` and any module that must read a table.
+ * @param {string} level
+ * @param {boolean} touch
+ * @returns {object|undefined}
+ */
+export function presetFor(level, touch) {
+  const base = QUALITY_PRESETS[level];
+  if (!base || !touch) return base;
+  let p = touchPresets[level];
+  if (!p) {
+    p = Object.assign({}, base);
+    const low = QUALITY_PRESETS.low;
+    for (const k in TOUCH_CAPS) {
+      const v = p[k];
+      if (typeof v !== 'number') continue;
+      const floor = typeof low[k] === 'number' ? low[k] : 0;
+      p[k] = Math.min(v, Math.max(TOUCH_CAPS[k], floor));
+    }
+    touchPresets[level] = p;
+  }
+  return p;
+}

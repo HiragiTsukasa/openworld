@@ -162,8 +162,41 @@ Everything in the contract is implemented as written unless listed under **Devia
   faster, the frame rate is capped by the display / browser (30 Hz power saving, throttled
   iframe): the scale is restored and the cap (`G.quality.frameCapMs`) becomes the target until
   frames run clearly faster again.
+  A learned cap is only accepted when it is a plausible display cadence (≤ 34.5 ms) and the
+  frame is not CPU bound (window CPU average > 17.6 ms and ≥ 70 % of the frame time): otherwise
+  the scale keeps dropping to `minRenderScale` and the level fallback below takes over.
 * `G.quality.setFrameCap(ms)` (0 = none) — a deliberate frame cap the resolution controller
   targets; `frameCapMs` reports max(learned cap, set cap).
+* **Automatic level (`G.quality.detect(gpu?)`)**, run at boot (empty GPU string), by
+  `refineForGPU(gpu)` once the renderer knows the GPU, and by the settings 自動 choice.
+  Touch devices (`G.quality.touch`: primary pointer coarse, or a mobile / iPadOS user agent with
+  touch points; a touch laptop with a mouse stays desktop) never get more than `medium`:
+  iOS / flagship GPU strings (Apple GPU, Adreno 7xx / 8xx, Mali-G7x and G6xx+ (3 digits),
+  Immortalis, Xclipse) → `medium`; other GPUs (Adreno ≤ 6xx, Mali-G5x / G6x / T / 4xx, PowerVR,
+  SGX, Vivante) → `low`; an unknown / masked GPU → `medium` on iOS or with ≥ 8 cores and ≥ 6 GB
+  (`deviceMemory`, 4 when unknown), else `low`. Software GL → `low`. Desktop: `high` (`medium`
+  with ≤ 2 cores). The result never exceeds the remembered ceiling (below).
+* **Touch profile** (`config.js` `TOUCH_CAPS`, `presetFor(level, touch)`): on touch devices
+  `G.quality.get(key)` returns `min(preset, cap)` at every level, also for a manual 高 / 最高 —
+  `maxPixelRatio` 1.5, `shadowMapSize` 1024, `shadowDistance` 45, `npcCap` 22, `trafficCap` 16,
+  `parkedCap` 20, `viewDistance` 3800, `lod0Radius` 200, `lod1Radius` 760, `lod2Radius` 3800,
+  `propDensity` 0.7. A cap never goes below the low preset, so `low` is identical everywhere;
+  desktop presets are unchanged. Read presets only through `G.quality.get` (or `presetFor` with
+  `G.quality.touch` when a module must hold a whole table). `setTouchProfile(on)` forces the
+  profile (tools / tests; emits `quality:change` reason `level`).
+* **Automatic level fallback** (inside `sampleFrame`): when `autoLevel` (level chosen
+  automatically) and `auto` (dynamic resolution) are on, `renderScale` is already at
+  `minRenderScale` and the 30-frame window average stays over budget (21 ms, or 1.2 × the frame
+  cap) for a net 6 s of sampled frames, the level steps down once (ultra → high → medium → low),
+  then waits ≥ 20 s of sampled frames before another step. It never raises, never runs while
+  paused / loading (those frames are not sampled) or in test mode (`auto` is off there; a test
+  sets `G.quality.auto = true` by hand), and a manual level (`set()`, `G.debug.setQuality`)
+  turns `autoLevel` off. A step emits `quality:change` twice — reason `detect` (modules apply the
+  new level as for a GPU detection) then reason `auto-level` (notification) — shows the toast
+  画質を自動調整しました, and stores the reached level as the ceiling: settings key
+  `qualityAutoCeiling` (persisted with the settings, `mugencity.settings.v1`), so later
+  `detect()` calls (next boot, settings 自動) never exceed it. `G.quality.autoCeiling` (getter,
+  level or null), `G.quality.resetAutoCeiling()`.
 * Quality keys beyond §3.8: `minRenderScale, shadowSoft, bloomLevels, fxaa, anisotropy,
   textureSize, lod0Radius, lod1Radius, lod2Radius, physicsRadius, parkedCap, animalCap, decalCap,
   debrisCap, vegetationDensity, propDensity, waterQuality, cloudQuality, dynamicLights,

@@ -2,7 +2,8 @@
 // key that drives it, G.debug.advance renderEach (every simulated frame rendered) and
 // render:false (characters near the camera keep animating: a rider is seated after it), the
 // bike's lean axis from the stick (wheelie; cars unaffected), the view-distance scale of the
-// chunk rings surviving a quality change, and the 招き猫 collectible naming.
+// chunk rings surviving a quality change, the 招き猫 collectible naming, and phone-safe quality
+// (touch detection matrix, touch caps at a manual high, automatic level fallback + ceiling).
 
 export const timeout = 240;
 
@@ -152,6 +153,97 @@ export default async (page, h) => {
   h.assert(vs.has && vs.scaled.lod2 > vs.base.lod2 * 1.4, 'setViewScale(1.5) widens the far ring (' + JSON.stringify(vs.scaled) + ')');
   h.assert(vs.afterQuality.lod2 === vs.scaled.lod2 && vs.afterQuality.k === 1.5, 'the view scale persists through a quality change (' + JSON.stringify(vs.afterQuality) + ')');
   h.assert(vs.back.lod2 === vs.base.lod2 && vs.back.lod1 === vs.base.lod1, 'setViewScale(1) restores the preset radii');
+
+  // ---- phone-safe quality: detection, touch caps, automatic level fallback --------------------------
+  const pq = await h.evalG((G) => {
+    const Q = G.quality;
+    const out = { touch: Q.touch };
+    const q0 = Q.level;
+    const auto0 = Q.auto;
+    Q.resetAutoCeiling();
+    // the smoke context is a touch phone (hasTouch + isMobile → pointer: coarse)
+    out.detect = {};
+    for (const g of ['', 'Apple GPU', 'Adreno (TM) 740', 'Adreno (TM) 830', 'Mali-G78', 'Mali-G715', 'Immortalis-G720', 'Samsung Xclipse 940', 'Adreno (TM) 650', 'Adreno (TM) 619', 'Mali-G57', 'Mali-G52', 'Mali-T880', 'PowerVR Rogue GE8320', 'ANGLE (SwiftShader)']) out.detect[g || '(none)'] = Q.detect(g);
+    // touch caps at a manual high; desktop values unchanged
+    const keys = ['maxPixelRatio', 'shadowMapSize', 'npcCap', 'trafficCap', 'parkedCap', 'viewDistance', 'lod0Radius', 'lod1Radius', 'lod2Radius'];
+    const read = () => {
+      const o = {};
+      for (const k of keys) o[k] = Q.get(k);
+      return o;
+    };
+    G.debug.setQuality('medium');
+    out.touchMed = read();
+    G.debug.setQuality('high');
+    out.touchHigh = read();
+    out.touchLow = (G.debug.setQuality('low'), read());
+    Q.setTouchProfile(false);
+    out.deskLow = read();
+    G.debug.setQuality('high');
+    out.deskHigh = read();
+    out.deskDetect = Q.detect('Adreno (TM) 740');
+    Q.setTouchProfile(true);
+    // automatic level fallback: synthetic CPU-bound 60 ms frames (the resolution cannot help)
+    const ev = [];
+    let clock = 0;
+    const onQ = (e) => ev.push({ reason: e.reason, level: e.level, prev: e.prev, t: clock });
+    G.events.on('quality:change', onQ);
+    const feed = (n) => {
+      for (let i = 0; i < n; i++) {
+        clock += 60;
+        Q.sampleFrame(60, 55);
+      }
+    };
+    Q.auto = true;
+    G.debug.setQuality('medium');
+    Q.autoLevel = true;
+    Q.setRenderScale(1, 'manual');
+    feed(1500); // 90 s
+    out.medium = { level: Q.level, steps: ev.filter((e) => e.reason === 'auto-level').map((e) => e.prev + '>' + e.level), ceiling: Q.autoCeiling, detect: Q.detect('Apple GPU'), scale: Q.renderScale };
+    // high → medium → low: one step per cooldown, never raised
+    Q.resetAutoCeiling();
+    ev.length = 0;
+    G.debug.setQuality('high');
+    Q.autoLevel = true;
+    Q.setRenderScale(1, 'manual');
+    feed(1500);
+    const st = ev.filter((e) => e.reason === 'auto-level');
+    out.high = { level: Q.level, steps: st.map((e) => e.prev + '>' + e.level), gap: st.length > 1 ? st[1].t - st[0].t : 0, applied: ev.filter((e) => e.reason === 'detect').length };
+    // fast frames never raise the level again
+    for (let i = 0; i < 1200; i++) Q.sampleFrame(8, 4);
+    out.afterFast = Q.level;
+    // a manual choice disables the fallback
+    ev.length = 0;
+    G.debug.setQuality('medium');
+    Q.setRenderScale(1, 'manual');
+    feed(1500);
+    out.manual = { level: Q.level, auto: Q.autoLevel, steps: ev.filter((e) => e.reason === 'auto-level').length };
+    G.events.off('quality:change', onQ);
+    Q.auto = auto0;
+    Q.resetAutoCeiling();
+    G.debug.setQuality(q0);
+    Q.setRenderScale(1, 'manual');
+    out.restored = { level: Q.level, ceiling: Q.autoCeiling, scale: Q.renderScale };
+    return out;
+  });
+  h.log('phone quality ' + JSON.stringify(pq));
+  const D = pq.detect;
+  const want = { '(none)': 'medium', 'Apple GPU': 'medium', 'Adreno (TM) 740': 'medium', 'Adreno (TM) 830': 'medium', 'Mali-G78': 'medium', 'Mali-G715': 'medium', 'Immortalis-G720': 'medium', 'Samsung Xclipse 940': 'medium', 'Adreno (TM) 650': 'low', 'Adreno (TM) 619': 'low', 'Mali-G57': 'low', 'Mali-G52': 'low', 'Mali-T880': 'low', 'PowerVR Rogue GE8320': 'low', 'ANGLE (SwiftShader)': 'low' };
+  // the empty GPU string depends on the context's cores / memory: never above medium
+  const bad = Object.keys(want).filter((g) => (g === '(none)' ? D[g] !== 'medium' && D[g] !== 'low' : D[g] !== want[g]));
+  h.assert(pq.touch === true, 'the touch smoke context uses the touch profile');
+  h.assert(bad.length === 0, 'touch detect(): flagship GPUs → medium, the rest → low, never high (' + bad.map((g) => g + '=' + D[g]).join(', ') + ')');
+  const th = pq.touchHigh;
+  const tm = pq.touchMed;
+  h.assert(th.maxPixelRatio <= 1.5 && th.shadowMapSize <= 1024 && th.npcCap <= 22 && th.trafficCap <= 16 && th.parkedCap <= 20, 'touch caps at a manual high: pixel ratio, shadow map, crowd / traffic (' + JSON.stringify(th) + ')');
+  h.assert(th.viewDistance <= 3800 && th.lod0Radius <= 240 && th.lod1Radius <= 760 && th.lod2Radius <= 3800 && th.lod0Radius === tm.lod0Radius, 'touch caps at a manual high: view distance and LOD rings <= medium (' + JSON.stringify(th) + ')');
+  h.assert(JSON.stringify(pq.touchLow) === JSON.stringify(pq.deskLow), 'the touch profile never goes below the low preset');
+  h.assert(pq.deskHigh.maxPixelRatio === 2 && pq.deskHigh.shadowMapSize === 2048 && pq.deskHigh.npcCap === 32 && pq.deskHigh.lod2Radius === 4500 && pq.deskDetect === 'high', 'desktop presets and detection unchanged (' + JSON.stringify(pq.deskHigh) + ', ' + pq.deskDetect + ')');
+  h.assert(pq.medium.level === 'low' && pq.medium.steps.length === 1 && pq.medium.steps[0] === 'medium>low', 'sustained slow frames at the lowest render scale step medium → low exactly once (' + JSON.stringify(pq.medium) + ')');
+  h.assert(pq.medium.ceiling === 'low' && pq.medium.detect === 'low', 'the reached level is remembered as the ceiling of detect() (' + pq.medium.ceiling + ', ' + pq.medium.detect + ')');
+  h.assert(pq.high.steps.join() === 'high>medium,medium>low' && pq.high.gap >= 20000 && pq.high.applied === 2, 'high → medium → low with >= 20 s between steps, each applied as a detection (' + JSON.stringify(pq.high) + ')');
+  h.assert(pq.afterFast === 'low', 'fast frames never raise the level automatically (' + pq.afterFast + ')');
+  h.assert(pq.manual.level === 'medium' && pq.manual.auto === false && pq.manual.steps === 0, 'a manual level choice disables the fallback (' + JSON.stringify(pq.manual) + ')');
+  h.assert(pq.restored.ceiling === null, 'resetAutoCeiling() forgets the ceiling');
 
   // ---- collectible naming ------------------------------------------------------------------------
   const nm = await h.evalG((G) => {

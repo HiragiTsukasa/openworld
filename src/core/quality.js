@@ -6,15 +6,34 @@
 //
 // `auto` mode adapts renderScale (minRenderScale..1) to hold the frame time and emits
 // `quality:change {level, prev, renderScale, pixelRatio, reason}` whenever anything changes.
+// Touch devices (coarse pointer) read every preset through the touch caps (config.js TOUCH_CAPS).
+// When the level was chosen automatically and frames stay over budget at the lowest render
+// scale, the level steps down once per cooldown and the reached level is remembered as the
+// ceiling of the next automatic detection (setting `qualityAutoCeiling`).
 
 import { G, registerSystem } from './game.js';
-import { QUALITY_PRESETS, QUALITY_LEVELS } from './config.js';
+import { QUALITY_PRESETS, QUALITY_LEVELS, presetFor } from './config.js';
 
 const SCALE_STEP = 0.05;
 const WINDOW_FRAMES = 30;
+/** net over-budget time at the lowest render scale (ms of sampled frames) before a level step */
+const LEVEL_OVER_MS = 6000;
+/** sampled-frame time (ms) between two automatic level steps */
+const LEVEL_COOLDOWN_MS = 20000;
+/** settings key of the remembered automatic ceiling ('low' | 'medium' | 'high' | 'ultra' | null) */
+const CEILING_KEY = 'qualityAutoCeiling';
+/** a learned frame cap slower than this (ms) is not a display cadence (30 Hz = 33.3 ms) */
+const MAX_DISPLAY_CAP_MS = 34.5;
+const LEVEL_NAMES = { low: '低', medium: '中', high: '高', ultra: '最高' };
 
 let winSum = 0;
+let winCpu = 0;
 let winCount = 0;
+/** sampled realtime frame ms (paused / loading frames excluded): clock of the level fallback */
+let clockMs = 0;
+/** net over-budget ms accumulated at the lowest render scale */
+let overMs = 0;
+let lastLevelStepAt = -1e12;
 let overCount = 0;
 let underCount = 0;
 let raiseHoldoff = 6; // evaluation windows of good frames required before raising
@@ -38,13 +57,45 @@ function deviceRatio() {
   return dpr > 0 ? dpr : 1;
 }
 
-function isCoarsePointer() {
+function isIOS() {
   try {
-    if (navigator.maxTouchPoints > 0) return true;
-    return window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    const ua = navigator.userAgent || '';
+    return /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
   } catch (_) {
     return false;
   }
+}
+
+/**
+ * phones / tablets: the primary pointer is coarse (a touch laptop with a mouse / trackpad keeps the
+ * desktop profile), or a mobile user agent with touch, or iPadOS (desktop UA + multi-touch)
+ */
+function isCoarsePointer() {
+  try {
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true;
+    if (!(navigator.maxTouchPoints > 0)) return false;
+    return isIOS() || /android|mobi/i.test(navigator.userAgent || '');
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * recommended level of a touch device from its GPU string: flagship families → medium, everything
+ * else → low; an unknown / masked GPU → medium on iOS or with ≥ 8 cores and ≥ 6 GB, else low
+ */
+function touchLevel(gpu, cores, mem, ios) {
+  if (/apple (gpu|a\d|m\d)|xclipse|immortalis/.test(gpu)) return 'medium';
+  let m = /adreno[^0-9]*(\d{3})/.exec(gpu);
+  if (m) return +m[1] >= 700 ? 'medium' : 'low'; // Adreno 7xx / 8xx
+  m = /mali[- ]?g(\d+)/.exec(gpu);
+  if (m) {
+    const n = m[1];
+    return (n.length >= 3 && n[0] >= '6') || (n.length === 2 && n[0] === '7') ? 'medium' : 'low'; // G6xx+ / G7x
+  }
+  if (/mali|powervr|rogue|sgx|adreno|vivante/.test(gpu)) return 'low';
+  if (ios) return 'medium';
+  return cores >= 8 && mem >= 6 ? 'medium' : 'low';
 }
 
 export const quality = registerSystem({
@@ -64,6 +115,8 @@ export const quality = registerSystem({
   pixelRatio: 1,
   /** all level ids, worst → best */
   levels: QUALITY_LEVELS,
+  /** touch profile on (coarse-pointer device): presets are read through config.js TOUCH_CAPS */
+  touch: null,
 
   /**
    * get(key) → preset value for the current level (undefined + one warning for unknown keys).
@@ -73,7 +126,7 @@ export const quality = registerSystem({
    * @returns {any}
    */
   get(key) {
-    const preset = QUALITY_PRESETS[this.level];
+    const preset = presetFor(this.level, this.touch);
     const v = preset[key];
     if (v === undefined && !warned.has(key)) {
       warned.add(key);
@@ -100,9 +153,43 @@ export const quality = registerSystem({
     this.autoLevel = false;
     const min = QUALITY_PRESETS[level].minRenderScale;
     if (this.renderScale < min) this.renderScale = min;
+    overMs = 0;
     this._recompute();
     this._emit(prev, 'level');
     return true;
+  },
+
+  /**
+   * setTouchProfile(on) — forces the touch caps on / off (tools and tests; the profile is chosen at
+   * boot from the pointer type). Emits `quality:change` (reason 'level') so modules re-read presets.
+   * @param {boolean} on
+   */
+  setTouchProfile(on) {
+    const t = !!on;
+    if (t === this.touch) return;
+    this.touch = t;
+    this._recompute();
+    this._emit(this.level, 'level');
+  },
+
+  /** remembered ceiling of the automatic level (set by the level fallback), null = none */
+  get autoCeiling() {
+    let v = null;
+    try {
+      v = G.settings ? G.settings.get(CEILING_KEY, null) : null;
+    } catch (_) {
+      v = null;
+    }
+    return typeof v === 'string' && QUALITY_PRESETS[v] ? v : null;
+  },
+
+  /** resetAutoCeiling() — forgets the remembered ceiling (the next detect() may return any level) */
+  resetAutoCeiling() {
+    try {
+      if (G.settings && G.settings.get(CEILING_KEY, null) !== null) G.settings.set(CEILING_KEY, null);
+    } catch (_) {
+      /* ignore */
+    }
   },
 
   /**
@@ -131,37 +218,34 @@ export const quality = registerSystem({
   },
 
   /**
-   * detect(gpuName?) → recommended level for this device (heuristic: pointer type, cores,
-   * memory, GPU string).
+   * detect(gpuName?) → recommended level for this device. Touch devices never get more than
+   * 'medium': iOS / flagship GPUs (Apple, Adreno 7xx+, Mali-G7x / G6xx+, Immortalis, Xclipse) →
+   * 'medium', other GPUs → 'low', an unknown GPU → 'medium' on iOS or with ≥ 8 cores and ≥ 6 GB,
+   * else 'low'. Desktop: 'high' ('medium' with ≤ 2 cores). Software GL → 'low'. The result never
+   * exceeds the remembered automatic ceiling (`autoCeiling`).
    * @param {string} [gpuName]
    * @returns {'low'|'medium'|'high'|'ultra'}
    */
   detect(gpuName) {
-    const gpu = (gpuName || '').toLowerCase();
-    if (/swiftshader|llvmpipe|software|basic render/.test(gpu)) return 'low';
-    let cores = 4;
-    let mem = 4;
-    try {
-      cores = navigator.hardwareConcurrency || 4;
-      mem = navigator.deviceMemory || 4;
-    } catch (_) {
-      /* ignore */
-    }
-    if (isCoarsePointer()) {
-      let ios = false;
+    const gpu = (typeof gpuName === 'string' ? gpuName : '').toLowerCase();
+    let level;
+    if (/swiftshader|llvmpipe|software|basic render/.test(gpu)) level = 'low';
+    else {
+      let cores = 4;
+      let mem = 4;
       try {
-        ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+        cores = navigator.hardwareConcurrency || 4;
+        mem = navigator.deviceMemory || 4;
       } catch (_) {
         /* ignore */
       }
-      if (ios) return 'high';
-      if (/mali-4|mali-t|adreno \(tm\) [2345]\d\d|powervr sgx/.test(gpu)) return 'low';
-      if (cores >= 8 && mem >= 6) return 'high';
-      if (cores >= 6 && mem >= 3) return 'medium';
-      return 'low';
+      const touch = typeof this.touch === 'boolean' ? this.touch : isCoarsePointer();
+      if (touch) level = touchLevel(gpu, cores, mem, isIOS());
+      else level = cores <= 2 ? 'medium' : 'high';
     }
-    if (cores <= 2) return 'medium';
-    return 'high';
+    const ceil = this.autoCeiling;
+    if (ceil && QUALITY_LEVELS.indexOf(level) > QUALITY_LEVELS.indexOf(ceil)) level = ceil;
+    return level;
   },
 
   /**
@@ -190,13 +274,19 @@ export const quality = registerSystem({
     if (!this.auto || frameMs <= 0 || frameMs > 250) return;
     if (G.time.paused || (G.jobs && G.jobs.loading)) return;
     winSum += frameMs;
+    winCpu += cpuMs > 0 ? cpuMs : 0;
     winCount++;
+    clockMs += frameMs;
     sinceRaise++;
     if (winCount < WINDOW_FRAMES) return;
+    const windowMs = winSum;
     const avg = winSum / winCount;
+    const cpuAvg = winCpu / winCount;
     winSum = 0;
+    winCpu = 0;
     winCount = 0;
     const min = QUALITY_PRESETS[this.level].minRenderScale;
+    const atMin = this.renderScale <= min + 1e-6;
     // a known cap is lifted once frames run clearly faster than it
     if (capMs > 0 && avg < capMs * 0.7) capMs = 0;
     const cap = Math.max(capMs, userCapMs);
@@ -209,7 +299,13 @@ export const quality = registerSystem({
       overCount++;
       // the last raise was a mistake: wait longer before trying again
       if (sinceRaise < WINDOW_FRAMES * 4 && raiseHoldoff < 120) raiseHoldoff *= 2;
-      const probed = probe && (probe.scale - this.renderScale >= PROBE_STEPS * SCALE_STEP - 1e-6 || (this.renderScale <= min + 1e-6 && probe.scale > this.renderScale + 1e-6));
+      let probed = probe && (probe.scale - this.renderScale >= PROBE_STEPS * SCALE_STEP - 1e-6 || (this.renderScale <= min + 1e-6 && probe.scale > this.renderScale + 1e-6));
+      // not a display cap: the main thread alone is over a 60 Hz frame (CPU bound), or the cadence
+      // is slower than 30 Hz — keep lowering; at the floor the level fallback takes over
+      if (probed && ((cpuAvg > 17.6 && cpuAvg >= avg * 0.7) || probe.avg > MAX_DISPLAY_CAP_MS)) {
+        probed = false;
+        probe = null;
+      }
       if (probed) {
         // several steps lower and not faster: the frame rate is capped, not GPU bound —
         // restore the resolution and hold the cadence that was measured
@@ -226,6 +322,12 @@ export const quality = registerSystem({
         if (!probe) probe = { scale: this.renderScale, avg };
         this.setRenderScale(this.renderScale - (avg > severe ? SCALE_STEP * 2 : SCALE_STEP), 'auto');
       }
+      // automatic level fallback: the resolution is already at its floor and frames stay slow
+      if (atMin && this.autoLevel) {
+        overMs += windowMs;
+        if (overMs >= LEVEL_OVER_MS && clockMs - lastLevelStepAt >= LEVEL_COOLDOWN_MS) this._stepLevelDown();
+      }
+      return;
     } else if (avg < under) {
       overCount = 0;
       underCount++;
@@ -239,9 +341,43 @@ export const quality = registerSystem({
       overCount = 0;
       underCount = 0;
     }
-    // cpuMs is not used for decisions: it cannot see GPU time, so a GPU-bound frame and a
-    // capped frame look alike — the reduction probe above tells them apart
-    void cpuMs;
+    overMs = Math.max(0, overMs - windowMs);
+    // cpuMs only marks CPU-bound frames (see the probe above): it cannot see GPU time, so a
+    // GPU-bound frame and a capped frame look alike — the reduction probe tells them apart
+  },
+
+  /** one automatic step down (never raises; the reached level becomes the remembered ceiling) */
+  _stepLevelDown() {
+    const i = QUALITY_LEVELS.indexOf(this.level);
+    if (i <= 0) return false;
+    const prev = this.level;
+    const next = QUALITY_LEVELS[i - 1];
+    this.level = next;
+    const min = QUALITY_PRESETS[next].minRenderScale;
+    if (this.renderScale < min) this.renderScale = min;
+    lastLevelStepAt = clockMs;
+    overMs = 0;
+    overCount = 0;
+    underCount = 0;
+    probe = null;
+    try {
+      if (G.settings) G.settings.set(CEILING_KEY, next);
+    } catch (_) {
+      /* ignore */
+    }
+    this._recompute();
+    // modules apply presets on 'level' / 'detect': an automatic step is announced like a
+    // detection, then once more as 'auto-level' for anything that reports it
+    this._emit(prev, 'detect');
+    this._emit(prev, 'auto-level');
+    try {
+      const ui = G.ui;
+      const say = ui && (typeof ui.notify === 'function' ? ui.notify : typeof ui.toast === 'function' ? ui.toast : null);
+      if (say) say.call(ui, '画質を自動調整しました', { type: 'info', sub: '画質: ' + (LEVEL_NAMES[prev] || prev) + ' → ' + (LEVEL_NAMES[next] || next) });
+    } catch (_) {
+      /* ignore */
+    }
+    return true;
   },
 
   /** frame-time cap in ms the controller targets (0 = none): learned (see sampleFrame) or set */
@@ -265,7 +401,7 @@ export const quality = registerSystem({
   },
 
   _recompute() {
-    const cap = QUALITY_PRESETS[this.level].maxPixelRatio;
+    const cap = presetFor(this.level, this.touch).maxPixelRatio;
     const base = Math.min(deviceRatio(), cap);
     this.pixelRatio = Math.max(0.3, base * this.renderScale);
   },
@@ -280,6 +416,7 @@ export const quality = registerSystem({
   },
 
   init() {
+    this.touch = isCoarsePointer();
     const flagLevel = G.flags.quality;
     const stored = G.settings ? G.settings.get('quality', 'auto') : 'auto';
     if (flagLevel) {
