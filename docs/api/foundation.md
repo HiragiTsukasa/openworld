@@ -181,7 +181,7 @@ Everything in the contract is implemented as written unless listed under **Devia
   `maxPixelRatio` 1.5, `shadowMapSize` 1024, `shadowDistance` 28, `npcCap` 22, `trafficCap` 16,
   `parkedCap` 20, `viewDistance` 3000, `lod0Radius` 180, `lod1Radius` 600, `lod2Radius` 3000,
   `propDensity` 0.65 (downtown at touch-medium: 166 draws / 639k tris by day, 147 / 695k at
-  night, `tools/shot.d/stab_budget.mjs --touch 1`). A cap never goes below the low preset, so
+  night, after GC 475 / 533 MB heap; before the caps 225 / 913k and 179 / 840k; touch-low 135 / 437k and 97 / 381k; `tools/shot.d/stab_budget.mjs --gc --touch 1`). A cap never goes below the low preset, so
   `low` is identical everywhere; desktop presets are unchanged. Read presets only through `G.quality.get` (or `presetFor` with
   `G.quality.touch` when a module must hold a whole table). `setTouchProfile(on)` forces the
   profile (tools / tests; emits `quality:change` reason `level`).
