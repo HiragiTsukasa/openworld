@@ -288,6 +288,7 @@ export default async (page, h) => {
     G.menus.openPause();
     const row = document.querySelector('[data-act="mission_abort"]');
     out.row = !!row;
+    out.danger = !!row && row.classList.contains('danger');
     out.rowText = row ? row.textContent : '';
     out.order = Array.from(document.querySelectorAll('.mg-ps-menu [data-act]')).map((n) => n.dataset.act).slice(0, 3).join(',');
     if (row) row.click();
@@ -323,6 +324,7 @@ export default async (page, h) => {
   h.log('abort: ' + JSON.stringify(ab));
   h.assert(ab.started && ab.row && /ミッションを中断/.test(ab.rowText) && /ストリートデビュー/.test(ab.rowText), 'pause menu shows 「ミッションを中断」 with the mission name (' + ab.rowText + ')');
   h.assert(ab.order.startsWith('resume,mission_abort'), 'the row sits right after 再開 (' + ab.order + ')');
+  h.assert(ab.danger, 'the abort row uses the danger (coral) pause-row style');
   h.assert(ab.confirm && ab.stillRunning, 'the row asks with a confirm dialog first');
   h.assert(!ab.run && ab.active === null && ab.noCard && !ab.pause && ab.panel !== 'result', 'confirmed: the mission ends without a fail card and the pause menu closes (' + ab.panel + ')');
   h.assert(ab.tracked > 0 && ab.left === 0 && ab.obj === '' && ab.hudObjHidden, 'abort removes the mission entities and the objective (' + ab.left + ' of ' + ab.tracked + ' left)');

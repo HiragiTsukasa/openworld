@@ -113,6 +113,36 @@ export default async (page, h) => {
   h.assert(Math.abs(a.fov - b.fov) < 0.5, 'exit restores the camera FOV');
   h.assert(photo.errors.length === 0, 'no photo errors (' + photo.errors + ')');
 
+  // ---- hint cards in photo mode: its own (context 'photo') show inside it, all others wait ------------------------
+  const ph = await h.evalG((G) => {
+    const U = G.ui;
+    const out = {};
+    U.clearHints();
+    G.photo.enter();
+    G.debug.advance(0.1, { render: false });
+    // the real intro: when it was queued (not seen yet this save), it shows inside photo mode
+    const intro = U.currentHint();
+    out.intro = !intro || intro.context === 'photo';
+    U.clearHints();
+    U.hintCard('スモーク:ふつうのヒント', { context: 'smoke_other', duration: 30 });
+    U.hintCard('スモーク:フォトのヒント', { context: 'photo', duration: 30, while: () => !!(G.photo && G.photo.active) });
+    G.debug.advance(0.2, { render: false });
+    const c = U.currentHint();
+    out.photoShown = !!c && c.context === 'photo';
+    out.otherQueued = U.queuedHints().some((q) => q.context === 'smoke_other');
+    const n = document.querySelector('.mg-hintcard');
+    const r = n && n.getBoundingClientRect();
+    out.atTop = !!r && r.top < innerHeight * 0.4;
+    G.photo.exit();
+    G.debug.advance(0.2, { render: false });
+    const c2 = U.currentHint();
+    out.photoGone = !U.queuedHints().some((q) => q.context === 'photo') && !(c2 && c2.context === 'photo');
+    out.otherAfter = !!c2 && c2.context === 'smoke_other';
+    U.clearHints();
+    return out;
+  });
+  h.assert(Object.values(ph).every(Boolean), 'photo hints: own card shows inside photo mode at the top, others wait until exit, the photo card never outlives it (' + JSON.stringify(ph) + ')');
+
   // ---- entry from the pause menu: a row registered through G.menus.addPauseRow ------------------------------------
   const prow = await h.evalG((G) => {
     const out = { registered: !!(G.menus.pauseRows && G.menus.pauseRows.includes('photo')) };

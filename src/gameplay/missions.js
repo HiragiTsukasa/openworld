@@ -434,6 +434,7 @@ export const missions = registerSystem({
         label: this.work ? 'シフトを終える' : 'ミッションを中断',
         sub: () => this.abortName(),
         order: 12,
+        cls: 'danger',
         when: () => !!(this.run || this.work),
         closePause: false,
         action: () => {
