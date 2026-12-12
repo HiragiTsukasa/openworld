@@ -233,7 +233,9 @@ export default async (page, h) => {
     const v = P.vehicle;
     const h0 = v ? v.health : 0;
     G.debug.advance(3, { render: false });
-    out.after3 = v ? { upright: !v.upsideDown, fire: !!v.onFire, wrecked: !!v.wrecked, dmg: Math.round(h0 - v.health), n: near(5).length } : null;
+    // traffic may legitimately pass within 5 m by now: report it, but only an overlap (< 2.2 m) fails
+    const others = v ? near(5).filter((u) => u !== v).map((u) => ({ d: +Math.hypot(u.pos.x - v.pos.x, u.pos.z - v.pos.z).toFixed(1), v: +(u.speed || 0).toFixed(1), drv: !!u.driver })) : [];
+    out.after3 = v ? { upright: !v.upsideDown, fire: !!v.onFire, wrecked: !!v.wrecked, dmg: Math.round(h0 - v.health), others, overlap: others.filter((o) => o.d < 2.2).length } : null;
     // second failure; a parked car left on the checkpoint pose is cleared before the restore
     const e2 = M.run.elapsed;
     P.exitVehicle({ instant: true });
@@ -266,7 +268,7 @@ export default async (page, h) => {
   h.assert(/ケンの車に乗ろう/.test(cr.enterText), 's01 enter step objective reads as a sentence (' + cr.enterText + ')');
   h.assert(cr.started && cr.cp > 0 && cr.retry1 && cr.n1 === 1 && cr.inCar, 'checkpoint retry: exactly one vehicle within 5 m, the player in it (' + cr.n1 + ')');
   h.assert(cr.own && cr.reused, 'checkpoint retry reuses the (non-mission) car the player sat in at the checkpoint');
-  h.assert(cr.after3 && cr.after3.upright && !cr.after3.fire && !cr.after3.wrecked && cr.after3.dmg <= 0 && cr.after3.n === 1, 'the restored car is upright and undamaged after 3 s ' + JSON.stringify(cr.after3));
+  h.assert(cr.after3 && cr.after3.upright && !cr.after3.fire && !cr.after3.wrecked && cr.after3.dmg <= 0 && cr.after3.overlap === 0, 'the restored car is upright and undamaged after 3 s ' + JSON.stringify(cr.after3));
   h.assert(cr.retry2 && cr.n2 === 1 && cr.extraGone, 'a parked car on the checkpoint pose is cleared before the restore (' + cr.n2 + ')');
   h.assert(cr.carried && cr.retries === 2, 'run totals carry over checkpoint retries (retries ' + cr.retries + ')');
   h.assert(cr.time >= cr.sumAttempts && cr.retryRow, 'result: total time ' + cr.time.toFixed(1) + ' s >= attempts ' + cr.sumAttempts.toFixed(1) + ' s and リトライ 2 on the card');
