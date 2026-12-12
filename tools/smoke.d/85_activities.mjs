@@ -236,6 +236,88 @@ export default async (page, h) => {
   h.assert(fi.catches >= 1 && fi.fish.length >= 1 && fi.inv, 'a fish is landed and kept ' + JSON.stringify(fi.fish));
   h.assert(fi.cam !== 'free' && fi.ctl, 'fishing ends with the camera and controls restored');
 
+  // ---- base jump: one real launch, free fall, chute at 1.0 s, the run ends on its own (no teleport);
+  // やめる during the fall ends it and gives the foot controls back ------------------------------------
+  const bj = await h.evalG((G) => {
+    G.debug.resetState();
+    G.activities.results = false;
+    const A = G.activities;
+    const P = G.player;
+    const id = G.debug.actList().find((i) => i.startsWith('bj_'));
+    if (!id) return { none: true };
+    const def = A.get(id);
+    const lab = () => {
+      const l = G.input.getActionLabel ? G.input.getActionLabel('enterExit') : null;
+      return l && l.visible !== false ? l.label : null;
+    };
+    const run = (quitAt) => {
+      G.debug.teleport(def.spot.x, def.spot.z);
+      G.debug.settle(30000);
+      G.debug.advance(0.3, { render: false });
+      window.__actEv.lastStop = '';
+      const o = { ok: !!G.debug.actStart(id), teleports: 0, chuteAt: -1, launches: 0, retries: 0, frozen: P.controlEnabled === false };
+      G.debug.advance(0.5, { render: false });
+      o.ready = A.session ? A.session.data.phase : null;
+      o.readyCam = G.cameraRig.mode;
+      o.readyQuit = lab();
+      let lt = -1;
+      let pressed = false;
+      let lx = P.pos.x;
+      let ly = P.pos.y;
+      let lz = P.pos.z;
+      for (let i = 0; i < 2400 && A.active; i++) {
+        const dd = A.session.data;
+        o.launches = dd.launches;
+        o.retries = dd.retries;
+        if (dd.launches >= 1 && lt < 0) lt = 0;
+        if (lt >= 0) lt += 0.05;
+        if (quitAt > 0 && lt >= quitAt) {
+          o.fallQuit = lab();
+          o.quitState = P.state;
+          G.input.simulate({ buttons: { enterExit: true } });
+          G.debug.advance(0.1, { render: false });
+          G.input.simulate(null);
+          G.debug.advance(0.1, { render: false });
+          break;
+        }
+        if (quitAt < 0 && !pressed && lt >= 1.0) {
+          pressed = true;
+          o.pressAir = +(P.pos.y - dd.J.y).toFixed(1);
+          G.input.simulate({ buttons: { jump: true } });
+          G.debug.advance(0.1, { render: false });
+          G.input.simulate(null);
+        } else G.debug.advance(0.05, { render: false });
+        const jmp = Math.hypot(P.pos.x - lx, P.pos.y - ly, P.pos.z - lz);
+        if (lt > 0.2 && jmp > 6) o.teleports++;
+        lx = P.pos.x;
+        ly = P.pos.y;
+        lz = P.pos.z;
+        if (P.state === 'parachute' && o.chuteAt < 0) o.chuteAt = +lt.toFixed(2);
+      }
+      o.t = +(lt).toFixed(1);
+      o.active = !!A.active;
+      o.stop = window.__actEv.lastStop;
+      o.state = P.state;
+      o.ctl = P.controlEnabled !== false;
+      o.cam = G.cameraRig.mode;
+      o.exitLabel = lab();
+      return o;
+    };
+    const fall = run(-1);
+    const quit = run(1.4);
+    try {
+      G.debug.actStop({});
+    } catch (e) {}
+    return { id, fall, quit };
+  });
+  const bf = bj.fall || {};
+  const bq = bj.quit || {};
+  h.log('basejump', JSON.stringify(bj).slice(0, 900));
+  h.assert(!bj.none && bf.ok && bf.ready === 'ready' && bf.readyCam === 'free' && bf.frozen && bf.readyQuit === 'やめる', 'base jump starts frozen on the edge with a staged camera and やめる ' + JSON.stringify(bf).slice(0, 300));
+  h.assert(bf.launches === 1 && bf.retries === 0 && bf.teleports === 0 && bf.chuteAt >= 0.95 && bf.chuteAt <= 1.4, 'base jump: one launch, chute pressed 1.0 s after it opens, no teleport ' + JSON.stringify(bf));
+  h.assert(!bf.active && /^bj_/.test(bf.stop) && !/failed|時間切れ/.test(bf.stop), 'base jump ends on its own after the descent (result, not a timeout) ' + JSON.stringify([bf.stop, bf.t, bf.state]));
+  h.assert(bq.launches === 1 && bq.fallQuit === 'やめる' && !bq.active && /quit/.test(bq.stop) && bq.ctl && bq.cam !== 'free' && bq.exitLabel !== 'やめる', 'base jump: やめる in the fall ends it and restores the foot HUD ' + JSON.stringify(bq));
+
   // ---- every world event starts and stops cleanly ------------------------------------------------------
   const WHERE = { whale: 'pier', beach_fireworks: 'pier', treasure_rumour: 'pier', festival: 'shrine', forest_fire: 'viewpoint', ufo_sighting: 'farm' };
   const NIGHT = { festival: 20.5, beach_fireworks: 20.5, meteor_shower: 22, ufo_sighting: 23, meteor_strike: 21.5, power_cut: 21, drunk_driver: 22, street_race: 21 };
