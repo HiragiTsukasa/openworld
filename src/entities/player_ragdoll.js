@@ -221,6 +221,10 @@ export function endRagdoll(p, silent) {
       const g = groundAt(x, z);
       y = Number.isFinite(g) ? g : R.pos.y - 0.3;
     }
+    // floating in deep water: hand over at swimming depth, never on the sea bed far below
+    const wl = waterAt(x, z);
+    const swimY = wl - C.SWIM_DEPTH * p.scale;
+    if (Number.isFinite(wl) && y < swimY) y = Math.min(swimY, Math.max(y, R.pos.y - 0.3, wl - 3 * p.scale));
   }
   removeRagdoll();
   const ch = p.character;

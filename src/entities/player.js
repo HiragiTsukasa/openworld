@@ -16,7 +16,7 @@
 
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
-import { C, S, T, lastSafe, prevPos, knock, emitStimulus, setAnim, spawnHeight, groundHeight, waterAt, clamp, wrap } from './player_shared.js';
+import { C, S, T, lastSafe, prevPos, knock, emitStimulus, setAnim, spawnHeight, groundHeight, waterAt, clamp, wrap, damp } from './player_shared.js';
 import {
   applyShape, setCrouch, placeBody, footEnter, footTick, swimEnter, swimExit, swimTick, climbEnter, climbTick, followPlatform, footsteps, sweep,
 } from './player_move.js';
@@ -24,6 +24,10 @@ import { enterVehicle as enterV, exitVehicle as exitV, vehicleTick, enterAnimUpd
 import { startRagdoll, ragdollTick, ragdollVisual, endRagdoll, removeRagdoll, ragdollActive } from './player_ragdoll.js';
 import { combatTick, combatVisual, onWeaponFire, setLockTarget, getAim, resetCombat } from './player_combat.js';
 import { checkParachute, parachuteState, parachuteVisual, hideParachute, parachuteLabelOff } from './player_parachute.js';
+
+/** visual lift (m at scale 1) of the swimming body above the capsule feet: crawl / tread */
+const SWIM_LIFT_MOVE = 1.0;
+const SWIM_LIFT_IDLE = 0.66;
 
 const stateEvent = { state: 'foot', prev: 'foot' };
 const hurtEvent = { amount: 0, dir: null, info: null };
@@ -446,6 +450,8 @@ export const player = registerSystem({
     S.airTime = 0;
     S.fallSpeed = 0;
     S.fallStartY = y;
+    S.downBlocked = 0;
+    S.edgeGround = false;
     S.platform = null;
     S.exitBlend = 0;
     if (Number.isFinite(yaw)) this.yaw = yaw;
@@ -550,6 +556,15 @@ export const player = registerSystem({
     // the blast of an explosive punch never hurts the puncher
     if (type === 'explosion' && S.punchGuard > 0 && info.instigator === this) return 0;
     let dmg = n;
+    if (type === 'fall' && dmg > 15) {
+      // tumbling into deep water (bailing out of a boat, off a pier) hurts far less
+      const wl = waterAt(this.pos.x, this.pos.z);
+      const bed = G.world && G.world.heightAt ? G.world.heightAt(this.pos.x, this.pos.z) : NaN;
+      const src = info && info.source;
+      // only at the surface or bailing out of a boat (a pier / a bridge deck over the sea is no cushion)
+      const low = this.pos.y < wl + 0.3 || (src && src.type === 'vehicle' && src.pos && src.pos.y < wl + 2);
+      if (low && Number.isFinite(wl) && (!Number.isFinite(bed) || wl - bed > C.SWIM_ENTER * this.scale)) dmg = 15;
+    }
     if (this.armor > 0 && type !== 'fall' && type !== 'drown') {
       const absorbed = Math.min(this.armor, dmg * 0.7);
       this.armor -= absorbed;
@@ -1163,7 +1178,13 @@ export const player = registerSystem({
         ch.group.position.copy(this.renderPos);
         ch.group.rotation.set(0, this.yaw, 0);
         exitBlendUpdate(this, dt);
-      }
+        // swimming: the capsule floats deep (C.SWIM_DEPTH); lift the body so the crawl lies at the
+        // surface and the tread keeps head and shoulders out (diving stays under)
+        const lift = st === 'swim' && !S.diving ? (S.animState === 'swim' ? SWIM_LIFT_MOVE : SWIM_LIFT_IDLE) * this.scale : 0;
+        S.swimLift = damp(S.swimLift, lift, lift > 0 ? 6 : 10, rdt);
+        if (S.swimLift < 0.002) S.swimLift = 0;
+        ch.group.position.y += S.swimLift;
+      } else S.swimLift = 0;
       this._animate(dt);
     }
     if (ch.group.scale.x !== this.scale && st !== 'vehicle') ch.group.scale.setScalar(this.scale);

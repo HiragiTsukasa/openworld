@@ -65,6 +65,28 @@ something on top). Set the character animation yourself (`player.character.setSt
   `player:districtEnter {district}` (+ area banner), `player:enterVehicle`, `player:exitVehicle`,
   `player:scale`. Stimuli: `bump, nudge, aim, jumpOnCar, honk, theft, dance, emote, throw`.
 
+## Grounding, falls, swimming (player_move.js `sweep` / `land`)
+
+* Ground = the KCC's `computedGrounded()`, plus two fallbacks for a capsule resting on a collider
+  edge (kerb / sidewalk lip) that the KCC does not report: (a) a downward move that achieves
+  < 15 % of the request clamps `motion.vy` to the achieved speed (gravity never piles up) and
+  counts as ground after 6 ticks (`motion.downBlocked`); (b) while standing (built-in `foot` /
+  `busted` only), a slim sphere cast finding a collider ≤ 0.2 m under the feet keeps the player
+  grounded. Edge-grounded (`motion.edgeGround`) the sweep presses down at 1.5 m/s so the player
+  steps off the lip once the support ends. The skydive / parachute check never runs while blocked.
+* Landing impact = `min(-fallSpeed, sqrt(2·|g|·max(0, fallStartY − y)) + 1)` (m/s; g includes
+  the gravity scale): a 0 m drop never hurts. Thresholds unchanged: > 13.5 hurts (roll ×0.45),
+  > 24.5 knocks down (`(impact − 13) × 5.5`): 12 m ≈ 35 HP, 30 m ≈ 92 HP (g = 14.7).
+* `'fall'` damage over deep water is capped at 15 HP when the player is at the surface or the
+  `info.source` vehicle sits at water level (boat bail-outs; piers / bridge decks are no cushion). A ragdoll that
+  floats hands over to `swim` at swimming depth (never on the sea bed, ≤ 3 m under the surface).
+* Jump: low gravity (`moonGravity` ×0.28 or `G.physics.gravityScale` < 1) keeps the normal
+  take-off speed, so the apex grows ×1/scale (max ×6; no short-press jump cut then). Measured
+  apex: tap 0.57 m, hold 1.25 m, moon ability 4.6 m, sandbox moon (0.17) 7.6 m, superJump 10 m.
+* Swimming keeps the capsule feet `C.SWIM_DEPTH` (1.38 m) under the surface; the character is
+  lifted visually (`motion.swimLift`, damped): +1.0 m crawling (back at the surface, the
+  recovering arm above it), +0.66 m treading (head and shoulders out), 0 diving.
+
 ## Combat protocol
 
 The player owns the input side. Aim button held (touch: tap = sticky aim) → `aiming`, aim camera,
