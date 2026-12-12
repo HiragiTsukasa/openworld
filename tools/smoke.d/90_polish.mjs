@@ -4,7 +4,8 @@
 // price and balance after; an unaffordable one says why; cancel reopens the screen); a world
 // marker never covers the player (pins move / fade, edge chips slide off); button-only
 // mini-games hide the stick; sandbox build mode lays out without overlaps and pauses the door pill;
-// the new-game start pose frames the character clear of the starter car.
+// the new-game start pose frames the character clear of the starter car; an owned gadget in the
+// gun shop equips from its 装備する button.
 
 export const timeout = 420;
 
@@ -152,6 +153,47 @@ export default async (page, h) => {
     return { bad, jet: (G.gadgets.list.find((g) => g.id === 'jetpack') || {}).shortName, rpg: (G.weapons.defs.rpg || {}).shortName };
   });
   h.assert(names.bad.length === 0 && names.jet && names.rpg, 'every weapon / gadget has a short button name ' + JSON.stringify(names));
+
+  // ---- gun shop: an owned gadget's 装備する equips it; owned gadgets are never sold twice -----------
+  const gq = await h.evalG((G) => {
+    const o = {};
+    const Gd = G.gadgets;
+    Gd.unlock('boombox', { silent: true });
+    if (Gd.unequip) Gd.unequip();
+    const gun = (G.world.pois || []).find((p) => p.type === 'gun_shop');
+    const orig = G.ui.listPanel;
+    let lp = null;
+    G.ui.listPanel = function (op) {
+      lp = orig.call(this, op);
+      return lp;
+    };
+    try {
+      G.shops.open(gun || 'gun_shop', {});
+    } finally {
+      G.ui.listPanel = orig;
+    }
+    const tab = lp && [...lp.node.querySelectorAll('.mg-tab')].find((n) => /ガジェット/.test(n.textContent));
+    if (tab) tab.click();
+    G.debug.advance(0.2);
+    const row = lp && [...lp.node.querySelectorAll('.mg-row, .mg-card')].find((n) => /ラジカセ/.test(n.textContent));
+    o.sub = row ? row.textContent : null;
+    if (row) row.click();
+    G.debug.advance(0.2);
+    const m0 = G.economy.money;
+    const btn = lp && [...lp.node.querySelectorAll('.mg-btn, button')].find((n) => /装備する/.test(n.textContent));
+    o.btn = !!btn;
+    if (btn) btn.click();
+    G.debug.advance(0.2);
+    o.current = Gd.current;
+    o.paid = m0 - G.economy.money;
+    o.rebuy = G.shops.buy('gun_shop', 'gadget_boombox', { poi: gun });
+    if (G.ui.panelOpen) G.ui.closePanel();
+    if (Gd.unequip) Gd.unequip();
+    Gd.lock('boombox');
+    return o;
+  });
+  h.log('gadget equip ' + JSON.stringify(gq));
+  h.assert(gq.btn && gq.current === 'boombox' && gq.paid === 0 && gq.rebuy === false && /タップで装備/.test(gq.sub || ''), 'gun shop: 装備する on an owned gadget equips it, no charge, never sold twice ' + JSON.stringify(gq));
 
   // ---- 4: purchase confirm ---------------------------------------------------------------------------
   const b1 = await h.evalG((G) => {

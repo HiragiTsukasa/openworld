@@ -317,7 +317,9 @@ function gadgetRaw() {
     if (!g || typeof g.id !== 'string' || !(g.price > 0)) continue;
     const owned = !!g.owned;
     const equipped = owned && !!G.gadgets && G.gadgets.current === g.gadget;
-    out.push({ id: g.id, label: g.name || g.id, sub: equipped ? '所持中' : owned ? '所持中・タップで装備' : g.desc, desc: g.desc, icon: g.icon || 'gadget', price: g.price, owned, equipped, give: { item: g.id, n: 1 }, gadget: g.gadget });
+    // owned rows stay `disabled` for G.shops.buy (never sold twice); the panel row overrides it
+    // with its 装備する action (gadgetItems)
+    out.push({ id: g.id, label: g.name || g.id, sub: equipped ? '所持中' : owned ? '所持中・タップで装備' : g.desc, desc: g.desc, icon: g.icon || 'gadget', price: g.price, owned, equipped, disabled: owned, give: { item: g.id, n: 1 }, gadget: g.gadget });
   }
   // not yet owned first, cheapest first
   out.sort((a, b) => (a.owned ? 1 : 0) - (b.owned ? 1 : 0) || a.price - b.price);
