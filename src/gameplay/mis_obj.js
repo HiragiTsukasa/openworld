@@ -1005,16 +1005,74 @@ function mapOpen() {
   return typeof o === 'function' ? !!o.call(M) : !!o;
 }
 
+/** the map step's target (a place with `poi` from content poiSpot) → {x, z, name, poi} | null */
+function mapGoal(run, step) {
+  if (!step || !step.target) return null;
+  const pos = resolve(run, step.target);
+  if (!pos) return null;
+  const raw = typeof step.target === 'string' ? run.pos[step.target] : null;
+  const poi = raw && raw.poi ? raw.poi : null;
+  const name = (raw && raw.name) || (poi && poi.name) || step.label || '';
+  return { x: poi && Number.isFinite(poi.x) ? poi.x : pos.x, z: poi && Number.isFinite(poi.z) ? poi.z : pos.z, name, poi };
+}
+
+const MAP_GOAL_BLIP = 'mis_mapgoal';
+
+/** full-map view framing the player and the goal ({focus, zoom px/m, select}) */
+function mapFrame(goal) {
+  const P = playerRef();
+  const o = { focus: { x: goal.x, z: goal.z } };
+  if (goal.poi && goal.poi.id !== undefined) o.select = goal.poi.id;
+  if (P) {
+    const d = Math.hypot(goal.x - P.x, goal.z - P.z);
+    o.focus = { x: (goal.x + P.x) / 2, z: (goal.z + P.z) / 2 };
+    const W = (G.renderer && G.renderer.width) || 390;
+    const H = (G.renderer && G.renderer.height) || 844;
+    let z = (Math.min(W, H * 0.55) * 0.62) / Math.max(120, d);
+    if (Number.isInteger(z)) z += 0.001; // an integer is a zoom level preset, not px/m
+    o.zoom = Math.max(0.05, Math.min(1.2, z));
+  }
+  return o;
+}
+
 OBJ.map = {
-  text() {
-    return '地図を開いてピンを立てよう(左上のレーダーをタップ)';
+  text(run, st) {
+    const name = st && st.goal && st.goal.name;
+    return name ? '地図を開いて' + name + 'にピンを立てよう(左上のレーダーをタップ)' : '地図を開いてピンを立てよう(左上のレーダーをタップ)';
   },
-  start(run, st) {
+  start(run, st, step) {
     st.ok = false;
+    st.goal = mapGoal(run, step);
+    st.missT = -99;
+    const goal = st.goal;
+    const radius = Math.max(60, (step && step.radius) || 0);
     const fn = (w) => {
-      if (w && Number.isFinite(w.x)) st.ok = true;
+      if (!w || !Number.isFinite(w.x)) return;
+      // with a target only a pin at it (or its route: the map card's ここへ向かう) counts
+      if (goal && Math.hypot(w.x - goal.x, w.z - goal.z) > radius) {
+        const now = G.time ? G.time.now : 0;
+        if (now - st.missT > 2.5 && G.ui && G.ui.notify) {
+          st.missT = now;
+          safe(() => G.ui.notify('そこじゃない。光っている' + (goal.name || '目的地') + 'にピンを立てよう', { type: 'bad', icon: 'pin', duration: 2.5 }), 'mapMiss');
+        }
+        return;
+      }
+      st.ok = true;
     };
     st.off = G.events.on('ui:waypoint', fn);
+    if (!goal) return;
+    // the target blinks on the radar and the map, and the map opens framed on it (its card selected)
+    const MM = G.ui && G.ui.minimap;
+    if (MM && MM.addBlip) safe(() => MM.addBlip({ id: MAP_GOAL_BLIP, pos: { x: goal.x, z: goal.z }, icon: 'cart', color: '#FFD23F', label: goal.name || '', big: true, blink: true, edge: true }), 'mapGoalBlip');
+    const M = G.minimap;
+    if (M && typeof M.open === 'function') {
+      const orig = M.open;
+      const wrapped = function (opts) {
+        return orig.call(this, opts || mapFrame(goal));
+      };
+      st.mapOpen = { M, orig, wrapped, own: Object.prototype.hasOwnProperty.call(M, 'open') };
+      M.open = wrapped;
+    }
   },
   update(run, st) {
     if (!st.ok) return undefined;
@@ -1026,13 +1084,21 @@ OBJ.map = {
   end(run, st) {
     if (typeof st.off === 'function') st.off();
     st.off = null;
+    const w = st.mapOpen;
+    st.mapOpen = null;
+    if (w && w.M.open === w.wrapped) {
+      if (w.own) w.M.open = w.orig;
+      else delete w.M.open;
+    }
+    if (st.goal && G.ui && G.ui.minimap && G.ui.minimap.removeBlip) safe(() => G.ui.minimap.removeBlip(MAP_GOAL_BLIP), 'mapGoalBlipOff');
   },
   bot(run, st, step) {
     if (mapOpen()) {
       G.minimap.close();
       return;
     }
-    const pos = resolve(run, step.target) || playerRef();
+    const g = st.goal || mapGoal(run, step);
+    const pos = g || resolve(run, step.target) || playerRef();
     if (G.ui && G.ui.minimap && G.ui.minimap.setWaypoint) G.ui.minimap.setWaypoint(pos.x, pos.z);
   },
 };

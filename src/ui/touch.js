@@ -533,6 +533,39 @@ function fitPill(rec) {
   lb.classList.add('two');
 }
 
+/**
+ * round button label (パラシュート on the jump button): tighter tracking, then a smaller font
+ * (≥ 7.5 px), then a horizontal condense — never clipped. Measured on label change / show only.
+ */
+function fitRound(rec) {
+  const lb = rec.body && rec.body.querySelector('.lb');
+  if (!lb) return;
+  lb.style.letterSpacing = '';
+  lb.style.fontSize = '';
+  lb.style.maxWidth = '';
+  lb.style.transform = '';
+  if (!lb.textContent) return;
+  const cw = lb.clientWidth;
+  if (!cw) {
+    rec.fitPending = true;
+    return;
+  }
+  rec.fitPending = false;
+  if (lb.scrollWidth <= cw + 1) return;
+  lb.style.letterSpacing = '0';
+  let sw = lb.scrollWidth;
+  if (sw <= cw + 1) return;
+  const fs = parseFloat(getComputedStyle(lb).fontSize) || 10;
+  const f = Math.max(7.5, Math.floor(((fs * cw) / sw) * 2) / 2);
+  if (f < fs) lb.style.fontSize = f + 'px';
+  sw = lb.scrollWidth;
+  if (sw <= lb.clientWidth + 1) return;
+  // still too wide at the minimum size: let the box grow to the text and condense it back
+  const k = lb.clientWidth / sw;
+  lb.style.maxWidth = 'none';
+  lb.style.transform = 'scaleX(' + Math.max(0.6, k).toFixed(3) + ')';
+}
+
 function applyLabel(rec) {
   const d = rec.def;
   if (d.slot === 'slider') return;
@@ -549,13 +582,19 @@ function applyLabel(rec) {
       rec.body.innerHTML = '<span class="ic">' + icon(ic, px) + '</span><span class="lb">' + esc(label || '') + '</span>';
       fitPill(rec);
     }
-    else rec.body.innerHTML = icon(ic, Math.round(px * Math.min(1.15, geo.S))) + '<span class="lb">' + esc(label || '') + '</span>';
+    else {
+      rec.body.innerHTML = icon(ic, Math.round(px * Math.min(1.15, geo.S))) + '<span class="lb">' + esc(label || '') + '</span>';
+      fitRound(rec);
+    }
     rec.node.setAttribute('aria-label', label || d.id);
   }
   if (rec.shown !== show) {
     rec.shown = show;
     rec.node.classList.toggle('mg-hidden', !show);
-    if (show && rec.fitPending) fitPill(rec);
+    if (show && rec.fitPending) {
+      if (d.slot === 'pill') fitPill(rec);
+      else fitRound(rec);
+    }
     if (d.slot === 'pill' && cur && cur.recs.get(d.id) === rec) syncActOn();
     if (d.util !== undefined && cur && cur.recs.get(d.id) === rec) layoutUtil(cur);
   }

@@ -93,10 +93,16 @@ const CSS = `
 .mg-hintcard .tt{font:900 11.5px/1 var(--mg-font);letter-spacing:.28em;color:var(--mg-cyan);margin:3px 0 6px}
 .mg-hintcard .tx{font-size:14px;line-height:1.6;color:#eef1f8;line-break:strict;word-break:auto-phrase;text-wrap:pretty}
 /* the card body lets camera drags through (it can sit mid-screen on top of the bottom stack); only OK is tappable */
-.mg-hintcard .ok{flex:none;align-self:center;pointer-events:auto}
+.mg-hintcard .ok{flex:none;align-self:center;pointer-events:auto;min-height:44px;min-width:52px}
 .mg-hintcard .tm{position:absolute;left:0;bottom:0;height:3px;width:100%;transform-origin:left center;background:linear-gradient(90deg,var(--mg-cyan),var(--mg-coral))}
 @keyframes mg-hint-in{from{transform:translate(-50%,26px) scale(.96);opacity:0}to{transform:translate(-50%,0) scale(1);opacity:1}}
 @keyframes mg-hint-out{to{transform:translate(-50%,16px);opacity:0}}
+/* title screen tagline (menus.js): readable over the live city backdrop — a soft dark glass
+   capsule behind the text instead of a bare shadow */
+.mg-ts .mg-ts-tag{display:inline-block;padding:5px 14px 5px 16px;border-radius:999px;color:#fff;
+  background:linear-gradient(90deg,rgba(6,8,18,.32),rgba(6,8,18,.58) 22%,rgba(6,8,18,.58) 78%,rgba(6,8,18,.32));
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);
+  text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 10px rgba(0,0,0,.55)}
 `;
 
 const yen = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('ja-JP');

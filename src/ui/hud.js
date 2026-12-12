@@ -122,7 +122,8 @@ const CSS = `
 .mg-objective.mini .oi{width:22px;height:22px;margin-top:0}
 .mg-objective.mini .ol{display:none}
 .mg-objective.mini .ob{display:flex;align-items:baseline;gap:8px}
-.mg-objective.mini .ot{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the folded strip never cuts the objective: it wraps (phrase-aware) to a second line instead */
+.mg-objective.mini .ot{flex:1;min-width:0;font-size:13px;line-height:1.3;line-break:strict;word-break:auto-phrase;overflow-wrap:anywhere;text-wrap:pretty}
 .mg-objective.mini .os{flex:none;font:700 11.5px var(--mg-num);font-variant-numeric:tabular-nums;color:var(--mg-yellow)}
 .mg-objective.flash{animation:mg-obj-flash .9s}
 /* a big banner that cannot fit under the objective fades it for its duration */
@@ -226,7 +227,8 @@ const CSS = `
 .mg-prompt span{overflow:hidden;text-overflow:ellipsis}
 .mg-sub-line{position:absolute;left:50%;bottom:calc(var(--sab,0px) + var(--mg-ctl-h,80px) + var(--mg-bot-x,0px) + 14px);transform:translateX(-50%);
   width:max-content;max-width:calc(100% - 40px);text-align:center;padding:6px 14px;border-radius:10px;background:rgba(0,0,0,.55);
-  font-size:15px;line-height:1.5;font-weight:600;animation:mg-fade-in .2s}
+  font-size:15px;line-height:1.5;font-weight:600;animation:mg-fade-in .2s;
+  line-break:strict;word-break:auto-phrase;overflow-wrap:anywhere;text-wrap:balance}
 .mg-sub-line b{color:var(--mg-yellow);margin-right:6px}
 .mg-keys{position:absolute;left:12px;right:12px;margin:0 auto;width:fit-content;bottom:calc(var(--sab,0px) + 10px);display:flex;flex-wrap:wrap;justify-content:center;
   gap:4px 10px;max-width:calc(100% - 24px);padding:6px 12px;border-radius:12px;background:rgba(6,8,16,.5);font-size:11.5px;color:#dfe3ee;
@@ -964,7 +966,7 @@ function refreshHud() {
     S.weapon = wkey;
     if (changedWeapon) {
       N.weapon.firstChild.outerHTML = icon(weaponIcon(wid, def && def.icon), 22);
-      N.weaponName.textContent = def && def.name ? def.name : '素手';
+      N.weaponName.textContent = def && (def.shortName || def.name) ? def.shortName || def.name : '素手';
       S.weaponUntil = G.time.now + 3;
     }
     N.weaponAmmo.textContent = ammo;

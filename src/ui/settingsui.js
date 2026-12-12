@@ -38,6 +38,8 @@ const CSS = `
 .mg-set .mg-tab span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .mg-set .mg-tab svg{width:19px;height:19px}
 .mg-set-body{flex:1;min-height:0;padding-bottom:8px}
+/* descriptions under a setting wrap (phrase-aware) instead of cutting with "…" at 360 px */
+.mg-set .mg-row-sub{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.4;line-break:strict;word-break:auto-phrase;overflow-wrap:anywhere}
 .mg-set-sec{margin:16px 4px 8px;font:800 11.5px/1 var(--mg-font);letter-spacing:.22em;color:var(--mg-cyan);display:flex;align-items:center;gap:8px}
 .mg-set-sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(45,226,230,.35),transparent)}
 .mg-set-sec:first-child{margin-top:4px}

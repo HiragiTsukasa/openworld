@@ -413,6 +413,19 @@ export function buildInteractions(n, player) {
   if (!n.alive || n.vehicle || n.rag) return out;
   if (!n._itemDefs) n._itemDefs = makeDefs(n);
   const D = n._itemDefs;
+  if (!n.hired) {
+    // someone fighting the player (bat swing, 「かかってこい!」) offers nothing to say or buy; a
+    // fleeing / panicking one cannot be chatted up or hired
+    const tgt = n.act === 'fight' ? (n.actP && n.actP.target) || n.target : null;
+    const me = player || G.player;
+    if (tgt && me && (tgt === me || (me.vehicle && tgt === me.vehicle))) return out;
+    if (n.act === 'flee' || n.act === 'panic' || n.act === 'fight') {
+      if (n.call && n.call.started) out.push(D.stopCall);
+      if (!n.robbed && player && (player.aiming || playerWeaponType() === 'gun') && n.faction !== 'police') out.push(D.rob);
+      out.push(D.push);
+      return out;
+    }
+  }
   out.push(D.talk);
   if (n.call && n.call.started) out.push(D.stopCall);
   if (n.hired) {

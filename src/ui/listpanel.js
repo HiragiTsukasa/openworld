@@ -72,7 +72,8 @@ const CSS = `
 .mg-lp-buy .tot .p{font:900 22px var(--mg-num);color:var(--mg-money);font-variant-numeric:tabular-nums;white-space:nowrap}
 .mg-lp-buy .tot .p.no{color:var(--mg-bad)}
 .mg-lp-buy .mg-btn{min-width:46%}
-.mg-lp-note{font-size:12px;color:var(--mg-bad);font-weight:700;text-align:right;margin-top:-6px}
+.mg-lp-note{font-size:12px;color:var(--mg-bad);font-weight:700;text-align:right;margin-top:6px}
+.mg-lp-foot{flex:none;margin-top:8px;padding-top:10px;border-top:1px solid rgba(255,255,255,.07)}
 .mg-lp .mg-stepper{padding:0 2px;border-top:1px solid var(--mg-line);border-bottom:1px solid var(--mg-line)}
 .mg-lp-shake{animation:mg-lp-shake .35s}
 @keyframes mg-lp-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
@@ -145,23 +146,45 @@ export function fitText(node, minPx, wrap) {
   node.style.fontSize = '';
   const cw = node.clientWidth;
   if (!cw) return true;
-  let sw = node.scrollWidth;
-  if (sw <= cw + 1) return true;
+  const over = overflowPx(node);
+  if (over <= 0) return true;
   const min = minPx || 10;
   const fs = parseFloat(getComputedStyle(node).fontSize) || 14;
-  let f = Math.max(min, Math.floor(((fs * cw) / sw) * 2) / 2);
+  let f = Math.max(min, Math.floor(((fs * cw) / (cw + over)) * 2) / 2);
   node.style.fontSize = f + 'px';
-  for (let k = 0; k < 4 && node.scrollWidth > node.clientWidth + 1 && f > min; k++) {
+  for (let k = 0; k < 4 && overflowPx(node) > 0 && f > min; k++) {
     f = Math.max(min, f - 0.5);
     node.style.fontSize = f + 'px';
   }
-  sw = node.scrollWidth;
-  if (sw <= node.clientWidth + 1) return true;
+  if (overflowPx(node) <= 0) return true;
   if (wrap) {
     node.style.fontSize = Math.max(min, Math.min(fs, f + 1.5)) + 'px';
     node.classList.add('mg-fit-wrap');
   }
   return false;
+}
+
+let fitRange = null;
+/**
+ * overflowPx(node) → how many css px a single-line box's content is wider than its content box
+ * (0 when it fits). scrollWidth / clientWidth are rounded integers, so a text 0.2 px too wide
+ * reads as fitting while Chromium still draws its "…": the equal case is measured exactly.
+ * @param {HTMLElement} node
+ * @returns {number}
+ */
+export function overflowPx(node) {
+  if (!node || !node.isConnected) return 0;
+  const cw = node.clientWidth;
+  const sw = node.scrollWidth;
+  if (sw > cw + 1) return sw - cw;
+  if (sw < cw || !cw) return 0;
+  if (!fitRange) fitRange = document.createRange();
+  fitRange.selectNodeContents(node);
+  const tw = fitRange.getBoundingClientRect().width;
+  const cs = getComputedStyle(node);
+  const box = node.getBoundingClientRect().width - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0);
+  const d = tw - box;
+  return d > 0.05 ? d : 0;
 }
 
 const fitSeen = new WeakMap();
@@ -202,10 +225,18 @@ export function fitOverflow(root, opts) {
     // the condensed inner span is never fitted again (a host rule like `.x span{max-width}` would
     // otherwise match it and nest spans forever)
     if (!cw || node.classList.contains('mg-fit-in')) continue;
-    const wide = node.scrollWidth > cw + 1;
+    let wide = node.scrollWidth > cw + 1;
     const tall = !wide && node.scrollHeight > node.clientHeight + 2;
-    if (!wide && !tall) continue;
-    const cs = getComputedStyle(node);
+    let cs = null;
+    if (!wide && !tall) {
+      // a text box exactly full (scrollWidth == clientWidth) may still be cut by a sub-pixel:
+      // measured exactly, only for text leaves that cut with "…"
+      if (node.scrollWidth < cw || !node.firstChild || node.firstChild.nodeType !== 3) continue;
+      cs = getComputedStyle(node);
+      if (cs.textOverflow !== 'ellipsis' || overflowPx(node) <= 0) continue;
+      wide = true;
+    }
+    if (!cs) cs = getComputedStyle(node);
     const clamp = cs.webkitLineClamp && cs.webkitLineClamp !== 'none';
     if (wide ? cs.textOverflow !== 'ellipsis' : !clamp) continue;
     if (skip && node.matches(skip)) continue;
@@ -223,7 +254,7 @@ export function fitOverflow(root, opts) {
     const min = Math.max(minAbs, Math.round(fs * ratio * 2) / 2);
     if (fitText(node, min, false)) continue;
     if (node.childNodes.length === 1 && node.firstChild.nodeType === 3 && !node.matches(wrapSel)) {
-      const k = node.clientWidth / node.scrollWidth;
+      const k = node.clientWidth / (node.clientWidth + overflowPx(node));
       if (k >= 0.8) {
         const sp = document.createElement('span');
         sp.className = 'mg-fit-in';
@@ -326,6 +357,9 @@ export function registerListPanel() {
       }
       const scroller = el('div', { class: 'mg-scroll mg-sheet-body mg-lp-body' });
       root.appendChild(scroller);
+      // detail page: price + main action pinned under the scroller (never below the fold)
+      const foot = el('div', { class: 'mg-lp-foot mg-hidden' });
+      root.appendChild(foot);
 
       // studio drag area above the sheet (turns the model)
       let drag = null;
@@ -501,6 +535,8 @@ export function registerListPanel() {
         if (headIc) headIc.classList.remove('mg-hidden');
         if (tabsH) tabsH.node.classList.remove('mg-hidden');
         titleNode.textContent = o.title || '';
+        foot.textContent = '';
+        foot.classList.add('mg-hidden');
         renderItems();
         if (titleNode.isConnected && titleNode.clientWidth) fitTitle();
         else requestAnimationFrame(fitTitle);
@@ -573,12 +609,15 @@ export function registerListPanel() {
         }, { sound: false });
         // keep the "not enough money" feedback tappable: the button stays visible but greyed
         buy.appendChild(main);
-        d.appendChild(buy);
+        foot.textContent = '';
+        foot.appendChild(buy);
         const note = el('div', { class: 'mg-lp-note mg-hidden', text: 'お金が足りません(所持 ' + yen(money()) + ')' });
-        d.appendChild(note);
+        foot.appendChild(note);
+        foot.classList.remove('mg-hidden');
         refreshTotal();
         scroller.appendChild(d);
         fitSoon(d);
+        fitSoon(foot);
         scroller.scrollTop = 0;
         if (!keepQty) preview(it);
         requestAnimationFrame(fitDrag);

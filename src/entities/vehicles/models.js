@@ -17,7 +17,16 @@ import { buildSpecialVehicle } from './models_special.js';
 const warned = new Set();
 
 function resolveDef(id) {
-  let def = VEHICLE_DEFS[id];
+  // a record without a model id (an old save, a wreck / preview item with no `id`): the sedan,
+  // quietly — G.debug.log names it in dev builds; only a real unknown id is worth a warning
+  if (typeof id !== 'string' || !id) {
+    if (!warned.has('(none)')) {
+      warned.add('(none)');
+      if (G.debug && G.debug.log) G.debug.log('vehicleModels', 'createVehicleModel: no vehicle id (' + String(id) + '), sedan used');
+    }
+    return VEHICLE_DEFS.sedan;
+  }
+  let def = Object.prototype.hasOwnProperty.call(VEHICLE_DEFS, id) ? VEHICLE_DEFS[id] : null;
   if (!def) {
     if (!warned.has(id)) {
       warned.add(id);

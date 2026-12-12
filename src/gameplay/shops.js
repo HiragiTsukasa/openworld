@@ -316,15 +316,40 @@ function gadgetRaw() {
   for (const g of list) {
     if (!g || typeof g.id !== 'string' || !(g.price > 0)) continue;
     const owned = !!g.owned;
-    out.push({ id: g.id, label: g.name || g.id, sub: owned ? '所持中・ガジェットボタンで装備' : g.desc, desc: owned ? undefined : g.desc, icon: g.icon || 'gadget', price: g.price, owned, disabled: owned, give: { item: g.id, n: 1 }, gadget: g.gadget });
+    const equipped = owned && !!G.gadgets && G.gadgets.current === g.gadget;
+    out.push({ id: g.id, label: g.name || g.id, sub: equipped ? '装備中' : owned ? '所持中・タップで装備' : g.desc, desc: g.desc, icon: g.icon || 'gadget', price: g.price, owned, equipped, give: { item: g.id, n: 1 }, gadget: g.gadget });
   }
   // not yet owned first, cheapest first
   out.sort((a, b) => (a.owned ? 1 : 0) - (b.owned ? 1 : 0) || a.price - b.price);
   return out;
 }
 
+/**
+ * owned gadgets: 装備する really equips (G.gadgets.equip), with a toast; the equipped one shows
+ * 装備中 (disabled). Not owned: the normal purchase row.
+ */
 function gadgetItems(poi, handle) {
-  return gadgetRaw().map((it) => itemRow('gun_shop', it, poi, handle));
+  return gadgetRaw().map((it) => {
+    if (!it.owned) return itemRow('gun_shop', it, poi, handle);
+    return itemRow('gun_shop', it, poi, handle, {
+      equipped: it.equipped,
+      disabled: it.equipped,
+      equippedLabel: '装備中',
+      actionLabel: it.equipped ? undefined : '装備する',
+      action: () => {
+        const Gd = G.gadgets;
+        let ok = false;
+        try {
+          ok = !!(Gd && typeof Gd.equip === 'function' && Gd.equip(it.gadget));
+        } catch (err) {
+          reportError(err, 'shops', 'gadgets.equip');
+        }
+        if (G.ui && G.ui.notify) G.ui.notify(ok ? it.label + 'を装備した' : 'いまは装備できません', { type: ok ? 'good' : 'bad', icon: it.icon || 'gadget', duration: 2.5 });
+        if (handle.h && handle.refreshItems) handle.refreshItems();
+        return ok;
+      },
+    });
+  });
 }
 
 function hospitalRaw() {

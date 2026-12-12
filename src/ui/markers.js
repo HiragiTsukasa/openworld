@@ -34,6 +34,10 @@ const CSS = `
 /* the pin would sit on the player character (screen centre): faded, text hidden */
 .mg-marker.occ{opacity:.16}
 .mg-marker.occ .mk-lbl,.mg-marker.occ .mk-dst{visibility:hidden}
+/* decluttered: another chip with a higher priority (objective, nearer) holds this screen spot;
+   only the pin shows (text keeps its layout box, so the chip size stays measurable) */
+.mg-marker.crowd{opacity:.5}
+.mg-marker.crowd .mk-lbl,.mg-marker.crowd .mk-dst{visibility:hidden}
 .mg-bubble{position:absolute;left:0;top:0;max-width:200px;padding:7px 11px;border-radius:14px;background:#fbfcff;color:#141722;
   font:700 13px/1.4 var(--mg-font);box-shadow:0 4px 14px rgba(0,0,0,.35);text-align:center;white-space:normal;word-break:break-word;
   will-change:transform,opacity;transform-origin:50% 100%}
@@ -73,6 +77,16 @@ let lockNode = null;
 let lockBar = null;
 const lock = { manual: null, target: null, size: -1, x: -1e4, y: -1e4, hp: -1 };
 const view = { w: 390, h: 844, top: 120, bottom: 220 };
+/** markers shown this frame (declutter pass), reused */
+const visList = [];
+/** screen boxes of the chips that show text this frame: x0, y0, x1, y1 per chip (reused) */
+const MAX_BOX = 64;
+const boxes = new Float32Array(MAX_BOX * 4);
+let nBoxes = 0;
+/** distance text, same source and rounding as the mission objective (player → target, flat) */
+export function distText(d) {
+  return d >= 1000 ? (d / 1000).toFixed(d >= 10000 ? 0 : 1) + 'km' : Math.round(d) + 'm';
+}
 /** local PRNG (cosmetic jitter never consumes the seeded gameplay Math.random) */
 let prng = 0x2545f491;
 function rand() {
@@ -350,6 +364,8 @@ function frame() {
   const stBot = st && st.stackTop > view.h * 0.4 && st.stackTop <= view.h ? view.h - st.stackTop + 10 : 0;
   view.bottom = stBot > 0 ? Math.min(view.h * 0.5, stBot) : Math.min(view.h * 0.42, (G.touch && G.touch.clusterHeight ? G.touch.clusterHeight : 120) + 40);
   const bannerUp = !!ui.bannerShown;
+  visList.length = 0;
+  nBoxes = 0;
   cam.updateMatrixWorld();
   _cam.setFromMatrixPosition(cam.matrixWorld);
   const now = G.time.now;
@@ -429,6 +445,7 @@ function frame() {
     if (edge !== m.isEdge) {
       m.isEdge = edge;
       m.node.classList.toggle('edge', edge);
+      m.bw = 0;
     }
     if (edge) {
       const a = Math.round(ang);
@@ -453,7 +470,8 @@ function frame() {
         m.isOcc = eocc;
         m.node.classList.toggle('occ', eocc);
       }
-      place(m.node, m, ex, scr.y, 'translate(-50%,-50%)');
+      m.tx = ex;
+      m.ty = scr.y;
     } else {
       // a pin (anchored bottom-centre, ~44 × 70 px with label / distance) that would cover the
       // player character: a far one moves up above the head, the one the player stands at (or one
@@ -470,7 +488,8 @@ function frame() {
         m.isOcc = occ;
         m.node.classList.toggle('occ', occ);
       }
-      place(m.node, m, scr.x, y, 'translate(-50%,-100%)');
+      m.tx = scr.x;
+      m.ty = y;
     }
     // near = the player stands at it (its contextual button names it): pin only, faded
     const pl = G.player && G.player.pos;
@@ -478,15 +497,21 @@ function frame() {
     if (near !== m.isNear) {
       m.isNear = near;
       m.node.classList.toggle('near', near);
+      m.bw = 0;
     }
+    // the chip's distance is the objective's: flat distance from the player (or the vehicle)
+    const pv = G.player && G.player.vehicle && G.player.vehicle.pos ? G.player.vehicle.pos : pl;
+    m.pd = pv ? Math.hypot(_p.x - pv.x, _p.z - pv.z) : dist;
     if (m.distNode) {
-      const dtxt = dist >= 1000 ? (dist / 1000).toFixed(dist >= 10000 ? 0 : 1) + ' km' : Math.round(dist) + ' m';
+      const dtxt = distText(m.pd);
       if (dtxt !== m.dtxt) {
         m.dtxt = dtxt;
         m.distNode.textContent = dtxt;
       }
     }
+    visList.push(m);
   });
+  declutter();
 
   // ---- bubbles: only the nearest two on screen (the farther one stacks above the nearer when they
   // would overlap); all fade out while a banner holds the stage
@@ -558,6 +583,16 @@ function frame() {
     }
     if (b.y - bh < bTop) b.y = bTop + bh;
     b.x = Math.max(hw, Math.min(view.w - hw, b.x));
+    // never over a marker chip's text (the mission giver's name / distance): lift above it, or hide
+    const hit = boxHit(b.x - hw + 6, b.y - bh, b.x + hw - 6, b.y, 2);
+    if (hit >= 0) {
+      const ny = boxes[hit * 4 + 1] - 4;
+      if (ny - bh < bTop || boxHit(b.x - hw + 6, ny - bh, b.x + hw - 6, ny, 2) >= 0) {
+        show(b, false);
+        continue;
+      }
+      b.y = ny;
+    }
     place(b.node, b, b.x, b.y, 'translate(-50%,-100%) scale(' + b.s.toFixed(2) + ')');
     const left = b.expire - now;
     const op = left < 0.35 ? Math.round((left / 0.35) * 10) / 10 : 1;
@@ -594,6 +629,77 @@ function frame() {
 
   // ---- lock-on brackets
   lockFrame(cam, hidden);
+}
+
+/** index of the first text chip box overlapping the rect (grown by `pad` px), or -1 */
+function boxHit(x0, y0, x1, y1, pad) {
+  for (let i = 0; i < nBoxes; i++) {
+    const k = i * 4;
+    if (x0 - pad < boxes[k + 2] && x1 + pad > boxes[k] && y0 - pad < boxes[k + 3] && y1 + pad > boxes[k + 1]) return i;
+  }
+  return -1;
+}
+
+function byPriority(a, b) {
+  return b.prio - a.prio || a.pd - b.pd;
+}
+
+/**
+ * Screen-space declutter of the chips shown this frame: in priority order (objective /
+ * destination, mission givers, then nearer first) each chip that shows text claims its box; a
+ * later chip that would overlap one slides along the screen edge (edge chips) or keeps only its
+ * pin (class `crowd`, text hidden) — two labels are never drawn on top of each other.
+ */
+function declutter() {
+  if (visList.length > 1) visList.sort(byPriority);
+  const yMin = view.top + 26;
+  const yMax = Math.max(yMin, view.h - view.bottom - 26);
+  for (let i = 0; i < visList.length; i++) {
+    const m = visList[i];
+    const edge = m.isEdge;
+    let x = m.tx;
+    let y = m.ty;
+    let crowd = false;
+    if (!m.isOcc && !m.isNear) {
+      if (!m.bw) {
+        // one layout read per size change (label / edge / near), never per frame
+        m.bw = m.node.offsetWidth || 44;
+        m.bh = m.node.offsetHeight || 56;
+      }
+      const hw = m.bw / 2;
+      const top = edge ? m.bh / 2 : m.bh;
+      const bot = edge ? m.bh / 2 : 0;
+      const pad = m.isCrowd ? 6 : 2; // hysteresis: a crowded chip needs a little more room to come back
+      if (boxHit(x - hw, y - top, x + hw, y + bot, pad) >= 0) {
+        crowd = true;
+        if (edge) {
+          // slide along the edge: below, above, then further out
+          const step = m.bh + 4;
+          for (let k = 1; k <= 4 && crowd; k++) {
+            const ny = y + (k & 1 ? 1 : -1) * Math.ceil(k / 2) * step;
+            if (ny < yMin || ny > yMax) continue;
+            if (boxHit(x - hw, ny - top, x + hw, ny + bot, pad) < 0) {
+              y = ny;
+              crowd = false;
+            }
+          }
+        }
+      }
+      if (!crowd && nBoxes < MAX_BOX) {
+        const k = nBoxes * 4;
+        boxes[k] = x - hw;
+        boxes[k + 1] = y - top;
+        boxes[k + 2] = x + hw;
+        boxes[k + 3] = y + bot;
+        nBoxes++;
+      }
+    }
+    if (crowd !== m.isCrowd) {
+      m.isCrowd = crowd;
+      m.node.classList.toggle('crowd', crowd);
+    }
+    place(m.node, m, x, y, edge ? 'translate(-50%,-50%)' : 'translate(-50%,-100%)');
+  }
 }
 
 function lockFrame(cam, hidden) {
@@ -654,10 +760,13 @@ const markerApi = {
   markers,
   /**
    * add({id, pos | entity, icon='pin', color='#FFD23F', label, beam, ring, radius, height=2.4,
-   * distance=true, edge=true, minDist=6, maxDist=6000, keepDead}) → id. Screen pin with label +
-   * distance (clamped to the screen edge with an arrow when off-screen; `edge:false` hides it
-   * instead); `beam: true` adds the 3D objective beam + pulsing ground ring of `radius` m.
-   * Replaces a marker with the same id.
+   * distance=true, edge=true, minDist=6, maxDist=6000, keepDead, priority}) → id. Screen pin with
+   * label + distance (clamped to the screen edge with an arrow when off-screen; `edge:false` hides
+   * it instead); `beam: true` adds the 3D objective beam + pulsing ground ring of `radius` m.
+   * The distance is the flat player (vehicle) → target distance, formatted like the objective
+   * card ('8m', '1.2km'). Overlapping chips are decluttered by `priority` (default: destination 3,
+   * beams 2, others 1; ties: nearer first): the lower one slides along the edge or shows only its
+   * pin. Replaces a marker with the same id.
    */
   add(marker) {
     if (!marker) return '';
@@ -680,7 +789,10 @@ const markerApi = {
     worldLayer.appendChild(node);
     const rec = {
       id: marker.id, pos: marker.pos, entity: marker.entity, icon: marker.icon || 'pin', color, label: marker.label || '',
-      node, arrow, distNode, dtxt: '', vis: false, isEdge: false, isNear: false, isOcc: false, ang: 9999, sx: -1e4, sy: -1e4, smode: '',
+      node, arrow, distNode, dtxt: '', vis: false, isEdge: false, isNear: false, isOcc: false, isCrowd: false, ang: 9999, sx: -1e4, sy: -1e4, smode: '',
+      tx: 0, ty: 0, pd: 0, bw: 0, bh: 0,
+      // declutter order: destination 3, other objective beams 2, explicit `priority`, else 1
+      prio: Number.isFinite(marker.priority) ? marker.priority : marker.id === DEST_ID ? 3 : marker.beam ? 2 : 1,
       height: marker.height !== undefined ? marker.height : marker.entity ? 2.4 : 2.2,
       edge: marker.edge !== false, minDist: marker.minDist > 0 ? marker.minDist : 6, maxDist: marker.maxDist > 0 ? marker.maxDist : 6000,
       keepDead: marker.keepDead !== false, beam: null, ring: null, radius: 0, fxRange: marker.fxRange > 0 ? marker.fxRange : 1400,

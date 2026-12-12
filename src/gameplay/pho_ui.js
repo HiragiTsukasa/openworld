@@ -647,7 +647,14 @@ export function buildUI(photo) {
       o.appendChild(el('div', { class: 'cap', html: icon('info', 15) + '<span>画像を<b>長押し</b>すると保存・共有できます</span>' }));
       if (shot.subjects && shot.subjects.length) {
         const sj = el('div', { class: 'pho-subj' });
-        for (const s of shot.subjects.slice(0, 6)) sj.appendChild(el('span', { text: s.name }));
+        // one tag per name (two parking lots with the same name are one tag)
+        const seen = new Set();
+        for (const s of shot.subjects) {
+          if (!s || !s.name || seen.has(s.name)) continue;
+          seen.add(s.name);
+          sj.appendChild(el('span', { text: s.name }));
+          if (seen.size >= 6) break;
+        }
         o.appendChild(sj);
       }
       const btns = el('div', { class: 'btns' });

@@ -214,7 +214,10 @@ export const photo = registerSystem({
       if (opts && opts.selfie) this.setLook({ selfie: true });
       if (opts && opts.gallery && this.gallery.length && S.ui.showGallery) S.ui.showGallery();
       G.events.emit('photo:enter', {});
-      if (G.ui && G.ui.hint) G.ui.hint('photo_intro', 'ドラッグで向きを変え、左下のスティックで移動。下のタブでフィルター・ポーズ・装飾を選んでシャッター!', { title: 'フォトモード', icon: 'camera', context: 'photo', while: () => !!(G.photo && G.photo.active) });
+      // name the real move control: photo mode's own 「移動」 stick on the left (touch) or WASD
+      const touchUI = !!(G.input && G.input.isTouch) || !!(G.touch && G.touch.enabled);
+      const moveTxt = touchUI ? '左の「移動」スティックで移動' : 'WASDキーで移動';
+      if (G.ui && G.ui.hint) G.ui.hint('photo_intro', 'ドラッグで向きを変え、' + moveTxt + '。下のタブでフィルター・ポーズ・装飾を選んでシャッター!', { title: 'フォトモード', icon: 'camera', context: 'photo', while: () => !!(G.photo && G.photo.active) });
       return true;
     } catch (err) {
       reportError(err, 'photo', 'enter');
@@ -701,11 +704,22 @@ export const photo = registerSystem({
       const range = o.range > 0 ? o.range : 160;
       const minCov = Number.isFinite(o.minCoverage) ? o.minCoverage : 0.0004;
       const types = o.types || null;
+      // inside a room the photo only shows that room: subjects elsewhere (the street through a
+      // wall, neighbouring POIs) are not "in the frame"
+      const IN = G.interiors;
+      let room = null;
+      try {
+        room = IN && typeof IN.at === 'function' ? IN.at(camPos) : null;
+      } catch (_) {
+        room = null;
+      }
       const add = (entity, poi, type, kind, name, x, y, z, radius) => {
         if (types && types.indexOf(type) < 0) return;
         _v.set(x, y, z);
         R.worldToScreen(_v, _sc);
         if (_sc.z > 1) return;
+        // the subject's centre must be inside the frame (a big disc only grazing the edge is not "in" it)
+        if (_sc.x < 0 || _sc.x > W || _sc.y < 0 || _sc.y > H) return;
         const dist = camPos.distanceTo(_v);
         if (dist < 0.2) return;
         const rpx = (radius / (dist * tanH)) * (H / 2);
@@ -726,6 +740,7 @@ export const photo = registerSystem({
         for (const e of _ents) {
           if (e.type === 'player' && (this.look.hidePlayer && this.active)) continue;
           if (e.alive === false && e.type !== 'vehicle') continue;
+          if (room && IN.at(e.pos) !== room) continue;
           const t = e.type;
           const person = t === 'npc' || t === 'player';
           const r = person ? 0.95 * (e.scale || 1) : t === 'vehicle' ? Math.max(1.4, (e.def && e.def.dims ? e.def.dims.length * 0.5 : e.radius || 2)) : Math.max(0.3, e.radius || 0.5);
@@ -739,6 +754,7 @@ export const photo = registerSystem({
       if (o.pois !== false && G.world && G.world.poisNear) {
         const list = G.world.poisNear(camPos.x, camPos.z, 900) || [];
         for (const poi of list) {
+          if (room && room.poi !== poi && !(room.poi && poi.id !== undefined && room.poi.id === poi.id)) continue;
           const size = POI_SIZE[poi.type] || 8;
           if (Math.hypot(poi.x - camPos.x, poi.z - camPos.z) < size * 1.6) continue;
           const py = Number.isFinite(poi.y) ? poi.y : G.world.heightAt ? G.world.heightAt(poi.x, poi.z) : 0;

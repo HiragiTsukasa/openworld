@@ -389,6 +389,7 @@ export function registerApp(sys) {
               if (b) {
                 b.dataset.act = 'mission_abort';
                 b.style.marginTop = '4px';
+                b.style.minHeight = '44px'; // touch target (≥ 44 px)
                 node.appendChild(b);
               }
             }
