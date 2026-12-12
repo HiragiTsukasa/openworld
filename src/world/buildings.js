@@ -28,7 +28,6 @@ export { LANDMARK_POI_TYPES };
 const CHUNK = CONFIG.CHUNK || 256;
 const HALF = CONFIG.WORLD_HALF || 8192;
 const NCH = Math.round((HALF * 2) / CHUNK);
-const REGION = 4; // far skyline region = 4 x 4 chunks
 const MAX_FACADES = 3;
 const WIN_SHELL_K = 0.62; // night window level of LOD1 shells / far skyline
 const SMALL_BUCKET = 1800; // indices (600 triangles)
@@ -53,6 +52,9 @@ const facMats = new Map(); // facade id → {mat (owned clone), src (shared G.ma
 let shellU = null;
 let farGroup = null;
 let farMeshes = [];
+/** far skyline BatchedMesh (one instance per chunk with buildings) and chunk key → instance id */
+let farBatch = null;
+const farInst = new Map();
 let lights = null;
 let allBuildings = [];
 let farReady = false;
@@ -523,6 +525,9 @@ function setMask(key, on) {
     shellU.maskData[key] = v;
     shellU.uMask.value.needsUpdate = true;
   }
+  // the far skyline chunk is not drawn at all while its near buildings stand
+  const id = farBatch ? farInst.get(key) : undefined;
+  if (id !== undefined) farBatch.setVisibleAt(id, !on);
 }
 
 function addMesh(chunk, list, geo, mat, shadow) {
@@ -1204,33 +1209,37 @@ function onCollision(e) {
 function* buildFar() {
   const W = G.world;
   if (!W || typeof W.lotsInChunk !== 'function') return;
-  const regions = new Map();
+  // one geometry per chunk (chunk-local vertices), all of them in one BatchedMesh: one draw call,
+  // culled per chunk against the view, and chunks whose near buildings stand are left out of the
+  // draw (setMask) instead of being collapsed in the vertex shader. (The 4 × 4-chunk regions were
+  // 16+ draw calls drawn in full, the masked near chunks included.)
+  const parts = [];
   const B = new Builder();
   const lightPos = [];
   let t0 = performance.now();
+  let nv = 0;
+  let ni = 0;
   for (let cx = 0; cx < NCH; cx++) {
     for (let cz = 0; cz < NCH; cz++) {
       const lots = W.lotsInChunk(cx, cz);
       if (!lots || !lots.length) continue;
-      const rk = Math.floor(cx / REGION) * 64 + Math.floor(cz / REGION);
-      let reg = regions.get(rk);
+      const ox = cx * CHUNK - HALF;
+      const oz = cz * CHUNK - HALF;
+      let bucket = null;
       for (let i = 0; i < lots.length; i++) {
         const lot = lots[i];
         if (!lot || isLandmarkLot(lot) || !(lot.w > 0)) continue;
         const plan = getPlan(lot);
         if (!plan.buildings.length) continue;
-        if (!reg) {
-          reg = { bucket: new Bucket('far', true), ox: Math.floor(cx / REGION) * REGION * CHUNK - HALF, oz: Math.floor(cz / REGION) * REGION * CHUNK - HALF };
-          regions.set(rk, reg);
-        }
-        B.setFrame(lot.cx - reg.ox, lot.y, lot.cz - reg.oz, lot.yaw);
+        if (!bucket) bucket = new Bucket('far', true);
+        B.setFrame(lot.cx - ox, lot.y, lot.cz - oz, lot.yaw);
         B.wChunk = cx * 64 + cz;
         const c = Math.cos(lot.yaw);
         const s = Math.sin(lot.yaw);
         for (const b of plan.buildings) {
           allBuildings.push(b);
           for (const p of b.parts) if (p.fac >= 0) facadeUsed[p.fac] = 1;
-          shellBuilding(B, reg.bucket, b, true, metrics, col);
+          shellBuilding(B, bucket, b, true, metrics, col);
           warningLights(b, (x, y, z) => {
             lightPos.push(lot.cx + x * c + z * s, lot.y + y, lot.cz - x * s + z * c);
           });
@@ -1240,28 +1249,52 @@ function* buildFar() {
           t0 = performance.now();
         }
       }
+      const geo = bucket ? bucket.toGeometry() : null;
+      if (geo) {
+        parts.push({ key: cx * 64 + cz, ox, oz, geo });
+        nv += geo.attributes.position.count;
+        ni += geo.index.count;
+      }
     }
   }
-  // meshes
+  // mesh
   if (!farGroup) {
     farGroup = new THREE.Group();
     farGroup.name = 'buildings:far';
     farGroup.matrixAutoUpdate = false;
     G.scene.add(farGroup);
   }
-  for (const reg of regions.values()) {
-    const geo = reg.bucket.toGeometry();
-    if (!geo) continue;
-    const mesh = new THREE.Mesh(geo, mats.shell);
-    mesh.position.set(reg.ox, 0, reg.oz);
-    mesh.matrixAutoUpdate = false;
-    mesh.updateMatrix();
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    mesh.name = 'buildings:far';
-    farGroup.add(mesh);
-    farMeshes.push(mesh);
-    yield;
+  if (farBatch) {
+    // (a rebuild replaces the old batch)
+    if (farBatch.parent) farBatch.parent.remove(farBatch);
+    farBatch.dispose();
+    farMeshes = farMeshes.filter((m) => m !== farBatch);
+    farBatch = null;
+    farInst.clear();
+  }
+  if (parts.length) {
+    const batch = new THREE.BatchedMesh(parts.length, nv, ni, mats.shell);
+    batch.name = 'buildings:far';
+    batch.frustumCulled = false;
+    batch.perObjectFrustumCulled = true;
+    batch.sortObjects = false;
+    batch.matrixAutoUpdate = false;
+    batch.castShadow = false;
+    batch.receiveShadow = false;
+    const m4 = new THREE.Matrix4();
+    for (let i = 0; i < parts.length; i++) {
+      const pt = parts[i];
+      const id = batch.addInstance(batch.addGeometry(pt.geo));
+      batch.setMatrixAt(id, m4.makeTranslation(pt.ox, 0, pt.oz));
+      farInst.set(pt.key, id);
+      if (shellU && shellU.maskData[pt.key] > 0) batch.setVisibleAt(id, false);
+      pt.geo.dispose();
+      parts[i] = null;
+      if ((i & 63) === 63) yield;
+    }
+    farGroup.add(batch);
+    farMeshes.push(batch);
+    farBatch = batch;
   }
   buildLights(lightPos);
   farReady = true;
