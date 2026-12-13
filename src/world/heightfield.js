@@ -13,6 +13,7 @@
 import { CONFIG } from '../core/config.js';
 import { createNoise } from './wnoise.js';
 import * as I from './island.js';
+import { due } from './slice.js';
 
 const HALF = CONFIG.WORLD_HALF;
 const SIZE = CONFIG.WORLD_SIZE;
@@ -70,6 +71,8 @@ export const state = {
   /** main coast outline flat (smoothed) + islet outlines */
   outlines: [],
   stats: { ms: 0, land: 0, maxH: 0, peak: 0 },
+  /** how the synthesis ran: workers started / ready, bands in total / delivered by workers */
+  gen: { workers: 0, ready: 0, bands: 0, workerBands: 0 },
   /** bumps on every change of the final height function (flattener) */
   version: 0,
 };
@@ -222,8 +225,8 @@ function ridgeEnvelope(x, z) {
   return best;
 }
 
-function* buildCoast() {
-  const mask = new Uint8Array(MN * MN);
+/** the coast outlines (main island + islets) → state.outlines; returns the polygons */
+function coastOutlines() {
   const main = I.smoothClosed(I.MAIN_COAST, 60);
   const polys = [main];
   state.outlines = [{ id: 'main', pts: main }];
@@ -232,9 +235,15 @@ function* buildCoast() {
     polys.push(pts);
     state.outlines.push({ id: islet.id, pts });
   }
+  return polys;
+}
+
+function* buildCoast() {
+  const mask = new Uint8Array(MN * MN);
+  const polys = coastOutlines();
   I.rasterPolys(mask, MN, MS, polys, 1);
   yield;
-  const sd = I.signedDistance(mask, MN, MS);
+  const sd = yield* I.signedDistanceSliced(mask, MN, MS);
   yield;
   // light blur to remove raster steps
   const tmp = new Float32Array(sd.length);
@@ -254,7 +263,8 @@ function* buildCoast() {
   const lake = I.smoothClosed(I.LAKE.outline, 30);
   state.lakeOutline = lake;
   I.rasterPolys(lmask, MN, MS, [lake], 1);
-  state.lake = I.signedDistance(lmask, MN, MS);
+  yield;
+  state.lake = yield* I.signedDistanceSliced(lmask, MN, MS);
   yield;
 }
 
@@ -344,7 +354,7 @@ function* buildRegions() {
       ch[CH.WET][o] = blobMax(x, z, I.WETLANDS);
       ch[CH.CITY][o] = 0;
     }
-    if ((iz & 15) === 15) yield;
+    if (due()) yield;
   }
   // city weight: distance-blurred inside of CITY_BOUNDS
   const cityMask = new Uint8Array(RN * RN);
@@ -660,7 +670,7 @@ function* carveRivers() {
           }
         }
       }
-      if ((i & 31) === 31) yield;
+      if (due()) yield;
     }
     for (let iz = iz0; iz <= iz1; iz++) {
       for (let ix = ix0; ix <= ix1; ix++) {
@@ -689,7 +699,7 @@ function* carveRivers() {
         }
         H[g] = h;
       }
-      if ((iz & 63) === 63) yield;
+      if (due()) yield;
     }
   }
 }
@@ -743,7 +753,7 @@ function* carveLake() {
         H[g] = h;
       }
     }
-    if ((iz & 31) === 31) yield;
+    if (due()) yield;
   }
   // channel from the lake edge to the dam axis
   const dx = Math.sin(D.yaw);
@@ -936,40 +946,92 @@ function* buildDistricts() {
       if (id === 255) id = voronoi(nature, wx, wz);
       grid[o] = id;
     }
-    if ((iz & 31) === 31) yield;
+    if (due()) yield;
   }
   state.district = grid;
+}
+
+let districtBake = null;
+let districtSeed = -1;
+
+/**
+ * useDistrictGrid(grid: Uint8Array DN² | null, seed) — a recorded district grid for `seed`
+ * (world bake, see bake.js): the running / next build() of that seed takes it instead of
+ * computing it. Call before the build reaches its last step; ignored when it does not fit.
+ */
+export function useDistrictGrid(grid, seed) {
+  districtBake = grid && grid.length === DN * DN ? grid : null;
+  districtSeed = seed >>> 0;
 }
 
 // ------------------------------------------------------------------------------------------------
 // build
 // ------------------------------------------------------------------------------------------------
 
+/** token yielded by build() while it waits for worker results (the driver must not spin on it) */
+export const WAIT = { wait: true };
+/** rows per work band of the synthesis pass */
+export const BAND_ROWS = 64;
+
 /**
- * build(seed) → generator; yields progress fractions (0..1). After completion `state.ready`.
+ * prepare(seed) → generator: the noise set and the macro grids (coast / lake distances, region
+ * channels, canyon) — everything the synthesis of a grid row needs. Used by build() and by the
+ * synthesis workers (hf_worker.js).
  */
-export function* build(seed) {
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+export function* prepare(seed) {
   state.ready = false;
   state.seed = seed >>> 0;
   N = { a: createNoise(seed ^ 0x51a7), b: createNoise(seed ^ 0x7e11) };
-  tiles.clear();
-  lastKey = -1;
-  lastTile = null;
+  clearTiles();
   yield 0;
   yield* buildCoast();
   yield 0.04;
   yield* buildRegions();
   yield 0.1;
   buildCanyon();
-  const H = new Float32Array(GN * GN);
-  state.H = H;
-  // main synthesis pass (rows; yields every 8 rows)
+  yield;
+}
+
+/**
+ * macroTables() → copies of the macro grids prepare() built: {coast, lake, ch} (a synthesis
+ * worker hands them to the main thread, which then does not have to compute them again)
+ */
+export function macroTables() {
+  return { coast: state.coast.slice(), lake: state.lake.slice(), ch: state.ch.map((c) => c.slice()) };
+}
+
+/**
+ * adoptMacro(seed, tables) → true when the macro grids of macroTables() (same seed, same code,
+ * same engine: the same bits) were installed instead of running prepare(); the cheap parts
+ * (noise set, outlines, canyon) are built here.
+ */
+function adoptMacro(seed, t) {
+  const grid = (a, n) => a instanceof Float32Array && a.length === n;
+  if (!t || !grid(t.coast, MN * MN) || !grid(t.lake, MN * MN) || !Array.isArray(t.ch) || t.ch.length !== NCH) return false;
+  for (let c = 0; c < NCH; c++) if (!grid(t.ch[c], RN * RN)) return false;
+  state.ready = false;
+  state.seed = seed >>> 0;
+  N = { a: createNoise(seed ^ 0x51a7), b: createNoise(seed ^ 0x7e11) };
+  clearTiles();
+  coastOutlines();
+  state.coast = t.coast;
+  state.lakeOutline = I.smoothClosed(I.LAKE.outline, 30);
+  state.lake = t.lake;
+  state.ch = t.ch;
+  buildCanyon();
+  return true;
+}
+
+/**
+ * synthRows(out, o0, iz0, iz1, acc) — natural heights (canyon carved) of the grid rows
+ * [iz0, iz1) into out, row iz0 at offset o0; acc.land / acc.maxH accumulate the statistics.
+ */
+export function synthRows(out, o0, iz0, iz1, acc) {
   let land = 0;
-  let maxH = -Infinity;
-  for (let iz = 0; iz < GN; iz++) {
+  let maxH = acc.maxH;
+  for (let iz = iz0; iz < iz1; iz++) {
     const z = iz * GS - HALF;
-    const row = iz * GN;
+    const row = o0 + (iz - iz0) * GN;
     for (let ix = 0; ix < GN; ix++) {
       const x = ix * GS - HALF;
       let h = natural(x, z);
@@ -978,18 +1040,131 @@ export function* build(seed) {
         land++;
         if (h > maxH) maxH = h;
       }
-      H[row + ix] = h;
+      out[row + ix] = h;
     }
-    if ((iz & 7) === 7) yield 0.1 + 0.72 * (iz / GN);
   }
+  acc.land += land;
+  acc.maxH = maxH;
+}
+
+/**
+ * build(seed, makePool?) → generator; yields progress fractions (0..1) or WAIT (parked until
+ * worker results arrive). After completion `state.ready`. `makePool(seed, rows, bandRows, H,
+ * rowLen)` may return a worker pool (hf_pool.js) that computes bands of rows in parallel; the
+ * result is the same with or without it.
+ */
+/** grid rows per step of the main-thread synthesis (a row = 2049 points; canyon rows cost most) */
+const STEP_ROWS = 1;
+
+export function* build(seed, makePool) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const H = new Float32Array(GN * GN);
+  // (the workers start first: they build their own macro grids while this thread builds its)
+  let pool = null;
+  try {
+    pool = makePool ? makePool(seed >>> 0, GN, BAND_ROWS, H, GN) : null;
+  } catch (err) {
+    pool = null;
+  }
+  const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  // (time spent in prepare() itself, without the pauses between its steps)
+  let prepMs = 0;
+  if (pool) {
+    try {
+      // While the caller has other work for this thread (pool.hold) the macro grids are not
+      // built here: the first worker hands over its own (the same bits). Without such work, or
+      // when they do not come, this thread builds them as before.
+      while (pool.wantMacro && pool.hold && pool.hold() && !pool.macro) yield WAIT;
+      const macro = pool.macro;
+      pool.macro = null;
+      if (macro && adoptMacro(seed, macro)) {
+        // (speed of this thread unknown: assume a worker's — see pool.take)
+        prepMs = pool.timing().prep;
+        state.gen.macro = 'worker';
+        yield 0.1;
+      } else {
+        state.gen.macro = 'main';
+        const it = prepare(seed);
+        for (;;) {
+          const t = clock();
+          const r = it.next();
+          prepMs += clock() - t;
+          if (r.done) break;
+          yield r.value;
+        }
+      }
+    } catch (err) {
+      pool.dispose();
+      throw err;
+    }
+  } else yield* prepare(seed);
+  state.H = H;
+  // main synthesis pass (rows; yields every STEP_ROWS rows)
+  const acc = { land: 0, maxH: -Infinity };
+  if (pool) {
+    try {
+      const nb = Math.ceil(GN / BAND_ROWS);
+      const part = { land: 0, maxH: -Infinity };
+      // how long a whole band takes on this thread (measured on the rows it computed)
+      let bandMs = 0;
+      let waited = 0;
+      while (pool.pending > 0) {
+        const i = pool.take(bandMs, prepMs);
+        if (i < 0) {
+          const t = clock();
+          yield WAIT;
+          waited += clock() - t;
+          continue;
+        }
+        const r = pool.band(i);
+        part.land = 0;
+        part.maxH = -Infinity;
+        let iz = r.a;
+        let spent = 0;
+        for (; iz < r.b && !pool.isDone(i); iz += STEP_ROWS) {
+          const t = clock();
+          synthRows(H, iz * GN, iz, Math.min(r.b, iz + STEP_ROWS), part);
+          spent += clock() - t;
+          yield 0.1 + 0.72 * (1 - pool.pending / nb);
+        }
+        if (iz > r.a) bandMs = (spent * BAND_ROWS) / (iz - r.a);
+        // (a worker may have delivered the band meanwhile: identical rows, counted once)
+        if (iz >= r.b) pool.commit(i, part.land, part.maxH);
+      }
+      acc.land = pool.land;
+      acc.maxH = pool.maxH;
+      state.gen.workers = pool.workers;
+      state.gen.ready = pool.ready;
+      state.gen.bands = nb;
+      state.gen.workerBands = pool.workerBands;
+      // prepare() / one band: this thread vs the workers (ms), time this thread spent waiting
+      state.gen.main = { prep: Math.round(prepMs), band: Math.round(bandMs), waited: Math.round(waited) };
+      state.gen.worker = pool.timing();
+    } finally {
+      pool.dispose();
+    }
+  } else {
+    for (let iz = 0; iz < GN; iz += STEP_ROWS) {
+      synthRows(H, iz * GN, iz, Math.min(GN, iz + STEP_ROWS), acc);
+      yield 0.1 + 0.72 * (iz / GN);
+    }
+  }
+  const land = acc.land;
+  const maxH = acc.maxH;
+  yield 0.83;
   buildRiverProfiles();
   yield 0.84;
   yield* carveLake();
   yield* carveRivers();
+  yield;
   buildPonds();
+  yield;
   carvePonds();
   yield 0.92;
-  yield* buildDistricts();
+  // (the district grid is a function of the coast and the noise only: the world bake carries it)
+  if (districtBake && districtBake.length === DN * DN && districtSeed === state.seed) state.district = districtBake;
+  else yield* buildDistricts();
+  districtBake = null;
   state.stats.land = land * GS * GS;
   state.stats.maxH = maxH;
   state.stats.peak = node(Math.round((I.PEAK.x + HALF) / GS), Math.round((I.PEAK.z + HALF) / GS));
@@ -1110,9 +1285,7 @@ export function finalHeight(x, z) {
 export function setFlattener(fn) {
   flattener = typeof fn === 'function' ? fn : null;
   flattenerErrors = 0;
-  tiles.clear();
-  lastKey = -1;
-  lastTile = null;
+  clearTiles();
   state.version++;
 }
 export function getFlattener() {
@@ -1126,6 +1299,109 @@ const tiles = new Map();
 let lastKey = -1;
 let lastTile = null;
 
+// Sparse tiles: scattered heightAt queries (lane / sidewalk snapping over the whole island, POI
+// placement, far gameplay look-ups) evaluate only the three lattice vertices of their triangle
+// instead of filling the 65² tile of every chunk they touch. A sparse tile is a NaN-filled
+// Float32Array(65²) + the number of vertices evaluated so far; a chunk that keeps being queried
+// (SPOT_PROMOTE distinct vertices) is completed into a normal tile. Values are identical to the
+// full tile (same world coordinates through finalHeight, same Float32 rounding).
+/** @type {Map<number, Float32Array>} */
+const spots = new Map();
+/** @type {Map<number, number>} */
+const spotCount = new Map();
+let spotKey = -1;
+let spotTile = null;
+let spotN = 0;
+const MAX_SPOTS = 256;
+const SPOT_PROMOTE = 900;
+
+function clearTiles() {
+  tiles.clear();
+  lastKey = -1;
+  lastTile = null;
+  spots.clear();
+  spotCount.clear();
+  spotKey = -1;
+  spotTile = null;
+  spotN = 0;
+}
+
+function dropSpot(key) {
+  spots.delete(key);
+  spotCount.delete(key);
+  if (spotKey === key) {
+    spotKey = -1;
+    spotTile = null;
+    spotN = 0;
+  }
+}
+
+/** selects (creating if needed) the sparse tile of a chunk as the current one */
+function useSpot(key) {
+  if (spotKey >= 0) spotCount.set(spotKey, spotN);
+  let t = spots.get(key);
+  if (!t) {
+    if (spots.size >= MAX_SPOTS) {
+      let n = MAX_SPOTS >> 2;
+      for (const k of spots.keys()) {
+        spots.delete(k);
+        spotCount.delete(k);
+        if (--n <= 0) break;
+      }
+    }
+    t = new Float32Array(TILE_VERTS * TILE_VERTS).fill(NaN);
+    spots.set(key, t);
+    spotCount.set(key, 0);
+  }
+  spotKey = key;
+  spotTile = t;
+  spotN = spotCount.get(key) || 0;
+  return t;
+}
+
+/** final height of the lattice triangle around (ix + fx, iz + fz) from the sparse tile `key` */
+function spotHeight(key, ix, iz, fx, fz) {
+  const t = key === spotKey ? spotTile : useSpot(key);
+  const lx = ix & 63;
+  const lz = iz & 63;
+  const o = lz * TILE_VERTS + lx;
+  const x0 = (ix - lx) * STEP - HALF;
+  const z0 = (iz - lz) * STEP - HALF;
+  let hx1 = t[o + 1];
+  if (hx1 !== hx1) {
+    t[o + 1] = finalHeight(x0 + (lx + 1) * STEP, z0 + lz * STEP);
+    hx1 = t[o + 1];
+    spotN++;
+  }
+  let hz1 = t[o + TILE_VERTS];
+  if (hz1 !== hz1) {
+    t[o + TILE_VERTS] = finalHeight(x0 + lx * STEP, z0 + (lz + 1) * STEP);
+    hz1 = t[o + TILE_VERTS];
+    spotN++;
+  }
+  let r;
+  if (fx + fz <= 1) {
+    let h00 = t[o];
+    if (h00 !== h00) {
+      t[o] = finalHeight(x0 + lx * STEP, z0 + lz * STEP);
+      h00 = t[o];
+      spotN++;
+    }
+    r = h00 + (hx1 - h00) * fx + (hz1 - h00) * fz;
+  } else {
+    let h11 = t[o + TILE_VERTS + 1];
+    if (h11 !== h11) {
+      t[o + TILE_VERTS + 1] = finalHeight(x0 + (lx + 1) * STEP, z0 + (lz + 1) * STEP);
+      h11 = t[o + TILE_VERTS + 1];
+      spotN++;
+    }
+    r = h11 + (hz1 - h11) * (1 - fx) + (hx1 - h11) * (1 - fz);
+  }
+  // a chunk that keeps being queried gets its full tile (the sparse work is kept)
+  if (spotN >= SPOT_PROMOTE) getTile(ix >> 6, iz >> 6);
+  return r;
+}
+
 function fillTileRows(tile, cx, cz, row0, row1) {
   const x0 = cx * CHUNK - HALF;
   const z0 = cz * CHUNK - HALF;
@@ -1134,6 +1410,135 @@ function fillTileRows(tile, cx, cz, row0, row1) {
     const o = iz * TILE_VERTS;
     for (let ix = 0; ix < TILE_VERTS; ix++) tile[o + ix] = finalHeight(x0 + ix * STEP, z);
   }
+}
+
+// ---- whole-tile evaluation ------------------------------------------------------------------
+//
+// fillTileRows asks finalHeight 4225 times; each call runs the 16-tap bicubic, the detail noise
+// and the flattener's spatial searches from scratch. A tile is a regular lattice, so:
+//   * the bicubic is separable and the 4 m lattice only ever hits the 8 m grid at t = 0 or 0.5
+//     (Catmull-Rom weights 0,1,0,0 / -1/16, 9/16, 9/16, -1/16 — exact in binary): one horizontal
+//     pass over 36 grid rows, one vertical pass. Terms with weight 0 add ±0 and are dropped, the
+//     remaining products are summed in the original order → the same doubles as gridHeight;
+//   * a flattener with a `.tile(cx, cz, base, out)` method (worldmap.js finalFlatten) flattens
+//     the lattice in one sweep over the roads / lots of the chunk.
+// Every vertex gets exactly the value finalHeight returns (tools/worldhash.mjs proves it).
+
+const TV = TILE_VERTS * TILE_VERTS;
+const GPC = CHUNK / GS; // grid cells per chunk side (32)
+const NCH_SIDE = SIZE / CHUNK; // 64
+const W0 = -0.0625;
+const W1 = 0.5625;
+const _rs = new Float64Array((GPC + 4) * TILE_VERTS);
+/** scratch pool of Float64Array(TV) base-height buffers */
+const basePool = [];
+
+/** true when the tile's bicubic footprint stays inside the grid (no index clamping) */
+function interiorChunk(cx, cz) {
+  return cx > 0 && cz > 0 && cx < NCH_SIDE - 1 && cz < NCH_SIDE - 1 && CHUNK === 256 && STEP === 4 && GS === 8;
+}
+
+/** base[v] = baseHeight at every lattice vertex of an interior chunk */
+function fillBase(base, cx, cz) {
+  const H = state.H;
+  const gx0 = cx * GPC;
+  const gz0 = cz * GPC;
+  const x0 = cx * CHUNK - HALF;
+  const z0 = cz * CHUNK - HALF;
+  const a = N.a;
+  // horizontal pass: the row sums of gridHeight for grid rows gz0 - 1 … gz0 + 34
+  for (let r = 0; r < GPC + 4; r++) {
+    const row = (gz0 - 1 + r) * GN + gx0;
+    const o = r * TILE_VERTS;
+    for (let ix = 0; ix < TILE_VERTS; ix += 2) _rs[o + ix] = 0 + H[row + (ix >> 1)];
+    for (let ix = 1; ix < TILE_VERTS; ix += 2) {
+      const g = row + (ix >> 1);
+      let rs = 0;
+      rs += H[g - 1] * W0;
+      rs += H[g] * W1;
+      rs += H[g + 1] * W1;
+      rs += H[g + 2] * W0;
+      _rs[o + ix] = rs;
+    }
+  }
+  for (let iz = 0; iz < TILE_VERTS; iz++) {
+    const z = z0 + iz * STEP;
+    const r1 = ((iz >> 1) + 1) * TILE_VERTS;
+    const cell = (gz0 + (iz >> 1)) * GN + gx0;
+    const odd = (iz & 1) === 1;
+    const out = iz * TILE_VERTS;
+    for (let ix = 0; ix < TILE_VERTS; ix++) {
+      let g;
+      const o = cell + (ix >> 1);
+      if (!odd && (ix & 1) === 0) g = H[o];
+      else {
+        let sum = 0;
+        if (odd) {
+          sum += _rs[r1 - TILE_VERTS + ix] * W0;
+          sum += _rs[r1 + ix] * W1;
+          sum += _rs[r1 + TILE_VERTS + ix] * W1;
+          sum += _rs[r1 + 2 * TILE_VERTS + ix] * W0;
+        } else sum += _rs[r1 + ix];
+        const p = H[o];
+        const q = H[o + 1];
+        const c = H[o + GN];
+        const d = H[o + GN + 1];
+        const lo = Math.min(p, q, c, d);
+        const hi = Math.max(p, q, c, d);
+        g = sum < lo ? lo : sum > hi ? hi : sum;
+      }
+      if (g >= -40) {
+        const x = x0 + ix * STEP;
+        const amp = detailAmp(x, z, g);
+        if (amp >= 0.01) g = g + amp * (0.62 * a.s(x / 23, z / 23) + 0.3 * a.s(x / 10.3 + 7.7, z / 10.3 - 3.1));
+      }
+      base[out + ix] = g;
+    }
+  }
+}
+
+/** tile[v] = flattener(x, z, base[v]) (per vertex, or in one sweep when the flattener can) */
+function flattenBase(tile, cx, cz, base) {
+  if (!flattener) {
+    tile.set(base);
+    return;
+  }
+  if (typeof flattener.tile === 'function') {
+    try {
+      flattener.tile(cx, cz, base, tile);
+      return;
+    } catch (err) {
+      if (flattenerErrors++ < 3 && typeof console !== 'undefined') console.warn('world tile flattener failed', err);
+    }
+  }
+  const x0 = cx * CHUNK - HALF;
+  const z0 = cz * CHUNK - HALF;
+  for (let iz = 0; iz < TILE_VERTS; iz++) {
+    const z = z0 + iz * STEP;
+    const o = iz * TILE_VERTS;
+    for (let ix = 0; ix < TILE_VERTS; ix++) {
+      const h = base[o + ix];
+      let v = h;
+      try {
+        v = flattener(x0 + ix * STEP, z, h);
+      } catch (err) {
+        if (flattenerErrors++ < 3 && typeof console !== 'undefined') console.warn('world flattener failed', err);
+      }
+      tile[o + ix] = Number.isFinite(v) ? v : h;
+    }
+  }
+}
+
+/** fills a whole tile (fast path for interior chunks) */
+function fillTile(tile, cx, cz) {
+  if (!interiorChunk(cx, cz)) {
+    fillTileRows(tile, cx, cz, 0, TILE_VERTS);
+    return;
+  }
+  const base = basePool.pop() || new Float64Array(TV);
+  fillBase(base, cx, cz);
+  flattenBase(tile, cx, cz, base);
+  basePool.push(base);
 }
 
 function deepTile(cx, cz) {
@@ -1168,7 +1573,8 @@ export function getTile(cx, cz) {
   let tile = tiles.get(key);
   if (!tile) {
     tile = new Float32Array(TILE_VERTS * TILE_VERTS);
-    if (state.ready) fillTileRows(tile, cx, cz, 0, TILE_VERTS);
+    if (state.ready) fillTile(tile, cx, cz);
+    if (spots.size) dropSpot(key);
     storeTile(key, tile);
   }
   lastKey = key;
@@ -1183,13 +1589,27 @@ export function* tileJob(cx, cz) {
   if (tile) return tile;
   tile = new Float32Array(TILE_VERTS * TILE_VERTS);
   if (state.ready) {
-    for (let row = 0; row < TILE_VERTS; row += 9) {
-      fillTileRows(tile, cx, cz, row, Math.min(TILE_VERTS, row + 9));
+    if (interiorChunk(cx, cz)) {
+      // two slices: natural heights, then the road / lot flattening
+      const base = basePool.pop() || new Float64Array(TV);
+      try {
+        fillBase(base, cx, cz);
+        yield;
+        flattenBase(tile, cx, cz, base);
+      } finally {
+        basePool.push(base);
+      }
       yield;
+    } else {
+      for (let row = 0; row < TILE_VERTS; row += 9) {
+        fillTileRows(tile, cx, cz, row, Math.min(TILE_VERTS, row + 9));
+        yield;
+      }
     }
   }
   const again = tiles.get(key);
   if (again) return again;
+  if (spots.size) dropSpot(key);
   storeTile(key, tile);
   return tile;
 }
@@ -1222,7 +1642,18 @@ export function heightAt(x, z) {
   }
   const fx = gx - ix;
   const fz = gz - iz;
-  const tile = getTile(ix >> 6, iz >> 6);
+  const key = (ix >> 6) * 64 + (iz >> 6);
+  let tile;
+  if (key === lastKey) tile = lastTile;
+  else {
+    tile = tiles.get(key);
+    if (!tile) {
+      if (state.ready) return spotHeight(key, ix, iz, fx, fz);
+      tile = getTile(ix >> 6, iz >> 6);
+    }
+    lastKey = key;
+    lastTile = tile;
+  }
   const o = (iz & 63) * TILE_VERTS + (ix & 63);
   const h00 = tile[o];
   const hx1 = tile[o + 1];

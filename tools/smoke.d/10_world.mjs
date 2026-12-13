@@ -74,6 +74,11 @@ export default async (page, h) => {
     };
   });
   h.assert(api.missing.length === 0, 'world API complete (missing: ' + api.missing.join(', ') + ')');
+  // the world bake (roads + lots + districts recorded at build time) is what makes the island
+  // load fast: a stale one is left out by the build — `npm run bake` records it again
+  const bake = await h.evalG((G) => ({ info: (G.world.genInfo && G.world.genInfo.bake) || null, off: /[?&](bake=0|seed=)/.test(location.search) }));
+  h.assert(bake.off || (bake.info && bake.info.used && bake.info.net && bake.info.lots && bake.info.district),
+    'world bake restored (' + JSON.stringify(bake.info) + ') — if stale: npm run bake');
   h.assert(api.districts.length >= 4, 'districts: ' + api.districts.join(' '));
   for (const t of ['safehouse', 'hospital', 'police_station', 'gun_shop', 'clothing_shop', 'convenience_store', 'car_dealer', 'mod_garage', 'gas_station', 'atm', 'restaurant', 'parking']) {
     h.assert(api.types[t] >= 1, 'POI type "' + t + '" exists');

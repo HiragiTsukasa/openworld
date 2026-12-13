@@ -18,11 +18,14 @@ import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import * as S from './surface.js';
-import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, CURB_H, KERB_RAMP } from './roadnet.js';
-import { buildLots, LotPads, LOT_SETBACK } from './lots.js';
+import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, roadFlattenTile, flatTail, CURB_H, KERB_RAMP } from './roadnet.js';
+import { buildLots, LotPads, padTail, LOT_SETBACK } from './lots.js';
 import { buildPois } from './pois.js';
-import { GridHash } from './geo2d.js';
+import { buildCsrGrid, csrCell } from './segstore.js';
+import { sliceStart, nextTask } from './slice.js';
 import { createMap } from './mapimage.js';
+import { createPool } from './hf_pool.js';
+import { loadBake, section, bakeInfo, dumpBake, capturing, record } from './bake.js';
 
 const SIZE = CONFIG.WORLD_SIZE;
 const HALF = CONFIG.WORLD_HALF;
@@ -72,6 +75,51 @@ function finalFlatten(x, z, h) {
   if (_lf.inside || _rf.w <= 0) return _lf.y;
   return _lf.y + (_rf.road - _lf.y) * _rf.w;
 }
+
+// tile variant (heightfield.js calls it for whole 65² lattice tiles): the road and lot searches
+// run once per piece / lot over the vertices in their reach instead of once per vertex over the
+// pieces near it. Same candidates in the same order, same arithmetic → bit-identical heights.
+const TV = HF.TILE_VERTS * HF.TILE_VERTS;
+const _roadD = new Float64Array(TV);
+const _roadY = new Float64Array(TV);
+const _padD = new Float64Array(TV);
+const _padY = new Float64Array(TV);
+const _padIn = new Uint8Array(TV);
+
+/** finalFlatten.tile(cx, cz, base, out): out[v] = finalFlatten(x, z, base[v]) for the chunk lattice */
+finalFlatten.tile = function flattenTile(cx, cz, base, out) {
+  const n = HF.TILE_VERTS;
+  const roadsNear = roadFlattenTile(net, cx, cz, n, STEP, _roadD, _roadY);
+  const lotsNear = pads.applyTile(cx, cz, n, STEP, _padD, _padY, _padIn);
+  if (!roadsNear && !lotsNear) {
+    for (let v = 0; v < TV; v++) out[v] = base[v];
+    return;
+  }
+  for (let v = 0; v < TV; v++) {
+    const h = base[v];
+    let w = 0;
+    let road = h;
+    if (roadsNear && _roadD[v] !== Infinity) {
+      flatTail(_roadD[v], _roadY[v], h, _rf);
+      if (_rf.w >= 1) {
+        out[v] = Number.isFinite(_rf.y) ? _rf.y : h;
+        continue;
+      }
+      w = _rf.w;
+      road = _rf.road;
+    }
+    let ly = h;
+    let inside = false;
+    if (lotsNear) {
+      if (_padIn[v] !== 0) {
+        ly = _padY[v];
+        inside = true;
+      } else if (_padD[v] !== Infinity) ly = padTail(_padD[v], _padY[v], h);
+    }
+    const y = inside || w <= 0 ? ly : ly + (road - ly) * w;
+    out[v] = Number.isFinite(y) ? y : h;
+  }
+};
 
 // ------------------------------------------------------------------------------------------------
 // districts
@@ -295,7 +343,6 @@ function lotWorld(lot, lx, lz, out) {
 
 function indexLots() {
   lotsByChunk.clear();
-  lotHash = new GridHash(64);
   for (let i = 0; i < lots.length; i++) {
     const lot = lots[i];
     const key = Math.floor((lot.cx + HALF) / CHUNK) * 64 + Math.floor((lot.cz + HALF) / CHUNK);
@@ -305,9 +352,15 @@ function indexLots() {
       lotsByChunk.set(key, list);
     }
     list.push(lot);
-    const r = Math.hypot(lot.w, lot.d) * 0.5;
-    lotHash.insert(lot.cx - r, lot.cz - r, lot.cx + r, lot.cz + r, lot);
   }
+  // 64 m grid of lot indices (lot order inside a cell)
+  lotHash = buildCsrGrid(64, (emit) => {
+    for (let i = 0; i < lots.length; i++) {
+      const lot = lots[i];
+      const r = Math.hypot(lot.w, lot.d) * 0.5;
+      emit(lot.cx - r, lot.cz - r, lot.cx + r, lot.cz + r, i);
+    }
+  });
 }
 
 function buildParkingBays(lot) {
@@ -330,10 +383,10 @@ const _local = { x: 0, z: 0 };
 
 function lotAtPoint(x, z) {
   if (!lotHash) return null;
-  const bucket = lotHash.at(x, z);
-  if (!bucket) return null;
-  for (let i = 0; i < bucket.length; i++) {
-    const lot = bucket[i];
+  const cell = csrCell(lotHash, x, z);
+  if (cell < 0) return null;
+  for (let i = lotHash.start[cell], e = lotHash.start[cell + 1]; i < e; i++) {
+    const lot = lots[lotHash.items[i]];
     lotLocal(lot, x, z, _local);
     if (Math.abs(_local.x) <= lot.w * 0.5 && Math.abs(_local.z) <= lot.d * 0.5) return lot;
   }
@@ -429,21 +482,8 @@ function biomeSamples() {
 // loading helpers
 // ------------------------------------------------------------------------------------------------
 
-function nextTask() {
-  return new Promise((resolve) => {
-    try {
-      if (typeof document !== 'undefined' && document.hidden && typeof MessageChannel !== 'undefined') {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = () => resolve();
-        ch.port2.postMessage(0);
-        return;
-      }
-    } catch (_) {
-      /* fall through */
-    }
-    setTimeout(resolve, 0);
-  });
-}
+/** how long the build keeps the main thread per task (ms; the steps themselves take ≤ ~8 ms) */
+const SLICE_MS = 34;
 
 function showLoading(fraction) {
   try {
@@ -495,6 +535,8 @@ export const world = registerSystem({
   mapScale: 2048 / SIZE,
   /** generation statistics {ms, land (m²), maxH, peak} */
   stats: HF.state.stats,
+  /** how the island was generated on this device: {workers (started), ready (answered), bands, workerBands} */
+  genInfo: HF.state.gen,
   /** main island bounding box {x0, z0, x1, z1} */
   islandBox: MAIN_BOX,
 
@@ -502,16 +544,105 @@ export const world = registerSystem({
     // ---- 1. the island height pipeline, time-sliced through the job scheduler
     let progress = 0;
     const seed = CONFIG.WORLD_SEED >>> 0;
+    // wall time of every phase (ms) → G.world.genInfo.ms
+    const ms = (HF.state.gen.ms = {});
+    let tMark = performance.now();
+    const mark = (name) => {
+      const t = performance.now();
+      ms[name] = Math.round(t - tMark);
+      tMark = t;
+    };
+    // the longest uninterrupted steps (ms) → G.world.genInfo.slow: [{step, at (progress), ms}]
+    const slow = (HF.state.gen.slow = []);
+    let stage = '';
+    const note = (label, t0) => {
+      const d = performance.now() - t0;
+      if (d < 12) return;
+      slow.push({ step: stage ? label + ':' + stage : label, at: Math.round(progress * 1000) / 1000, ms: Math.round(d) });
+      slow.sort((a, b) => b.ms - a.ms);
+      if (slow.length > 24) slow.length = 24;
+    };
+    // time spent inside the steps of every phase (ms) → G.world.genInfo.busy (with the world
+    // bake the roads are restored while the workers synthesise the heights: phases overlap)
+    const busy = (HF.state.gen.busy = {});
+    const next = (it, label) => {
+      const t0 = performance.now();
+      sliceStart();
+      const r = it.next();
+      busy[label] = (busy[label] || 0) + (performance.now() - t0);
+      note(label, t0);
+      if (typeof r.value === 'string') stage = r.value;
+      else if (typeof r.value === 'number') stage = '';
+      return r;
+    };
+    // (bands of grid rows are also computed by a few workers where blob workers are available;
+    // the main thread takes part and covers for them, so the result never depends on them)
+    // ---- 1b. the world bake (bake.js): roads + lots recorded at build time are restored on
+    // this thread while the workers compute the heights (nothing of it reads the terrain)
+    let early = null;
+    let earlyJob = null;
+    let bakePending = true;
+    const makePool = (...args) => {
+      const pool = createPool(...args);
+      // (while the restore has work for this thread, the workers do the bands and the macro grids)
+      if (pool) pool.hold = () => bakePending || (!!earlyJob && !earlyJob.done);
+      return pool;
+    };
     const gen = (function* run() {
-      for (const p of HF.build(seed)) {
+      const it = HF.build(seed, makePool);
+      for (;;) {
+        const r = next(it, 'heights');
+        if (r.done) break;
+        const p = r.value;
         if (typeof p === 'number') progress = p;
-        yield;
+        yield p === HF.WAIT ? G.jobs.NEXT_FRAME : undefined;
       }
     })();
     const job = G.jobs.add(gen, { priority: 1000, key: 'world:build' });
+    // (first slice: the grid is allocated and the workers start before the bake is unpacked)
+    G.jobs.flush(SLICE_MS);
+    showLoading(progress);
+    try {
+      const bake = await loadBake(seed);
+      HF.state.gen.bake = bakeInfo;
+      const netBytes = section(bake, 'net');
+      const lotBytes = section(bake, 'lots');
+      // (the district grid — coast + noise only — is taken as recorded as well)
+      const dist = section(bake, 'district');
+      if (dist && !HF.state.ready) {
+        HF.useDistrictGrid(new Uint8Array(dist), seed);
+        bakeInfo.district = true;
+      }
+      if (netBytes && lotBytes) {
+        earlyJob = G.jobs.add((function* restore() {
+          const it = buildRoadNet({ seed, bake: netBytes, bakeOnly: true });
+          let n = null;
+          for (;;) {
+            const r = next(it, 'roadnet');
+            if (r.done) {
+              n = r.value;
+              break;
+            }
+            yield;
+          }
+          if (!n) return;
+          const lt = buildLots(n, { seed, bake: lotBytes, bakeOnly: true });
+          for (;;) {
+            const r = next(lt, 'lots');
+            if (r.done) {
+              if (r.value) early = { net: n, lots: r.value.lots };
+              break;
+            }
+            yield;
+          }
+        })(), { priority: 999, key: 'world:bake' });
+      }
+    } finally {
+      bakePending = false;
+    }
     let guard = 0;
     while (!HF.state.ready && guard++ < 100000) {
-      G.jobs.flush(45);
+      G.jobs.flush(SLICE_MS);
       showLoading(progress);
       if (HF.state.ready || job.done) break;
       await nextTask();
@@ -522,6 +653,8 @@ export const world = registerSystem({
         /* drain */
       }
     }
+    mark('heights');
+    if (capturing() && HF.state.district) record('district', new Uint8Array(HF.state.district));
     buildDistricts();
     this.districts = districts;
     buildWater();
@@ -529,10 +662,31 @@ export const world = registerSystem({
 
     // ---- 2. the road network, lots and terrain flattening (time-sliced)
     const water = waterQuery;
+    if (earlyJob) {
+      // the restore may still be running: finish it
+      guard = 0;
+      while (!earlyJob.done && guard++ < 100000) {
+        G.jobs.flush(SLICE_MS);
+        showLoading(progress);
+        if (earlyJob.done) break;
+        await nextTask();
+      }
+      if (early && early.net && early.lots.length) {
+        net = early.net;
+        setRoadNet(net);
+        lots = early.lots;
+        mark('roadnet');
+      }
+      // (drop the job: its generator still holds the unpacked bake)
+      early = null;
+      earlyJob = null;
+    }
+    // (without a usable bake: generate — the same network and lots, see bake.js)
     const steps = (function* run() {
+      if (lots.length) return;
       const it = buildRoadNet({ seed, water });
       for (;;) {
-        const r = it.next();
+        const r = next(it, 'roadnet');
         if (r.done) {
           net = r.value;
           break;
@@ -541,9 +695,10 @@ export const world = registerSystem({
         yield;
       }
       setRoadNet(net);
+      mark('roadnet');
       const lt = buildLots(net, { seed, water });
       for (;;) {
-        const r = lt.next();
+        const r = next(lt, 'lots');
         if (r.done) {
           lots = r.value.lots;
           break;
@@ -556,7 +711,7 @@ export const world = registerSystem({
     const job2 = G.jobs.add(steps, { priority: 1000, key: 'world:roads' });
     guard = 0;
     while (!lots.length && guard++ < 100000) {
-      G.jobs.flush(45);
+      G.jobs.flush(SLICE_MS);
       showLoading(progress);
       if (lots.length || job2.done) break;
       await nextTask();
@@ -567,19 +722,38 @@ export const world = registerSystem({
         /* drain */
       }
     }
-    indexLots();
-    pads = new LotPads(lots);
-    HF.setFlattener(finalFlatten);
-    pois = [];
-    poisByType.clear();
-    buildPois({
-      net, lots, districts, seed, water,
-      addPoi, lotWorld,
-      groundAt: (x, z) => this.groundAt(x, z),
-      lotAt: lotAtPoint,
-      parkingBays: buildParkingBays,
-      poisOf: (type) => poisByType.get(type) || null,
-    });
+    mark('lots');
+    // (the rest runs in slices of its own: no job, nothing else may interleave with it)
+    const drain = async (it, label) => {
+      let t0 = performance.now();
+      while (!next(it, label).done) {
+        if (performance.now() - t0 > SLICE_MS) {
+          showLoading(progress);
+          await nextTask();
+          t0 = performance.now();
+        }
+      }
+    };
+    const self = this;
+    await drain((function* tail() {
+      indexLots();
+      yield;
+      pads = new LotPads(lots);
+      yield;
+      HF.setFlattener(finalFlatten);
+      yield;
+      pois = [];
+      poisByType.clear();
+      yield* buildPois({
+        net, lots, districts, seed, water,
+        addPoi, lotWorld,
+        groundAt: (x, z) => self.groundAt(x, z),
+        lotAt: lotAtPoint,
+        parkingBays: buildParkingBays,
+        poisOf: (type) => poisByType.get(type) || null,
+      });
+    })(), 'pois');
+    progress = 0.98;
     this.lots = lots;
     this.pois = pois;
 
@@ -591,17 +765,16 @@ export const world = registerSystem({
     this.spawnPoint = { x: p.x, y: 0, z: p.z, yaw: home.lot.frontYaw + Math.PI / 2 - 0.35 };
     this.spawnPoint.y = this.groundAt(p.x, p.z);
 
+    mark('pois');
     // ---- 3. the map image (base layer rendered during loading, overlays recomposed on demand)
     map = createMap({ lots: () => lots, net: () => net, water: waterQuery });
-    const it = map.build();
-    let t0 = performance.now();
-    for (let n = 0; n < 100000; n++) {
-      if (it.next().done) break;
-      if (performance.now() - t0 > 40) {
-        await nextTask();
-        t0 = performance.now();
-      }
-    }
+    await drain(map.build(), 'map');
+    mark('map');
+  },
+
+  /** bakeDump() → the world bake recorded in a capture run (tools/worldbake.mjs), else null */
+  bakeDump() {
+    return dumpBake(CONFIG.WORLD_SEED >>> 0);
   },
 
   start() {

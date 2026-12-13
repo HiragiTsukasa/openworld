@@ -16,8 +16,11 @@ import { RNG, hash2 } from '../core/rng.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import { GridHash, rectSegDistance } from './geo2d.js';
+import { buildCsrGrid, csrCell } from './segstore.js';
+import { due } from './slice.js';
 import { RESERVED } from './roadplan.js';
 import { CURB_H, pointAtStation } from './roadnet.js';
+import { BakeWriter, BakeReader, packObjects, unpackColumns, firstDifference, capturing, record, bakeInfo } from './bake.js';
 
 /** distance between the sidewalk (or road edge) and the lot front */
 export const LOT_SETBACK = 0.75;
@@ -83,56 +86,67 @@ function rectsOverlap(a, b, gap) {
   const cb = Math.cos(b.yaw);
   const sb = Math.sin(b.yaw);
   // local axes (lot frame: +x → (cos, −sin), +z → (sin, cos))
-  const ax = [ca, -sa, sa, ca];
-  const bx = [cb, -sb, sb, cb];
   const dx = b.cx - a.cx;
   const dz = b.cz - a.cz;
-  const ha = [a.w / 2 + gap / 2, a.d / 2 + gap / 2];
-  const hb = [b.w / 2 + gap / 2, b.d / 2 + gap / 2];
+  const ha0 = a.w / 2 + gap / 2;
+  const ha1 = a.d / 2 + gap / 2;
+  const hb0 = b.w / 2 + gap / 2;
+  const hb1 = b.d / 2 + gap / 2;
   for (let k = 0; k < 4; k++) {
-    const src = k < 2 ? ax : bx;
-    const i = (k % 2) * 2;
-    const ux = src[i];
-    const uz = src[i + 1];
+    // separating axis: the two axes of a, then the two axes of b
+    const ux = k === 0 ? ca : k === 1 ? sa : k === 2 ? cb : sb;
+    const uz = k === 0 ? -sa : k === 1 ? ca : k === 2 ? -sb : cb;
     const dist = Math.abs(dx * ux + dz * uz);
-    const ra = ha[0] * Math.abs(ax[0] * ux + ax[1] * uz) + ha[1] * Math.abs(ax[2] * ux + ax[3] * uz);
-    const rb = hb[0] * Math.abs(bx[0] * ux + bx[1] * uz) + hb[1] * Math.abs(bx[2] * ux + bx[3] * uz);
+    const ra = ha0 * Math.abs(ca * ux + -sa * uz) + ha1 * Math.abs(sa * ux + ca * uz);
+    const rb = hb0 * Math.abs(cb * ux + -sb * uz) + hb1 * Math.abs(sb * ux + cb * uz);
     if (dist > ra + rb) return false;
   }
   return true;
 }
 
-let stamp = 1;
 /** true if the rectangle keeps `need` metres from every road corridor and intersection */
 function roadClear(net, cx, cz, hw, hd, yaw, need) {
-  stamp++;
   const c = Math.cos(yaw);
   const s = Math.sin(yaw);
   const R = Math.hypot(hw, hd) + 34;
   let ok = true;
-  net.edgeHash.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
-    if (!ok) return;
-    for (let i = 0; i < bucket.length; i++) {
-      const item = bucket[i];
-      if (item._st === stamp) continue;
-      item._st = stamp;
-      const seg = item.seg;
-      const a = seg.points[item.k];
-      const b = seg.points[item.k + 1];
-      const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + need;
-      // quick reject by distance to the centre
-      const ax = a.x - cx;
-      const az = a.z - cz;
-      const bx = b.x - cx;
-      const bz = b.z - cz;
-      const d = rectSegDistance(0, 0, hw, hd, ax * c - az * s, ax * s + az * c, bx * c - bz * s, bx * s + bz * c);
-      if (d < reach) {
-        ok = false;
-        return;
+  // centre-line pieces near the rectangle (each tested once: they are listed in every cell they touch)
+  const st = net.store;
+  const g = net.edges;
+  const stamp = st.nextStamp();
+  const marks = st.pStamp;
+  const PX = st.PX;
+  const PZ = st.PZ;
+  const x0 = Math.max(g.cx0, Math.floor((cx - R) * g.inv));
+  const x1 = Math.min(g.cx1, Math.floor((cx + R) * g.inv));
+  const z0 = Math.max(g.cz0, Math.floor((cz - R) * g.inv));
+  const z1 = Math.min(g.cz1, Math.floor((cz + R) * g.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+      for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+        const q = g.items[i];
+        if (marks[q] === stamp) continue;
+        marks[q] = stamp;
+        const seg = net.segments[st.pSeg[q]];
+        const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + need;
+        const ax = PX[q] - cx;
+        const az = PZ[q] - cz;
+        const bx = PX[q + 1] - cx;
+        const bz = PZ[q + 1] - cz;
+        const lax = ax * c - az * s;
+        const laz = ax * s + az * c;
+        const lbx = bx * c - bz * s;
+        const lbz = bx * s + bz * c;
+        // (a piece wholly beyond one side of the rectangle by more than `reach` is farther than
+        // that: no need for the exact distance)
+        const far = reach + 1e-6;
+        if ((lax > hw + far && lbx > hw + far) || (lax < -hw - far && lbx < -hw - far) || (laz > hd + far && lbz > hd + far) || (laz < -hd - far && lbz < -hd - far)) continue;
+        const d = rectSegDistance(0, 0, hw, hd, lax, laz, lbx, lbz);
+        if (d < reach) return false;
       }
     }
-  });
-  if (!ok) return false;
+  }
   net.nodeHash.forBox(cx - R - 20, cz - R - 20, cx + R + 20, cz + R + 20, (bucket) => {
     if (!ok) return;
     for (let i = 0; i < bucket.length; i++) {
@@ -236,6 +250,87 @@ export function approachCap(zones, cx, cz, w, d, yaw, y) {
  */
 export function* buildLots(net, env) {
   const seed = ((env && env.seed) || CONFIG.WORLD_SEED) >>> 0;
+  if (env && env.bake) {
+    // the recorded lot list (see bake.js); any problem with it → generate
+    try {
+      const lots = yield* restoreLots(env.bake, seed, net);
+      bakeInfo.lots = true;
+      yield 1;
+      return { lots, byDistrict: countByDistrict(lots), hash: null };
+    } catch (e) {
+      bakeInfo.reason = 'lots: ' + (e && e.message ? e.message : e);
+    }
+  }
+  if (env && env.bakeOnly) return null;
+  const res = yield* generateLots(net, env, seed);
+  if (capturing()) record('lots', captureLots(res.lots, seed, net));
+  return res;
+}
+
+function countByDistrict(lots) {
+  const byDistrict = {};
+  for (const l of lots) byDistrict[l.district] = (byDistrict[l.district] || 0) + 1;
+  return byDistrict;
+}
+
+/** lot fields that are a function of the others (set again on restore) */
+const BAKE_LOT_SKIP = ['id', 'frontYaw', 'seed'];
+
+/** captureLots(lots, seed, net) → Uint8Array (verified by restoring it) */
+function captureLots(lots, seed, net) {
+  const w = new BakeWriter();
+  w.json.seed = seed;
+  w.json.segments = net.segments.length;
+  packObjects(w, 'lot', lots, BAKE_LOT_SKIP);
+  const u8 = w.finish();
+  const it = restoreLots(u8, seed, net);
+  let res = it.next();
+  while (!res.done) res = it.next();
+  const diff = firstDifference(lots, res.value, new Set());
+  if (diff) throw new Error('bake: restored lots differ at ' + diff);
+  return u8;
+}
+
+/** restoreLots(bytes, seed, net) → generator returning the lots (throws on any inconsistency) */
+function* restoreLots(u8, seed, net) {
+  const r = new BakeReader(u8);
+  if (r.json.seed !== seed || r.json.segments !== net.segments.length) throw new Error('seed / network');
+  const C = unpackColumns(r, 'lot');
+  const n = C.n;
+  if (!(n > 0)) throw new Error('empty');
+  const cx = C.get('cx');
+  const cz = C.get('cz');
+  const y = C.get('y');
+  const w = C.get('w');
+  const d = C.get('d');
+  const yaw = C.get('yaw');
+  const district = C.get('district');
+  const zone = C.get('zone');
+  const kind = C.get('kind');
+  const poi = C.get('poi');
+  const spots = C.get('spots');
+  const street = C.get('street');
+  const side = C.get('side');
+  const site = C.get('site');
+  yield;
+  const lots = new Array(n);
+  const nseg = net.segments.length;
+  for (let i = 0; i < n; i++) {
+    if ((i & 1023) === 0 && due()) yield;
+    if (!(street[i] >= -1 && street[i] < nseg)) throw new Error('lot ' + i);
+    // (the fields in the order the generator creates them)
+    lots[i] = {
+      id: i, cx: cx[i], cz: cz[i], y: y[i], w: w[i], d: d[i], yaw: yaw[i], frontYaw: yaw[i],
+      district: district[i], zone: zone[i], kind: kind[i], poi: poi[i],
+      seed: hash2(Math.round(cx[i] * 4), Math.round(cz[i] * 4), seed | 0),
+      spots: spots[i], street: street[i], side: side[i], site: site[i],
+    };
+  }
+  C.rest(lots);
+  return lots;
+}
+
+function* generateLots(net, env, seed) {
   const water = env && env.water;
   const rng = new RNG((seed ^ 0x10751075) >>> 0);
   const lots = [];
@@ -331,6 +426,7 @@ export function* buildLots(net, env) {
   // ---- 1. reserved big sites ----------------------------------------------------------------
   const SITE_ZONE = { stadium: ['special', 'stadium'], station: ['special', 'train_station'], prison: ['special', 'prison'], ferris: ['park', 'ferris_wheel'], hospital: ['special', 'hospital'], terminal: ['special', 'airport_terminal'], base: ['special', 'military_base'] };
   for (const r of RESERVED) {
+    if (due()) yield 0;
     // face the nearest road: try the four sides of the reserved rectangle
     let best = null;
     for (let q = 0; q < 4; q++) {
@@ -354,7 +450,8 @@ export function* buildLots(net, env) {
   let done = 0;
   for (let si = 0; si < segs.length; si++) {
     const seg = segs[si];
-    if (++done % 250 === 0) yield done / segs.length;
+    done++;
+    if (due()) yield done / segs.length;
     if (seg.bridge || seg.ramp || seg.gradeSep || seg.exclusive) continue;
     const t = seg.type;
     const rural = t === 'rural' || t === 'dirt';
@@ -426,37 +523,44 @@ export function* buildLots(net, env) {
       }
     }
   }
-  const byDistrict = {};
-  for (const l of lots) byDistrict[l.district] = (byDistrict[l.district] || 0) + 1;
-  return { lots, byDistrict, hash };
+  return { lots, byDistrict: countByDistrict(lots), hash };
 }
 
 /** nearest road centre point within r → {seg, x, y, z, d} or null */
 export function nearestRoadPoint(net, x, z, r, filter) {
   let best = null;
   let bd = r * r;
-  net.edgeHash.forBox(x - r, z - r, x + r, z + r, (bucket) => {
-    for (let i = 0; i < bucket.length; i++) {
-      const it = bucket[i];
-      const seg = it.seg;
-      if (filter && !filter(seg)) continue;
-      if (!filter && (seg.gradeSep || seg.exclusive || seg.bridge)) continue;
-      const a = seg.points[it.k];
-      const b = seg.points[it.k + 1];
-      const ex = b.x - a.x;
-      const ez = b.z - a.z;
-      const l2 = ex * ex + ez * ez;
-      let t = l2 > 0 ? ((x - a.x) * ex + (z - a.z) * ez) / l2 : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const px = a.x + ex * t;
-      const pz = a.z + ez * t;
-      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
-      if (d2 < bd) {
-        bd = d2;
-        best = { seg, k: it.k, t, x: px, y: a.y + (b.y - a.y) * t, z: pz, d: 0 };
+  const st = net.store;
+  const g = net.edges;
+  const x0 = Math.max(g.cx0, Math.floor((x - r) * g.inv));
+  const x1 = Math.min(g.cx1, Math.floor((x + r) * g.inv));
+  const z0 = Math.max(g.cz0, Math.floor((z - r) * g.inv));
+  const z1 = Math.min(g.cz1, Math.floor((z + r) * g.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+      for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+        const q = g.items[i];
+        const seg = net.segments[st.pSeg[q]];
+        if (filter && !filter(seg)) continue;
+        if (!filter && (seg.gradeSep || seg.exclusive || seg.bridge)) continue;
+        const ax = st.PX[q];
+        const az = st.PZ[q];
+        const ex = st.PX[q + 1] - ax;
+        const ez = st.PZ[q + 1] - az;
+        const l2 = ex * ex + ez * ez;
+        let t = l2 > 0 ? ((x - ax) * ex + (z - az) * ez) / l2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = ax + ex * t;
+        const pz = az + ez * t;
+        const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+        if (d2 < bd) {
+          bd = d2;
+          best = { seg, k: q - st.pOff[seg.id], t, x: px, y: st.PY[q] + (st.PY[q + 1] - st.PY[q]) * t, z: pz, d: 0 };
+        }
       }
     }
-  });
+  }
   if (best) best.d = Math.sqrt(bd);
   return best;
 }
@@ -474,52 +578,171 @@ export const PAD_APRON = 4.5;
 
 export class LotPads {
   constructor(lots) {
-    this.hash = new GridHash(32);
-    for (const l of lots) {
+    this.lots = lots;
+    const n = lots.length;
+    // struct-of-arrays copy for applyTile (lot order = tie-break order of apply)
+    const A = (this.soa = {
+      cx: new Float64Array(n), cz: new Float64Array(n), c: new Float64Array(n), s: new Float64Array(n),
+      hw: new Float64Array(n), hd: new Float64Array(n), y: new Float64Array(n), r: new Float64Array(n),
+    });
+    const NC = Math.round(CONFIG.WORLD_SIZE / CONFIG.CHUNK);
+    const start = new Uint32Array(NC * NC + 1);
+    const range = (i, out) => {
+      // closed boxes: a chunk's lattice includes its far edge
+      out[0] = Math.max(0, Math.ceil((A.cx[i] - A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK) - 1);
+      out[1] = Math.min(NC - 1, Math.floor((A.cx[i] + A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK));
+      out[2] = Math.max(0, Math.ceil((A.cz[i] - A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK) - 1);
+      out[3] = Math.min(NC - 1, Math.floor((A.cz[i] + A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK));
+    };
+    const q = [0, 0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      const l = lots[i];
       const r = Math.hypot(l.w, l.d) / 2 + PAD_APRON + 11;
       l._c = Math.cos(l.yaw);
       l._s = Math.sin(l.yaw);
-      this.hash.insert(l.cx - r, l.cz - r, l.cx + r, l.cz + r, l);
+      A.cx[i] = l.cx;
+      A.cz[i] = l.cz;
+      A.c[i] = l._c;
+      A.s[i] = l._s;
+      A.hw[i] = l.w * 0.5;
+      A.hd[i] = l.d * 0.5;
+      A.y[i] = l.y;
+      A.r[i] = r;
+      range(i, q);
+      for (let cx = q[0]; cx <= q[1]; cx++) for (let cz = q[2]; cz <= q[3]; cz++) start[cx * NC + cz + 1]++;
     }
+    for (let i = 0; i < NC * NC; i++) start[i + 1] += start[i];
+    const items = new Uint32Array(start[NC * NC]);
+    const fill = new Uint32Array(NC * NC);
+    for (let i = 0; i < n; i++) {
+      range(i, q);
+      for (let cx = q[0]; cx <= q[1]; cx++) {
+        for (let cz = q[2]; cz <= q[3]; cz++) {
+          const c = cx * NC + cz;
+          items[start[c] + fill[c]++] = i;
+        }
+      }
+    }
+    this.NC = NC;
+    this.cStart = start;
+    this.cItems = items;
+    // point queries: 32 m grid of lot indices (lot order inside a cell = tie-break order of apply)
+    this.grid = buildCsrGrid(32, (emit) => {
+      for (let i = 0; i < n; i++) emit(A.cx[i] - A.r[i], A.cz[i] - A.r[i], A.cx[i] + A.r[i], A.cz[i] + A.r[i], i);
+    });
+  }
+
+  /**
+   * applyTile(cx, cz, n, step, padD, padY, padIn) → number of candidate lots. The search of
+   * apply() for every vertex of a chunk lattice at once (n × n vertices `step` m apart,
+   * row-major by z): padIn[v] = 1 inside a lot (padY[v] = lot.y), else padD[v] = distance to the
+   * nearest lot (Infinity = none within reach) and padY[v] its y; feed them to padTail.
+   * Bit-identical to apply() per vertex (lots are visited in the same order).
+   */
+  applyTile(cx, cz, n, step, padD, padY, padIn) {
+    const c = cx * this.NC + cz;
+    const a = this.cStart[c];
+    const b = this.cStart[c + 1];
+    if (a === b) return 0;
+    padD.fill(Infinity);
+    padIn.fill(0);
+    const A = this.soa;
+    const x0 = cx * CONFIG.CHUNK - CONFIG.WORLD_HALF;
+    const z0 = cz * CONFIG.CHUNK - CONFIG.WORLD_HALF;
+    const inv = 1 / step;
+    // beyond the apron + the widest blend a lot changes nothing (see padTail)
+    const far = PAD_APRON + 10;
+    for (let i = a; i < b; i++) {
+      const li = this.cItems[i];
+      const lcx = A.cx[li];
+      const lcz = A.cz[li];
+      const r = A.r[li];
+      let i0 = Math.ceil((lcx - r - x0) * inv);
+      let i1 = Math.floor((lcx + r - x0) * inv);
+      let j0 = Math.ceil((lcz - r - z0) * inv);
+      let j1 = Math.floor((lcz + r - z0) * inv);
+      if (i0 < 0) i0 = 0;
+      if (j0 < 0) j0 = 0;
+      if (i1 > n - 1) i1 = n - 1;
+      if (j1 > n - 1) j1 = n - 1;
+      if (i0 > i1 || j0 > j1) continue;
+      const lc = A.c[li];
+      const ls = A.s[li];
+      const hw = A.hw[li];
+      const hd = A.hd[li];
+      const ly = A.y[li];
+      for (let jz = j0; jz <= j1; jz++) {
+        const dz = z0 + jz * step - lcz;
+        const row = jz * n;
+        for (let jx = i0; jx <= i1; jx++) {
+          const v = row + jx;
+          if (padIn[v] !== 0) continue;
+          const dx = x0 + jx * step - lcx;
+          const lx = Math.abs(dx * lc - dz * ls) - hw;
+          const lz = Math.abs(dx * ls + dz * lc) - hd;
+          if (lx <= 0 && lz <= 0) {
+            padIn[v] = 1;
+            padY[v] = ly;
+            continue;
+          }
+          // hypot(a, b) ≥ max(a, b): a lot that cannot beat the current nearest (or lies beyond
+          // the blend reach) is skipped without the square root
+          const m = lx > lz ? lx : lz;
+          if (m >= far || m >= padD[v]) continue;
+          const d = Math.hypot(lx > 0 ? lx : 0, lz > 0 ? lz : 0);
+          if (d < padD[v]) {
+            padD[v] = d;
+            padY[v] = ly;
+          }
+        }
+      }
+    }
+    return b - a;
   }
 
   apply(x, z, h, out) {
     out.y = h;
     out.inside = null;
-    const bucket = this.hash.at(x, z);
-    if (!bucket) return out;
+    const g = this.grid;
+    const cell = csrCell(g, x, z);
+    if (cell < 0) return out;
+    const A = this.soa;
     let bd = Infinity;
     let by = h;
-    for (let i = 0; i < bucket.length; i++) {
-      const l = bucket[i];
-      const dx = x - l.cx;
-      const dz = z - l.cz;
-      const lx = Math.abs(dx * l._c - dz * l._s) - l.w * 0.5;
-      const lz = Math.abs(dx * l._s + dz * l._c) - l.d * 0.5;
+    for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+      const l = g.items[i];
+      const dx = x - A.cx[l];
+      const dz = z - A.cz[l];
+      const lx = Math.abs(dx * A.c[l] - dz * A.s[l]) - A.hw[l];
+      const lz = Math.abs(dx * A.s[l] + dz * A.c[l]) - A.hd[l];
       if (lx <= 0 && lz <= 0) {
-        out.y = l.y;
-        out.inside = l;
+        out.y = A.y[l];
+        out.inside = this.lots[l];
         return out;
       }
       const d = Math.hypot(lx > 0 ? lx : 0, lz > 0 ? lz : 0);
       if (d < bd) {
         bd = d;
-        by = l.y;
+        by = A.y[l];
       }
     }
     if (bd === Infinity) return out;
-    // a level apron around the pad (the terrain lattice is 4 m: lot edges stay level), then the
-    // blend back to the natural ground
-    if (bd <= PAD_APRON) {
-      out.y = by;
-      return out;
-    }
-    let bw = 3 + Math.abs(by - h) * 0.9;
-    if (bw > 10) bw = 10;
-    const e = bd - PAD_APRON;
-    if (e >= bw) return out;
-    const u = e / bw;
-    out.y = h + (by - h) * (1 - u * u * (3 - 2 * u));
+    out.y = padTail(bd, by, h);
     return out;
   }
+}
+
+/**
+ * padTail(bd, by, h) → terrain height near (not inside) a lot pad: bd = distance to the nearest
+ * lot, by = its y, h = natural height. A level apron around the pad (the terrain lattice is 4 m:
+ * lot edges stay level), then the blend back to the natural ground over 3–10 m.
+ */
+export function padTail(bd, by, h) {
+  if (bd <= PAD_APRON) return by;
+  let bw = 3 + Math.abs(by - h) * 0.9;
+  if (bw > 10) bw = 10;
+  const e = bd - PAD_APRON;
+  if (e >= bw) return h;
+  const u = e / bw;
+  return h + (by - h) * (1 - u * u * (3 - 2 * u));
 }

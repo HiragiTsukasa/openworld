@@ -23,7 +23,8 @@ import { G, registerSystem } from '../core/game.js';
 import { registerTestSpots } from './testspots.js';
 import { CONFIG } from '../core/config.js';
 import { getRoadNet, corridorAt, CURB_H, ROAD_TYPES } from './roadnet.js';
-import { closestOnSeg, GridHash, MinHeap } from './geo2d.js';
+import { closestOnSeg, MinHeap } from './geo2d.js';
+import { due, nextTask, sliceStart } from './slice.js';
 
 const SIGNAL_GREEN = 14;
 const SIGNAL_YELLOW = 3;
@@ -40,10 +41,23 @@ const _pb = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
 let net = null;
 /** @type {any[]} */
 let lanes = [];
-let laneHash = null;
-let swHash = null;
+/** point stores of the lanes / the sidewalk edges (PolySet) */
+let LS = null;
+let ES = null;
+/**
+ * height epoch: bumps whenever the terrain heights change (init, `world:heights`). Lane /
+ * sidewalk / parking heights are snapped to the terrain lazily and carry the epoch they belong to.
+ */
+let epoch = 0;
+/** sidewalk nodes / net nodes / crossing edges next to bridges: snapped eagerly (see snapEager) */
+let eagerNet = [];
+let eagerSw = [];
+let eagerSwS = null;
+let eagerEdges = [];
 /** @type {Map<number, any[]>} */
 const parkingByChunk = new Map();
+/** chunk key → epoch of the roadside spot heights of that chunk */
+const parkingEpoch = new Map();
 const NO_SPOTS = [];
 
 function rand(rng) {
@@ -69,7 +83,7 @@ function polyCum(points) {
   return cum;
 }
 
-/** point on a polyline {points, cum, length} at arc length s → out {x, y, z, dx, dz} */
+/** point on a polyline object {points, cum, length} at arc length s → out {x, y, z, dx, dz} */
 function polyPoint(poly, s, out) {
   const pts = poly.points;
   const cum = poly.cum;
@@ -96,99 +110,365 @@ function polyPoint(poly, s, out) {
   return out;
 }
 
-function hashPolyline(hash, owner) {
-  const pts = owner.points;
-  for (let k = 0; k < pts.length - 1; k++) {
-    const a = pts[k];
-    const b = pts[k + 1];
-    hash.insert(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), { owner, k });
+// ------------------------------------------------------------------------------------------------
+// Polyline stores (lanes, sidewalk edges)
+// ------------------------------------------------------------------------------------------------
+//
+// The 12 000 lanes and 19 000 sidewalk edges have ~330 000 points. They live in typed arrays
+// (x / z / y: Float64, arc length: Float32) instead of one {x, y, z} object per point:
+//   * `lane.points` / `lane.cum` (and the same on sidewalk edges) are getters that build the
+//     classic [{x, y, z}] array / a Float32Array view on demand; the last VIEW_CAP of them are
+//     kept, so code that walks the lanes around the player gets the same array back every time.
+//     The arrays are snapshots: read them, do not write to them and do not keep them for long.
+//   * heights are snapped to the terrain per polyline on first use (lanePoint, nearestLane,
+//     findPath, `points` ...), not for the whole island at boot.
+
+const HV_FIXED = -2; // never snapped (bridge decks keep the strip heights)
+const HV_EAGER = -3; // snapped by snapEager()
+const VIEW_CAP = 1536;
+const HASH_CELL = 32;
+
+class PolyBuilder {
+  constructor() {
+    this.x = [];
+    this.y = [];
+    this.z = [];
+    this.off = [0];
   }
+
+  add(x, y, z) {
+    this.x.push(x);
+    this.y.push(y);
+    this.z.push(z);
+  }
+
+  /** closes the current polyline, returns its length (the last Float32 arc length) */
+  end() {
+    this.off.push(this.x.length);
+  }
+}
+
+class PolySet {
+  /**
+   * @param {PolyBuilder} b
+   * @param {(S: PolySet, id: number) => void} snap writes the terrain heights of polyline `id` into Y
+   */
+  constructor(b, snap) {
+    const total = b.x.length;
+    const count = b.off.length - 1;
+    this.count = count;
+    this.X = new Float64Array(b.x);
+    this.Y = new Float64Array(b.y);
+    this.Z = new Float64Array(b.z);
+    this.off = new Uint32Array(b.off);
+    /** arc length of every point from the start of its polyline (as the classic `cum` arrays) */
+    this.C = new Float32Array(total);
+    /** polyline id of every point */
+    this.owner = count < 65536 ? new Uint16Array(total) : new Uint32Array(total);
+    for (let id = 0; id < count; id++) {
+      const o = this.off[id];
+      const e = this.off[id + 1];
+      let len = 0;
+      this.owner[o] = id;
+      for (let q = o + 1; q < e; q++) {
+        len += Math.hypot(this.X[q] - this.X[q - 1], this.Z[q] - this.Z[q - 1]);
+        this.C[q] = len;
+        this.owner[q] = id;
+      }
+    }
+    /** epoch of the heights of each polyline (HV_FIXED / HV_EAGER: not snapped lazily) */
+    this.hv = new Int32Array(count).fill(-1);
+    this.snap = snap;
+    /** owner objects (lanes / edges), index = id */
+    this.list = null;
+    this.hash = null;
+    /** materialised {points, cum} of the most recently used polylines */
+    this.views = new Array(count).fill(null);
+    this.ring = new Int32Array(VIEW_CAP).fill(-1);
+    this.ringAt = 0;
+    this.stats = { snapped: 0, views: 0 };
+  }
+
+  /** length of polyline `id` */
+  len(id) {
+    return this.C[this.off[id + 1] - 1];
+  }
+}
+
+/** makes sure the heights of polyline `id` belong to the current terrain */
+function ensure(S, id) {
+  const v = S.hv[id];
+  if (v === epoch || v < -1) return;
+  S.hv[id] = epoch;
+  S.stats.snapped++;
+  S.snap(S, id);
+}
+
+function viewOf(S, id) {
+  const cached = S.views[id];
+  if (cached !== null) return cached;
+  ensure(S, id);
+  const o = S.off[id];
+  const e = S.off[id + 1];
+  const pts = new Array(e - o);
+  for (let q = o; q < e; q++) pts[q - o] = { x: S.X[q], y: S.Y[q], z: S.Z[q] };
+  const view = { points: pts, cum: S.C.subarray(o, e) };
+  const old = S.ring[S.ringAt];
+  if (old >= 0) S.views[old] = null;
+  S.ring[S.ringAt] = id;
+  S.ringAt = (S.ringAt + 1) % VIEW_CAP;
+  S.views[id] = view;
+  S.stats.views++;
+  return view;
+}
+
+function dropViews(S) {
+  if (!S) return;
+  for (let i = 0; i < VIEW_CAP; i++) {
+    if (S.ring[i] >= 0) S.views[S.ring[i]] = null;
+    S.ring[i] = -1;
+  }
+  S.ringAt = 0;
+}
+
+/** point of polyline `id` (length `length`) at arc length s → out {x, y, z, dx, dz} */
+function setPoint(S, id, length, s, out) {
+  ensure(S, id);
+  const o = S.off[id];
+  const cum = S.C;
+  if (!(s > 0)) s = 0;
+  else if (s > length) s = length;
+  let lo = o;
+  let hi = S.off[id + 1] - 1;
+  while (hi - lo > 1) {
+    const m = (lo + hi) >> 1;
+    if (cum[m] <= s) lo = m;
+    else hi = m;
+  }
+  const X = S.X;
+  const Y = S.Y;
+  const Z = S.Z;
+  const ax = X[lo];
+  const az = Z[lo];
+  const bx = X[hi];
+  const bz = Z[hi];
+  const el = cum[hi] - cum[lo];
+  const t = el > 1e-9 ? (s - cum[lo]) / el : 0;
+  out.x = ax + (bx - ax) * t;
+  out.y = Y[lo] + (Y[hi] - Y[lo]) * t;
+  out.z = az + (bz - az) * t;
+  const l = Math.hypot(bx - ax, bz - az) || 1;
+  out.dx = (bx - ax) / l;
+  out.dz = (bz - az) / l;
+  return out;
 }
 
 /**
- * nearest point on any polyline of `list` within maxDist (hash search; without maxDist the
- * search widens 48 → 192 → 768 m and finally scans everything). `filter(owner)` may exclude.
+ * Spatial index of the polyline pieces: a grid of HASH_CELL m cells in CSR form; every piece is
+ * listed (by the index of its first point) in each cell its bounding box touches, in polyline
+ * order — the same cells and the same order as the former GridHash of {owner, k} objects.
  */
-function nearestOnPolylines(hash, list, x, z, maxDist, res, filter) {
-  if (maxDist === undefined || maxDist === null || maxDist === Infinity) {
-    for (let r = 48; r <= 768; r *= 4) if (nearestOnPolylines(hash, list, x, z, r, res, filter)) return res;
-    return nearestScan(list, x, z, Infinity, res, filter);
+function* buildHash(S) {
+  const inv = 1 / HASH_CELL;
+  const X = S.X;
+  const Z = S.Z;
+  const off = S.off;
+  let cx0 = Infinity;
+  let cx1 = -Infinity;
+  let cz0 = Infinity;
+  let cz1 = -Infinity;
+  for (let q = 0; q < X.length; q++) {
+    const ix = Math.floor(X[q] * inv);
+    const iz = Math.floor(Z[q] * inv);
+    if (ix < cx0) cx0 = ix;
+    if (ix > cx1) cx1 = ix;
+    if (iz < cz0) cz0 = iz;
+    if (iz > cz1) cz1 = iz;
   }
-  if (maxDist > 800) return nearestScan(list, x, z, maxDist, res, filter);
-  let best = maxDist * maxDist;
-  let owner = null;
-  let bk = 0;
-  let bt = 0;
-  const test = (o, k) => {
-    if (filter && !filter(o)) return;
-    const a = o.points[k];
-    const b = o.points[k + 1];
-    closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-    if (_c.d2 < best) {
-      best = _c.d2;
-      owner = o;
-      bk = k;
-      bt = _c.t;
-    }
-  };
-  hash.forBox(x - maxDist, z - maxDist, x + maxDist, z + maxDist, (bucket) => {
-    for (let i = 0; i < bucket.length; i++) test(bucket[i].owner, bucket[i].k);
-  });
-  if (!owner) return null;
-  return fillNear(owner, bk, bt, best, res);
-}
-
-function nearestScan(list, x, z, maxDist, res, filter) {
-  let best = maxDist === Infinity ? Infinity : maxDist * maxDist;
-  let owner = null;
-  let bk = 0;
-  let bt = 0;
-  for (let i = 0; i < list.length; i++) {
-    const o = list[i];
-    if (filter && !filter(o)) continue;
-    for (let k = 0; k < o.points.length - 1; k++) {
-      const a = o.points[k];
-      const b = o.points[k + 1];
-      closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-      if (_c.d2 < best) {
-        best = _c.d2;
-        owner = o;
-        bk = k;
-        bt = _c.t;
+  if (!(cx1 >= cx0)) cx0 = cx1 = cz0 = cz1 = 0;
+  const nx = cx1 - cx0 + 1;
+  const nz = cz1 - cz0 + 1;
+  const start = new Uint32Array(nx * nz + 1);
+  let items = null;
+  yield;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let id = 0; id < S.count; id++) {
+      const e = off[id + 1] - 1;
+      for (let q = off[id]; q < e; q++) {
+        const ax = X[q];
+        const az = Z[q];
+        const bx = X[q + 1];
+        const bz = Z[q + 1];
+        const x0 = Math.floor(Math.min(ax, bx) * inv) - cx0;
+        const x1 = Math.floor(Math.max(ax, bx) * inv) - cx0;
+        const z0 = Math.floor(Math.min(az, bz) * inv) - cz0;
+        const z1 = Math.floor(Math.max(az, bz) * inv) - cz0;
+        for (let ix = x0; ix <= x1; ix++) {
+          for (let iz = z0; iz <= z1; iz++) {
+            if (pass === 0) start[ix * nz + iz + 1]++;
+            else items[start[ix * nz + iz]++] = q;
+          }
+        }
       }
+      if ((id & 63) === 63 && due()) yield;
+    }
+    if (pass === 0) {
+      for (let i = 0; i < nx * nz; i++) start[i + 1] += start[i];
+      items = new Uint32Array(start[nx * nz]);
+    } else {
+      // the fill pass advanced every start to the end of its cell: shift back
+      for (let i = nx * nz; i > 0; i--) start[i] = start[i - 1];
+      start[0] = 0;
     }
   }
-  if (!owner) return null;
-  return fillNear(owner, bk, bt, best, res);
-}
-
-function fillNear(owner, bk, bt, best, res) {
-  const a = owner.points[bk];
-  const b = owner.points[bk + 1];
-  res.owner = owner;
-  res.k = bk;
-  res.s = owner.cum[bk] + (owner.cum[bk + 1] - owner.cum[bk]) * bt;
-  res.dist = Math.sqrt(best);
-  res.x = a.x + (b.x - a.x) * bt;
-  res.y = a.y + (b.y - a.y) * bt;
-  res.z = a.z + (b.z - a.z) * bt;
-  return res;
+  S.hash = { inv, cx0, cx1, cz0, cz1, nz, start, items };
 }
 
 const _near = { owner: null, k: 0, s: 0, dist: 0, x: 0, y: 0, z: 0 };
 const isTrafficLane = (lane) => lane.traffic;
 
+/**
+ * nearest point on any polyline of the set within maxDist (grid search; without maxDist the
+ * search widens 48 → 192 → 768 m and finally scans everything). `filter(owner)` may exclude.
+ */
+function nearestOn(S, x, z, maxDist, res, filter) {
+  if (maxDist === undefined || maxDist === null || maxDist === Infinity) {
+    for (let r = 48; r <= 768; r *= 4) if (nearestOn(S, x, z, r, res, filter)) return res;
+    return nearestScan(S, x, z, Infinity, res, filter);
+  }
+  if (maxDist > 800) return nearestScan(S, x, z, maxDist, res, filter);
+  let best = maxDist * maxDist;
+  let bq = -1;
+  let bt = 0;
+  const H = S.hash;
+  const X = S.X;
+  const Z = S.Z;
+  const owner = S.owner;
+  const list = S.list;
+  const start = H.start;
+  const items = H.items;
+  const x0 = Math.max(H.cx0, Math.floor((x - maxDist) * H.inv));
+  const x1 = Math.min(H.cx1, Math.floor((x + maxDist) * H.inv));
+  const z0 = Math.max(H.cz0, Math.floor((z - maxDist) * H.inv));
+  const z1 = Math.min(H.cz1, Math.floor((z + maxDist) * H.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - H.cx0) * H.nz + (iz - H.cz0);
+      for (let i = start[cell], e = start[cell + 1]; i < e; i++) {
+        const q = items[i];
+        if (filter && !filter(list[owner[q]])) continue;
+        closestOnSeg(x, z, X[q], Z[q], X[q + 1], Z[q + 1], _c);
+        if (_c.d2 < best) {
+          best = _c.d2;
+          bq = q;
+          bt = _c.t;
+        }
+      }
+    }
+  }
+  if (bq < 0) return null;
+  return fillNear(S, bq, bt, best, res);
+}
+
+function nearestScan(S, x, z, maxDist, res, filter) {
+  let best = maxDist === Infinity ? Infinity : maxDist * maxDist;
+  let bq = -1;
+  let bt = 0;
+  const X = S.X;
+  const Z = S.Z;
+  const off = S.off;
+  for (let id = 0; id < S.count; id++) {
+    if (filter && !filter(S.list[id])) continue;
+    const e = off[id + 1] - 1;
+    for (let q = off[id]; q < e; q++) {
+      closestOnSeg(x, z, X[q], Z[q], X[q + 1], Z[q + 1], _c);
+      if (_c.d2 < best) {
+        best = _c.d2;
+        bq = q;
+        bt = _c.t;
+      }
+    }
+  }
+  if (bq < 0) return null;
+  return fillNear(S, bq, bt, best, res);
+}
+
+function fillNear(S, q, bt, best, res) {
+  const id = S.owner[q];
+  ensure(S, id);
+  const X = S.X;
+  const Y = S.Y;
+  const Z = S.Z;
+  const C = S.C;
+  res.owner = S.list[id];
+  res.k = q - S.off[id];
+  res.s = C[q] + (C[q + 1] - C[q]) * bt;
+  res.dist = Math.sqrt(best);
+  res.x = X[q] + (X[q + 1] - X[q]) * bt;
+  res.y = Y[q] + (Y[q + 1] - Y[q]) * bt;
+  res.z = Z[q] + (Z[q + 1] - Z[q]) * bt;
+  return res;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Lanes
 // ------------------------------------------------------------------------------------------------
 
-function buildLanes() {
+class Lane {
+  constructor(id, seg, dir, index) {
+    this.id = id;
+    this.segment = seg;
+    this.dir = dir;
+    this.index = index;
+    this.width = seg.laneWidth;
+    this.speedLimit = seg.speedLimit;
+    this.length = 0;
+    /** lane ids reachable from the end of this lane */
+    this.next = [];
+    /** manoeuvre for each entry of `next` */
+    this.turns = [];
+    this.prev = [];
+    /** neighbour towards the curb (left-hand traffic) / towards the centre line */
+    this.left = null;
+    this.right = null;
+    this.type = seg.type;
+    /** ambient traffic may use it (false on runways / taxiways) */
+    this.traffic = seg.traffic !== false;
+    /** node ids at the start / end of the lane */
+    this.from = dir > 0 ? seg.a.id : seg.b.id;
+    this.to = dir > 0 ? seg.b.id : seg.a.id;
+  }
+
+  /** [{x, y, z}] centre line, start → end (built on demand, see "Polyline stores") */
+  get points() {
+    return viewOf(LS, this.id).points;
+  }
+
+  /** Float32Array: arc length of every point */
+  get cum() {
+    return viewOf(LS, this.id).cum;
+  }
+}
+
+/** lane heights follow the drawn road surface (ground roads are draped on the terrain) */
+function snapLane(S, id) {
+  const W = G.world;
+  if (!W || !W.heightAt) return;
+  const X = S.X;
+  const Z = S.Z;
+  const Y = S.Y;
+  for (let q = S.off[id], e = S.off[id + 1]; q < e; q++) Y[q] = W.heightAt(X[q], Z[q]);
+}
+
+function* buildLanes() {
   lanes = [];
   const segments = net.segments;
+  const st = net.store;
+  const b = new PolyBuilder();
   for (let si = 0; si < segments.length; si++) {
     const seg = segments[si];
-    const strip = seg.strip;
-    const m = strip.length;
+    const so = st.sOff[si];
+    const m = st.sOff[si + 1] - so;
     for (let d = 0; d < 2; d++) {
       const dir = d === 0 ? 1 : -1;
       if (dir < 0 && seg.oneWay) continue;
@@ -196,38 +476,13 @@ function buildLanes() {
       for (let index = 0; index < seg.lanes; index++) {
         // two-way: lanes left of the centre line (+ half the median); one-way: centred
         const off = seg.oneWay ? (index + 0.5 - seg.lanes / 2) * seg.laneWidth : (seg.median || 0) * 0.5 + (index + 0.5) * seg.laneWidth;
-        const points = [];
         for (let q = 0; q < m; q++) {
-          const p = strip[dir > 0 ? q : m - 1 - q];
+          const p = so + (dir > 0 ? q : m - 1 - q);
           // left of the driving direction: −n for a → b, +n for b → a
-          points.push({ x: p.x - p.nx * off * dir, y: p.y, z: p.z - p.nz * off * dir });
+          b.add(st.SX[p] - st.SNX[p] * off * dir, st.SY[p], st.SZ[p] - st.SNZ[p] * off * dir);
         }
-        const cum = polyCum(points);
-        const lane = {
-          id: lanes.length,
-          segment: seg,
-          dir,
-          index,
-          width: seg.laneWidth,
-          speedLimit: seg.speedLimit,
-          length: cum[cum.length - 1],
-          points,
-          cum,
-          /** lane ids reachable from the end of this lane */
-          next: [],
-          /** manoeuvre for each entry of `next` */
-          turns: [],
-          prev: [],
-          /** neighbour towards the curb (left-hand traffic) / towards the centre line */
-          left: null,
-          right: null,
-          type: seg.type,
-          /** ambient traffic may use it (false on runways / taxiways) */
-          traffic: seg.traffic !== false,
-          /** node ids at the start / end of the lane */
-          from: dir > 0 ? seg.a.id : seg.b.id,
-          to: dir > 0 ? seg.b.id : seg.a.id,
-        };
+        b.end();
+        const lane = new Lane(lanes.length, seg, dir, index);
         lanes.push(lane);
         list.push(lane);
       }
@@ -236,6 +491,13 @@ function buildLanes() {
         list[index].left = index < list.length - 1 ? list[index + 1].id : null;
       }
     }
+    if (due()) yield;
+  }
+  LS = new PolySet(b, snapLane);
+  LS.list = lanes;
+  for (let i = 0; i < lanes.length; i++) {
+    lanes[i].length = LS.len(i);
+    if (lanes[i].segment.bridge) LS.hv[i] = HV_FIXED;
   }
 }
 
@@ -351,26 +613,106 @@ function carriagewayLanes(cw) {
 // Sidewalk graph
 // ------------------------------------------------------------------------------------------------
 
-function buildSidewalks() {
-  const swNodes = [];
-  const swEdges = [];
+const SW_CONST = 0; // keeps its height (bridge decks)
+const SW_TERRAIN = 1; // terrain height + curb, evaluated on first use
+const SW_EAGER = 2; // corner of a junction next to a bridge: set by snapEager()
+
+class SwNode {
+  constructor(id, x, y, z) {
+    this.id = id;
+    this.x = x;
+    this.z = z;
+    /** ids of the edges that end here */
+    this.edges = [];
+    this._y = y;
+    this._m = SW_CONST;
+    this._hv = -1;
+  }
+
+  get y() {
+    if (this._m === SW_TERRAIN && this._hv !== epoch) {
+      this._hv = epoch;
+      const W = G.world;
+      if (W && W.heightAt) this._y = W.heightAt(this.x, this.z) + CURB_H;
+    }
+    return this._y;
+  }
+
+  set y(v) {
+    this._y = v;
+  }
+}
+
+class SwEdge {
+  constructor(id, a, b, type, segment, node) {
+    this.id = id;
+    this.a = a;
+    this.b = b;
+    this.length = 0;
+    this.type = type;
+    /** road segment this sidewalk follows / this crosswalk crosses */
+    this.segment = segment;
+    /** intersection node id (crosswalks only, for signalState / crossingState) */
+    this.node = node;
+  }
+
+  /** [{x, y, z}] walking line a → b (built on demand, see "Polyline stores") */
+  get points() {
+    return viewOf(ES, this.id).points;
+  }
+
+  /** Float32Array: arc length of every point */
+  get cum() {
+    return viewOf(ES, this.id).cum;
+  }
+}
+
+/**
+ * sidewalk points sit on the terrain + curb; crosswalks / crossings run on the road surface
+ * between the heights of their two corner nodes
+ */
+function snapEdge(S, id) {
+  const W = G.world;
+  if (!W || !W.heightAt) return;
+  const e = S.list[id];
+  const X = S.X;
+  const Z = S.Z;
+  const Y = S.Y;
+  const o = S.off[id];
+  const last = S.off[id + 1] - 1;
+  if (e.type === 'sidewalk') {
+    for (let q = o; q <= last; q++) Y[q] = W.heightAt(X[q], Z[q]) + CURB_H;
+    return;
+  }
+  const nodes = roads.sidewalkGraph.nodes;
+  for (let q = o; q <= last; q++) {
+    if (q === o) Y[q] = nodes[e.a].y;
+    else if (q === last) Y[q] = nodes[e.b].y;
+    else Y[q] = W.heightAt(X[q], Z[q]);
+  }
+}
+
+function hasBridge(n) {
+  for (let k = 0; k < n.segments.length; k++) if (n.segments[k].bridge) return true;
+  return false;
+}
+
+function* buildSidewalks(graph) {
+  const swNodes = graph.nodes;
+  const swEdges = graph.edges;
+  const st = net.store;
+  const b = new PolyBuilder();
   const mkNode = (x, y, z) => {
-    const n = { id: swNodes.length, x, y, z, edges: [] };
+    const n = new SwNode(swNodes.length, x, y, z);
     swNodes.push(n);
     return n;
   };
-  const mkEdge = (a, b, points, type, segment, node) => {
-    const cum = polyCum(points);
-    const e = {
-      id: swEdges.length, a: a.id, b: b.id, points, cum, length: cum[cum.length - 1], type,
-      /** road segment this sidewalk follows / this crosswalk crosses */
-      segment,
-      /** intersection node id (crosswalks only, for signalState / crossingState) */
-      node: node ? node.id : null,
-    };
+  const mkEdge = (na, nb, type, segment, node) => {
+    b.end();
+    const e = new SwEdge(swEdges.length, na.id, nb.id, type, segment, node ? node.id : null);
     swEdges.push(e);
-    a.edges.push(e.id);
-    b.edges.push(e.id);
+    na.edges.push(e.id);
+    nb.edges.push(e.id);
     return e;
   };
   const nodes = net.nodes;
@@ -381,6 +723,7 @@ function buildSidewalks() {
       c.swNode = c.poly ? mkNode(c.cx, n.y + CURB_H, c.cz) : null;
     }
   }
+  yield;
   const cornerNode = (node, seg, plusSide) => {
     const arms = node.arms;
     const m = arms.length;
@@ -394,30 +737,38 @@ function buildSidewalks() {
   };
   const segments = net.segments;
   for (let si = 0; si < segments.length; si++) {
+    if (due()) yield;
     const seg = segments[si];
     if (!seg.sidewalk) continue;
-    const strip = seg.strip;
+    const so = st.sOff[si];
+    const m = st.sOff[si + 1] - so;
     const off = seg.half + seg.sidewalkWidth * 0.5;
     for (let side = -1; side <= 1; side += 2) {
       // side +1 = right of a → b: the "+" corner at node a, the "−" corner at node b
       let na = cornerNode(seg.a, seg, side > 0);
       let nb = cornerNode(seg.b, seg, side < 0);
-      const pts = [];
-      for (let q = 0; q < strip.length; q++) {
-        const p = strip[q];
+      if (na) b.add(na.x, na.y, na.z);
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (let q = 0; q < m; q++) {
+        const p = so + q;
         // mitred normals: unit length at the strip ends, at most 1.12 inside (the walking line
         // stays in the middle of the sidewalk)
-        const l = Math.hypot(p.nx, p.nz) || 1;
-        const k = (q === 0 || q === strip.length - 1 ? 1 / l : Math.min(1, 1.12 / l)) * off * side;
-        pts.push({ x: p.x + p.nx * k, y: p.y + CURB_H, z: p.z + p.nz * k });
+        const l = Math.hypot(st.SNX[p], st.SNZ[p]) || 1;
+        const k = (q === 0 || q === m - 1 ? 1 / l : Math.min(1, 1.12 / l)) * off * side;
+        x = st.SX[p] + st.SNX[p] * k;
+        y = st.SY[p] + CURB_H;
+        z = st.SZ[p] + st.SNZ[p] * k;
+        b.add(x, y, z);
+        if (q === 0 && !na) na = mkNode(x, y, z);
       }
-      if (!na) na = mkNode(pts[0].x, pts[0].y, pts[0].z);
-      else pts.unshift({ x: na.x, y: na.y, z: na.z });
-      if (!nb) nb = mkNode(pts[pts.length - 1].x, pts[pts.length - 1].y, pts[pts.length - 1].z);
-      else pts.push({ x: nb.x, y: nb.y, z: nb.z });
-      mkEdge(na, nb, pts, 'sidewalk', seg, null);
+      if (!nb) nb = mkNode(x, y, z);
+      else b.add(nb.x, nb.y, nb.z);
+      mkEdge(na, nb, 'sidewalk', seg, null);
     }
   }
+  yield;
   for (let ni = 0; ni < nodes.length; ni++) {
     const n = nodes[ni];
     const m = n.arms.length;
@@ -426,13 +777,11 @@ function buildSidewalks() {
       const c0 = n.corners[(cw.arm + m - 1) % m].swNode;
       const c1 = n.corners[cw.arm].swNode;
       if (!c0 || !c1) continue;
-      const pts = [
-        { x: c0.x, y: c0.y, z: c0.z },
-        { x: cw.x0, y: cw.y, z: cw.z0 },
-        { x: cw.x1, y: cw.y, z: cw.z1 },
-        { x: c1.x, y: c1.y, z: c1.z },
-      ];
-      cw.edge = mkEdge(c0, c1, pts, 'crosswalk', cw.segment, n).id;
+      b.add(c0.x, c0.y, c0.z);
+      b.add(cw.x0, cw.y, cw.z0);
+      b.add(cw.x1, cw.y, cw.z1);
+      b.add(c1.x, c1.y, c1.z);
+      cw.edge = mkEdge(c0, c1, 'crosswalk', cw.segment, n).id;
     }
     // arms without a painted crosswalk (alley mouths, tight corners) are still crossed on foot
     if (m >= 3) {
@@ -445,82 +794,128 @@ function buildSidewalks() {
         const c0 = n.corners[(i + m - 1) % m].swNode;
         const c1 = n.corners[i].swNode;
         if (!c0 || !c1 || c0 === c1) continue;
-        mkEdge(c0, c1, [{ x: c0.x, y: c0.y, z: c0.z }, { x: c1.x, y: c1.y, z: c1.z }], 'crossing', A.segment, n);
+        b.add(c0.x, c0.y, c0.z);
+        b.add(c1.x, c1.y, c1.z);
+        mkEdge(c0, c1, 'crossing', A.segment, n);
       }
     }
   }
-  swHash = new GridHash(32);
-  for (let i = 0; i < swEdges.length; i++) hashPolyline(swHash, swEdges[i]);
-  return { nodes: swNodes, edges: swEdges };
+  yield;
+  ES = new PolySet(b, snapEdge);
+  ES.list = swEdges;
+  for (let i = 0; i < swEdges.length; i++) swEdges[i].length = ES.len(i);
+
+  // ---- how every height follows the terrain (see snapEager for the junctions next to bridges)
+  eagerNet = [];
+  eagerSw = [];
+  eagerEdges = [];
+  for (let ni = 0; ni < nodes.length; ni++) {
+    const n = nodes[ni];
+    const eager = hasBridge(n);
+    if (eager) eagerNet.push(n);
+    for (let k = 0; k < n.corners.length; k++) {
+      const v = n.corners[k].swNode;
+      if (!v) continue;
+      v._m = eager ? SW_EAGER : SW_TERRAIN;
+      if (eager) eagerSw.push(v);
+    }
+  }
+  // (a sidewalk end follows its first edge: on the terrain unless that edge is on a bridge)
+  const followsTerrain = (v) => {
+    if (!v.edges.length) return false;
+    const e = swEdges[v.edges[0]];
+    return e.type === 'sidewalk' && !(e.segment && e.segment.bridge);
+  };
+  for (let i = 0; i < swNodes.length; i++) {
+    const v = swNodes[i];
+    if (v._m === SW_CONST && followsTerrain(v)) v._m = SW_TERRAIN;
+  }
+  eagerSwS = new Uint8Array(eagerSw.length);
+  for (let i = 0; i < eagerSw.length; i++) eagerSwS[i] = followsTerrain(eagerSw[i]) ? 1 : 0;
+  for (let i = 0; i < swEdges.length; i++) {
+    const e = swEdges[i];
+    if (e.segment && e.segment.bridge) ES.hv[i] = HV_FIXED;
+    else if (e.type !== 'sidewalk' && e.node !== null && hasBridge(nodes[e.node])) {
+      ES.hv[i] = HV_EAGER;
+      eagerEdges.push(i);
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Heights
+// ------------------------------------------------------------------------------------------------
+//
+// Lane / sidewalk / parking heights follow the final drawn surface: ground roads are draped on
+// the terrain (roadmesh), so lane points take G.world.heightAt and sidewalk points heightAt +
+// CURB_H; bridge decks keep the strip heights. All of that is a pure function of the terrain and
+// is evaluated on first use per lane / edge / node / chunk (ensure(), SwNode.y, parkingSpots).
+//
+// The exception are the junctions at the ends of bridges, where a corner keeps the deck height
+// while the junction is "on deck" (its node more than 0.5 m off the terrain) and the crossings
+// take the corner heights as they are at that moment: those few nodes / edges are snapped right
+// away, in the order of the former whole-island pass, whenever the terrain changes.
+
+function snapEager() {
+  const W = G.world;
+  if (!W || !W.heightAt) return;
+  for (let i = 0; i < eagerNet.length; i++) {
+    const n = eagerNet[i];
+    if (Math.abs(n.y - W.heightAt(n.x, n.z)) > 0.5) continue; // on deck
+    for (let k = 0; k < n.corners.length; k++) {
+      const v = n.corners[k].swNode;
+      if (v) v._y = W.heightAt(v.x, v.z) + CURB_H;
+    }
+  }
+  const nodes = roads.sidewalkGraph.nodes;
+  const X = ES.X;
+  const Z = ES.Z;
+  const Y = ES.Y;
+  for (let i = 0; i < eagerEdges.length; i++) {
+    const e = ES.list[eagerEdges[i]];
+    const o = ES.off[e.id];
+    const last = ES.off[e.id + 1] - 1;
+    for (let q = o; q <= last; q++) {
+      if (q === o) Y[q] = nodes[e.a].y;
+      else if (q === last) Y[q] = nodes[e.b].y;
+      else Y[q] = W.heightAt(X[q], Z[q]);
+    }
+  }
+  for (let i = 0; i < eagerSw.length; i++) {
+    const v = eagerSw[i];
+    if (eagerSwS[i]) v._y = W.heightAt(v.x, v.z) + CURB_H;
+  }
+}
+
+/** the terrain changed (or was just built): every lazily snapped height is stale */
+function heightsChanged() {
+  epoch++;
+  dropViews(LS);
+  dropViews(ES);
+  snapEager();
 }
 
 // ------------------------------------------------------------------------------------------------
 // Parking
 // ------------------------------------------------------------------------------------------------
 
-/**
- * snapHeights(graph) — lane / sidewalk / parking heights follow the final drawn surface: ground
- * roads are draped on the terrain (roadmesh), so lane points take G.world.heightAt and
- * sidewalk points heightAt + CURB_H; bridge decks keep the strip heights.
- */
-function snapHeights(graph) {
+function snapParking(key, list) {
+  parkingEpoch.set(key, epoch);
   const W = G.world;
   if (!W || !W.heightAt) return;
-  for (let i = 0; i < lanes.length; i++) {
-    const lane = lanes[i];
-    if (lane.segment.bridge) continue;
-    const P = lane.points;
-    for (let q = 0; q < P.length; q++) P[q].y = W.heightAt(P[q].x, P[q].z);
-  }
-  if (graph) {
-    const onDeck = (n) => {
-      for (let k = 0; k < n.segments.length; k++) if (n.segments[k].bridge) return Math.abs(n.y - W.heightAt(n.x, n.z)) > 0.5;
-      return false;
-    };
-    for (let ni = 0; ni < net.nodes.length; ni++) {
-      const n = net.nodes[ni];
-      if (onDeck(n)) continue;
-      for (let k = 0; k < n.corners.length; k++) {
-        const v = n.corners[k].swNode;
-        if (v) v.y = W.heightAt(v.x, v.z) + CURB_H;
-      }
-    }
-    const nodes = graph.nodes;
-    for (let i = 0; i < graph.edges.length; i++) {
-      const e = graph.edges[i];
-      if (e.segment && e.segment.bridge) continue;
-      const P = e.points;
-      const last = P.length - 1;
-      for (let q = 0; q < P.length; q++) {
-        const p = P[q];
-        if (e.type === 'sidewalk') p.y = W.heightAt(p.x, p.z) + CURB_H;
-        else if (q === 0) p.y = nodes[e.a].y;
-        else if (q === last) p.y = nodes[e.b].y;
-        else p.y = W.heightAt(p.x, p.z);
-      }
-    }
-    for (let i = 0; i < nodes.length; i++) {
-      const v = nodes[i];
-      // end nodes of sidewalks without a corner (dead ends) follow their first edge
-      if (v.edges.length) {
-        const e = graph.edges[v.edges[0]];
-        if (e.type === 'sidewalk' && !(e.segment && e.segment.bridge)) v.y = W.heightAt(v.x, v.z) + CURB_H;
-      }
-    }
-  }
-  for (const list of parkingByChunk.values()) {
-    for (let i = 0; i < list.length; i++) {
-      const sp = list[i];
-      if (sp.kind === 'roadside') sp.y = W.heightAt(sp.x, sp.z);
-    }
+  for (let i = 0; i < list.length; i++) {
+    const sp = list[i];
+    if (sp.kind === 'roadside') sp.y = W.heightAt(sp.x, sp.z);
   }
 }
 
-function buildParking() {
+function* buildParking() {
   parkingByChunk.clear();
+  parkingEpoch.clear();
   const segments = net.segments;
   const p = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
   for (let si = 0; si < segments.length; si++) {
+    if (due()) yield;
     const seg = segments[si];
     if (!seg.parking) continue;
     const strip = { points: seg.strip, cum: null, length: 0 };
@@ -587,6 +982,51 @@ function laneOf(v) {
   return typeof v === 'number' ? lanes[v] : v;
 }
 
+/** point on a lane / sidewalk edge of this graph (or on any {points, cum, length} polyline) */
+function lanePt(l, s, out) {
+  return l instanceof Lane ? setPoint(LS, l.id, l.length, s, out) : polyPoint(l, s, out);
+}
+
+function edgePt(e, s, out) {
+  return e instanceof SwEdge ? setPoint(ES, e.id, e.length, s, out) : polyPoint(e, s, out);
+}
+
+/** the whole graph build in small steps (init runs it between frames of the loading screen) */
+/** steps of the last init() that ran for 12 ms or longer (ms each; diagnostics) */
+const slowSteps = [];
+
+function* build(self) {
+  yield* buildLanes();
+  yield;
+  connectLanes();
+  yield;
+  // (the little arrays were grown by push: exact-size copies take a third of the memory)
+  for (let i = 0; i < lanes.length; i++) {
+    if ((i & 255) === 0 && due()) yield;
+    const l = lanes[i];
+    l.next = l.next.slice();
+    l.turns = l.turns.slice();
+    l.prev = l.prev.slice();
+  }
+  for (let i = 0; i < net.segments.length; i++) {
+    const seg = net.segments[i];
+    seg.lanesFwd = seg.lanesFwd.slice();
+    seg.lanesBack = seg.lanesBack.slice();
+  }
+  self.lanes = lanes;
+  yield;
+  yield* buildHash(LS);
+  self.intersections = net.intersections;
+  yield;
+  yield* buildSidewalks(self.sidewalkGraph);
+  yield;
+  for (const v of self.sidewalkGraph.nodes) v.edges = v.edges.slice();
+  yield;
+  yield* buildHash(ES);
+  yield;
+  yield* buildParking();
+}
+
 export const roads = registerSystem({
   name: 'roads',
   order: 42,
@@ -616,7 +1056,7 @@ export const roads = registerSystem({
   /** generation statistics {ms, nodes, segments, km, byType, bridges, interchanges, intersections, signals} */
   stats: null,
 
-  init() {
+  async init() {
     net = getRoadNet();
     this.net = net;
     this.nodes = net.nodes;
@@ -624,17 +1064,31 @@ export const roads = registerSystem({
     this.bridges = net.bridges;
     this.interchanges = net.interchanges;
     this.stats = net.stats;
-    buildLanes();
-    connectLanes();
-    this.lanes = lanes;
-    laneHash = new GridHash(32);
-    for (let i = 0; i < lanes.length; i++) hashPolyline(laneHash, lanes[i]);
-    this.intersections = net.intersections;
-    this.sidewalkGraph = buildSidewalks();
-    buildParking();
-    snapHeights(this.sidewalkGraph);
+    this.sidewalkGraph = { nodes: [], edges: [] };
+    // time-sliced: never more than a few tens of milliseconds between two frames of the loader
+    const it = build(this);
+    let t0 = performance.now();
+    slowSteps.length = 0;
+    for (;;) {
+      const ts = performance.now();
+      sliceStart();
+      const r = it.next();
+      const te = performance.now();
+      if (te - ts >= 12) slowSteps.push(Math.round(te - ts));
+      if (r.done) break;
+      if (te - t0 > 30) {
+        await nextTask();
+        t0 = performance.now();
+      }
+    }
+    heightsChanged();
     // the terrain is re-flattened (lots, late flatteners): keep the lanes on the drawn surface
-    G.events.on('world:heights', () => snapHeights(this.sidewalkGraph));
+    G.events.on('world:heights', heightsChanged);
+  },
+
+  /** diagnostics: how many lanes / sidewalk edges were snapped to the terrain / materialised so far */
+  lazyInfo() {
+    return { epoch, lanes: LS ? { count: LS.count, points: LS.X.length, ...LS.stats } : null, sidewalks: ES ? { count: ES.count, points: ES.X.length, ...ES.stats } : null, slowSteps: slowSteps.slice() };
   },
 
   start() {
@@ -647,7 +1101,7 @@ export const roads = registerSystem({
    * (object or id) at arc length s (clamped to 0..lane.length).
    */
   lanePoint(lane, s, out) {
-    return polyPoint(laneOf(lane), s, out || { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
+    return lanePt(laneOf(lane), s, out || { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
   },
 
   /**
@@ -658,8 +1112,8 @@ export const roads = registerSystem({
     const a = laneOf(laneA);
     const b = laneOf(laneB);
     const o = out || { x: 0, y: 0, z: 0, dx: 0, dz: 1 };
-    polyPoint(a, a.length, _pa);
-    polyPoint(b, 0, _pb);
+    lanePt(a, a.length, _pa);
+    lanePt(b, 0, _pb);
     const wx = _pb.x - _pa.x;
     const wz = _pb.z - _pa.z;
     const chord = Math.hypot(wx, wz);
@@ -705,7 +1159,7 @@ export const roads = registerSystem({
    * whole network is searched.
    */
   nearestLane(x, z, maxDist, out, all) {
-    if (!nearestOnPolylines(laneHash, lanes, x, z, maxDist, _near, all ? null : isTrafficLane)) return null;
+    if (!nearestOn(LS, x, z, maxDist, _near, all ? null : isTrafficLane)) return null;
     const o = out || {};
     o.lane = _near.owner;
     o.s = _near.s;
@@ -727,12 +1181,12 @@ export const roads = registerSystem({
     for (let i = 0; i < 28; i++) {
       const a = rand(rng) * TAU;
       const r = Math.sqrt(lo * lo + (hi * hi - lo * lo) * rand(rng));
-      if (!nearestOnPolylines(laneHash, lanes, x + Math.cos(a) * r, z + Math.sin(a) * r, 48, _near, isTrafficLane)) continue;
+      if (!nearestOn(LS, x + Math.cos(a) * r, z + Math.sin(a) * r, 48, _near, isTrafficLane)) continue;
       const d = Math.hypot(_near.x - x, _near.z - z);
       if (d < lo || d > hi) continue;
       const lane = _near.owner;
       const s = _near.s;
-      const p = polyPoint(lane, s, { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
+      const p = lanePt(lane, s, { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
       return { lane, s, x: p.x, y: p.y, z: p.z, dx: p.dx, dz: p.dz, yaw: Math.atan2(p.dx, p.dz) };
     }
     return null;
@@ -744,37 +1198,49 @@ export const roads = registerSystem({
    */
   nearestSegment(x, z, maxDist) {
     let best = maxDist === undefined || maxDist === null || maxDist === Infinity ? Infinity : maxDist * maxDist;
-    let seg = null;
-    let bk = 0;
+    const st = net.store;
+    const PX = st.PX;
+    const PZ = st.PZ;
+    let bq = -1;
     let bt = 0;
-    const test = (sg, k) => {
-      const a = sg.points[k];
-      const b = sg.points[k + 1];
-      closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-      if (_c.d2 < best) {
-        best = _c.d2;
-        seg = sg;
-        bk = k;
-        bt = _c.t;
-      }
-    };
     if (best === Infinity || maxDist > 320) {
       for (let i = 0; i < net.segments.length; i++) {
-        const sg = net.segments[i];
-        for (let k = 0; k < sg.points.length - 1; k++) test(sg, k);
+        for (let q = st.pOff[i], e = st.pOff[i + 1] - 1; q < e; q++) {
+          closestOnSeg(x, z, PX[q], PZ[q], PX[q + 1], PZ[q + 1], _c);
+          if (_c.d2 < best) {
+            best = _c.d2;
+            bq = q;
+            bt = _c.t;
+          }
+        }
       }
     } else {
-      net.edgeHash.forBox(x - maxDist, z - maxDist, x + maxDist, z + maxDist, (bucket) => {
-        for (let i = 0; i < bucket.length; i++) test(bucket[i].seg, bucket[i].k);
-      });
+      const g = net.edges;
+      const x0 = Math.max(g.cx0, Math.floor((x - maxDist) * g.inv));
+      const x1 = Math.min(g.cx1, Math.floor((x + maxDist) * g.inv));
+      const z0 = Math.max(g.cz0, Math.floor((z - maxDist) * g.inv));
+      const z1 = Math.min(g.cz1, Math.floor((z + maxDist) * g.inv));
+      for (let ix = x0; ix <= x1; ix++) {
+        for (let iz = z0; iz <= z1; iz++) {
+          const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+          for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+            const q = g.items[i];
+            closestOnSeg(x, z, PX[q], PZ[q], PX[q + 1], PZ[q + 1], _c);
+            if (_c.d2 < best) {
+              best = _c.d2;
+              bq = q;
+              bt = _c.t;
+            }
+          }
+        }
+      }
     }
-    if (!seg) return null;
-    const a = seg.points[bk];
-    const b = seg.points[bk + 1];
-    const s = seg.cum[bk] + (seg.cum[bk + 1] - seg.cum[bk]) * bt;
+    if (bq < 0) return null;
+    const seg = net.segments[st.pSeg[bq]];
+    const s = st.PC[bq] + (st.PC[bq + 1] - st.PC[bq]) * bt;
     return {
       segment: seg, t: seg.length > 0 ? s / seg.length : 0, s, dist: Math.sqrt(best),
-      x: a.x + (b.x - a.x) * bt, y: a.y + (b.y - a.y) * bt, z: a.z + (b.z - a.z) * bt,
+      x: PX[bq] + (PX[bq + 1] - PX[bq]) * bt, y: st.PY[bq] + (st.PY[bq + 1] - st.PY[bq]) * bt, z: PZ[bq] + (PZ[bq + 1] - PZ[bq]) * bt,
     };
   },
 
@@ -894,7 +1360,7 @@ export const roads = registerSystem({
    * the edge, s in meters).
    */
   nearestSidewalk(x, z, maxDist, out) {
-    if (!nearestOnPolylines(swHash, this.sidewalkGraph.edges, x, z, maxDist, _near)) return null;
+    if (!nearestOn(ES, x, z, maxDist, _near, null)) return null;
     const o = out || {};
     o.edge = _near.owner;
     o.s = _near.s;
@@ -916,12 +1382,12 @@ export const roads = registerSystem({
     for (let i = 0; i < 28; i++) {
       const a = rand(rng) * TAU;
       const r = Math.sqrt(lo * lo + (hi * hi - lo * lo) * rand(rng));
-      if (!nearestOnPolylines(swHash, this.sidewalkGraph.edges, x + Math.cos(a) * r, z + Math.sin(a) * r, 40, _near)) continue;
+      if (!nearestOn(ES, x + Math.cos(a) * r, z + Math.sin(a) * r, 40, _near, null)) continue;
       const edge = _near.owner;
       if (edge.type !== 'sidewalk') continue;
       const d = Math.hypot(_near.x - x, _near.z - z);
       if (d < lo || d > hi) continue;
-      const p = polyPoint(edge, _near.s, { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
+      const p = edgePt(edge, _near.s, { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
       return { edge, t: edge.length > 0 ? _near.s / edge.length : 0, s: _near.s, x: p.x, y: p.y, z: p.z, dx: p.dx, dz: p.dz };
     }
     return null;
@@ -930,7 +1396,7 @@ export const roads = registerSystem({
   /** sidewalkPoint(edge, s, out?) → {x, y, z, dx, dz} at arc length s of a sidewalk edge (object or id). */
   sidewalkPoint(edge, s, out) {
     const e = typeof edge === 'number' ? this.sidewalkGraph.edges[edge] : edge;
-    return polyPoint(e, s, out || { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
+    return edgePt(e, s, out || { x: 0, y: 0, z: 0, dx: 0, dz: 1 });
   },
 
   /**
@@ -944,20 +1410,25 @@ export const roads = registerSystem({
     if (!A || !B) return null;
     const points = [];
     const edges = [];
-    const pushPoint = (p) => {
+    const pushPoint = (x, y, z) => {
       const last = points[points.length - 1];
-      if (last && Math.abs(last.x - p.x) < 0.01 && Math.abs(last.z - p.z) < 0.01) return;
-      points.push({ x: p.x, y: p.y, z: p.z });
+      if (last && Math.abs(last.x - x) < 0.01 && Math.abs(last.z - z) < 0.01) return;
+      points.push({ x, y, z });
     };
+    const C = ES.C;
     const walkEdge = (e, s0, s1) => {
       edges.push(e);
-      pushPoint(polyPoint(e, s0, _pa));
+      setPoint(ES, e.id, e.length, s0, _pa);
+      pushPoint(_pa.x, _pa.y, _pa.z);
+      const o = ES.off[e.id];
+      const n = ES.off[e.id + 1] - o;
       if (s1 >= s0) {
-        for (let k = 0; k < e.points.length; k++) if (e.cum[k] > s0 + 0.01 && e.cum[k] < s1 - 0.01) pushPoint(e.points[k]);
+        for (let k = o; k < o + n; k++) if (C[k] > s0 + 0.01 && C[k] < s1 - 0.01) pushPoint(ES.X[k], ES.Y[k], ES.Z[k]);
       } else {
-        for (let k = e.points.length - 1; k >= 0; k--) if (e.cum[k] < s0 - 0.01 && e.cum[k] > s1 + 0.01) pushPoint(e.points[k]);
+        for (let k = o + n - 1; k >= o; k--) if (C[k] < s0 - 0.01 && C[k] > s1 + 0.01) pushPoint(ES.X[k], ES.Y[k], ES.Z[k]);
       }
-      pushPoint(polyPoint(e, s1, _pa));
+      setPoint(ES, e.id, e.length, s1, _pa);
+      pushPoint(_pa.x, _pa.y, _pa.z);
     };
     if (A.edge === B.edge) {
       walkEdge(A.edge, A.s, B.s);
@@ -1026,7 +1497,11 @@ export const roads = registerSystem({
    * parking lots). The returned array is shared — do not modify it.
    */
   parkingSpots(cx, cz) {
-    return parkingByChunk.get(cx * 64 + cz) || NO_SPOTS;
+    const key = cx * 64 + cz;
+    const list = parkingByChunk.get(key);
+    if (!list) return NO_SPOTS;
+    if (parkingEpoch.get(key) !== epoch) snapParking(key, list);
+    return list;
   },
 });
 
@@ -1166,18 +1641,18 @@ function assemblePath(chain, A, B) {
     const u1 = k === pairs.length - 1 ? B.s / B.lane.length : 1;
     const span = Math.max(1e-6, u1 - u0);
     const emit = (u) => {
-      polyPoint(E, u * E.length, _pa);
+      lanePt(E, u * E.length, _pa);
       if (X === E) {
         push(_pa.x, _pa.y, _pa.z);
         return;
       }
-      polyPoint(X, u * X.length, _pb);
+      lanePt(X, u * X.length, _pb);
       const w = smooth01(((u - u0) / span - 0.15) / 0.7);
       push(_pa.x + (_pb.x - _pa.x) * w, _pa.y + (_pb.y - _pa.y) * w, _pa.z + (_pb.z - _pa.z) * w);
     };
     emit(u0);
-    for (let i = 1; i < E.points.length - 1; i++) {
-      const u = E.cum[i] / E.length;
+    for (let i = LS.off[E.id] + 1, e = LS.off[E.id + 1] - 1; i < e; i++) {
+      const u = LS.C[i] / E.length;
       if (u > u0 + 1e-4 && u < u1 - 1e-4) emit(u);
     }
     emit(u1);
