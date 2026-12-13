@@ -79,11 +79,13 @@ try {
   log('boot ' + JSON.stringify(boot));
   check(boot.lazy === true && !boot.test, 'real game: lazy texture sets');
   // the far ring and the late jobs drain first (a teleport would flush them and distort the
-  // numbers); --early jumps at once: ground layers of the terrain are still being generated
-  for (let i = 0; i < 240 && !flags.early; i++) {
-    const left = await page.evaluate(() => window.__game.jobs.pending + window.__game.chunks.pendingCount);
-    if (left === 0) break;
-    await sleep(500);
+  // numbers); --early jumps right after the first frame: ground layers of the terrain are still
+  // being generated. (Not before it: a jump during the program warm-up of the boot unloads
+  // materials that three's compileAsync is still polling — an error the base build has too.)
+  for (let i = 0; i < 240; i++) {
+    const st = await page.evaluate(() => ({ left: window.__game.jobs.pending + window.__game.chunks.pendingCount, first: !!(window.__game.bootStats && window.__game.bootStats.firstFrame) }));
+    if (flags.early ? st.first : st.left === 0) break;
+    await sleep(flags.early ? 100 : 500);
   }
 
   for (const [name, x, z, hour] of DESTS) {
