@@ -403,7 +403,8 @@ function onBind(set) {
  * true when drawing texture `t` of set `s` now would show the placeholder: the set was never
  * generated, or (lazy mode) its pixels were dropped again before this map reached the GPU
  * (trim(): generated for a scene that was never drawn — behind the loading screen, behind the
- * camera). Eager sets (test mode) keep their pixels until the first upload: nothing to look for
+ * camera). Eager sets (test mode) keep their pixels until the first upload: nothing to look for.
+ * (stats().dropped; the scene walk — wantedNear — classifies by itself)
  */
 function showsPlaceholder(t, s) {
   if (s.fallback) return false;
@@ -415,36 +416,29 @@ function showsPlaceholder(t, s) {
   return !!st && !st.gpu;
 }
 
-/** every G.textures set whose placeholder a material of a visible scene object would show → out (Set) */
+/** the material slots (and every texture uniform) the scene walk looks at */
 const MAP_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'lightMap'];
-function collectSceneSets(out) {
-  const scene = G.scene;
-  if (!scene || !scene.traverseVisible) return out;
-  const seen = new Set();
-  const add = (t) => {
-    if (!t || !t.isTexture || !t.source) return;
-    const s = sourceSet.get(t.source);
-    if (s && showsPlaceholder(t, s)) out.add(s);
-  };
-  const visit = (m) => {
-    if (!m || seen.has(m)) return;
-    seen.add(m);
-    for (let i = 0; i < MAP_SLOTS.length; i++) add(m[MAP_SLOTS[i]]);
-    const u = m.uniforms;
-    if (u) {
-      for (const k in u) {
-        const v = u[k] && u[k].value;
-        if (v && v.isTexture) add(v);
-      }
-    }
-  };
-  scene.traverseVisible((o) => {
-    const m = o.material;
-    if (!m) return;
-    if (Array.isArray(m)) for (let i = 0; i < m.length; i++) visit(m[i]);
-    else visit(m);
-  });
-  return out;
+/**
+ * Within this distance (m) of the player a generated set is made ready ahead of its first draw:
+ * its pixels are uploaded although the object is behind the camera, and a set that lost its
+ * pixels before any upload counts as missing again. Farther away a texture goes to the GPU with
+ * its first draw, as ever: half of the sets a scene references sit hundreds of metres behind the
+ * camera, and uploading all of them costs 5–10 MB of texture memory per place.
+ */
+const PREPARE_M = 120;
+
+const refOut = { x: 0, z: 0 };
+/** where the player is (the camera, before there is one) → {x, z} (shared object) */
+function refPos() {
+  const pl = G.player;
+  let p = pl && pl.pos ? pl.pos : null;
+  if (!p) {
+    const c = G.camera;
+    p = c ? c.position || (c.three && c.three.position) || null : null;
+  }
+  refOut.x = p && p.x === p.x ? p.x : 0;
+  refOut.z = p && p.z === p.z ? p.z : 0;
+  return refOut;
 }
 
 const nearBox = new THREE.Box3();
@@ -488,35 +482,39 @@ function boundsDistance(o, x, z) {
 
 /**
  * the sets that visible scene objects use and that would show their placeholder →
- * [{set, dist, uses: Texture[]}]; `ranked`: dist = metres from (x, z) to the nearest object that
- * uses the set, nearest first. `uploads` (optional array) receives the textures of generated
- * sets whose pixels still wait on the CPU for their first draw.
+ * [{set, dist, uses: Texture[]}]; dist = metres from (x, z) to the nearest object that uses the
+ * set (`ranked`: nearest first). A set that was never generated counts wherever its object is; a
+ * set that lost its pixels before any upload (trim) counts within PREPARE_M of (x, z) — farther
+ * away it is made again when it is drawn. `uploads` (optional array) receives the textures of
+ * generated sets within PREPARE_M whose pixels still wait on the CPU for their first draw.
  */
 function wantedNear(x, z, ranked, uploads) {
   const scene = G.scene;
   /** @type {Map<any, {set: any, dist: number, uses: any[]}>} */
   const found = new Map();
+  // per material: flat triples [texture, set, kind]; kind 0 = never generated, 1 = generated but
+  // the pixels were dropped before the upload, 2 = generated, pixels wait on the CPU (1, 2: lazy
+  // mode only; eager sets keep their pixels until the first upload)
   const perMaterial = new Map();
-  const entriesOf = (m) => {
+  const usesOf = (m) => {
     let list = perMaterial.get(m);
     if (list !== undefined) return list;
     list = null;
     const add = (t) => {
       if (!t || !t.isTexture || !t.source) return;
       const s = sourceSet.get(t.source);
-      if (!s) return;
-      if (!showsPlaceholder(t, s)) {
-        if (uploads && !s.fallback && !s._gen && t.source.data && !t.source.data.__ph) {
-          const st = textureState(t);
-          if (st && !st.gpu && uploads.indexOf(t) < 0) uploads.push(t);
-        }
-        return;
+      if (!s || s.fallback) return;
+      let kind = 0;
+      if (s.generated) {
+        if (!lazyMode) return;
+        const st = textureState(t);
+        if (!st || st.gpu) return;
+        const img = t.source.data;
+        kind = img && !img.__ph ? 2 : 1;
+        if (kind === 2 && (!uploads || s._gen)) return;
       }
-      let e = found.get(s);
-      if (!e) found.set(s, (e = { set: s, dist: Infinity, uses: [] }));
-      if (e.uses.indexOf(t) < 0) e.uses.push(t);
       if (!list) list = [];
-      if (list.indexOf(e) < 0) list.push(e);
+      list.push(t, s, kind);
     };
     for (let i = 0; i < MAP_SLOTS.length; i++) add(m[MAP_SLOTS[i]]);
     const u = m.uniforms;
@@ -538,10 +536,23 @@ function wantedNear(x, z, ranked, uploads) {
       const n = multi ? m.length : 1;
       for (let i = 0; i < n; i++) {
         const mat = multi ? m[i] : m;
-        const list = mat ? entriesOf(mat) : null;
+        const list = mat ? usesOf(mat) : null;
         if (!list) continue;
-        if (d < 0) d = ranked ? boundsDistance(o, x, z) : 0;
-        for (let k = 0; k < list.length; k++) if (d < list[k].dist) list[k].dist = d;
+        if (d < 0) d = boundsDistance(o, x, z);
+        for (let k = 0; k < list.length; k += 3) {
+          const t = list[k];
+          const kind = list[k + 2];
+          if (kind !== 0 && d > PREPARE_M) continue;
+          if (kind === 2) {
+            if (uploads.indexOf(t) < 0) uploads.push(t);
+            continue;
+          }
+          const set = list[k + 1];
+          let e = found.get(set);
+          if (!e) found.set(set, (e = { set, dist: Infinity, uses: [] }));
+          if (e.uses.indexOf(t) < 0) e.uses.push(t);
+          if (d < e.dist) e.dist = d;
+        }
       }
     });
   }
@@ -629,7 +640,9 @@ function rushStep(t) {
   try {
     const eager = R.syncMs > 0 && R.frames <= RUSH_EAGER_FRAMES;
     rushUploads.length = 0;
-    const list = wantedNear(R.x, R.z, eager, rushUploads);
+    // (distances from the arrival point while its sets are finished, then from where the player is)
+    const p = eager ? R : refPos();
+    const list = wantedNear(p.x, p.z, eager, rushUploads);
     uploadList(rushUploads);
     rushUploads.length = 0;
     for (let i = 0; i < list.length; i++) {
@@ -647,21 +660,22 @@ function rushStep(t) {
         }
         R.syncMs -= performance.now() - a;
       }
+      const near = e.dist <= PREPARE_M;
       if (s._gen || !s.generated) {
-        rushSets.set(s, e.uses);
+        rushSets.set(s, near ? e.uses : null);
         left++;
       } else {
         if (G.jobs) G.jobs.cancel('tex:' + s.key);
         rushSets.delete(s);
-        uploadSet(s, e.uses);
+        if (near) uploadSet(s, e.uses);
       }
     }
-    // what the rush made goes to the GPU at once: a set that is not in view yet must not lose its
-    // pixels (see trim) and be generated a second time when the camera turns to it
+    // what the rush made near the player goes to the GPU at once: a set that is not in view yet
+    // must not lose its pixels (see trim) and be generated a second time when the camera turns
     rushSets.forEach((uses, s) => {
       if (s._gen) return;
       rushSets.delete(s);
-      if (s.generated) uploadSet(s, uses);
+      if (s.generated && uses) uploadSet(s, uses);
     });
   } catch (err) {
     reportError(err, 'textures', 'rush');
@@ -677,15 +691,13 @@ function rushStep(t) {
   if (G.jobs && G.jobs.boost) G.jobs.boost('tex', left > 0 ? rushBudget() : 0, 1.5);
 }
 
-/** the sets the next frames will draw and that would show their placeholder */
+/** the sets the next frames will draw and that would show their placeholder (see wantedNear) */
 function wantedSets() {
-  const out = new Set();
-  collectSceneSets(out);
-  sets.forEach((s) => {
-    // shader inputs (noise, water normals) sit in uniforms that no scene walk finds
-    if (!s.fallback && !s.generated && (s.bound || (DEFS[s.key] && DEFS[s.key].data))) out.add(s);
-  });
-  return Array.from(out);
+  const p = refPos();
+  const list = wantedNear(p.x, p.z, false, null);
+  const out = [];
+  for (let i = 0; i < list.length; i++) out.push(list[i].set);
+  return out;
 }
 
 function redrawSign(text, st, w, h) {
@@ -957,7 +969,7 @@ export const textures = registerSystem({
         if (!s._gen && s.generated) {
           n++;
           if (G.jobs) G.jobs.cancel('tex:' + s.key);
-          uploadSet(s, list[i].uses);
+          if (list[i].dist <= PREPARE_M) uploadSet(s, list[i].uses);
           continue;
         }
       }
@@ -1421,11 +1433,12 @@ export const textures = registerSystem({
       if (!lazyMode) return;
       try {
         this.completeVisible();
-        // ... and all of it goes to the GPU now, also what the first frames do not look at:
-        // pixels waiting on the CPU are dropped after a few seconds (trim) and the set would be
-        // generated again, behind its placeholder, when the camera turns to it
+        // ... and what is near the player goes to the GPU now, also what the first frames do not
+        // look at: pixels waiting on the CPU are dropped after a few seconds (trim) and the set
+        // would be generated again, behind its placeholder, when the camera turns to it
         const waiting = [];
-        wantedNear(0, 0, false, waiting);
+        const p = refPos();
+        wantedNear(p.x, p.z, false, waiting);
         uploadList(waiting);
       } catch (err) {
         reportError(err, 'textures', 'completeVisible');

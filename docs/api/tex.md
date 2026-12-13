@@ -90,7 +90,7 @@ Hooks for a boot pipeline or a loading screen:
 
 | Call | Result |
 |---|---|
-| `visiblePending()` | number of sets the scene draws that would show their placeholder: not generated yet, or (lazy mode) generated but dropped by `trim()` before their first upload (0 = no placeholder in the next frame) |
+| `visiblePending()` | number of sets the scene draws that would show their placeholder: not generated yet, or (lazy mode, objects within 120 m of the player) generated but dropped by `trim()` before their first upload (0 = no placeholder in the next frame) |
 | `queueVisible()` | queues those sets through `G.jobs` (keys `tex:<key>`), returns how many |
 | `completeVisible(maxMs?)` | generates them synchronously (optionally time-boxed), returns how many |
 
@@ -454,7 +454,7 @@ same way. Also checks that boost sources are independent.
 The fade wait itself is not reachable in test mode (fades are instant there):
 `node tools/shot.d/lazy_tp.mjs [--q medium] [--throttle 4] [--only neon,beach] [--early]` checks
 the real game (plain and faded teleports, fast travel through the map panel, death → hospital
-respawn; prints ok / FAIL lines and writes screenshots to `dist/shots/lazy`).
+respawn; prints ok / FAIL lines and writes screenshots to `shots/lazy`).
 
 ## Smoke scenario (`15_tex.mjs`)
 
