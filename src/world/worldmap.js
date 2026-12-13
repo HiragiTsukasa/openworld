@@ -581,9 +581,11 @@ export const world = registerSystem({
     // this thread while the workers compute the heights (nothing of it reads the terrain)
     let early = null;
     let earlyJob = null;
+    let bakePending = true;
     const makePool = (...args) => {
       const pool = createPool(...args);
-      if (pool) pool.hold = () => !!earlyJob && !earlyJob.done;
+      // (while the restore has work for this thread, the workers do the bands and the macro grids)
+      if (pool) pool.hold = () => bakePending || (!!earlyJob && !earlyJob.done);
       return pool;
     };
     const gen = (function* run() {
@@ -600,7 +602,7 @@ export const world = registerSystem({
     // (first slice: the grid is allocated and the workers start before the bake is unpacked)
     G.jobs.flush(SLICE_MS);
     showLoading(progress);
-    {
+    try {
       const bake = await loadBake(seed);
       HF.state.gen.bake = bakeInfo;
       const netBytes = section(bake, 'net');
@@ -635,6 +637,8 @@ export const world = registerSystem({
           }
         })(), { priority: 999, key: 'world:bake' });
       }
+    } finally {
+      bakePending = false;
     }
     let guard = 0;
     while (!HF.state.ready && guard++ < 100000) {
@@ -673,7 +677,9 @@ export const world = registerSystem({
         lots = early.lots;
         mark('roadnet');
       }
+      // (drop the job: its generator still holds the unpacked bake)
       early = null;
+      earlyJob = null;
     }
     // (without a usable bake: generate — the same network and lots, see bake.js)
     const steps = (function* run() {

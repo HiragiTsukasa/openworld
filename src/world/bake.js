@@ -26,6 +26,7 @@
 //               plain JSON, chosen per column)
 
 import { WORLD_BAKE } from './worldbake_data.js';
+import { nextTask } from './slice.js';
 
 export const BAKE_FORMAT = 1;
 
@@ -466,10 +467,18 @@ function toBase64(u8) {
   return btoa(s);
 }
 
-function fromBase64(s) {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+/** base64 → bytes, in pieces with a pause in between (2.4 MB in one go blocks a phone for ~0.2 s) */
+async function fromBase64(s) {
+  const STEP = 1 << 18; // characters per piece (a multiple of 4)
+  const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((s.length / 4) * 3 - pad);
+  let o = 0;
+  for (let i = 0; i < s.length; i += STEP) {
+    if (i > 0) await nextTask();
+    const bin = atob(s.slice(i, i + STEP));
+    for (let k = 0; k < bin.length; k++) out[o++] = bin.charCodeAt(k);
+  }
+  if (o !== out.length) throw new Error('base64 length');
   return out;
 }
 
@@ -538,7 +547,8 @@ export async function loadBake(seed) {
     if (B.seed !== seed >>> 0) return fail('seed');
     if (!LITTLE_ENDIAN) return fail('endian');
     if (typeof DecompressionStream !== 'function' || typeof Response !== 'function' || typeof Blob !== 'function' || typeof atob !== 'function') return fail('no-inflate');
-    const packed = fromBase64(B.z);
+    if (B.z.length % 4 !== 0) return fail('base64');
+    const packed = await fromBase64(B.z);
     const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'));
     const buf = await timeout(new Response(stream).arrayBuffer(), 5000);
     if (buf.byteLength !== B.n) return fail('length');

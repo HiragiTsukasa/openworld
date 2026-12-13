@@ -15,6 +15,8 @@
 //   pool.isDone(i) / pool.commit(i, land, maxH)   main-thread results (rows written into H)
 //   pool.hold = () => bool  (optional, set by the caller) while it returns true the main thread
 //                            takes no band unless one is overdue: it has better things to do
+//   pool.macro             → the first worker's macro grids once it is ready (heightfield.js adopts
+//                            them instead of building its own while pool.hold() is true)
 //   pool.pending           → bands not finished yet
 //   pool.land / pool.maxH  → accumulated statistics
 //   pool.dispose()
@@ -39,6 +41,15 @@ function workerCount() {
   let n = Math.min(4, hc - 1);
   if (mem <= 2) n = Math.min(n, 2);
   return n > 0 ? n : 0;
+}
+
+function macroWanted() {
+  try {
+    // ?hfm=0: the main thread always builds its own macro grids (A/B measurements)
+    return !(typeof location !== 'undefined' && /[?&]hfm=0\b/.test(location.search || ''));
+  } catch (_) {
+    return true;
+  }
 }
 
 export function createPool(seed, rows, bandRows, H, rowLen) {
@@ -73,6 +84,10 @@ export function createPool(seed, rows, bandRows, H, rowLen) {
     workerBands: 0,
     /** () => true while the main thread should leave free bands to the workers (see take) */
     hold: null,
+    /** the macro grids of the first worker ({coast, lake, ch}, see heightfield.js macroTables) once it is ready */
+    macro: null,
+    /** the first worker is asked for its macro grids (`?hfm=0` switches that off) */
+    wantMacro: macroWanted(),
     /** mean time of prepare() / of one band on a worker (ms) */
     timing() {
       return { prep: Math.round(wPrep), band: Math.round(wBand) };
@@ -176,6 +191,7 @@ export function createPool(seed, rows, bandRows, H, rowLen) {
           w.ready = true;
           alive++;
           if (m.ms > 0) wPrep = wPrep > 0 ? (wPrep * (pool.ready - 1) + m.ms) / pool.ready : m.ms;
+          if (m.macro) pool.macro = m.macro;
           // two bands in flight per worker: the next one is already queued when a result is posted
           assign(w);
           assign(w);
@@ -203,7 +219,7 @@ export function createPool(seed, rows, bandRows, H, rowLen) {
         fail(w);
       };
       w.worker.onmessageerror = () => fail(w);
-      w.worker.postMessage({ t: 'init', seed });
+      w.worker.postMessage({ t: 'init', seed, macro: k === 0 && pool.wantMacro });
       workers.push(w);
     }
   } catch (_) {

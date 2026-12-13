@@ -14,6 +14,8 @@
 //              exactly the cells and the per-cell order of the former GridHash, so searches
 //              visit the same candidates in the same order.
 
+import { due } from './slice.js';
+
 const VIEW_CAP = 256;
 
 /**
@@ -32,6 +34,86 @@ export function buildCsrGrid(cellSize, feed) {
 
 /** buildCsrGridSliced(cellSize, feed) — the same as a generator that yields between its passes */
 export function* buildCsrGridSliced(cellSize, feed) {
+  const inv = 1 / cellSize;
+  // one pass over the items records their cell ranges (x0, x1, z0, z1, item); bounds, counts
+  // and the fill then run over that list in tight loops — the same cells in the same order as
+  // three passes through `feed` would give
+  let cap = 1 << 15;
+  let n = 0;
+  let R = new Int32Array(cap * 5);
+  let safe = true;
+  feed((minX, minZ, maxX, maxZ, item) => {
+    const x0 = Math.floor(minX * inv);
+    const x1 = Math.floor(maxX * inv);
+    const z0 = Math.floor(minZ * inv);
+    const z1 = Math.floor(maxZ * inv);
+    // (cells far outside any world, NaN boxes: leave those to the plain three-pass build)
+    if (!(x0 > -1e6 && x0 < 1e6 && x1 > -1e6 && x1 < 1e6 && z0 > -1e6 && z0 < 1e6 && z1 > -1e6 && z1 < 1e6)) safe = false;
+    if (n === cap) {
+      cap *= 2;
+      const R2 = new Int32Array(cap * 5);
+      R2.set(R);
+      R = R2;
+    }
+    const o = n * 5;
+    R[o] = x0;
+    R[o + 1] = x1;
+    R[o + 2] = z0;
+    R[o + 3] = z1;
+    R[o + 4] = item;
+    n++;
+  });
+  if (!safe) {
+    R = null;
+    return yield* buildCsrGridPasses(cellSize, feed);
+  }
+  yield;
+  let cx0 = Infinity;
+  let cx1 = -Infinity;
+  let cz0 = Infinity;
+  let cz1 = -Infinity;
+  let total = 0;
+  for (let o = 0, e = n * 5; o < e; o += 5) {
+    const x0 = R[o];
+    const x1 = R[o + 1];
+    const z0 = R[o + 2];
+    const z1 = R[o + 3];
+    if (x0 < cx0) cx0 = x0;
+    if (x1 > cx1) cx1 = x1;
+    if (z0 < cz0) cz0 = z0;
+    if (z1 > cz1) cz1 = z1;
+    if (x1 >= x0 && z1 >= z0) total += (x1 - x0 + 1) * (z1 - z0 + 1);
+  }
+  if (!(cx1 >= cx0) || !(cz1 >= cz0)) cx0 = cx1 = cz0 = cz1 = 0;
+  const nx = cx1 - cx0 + 1;
+  const nz = cz1 - cz0 + 1;
+  const start = new Uint32Array(nx * nz + 1);
+  const items = new Int32Array(total);
+  for (let o = 0, e = n * 5; o < e; o += 5) {
+    if ((o & 0xffff) === 0 && due()) yield;
+    const x1 = R[o + 1] - cx0;
+    const z0 = R[o + 2] - cz0;
+    const z1 = R[o + 3] - cz0;
+    for (let ix = R[o] - cx0; ix <= x1; ix++) for (let iz = z0; iz <= z1; iz++) start[ix * nz + iz + 1]++;
+  }
+  for (let i = 0; i < nx * nz; i++) start[i + 1] += start[i];
+  yield;
+  for (let o = 0, e = n * 5; o < e; o += 5) {
+    if ((o & 0xffff) === 0 && due()) yield;
+    const x1 = R[o + 1] - cx0;
+    const z0 = R[o + 2] - cz0;
+    const z1 = R[o + 3] - cz0;
+    const item = R[o + 4];
+    for (let ix = R[o] - cx0; ix <= x1; ix++) for (let iz = z0; iz <= z1; iz++) items[start[ix * nz + iz]++] = item;
+  }
+  // the fill advanced every start to the end of its cell: shift back
+  for (let i = nx * nz; i > 0; i--) start[i] = start[i - 1];
+  start[0] = 0;
+  return { inv, cx0, cx1, cz0, cz1, nz, start, items };
+}
+
+/** the plain build: three passes through `feed` (bounds, count, fill) */
+function* buildCsrGridPasses(cellSize, feed) {
   const inv = 1 / cellSize;
   let cx0 = Infinity;
   let cx1 = -Infinity;

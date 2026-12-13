@@ -225,8 +225,8 @@ function ridgeEnvelope(x, z) {
   return best;
 }
 
-function* buildCoast() {
-  const mask = new Uint8Array(MN * MN);
+/** the coast outlines (main island + islets) → state.outlines; returns the polygons */
+function coastOutlines() {
   const main = I.smoothClosed(I.MAIN_COAST, 60);
   const polys = [main];
   state.outlines = [{ id: 'main', pts: main }];
@@ -235,6 +235,12 @@ function* buildCoast() {
     polys.push(pts);
     state.outlines.push({ id: islet.id, pts });
   }
+  return polys;
+}
+
+function* buildCoast() {
+  const mask = new Uint8Array(MN * MN);
+  const polys = coastOutlines();
   I.rasterPolys(mask, MN, MS, polys, 1);
   yield;
   const sd = yield* I.signedDistanceSliced(mask, MN, MS);
@@ -987,6 +993,36 @@ export function* prepare(seed) {
 }
 
 /**
+ * macroTables() → copies of the macro grids prepare() built: {coast, lake, ch} (a synthesis
+ * worker hands them to the main thread, which then does not have to compute them again)
+ */
+export function macroTables() {
+  return { coast: state.coast.slice(), lake: state.lake.slice(), ch: state.ch.map((c) => c.slice()) };
+}
+
+/**
+ * adoptMacro(seed, tables) → true when the macro grids of macroTables() (same seed, same code,
+ * same engine: the same bits) were installed instead of running prepare(); the cheap parts
+ * (noise set, outlines, canyon) are built here.
+ */
+function adoptMacro(seed, t) {
+  const grid = (a, n) => a instanceof Float32Array && a.length === n;
+  if (!t || !grid(t.coast, MN * MN) || !grid(t.lake, MN * MN) || !Array.isArray(t.ch) || t.ch.length !== NCH) return false;
+  for (let c = 0; c < NCH; c++) if (!grid(t.ch[c], RN * RN)) return false;
+  state.ready = false;
+  state.seed = seed >>> 0;
+  N = { a: createNoise(seed ^ 0x51a7), b: createNoise(seed ^ 0x7e11) };
+  clearTiles();
+  coastOutlines();
+  state.coast = t.coast;
+  state.lakeOutline = I.smoothClosed(I.LAKE.outline, 30);
+  state.lake = t.lake;
+  state.ch = t.ch;
+  buildCanyon();
+  return true;
+}
+
+/**
  * synthRows(out, o0, iz0, iz1, acc) — natural heights (canyon carved) of the grid rows
  * [iz0, iz1) into out, row iz0 at offset o0; acc.land / acc.maxH accumulate the statistics.
  */
@@ -1035,13 +1071,27 @@ export function* build(seed, makePool) {
   let prepMs = 0;
   if (pool) {
     try {
-      const it = prepare(seed);
-      for (;;) {
-        const t = clock();
-        const r = it.next();
-        prepMs += clock() - t;
-        if (r.done) break;
-        yield r.value;
+      // While the caller has other work for this thread (pool.hold) the macro grids are not
+      // built here: the first worker hands over its own (the same bits). Without such work, or
+      // when they do not come, this thread builds them as before.
+      while (pool.wantMacro && pool.hold && pool.hold() && !pool.macro) yield WAIT;
+      const macro = pool.macro;
+      pool.macro = null;
+      if (macro && adoptMacro(seed, macro)) {
+        // (speed of this thread unknown: assume a worker's — see pool.take)
+        prepMs = pool.timing().prep;
+        state.gen.macro = 'worker';
+        yield 0.1;
+      } else {
+        state.gen.macro = 'main';
+        const it = prepare(seed);
+        for (;;) {
+          const t = clock();
+          const r = it.next();
+          prepMs += clock() - t;
+          if (r.done) break;
+          yield r.value;
+        }
       }
     } catch (err) {
       pool.dispose();
