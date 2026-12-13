@@ -441,6 +441,8 @@ function collectSceneSets(out) {
 }
 
 const nearBox = new THREE.Box3();
+/** statistics of the last completeNear() (textures.lastArrival) */
+const lastArrival = { ms: 0, walkMs: 0, uploadMs: 0, uploads: 0, wanted: 0, near: 0, made: 0, cut: 0 };
 
 /**
  * horizontal distance (m) from (x, z) to the world bounds of a scene object: 0 inside, Infinity
@@ -919,10 +921,18 @@ export const textures = registerSystem({
     const hard = nearMs === undefined ? soft : Math.max(soft, nearMs);
     const waiting = [];
     const list = wantedNear(Number(x) || 0, Number(z) || 0, true, waiting);
+    const A = lastArrival;
+    A.walkMs = performance.now() - t0;
     uploadList(waiting);
+    A.uploads = waiting.length;
+    A.uploadMs = performance.now() - t0 - A.walkMs;
+    A.wanted = list.length;
+    A.near = 0;
+    A.cut = 0;
     let n = 0;
     for (let i = 0; i < list.length; i++) {
       const s = list[i].set;
+      if (list[i].dist <= r) A.near++;
       const left = (list[i].dist <= r ? hard : soft) - (performance.now() - t0);
       if (left > 0) {
         if (!s._gen) startGeneration(s, false);
@@ -943,10 +953,20 @@ export const textures = registerSystem({
         }
       }
       // out of time: the frame loop carries on
+      A.cut++;
       if (!s._gen) startGeneration(s, false);
     }
+    A.made = n;
+    A.ms = performance.now() - t0;
     return n;
   },
+
+  /**
+   * lastArrival → {ms, walkMs, uploadMs, uploads, wanted, near, made, cut}: what the last
+   * completeNear() did (diagnostics): total / scene walk / upload time, textures uploaded
+   * that only waited for their first draw, sets wanted (within the radius), finished, cut off
+   */
+  lastArrival,
 
   /**
    * wanted(x = 0, z = 0) → [{key, dist}] (diagnostics, tests): the sets completeNear(x, z) would

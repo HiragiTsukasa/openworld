@@ -49,6 +49,9 @@ function smooth(a, b, x) {
 /** key / priority of the background build job (above the far streaming ring, below near chunks) */
 const JOB_KEY = 'world:map';
 const JOB_PRIORITY = 25;
+/** its helping per frame in ms (the slices themselves are those of slice.js: ≤ 8 ms): title screen / play */
+const JOB_TITLE_MS = 12;
+const JOB_PLAY_MS = 4;
 
 /**
  * createMap({lots: () => lots, net: () => roadnet, water(x, z, out)}) → map
@@ -103,9 +106,17 @@ export function createMap(opts) {
         function* mapJob() {
           try {
             for (;;) {
-              sliceStart();
-              if (!iter || iter.next().done) break;
-              yield;
+              // one helping per frame — larger while the title screen is up (nobody steers) — and
+              // parked in between: a teleport's job flush does not run the whole build
+              const t0 = performance.now();
+              const span = G.menus && G.menus.titleShown ? JOB_TITLE_MS : JOB_PLAY_MS;
+              let done = false;
+              do {
+                sliceStart();
+                done = !iter || iter.next().done;
+              } while (!done && performance.now() - t0 < span);
+              if (done) break;
+              yield jobs.NEXT_FRAME;
             }
           } finally {
             background = false;
