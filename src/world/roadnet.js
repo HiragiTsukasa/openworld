@@ -24,7 +24,7 @@ import { planRoads } from './roadplan.js';
 import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, GridHash } from './geo2d.js';
 import { SegStore, buildCsrGridSliced, csrCell } from './segstore.js';
 import { due } from './slice.js';
-import { BakeWriter, BakeReader, packObjects, unpackObjects, encI32, decI32, encLines, decLines, assertJson, firstDifference, capturing, record, bakeInfo } from './bake.js';
+import { BakeWriter, BakeReader, packObjects, unpackColumns, encI32, decI32, encLines, decLines, assertJson, firstDifference, capturing, record, bakeInfo } from './bake.js';
 import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
@@ -1982,13 +1982,16 @@ function captureProfiles(net) {
   w.bytes('pt.z', encLines(Z, off, f.z, l.z));
   const u8 = w.finish();
   // prove that restoring gives this very network back
-  const diff = firstDifference(net, restoreProfiles(u8, net.seed), BAKE_RECOMPUTED);
+  const it = restoreProfiles(u8, net.seed);
+  let res = it.next();
+  while (!res.done) res = it.next();
+  const diff = firstDifference(net, res.value, BAKE_RECOMPUTED);
   if (diff) throw new Error('bake: restored network differs at ' + diff);
   return u8;
 }
 
-/** restoreProfiles(bytes, seed) → the network after stage 1 (throws on any inconsistency) */
-function restoreProfiles(u8, seed) {
+/** restoreProfiles(bytes, seed) → generator returning the network after stage 1 (throws on any inconsistency) */
+function* restoreProfiles(u8, seed) {
   const r = new BakeReader(u8);
   const J = r.json;
   if (J.seed !== seed) throw new Error('seed');
@@ -1999,11 +2002,111 @@ function restoreProfiles(u8, seed) {
     for (const e of pairs) a[e[0]] = e.length > 1 ? e[1] : undefined;
     return a;
   });
-  const nodes = unpackObjects(r, 'node', () => mkNode(net, 0, 0));
-  const segs = unpackObjects(r, 'seg', () => new Seg());
-  const nn = nodes.length;
-  const ns = segs.length;
+  yield;
+  // ---- nodes (plain assignments for the fields every node has; anything else generically)
+  const NC = unpackColumns(r, 'node');
+  const nn = NC.n;
+  const nodes = net.nodes;
+  {
+    const x = NC.get('x');
+    const y = NC.get('y');
+    const z = NC.get('z');
+    const kind = NC.get('kind');
+    const control = NC.get('control');
+    const signal = NC.get('signal');
+    const signalOffset = NC.get('signalOffset');
+    const deadEnd = NC.get('deadEnd');
+    const radius = NC.get('radius');
+    const clearR = NC.get('clearR');
+    const ramp = NC.get('ramp');
+    const fixedY = NC.get('fixedY');
+    const minY = NC.get('minY');
+    const y0 = NC.get('y0');
+    for (let i = 0; i < nn; i++) {
+      const n = mkNode(net, x[i], z[i]);
+      n.y = y[i];
+      n.kind = kind[i];
+      n.control = control[i];
+      n.signal = signal[i];
+      n.signalOffset = signalOffset[i];
+      n.deadEnd = deadEnd[i];
+      n.radius = radius[i];
+      n.clearR = clearR[i];
+      n.ramp = ramp[i];
+      n.fixedY = fixedY[i];
+      n.minY = minY[i];
+      n.y0 = y0[i];
+    }
+    NC.rest(nodes);
+  }
+  yield;
+  // ---- segments (+ the ghosts of the crossing list)
+  const SC = unpackColumns(r, 'seg');
+  const ns = SC.n;
   const live = J.live;
+  const segs = new Array(ns);
+  {
+    const id = SC.get('id');
+    const type = SC.get('type');
+    const cls = SC.get('cls');
+    const lanes = SC.get('lanes');
+    const laneWidth = SC.get('laneWidth');
+    const median = SC.get('median');
+    const shoulder = SC.get('shoulder');
+    const width = SC.get('width');
+    const half = SC.get('half');
+    const speedLimit = SC.get('speedLimit');
+    const sidewalk = SC.get('sidewalk');
+    const sidewalkWidth = SC.get('sidewalkWidth');
+    const oneWay = SC.get('oneWay');
+    const parking = SC.get('parking');
+    const divided = SC.get('divided');
+    const name = SC.get('name');
+    const district = SC.get('district');
+    const ramp = SC.get('ramp');
+    const cul = SC.get('cul');
+    const gradeSep = SC.get('gradeSep');
+    const exclusive = SC.get('exclusive');
+    const traffic = SC.get('traffic');
+    const maxGrade = SC.get('maxGrade');
+    const bridge = SC.get('bridge');
+    const bridgeKind = SC.get('bridgeKind');
+    const bridgeName = SC.get('bridgeName');
+    const flatten = SC.get('flatten');
+    for (let i = 0; i < ns; i++) {
+      const s = new Seg();
+      s.id = id[i];
+      s.type = type[i];
+      s.cls = cls[i];
+      s.lanes = lanes[i];
+      s.laneWidth = laneWidth[i];
+      s.median = median[i];
+      s.shoulder = shoulder[i];
+      s.width = width[i];
+      s.half = half[i];
+      s.speedLimit = speedLimit[i];
+      s.sidewalk = sidewalk[i];
+      s.sidewalkWidth = sidewalkWidth[i];
+      s.oneWay = oneWay[i];
+      s.parking = parking[i];
+      s.divided = divided[i];
+      s.name = name[i];
+      s.district = district[i];
+      s.ramp = ramp[i];
+      s.cul = cul[i];
+      s.gradeSep = gradeSep[i];
+      s.exclusive = exclusive[i];
+      s.traffic = traffic[i];
+      s.maxGrade = maxGrade[i];
+      s.bridge = bridge[i];
+      s.bridgeKind = bridgeKind[i];
+      s.bridgeName = bridgeName[i];
+      s.flatten = flatten[i];
+      segs[i] = s;
+    }
+    SC.rest(segs);
+  }
+  yield;
   const sa = decI32(r.bytes('seg.a'), ns);
   const sb = decI32(r.bytes('seg.b'), ns);
   const sat = decI32(r.bytes('seg.attrs'), ns);
@@ -2023,10 +2126,15 @@ function restoreProfiles(u8, seed) {
     l.y[i] = b.y;
     l.z[i] = b.z;
   }
+  yield;
   const X = decLines(r.bytes('pt.x'), off, f.x, l.x);
+  yield;
   const Y = decLines(r.bytes('pt.y'), off, f.y, l.y);
+  yield;
   const Z = decLines(r.bytes('pt.z'), off, f.z, l.z);
+  yield;
   for (let i = 0; i < ns; i++) {
+    if (due()) yield;
     const s = segs[i];
     s.a = nodes[sa[i]];
     s.b = nodes[sb[i]];
@@ -2042,6 +2150,7 @@ function restoreProfiles(u8, seed) {
       net.segments.push(s);
     }
   }
+  yield;
   const cnt = decI32(r.bytes('node.nseg'), nn);
   const flat = decI32(r.bytes('node.segs'), J.nodeSegs);
   let q = 0;
@@ -2283,7 +2392,7 @@ export function* buildRoadNet(opts) {
   if (opts && opts.bake) {
     // the recorded stage 1 (see bake.js); any problem with it → generate
     try {
-      net = restoreProfiles(opts.bake, seed);
+      net = yield* restoreProfiles(opts.bake, seed);
       bakeInfo.net = true;
     } catch (e) {
       net = null;
@@ -2292,6 +2401,8 @@ export function* buildRoadNet(opts) {
     yield 0.79;
   }
   if (!net) {
+    // (bakeOnly: the caller only wants the recorded network — it generates later, once the heights exist)
+    if (opts && opts.bakeOnly) return null;
     net = yield* buildProfiles(seed, water, opts);
     if (capturing()) record('net', captureProfiles(net));
   }

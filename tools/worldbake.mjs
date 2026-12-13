@@ -66,7 +66,7 @@ try {
   await browser.close();
 }
 if (problems.length) throw new Error('page problems: ' + problems.slice(0, 3).join(' | '));
-if (!dump || !dump.sections.includes('net') || !dump.sections.includes('lots')) throw new Error('nothing recorded: ' + JSON.stringify(dump && dump.sections));
+if (!dump || !['district', 'net', 'lots'].every((k) => dump.sections.includes(k))) throw new Error('nothing recorded: ' + JSON.stringify(dump && dump.sections));
 const raw = Buffer.from(dump.b64, 'base64');
 if (raw.length !== dump.n) throw new Error('length mismatch');
 const z = zlib.deflateSync(raw, { level: 9, memLevel: 9 }).toString('base64');

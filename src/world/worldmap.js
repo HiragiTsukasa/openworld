@@ -25,7 +25,7 @@ import { buildCsrGrid, csrCell } from './segstore.js';
 import { sliceStart, nextTask } from './slice.js';
 import { createMap } from './mapimage.js';
 import { createPool } from './hf_pool.js';
-import { loadBake, section, bakeInfo, dumpBake } from './bake.js';
+import { loadBake, section, bakeInfo, dumpBake, capturing, record } from './bake.js';
 
 const SIZE = CONFIG.WORLD_SIZE;
 const HALF = CONFIG.WORLD_HALF;
@@ -562,10 +562,14 @@ export const world = registerSystem({
       slow.sort((a, b) => b.ms - a.ms);
       if (slow.length > 24) slow.length = 24;
     };
+    // time spent inside the steps of every phase (ms) → G.world.genInfo.busy (with the world
+    // bake the roads are restored while the workers synthesise the heights: phases overlap)
+    const busy = (HF.state.gen.busy = {});
     const next = (it, label) => {
       const t0 = performance.now();
       sliceStart();
       const r = it.next();
+      busy[label] = (busy[label] || 0) + (performance.now() - t0);
       note(label, t0);
       if (typeof r.value === 'string') stage = r.value;
       else if (typeof r.value === 'number') stage = '';
@@ -573,8 +577,17 @@ export const world = registerSystem({
     };
     // (bands of grid rows are also computed by a few workers where blob workers are available;
     // the main thread takes part and covers for them, so the result never depends on them)
+    // ---- 1b. the world bake (bake.js): roads + lots recorded at build time are restored on
+    // this thread while the workers compute the heights (nothing of it reads the terrain)
+    let early = null;
+    let earlyJob = null;
+    const makePool = (...args) => {
+      const pool = createPool(...args);
+      if (pool) pool.hold = () => !!earlyJob && !earlyJob.done;
+      return pool;
+    };
     const gen = (function* run() {
-      const it = HF.build(seed, createPool);
+      const it = HF.build(seed, makePool);
       for (;;) {
         const r = next(it, 'heights');
         if (r.done) break;
@@ -584,6 +597,45 @@ export const world = registerSystem({
       }
     })();
     const job = G.jobs.add(gen, { priority: 1000, key: 'world:build' });
+    // (first slice: the grid is allocated and the workers start before the bake is unpacked)
+    G.jobs.flush(SLICE_MS);
+    showLoading(progress);
+    {
+      const bake = await loadBake(seed);
+      HF.state.gen.bake = bakeInfo;
+      const netBytes = section(bake, 'net');
+      const lotBytes = section(bake, 'lots');
+      // (the district grid — coast + noise only — is taken as recorded as well)
+      const dist = section(bake, 'district');
+      if (dist && !HF.state.ready) {
+        HF.useDistrictGrid(new Uint8Array(dist), seed);
+        bakeInfo.district = true;
+      }
+      if (netBytes && lotBytes) {
+        earlyJob = G.jobs.add((function* restore() {
+          const it = buildRoadNet({ seed, bake: netBytes, bakeOnly: true });
+          let n = null;
+          for (;;) {
+            const r = next(it, 'roadnet');
+            if (r.done) {
+              n = r.value;
+              break;
+            }
+            yield;
+          }
+          if (!n) return;
+          const lt = buildLots(n, { seed, bake: lotBytes, bakeOnly: true });
+          for (;;) {
+            const r = next(lt, 'lots');
+            if (r.done) {
+              if (r.value) early = { net: n, lots: r.value.lots };
+              break;
+            }
+            yield;
+          }
+        })(), { priority: 999, key: 'world:bake' });
+      }
+    }
     let guard = 0;
     while (!HF.state.ready && guard++ < 100000) {
       G.jobs.flush(SLICE_MS);
@@ -598,6 +650,7 @@ export const world = registerSystem({
       }
     }
     mark('heights');
+    if (capturing() && HF.state.district) record('district', new Uint8Array(HF.state.district));
     buildDistricts();
     this.districts = districts;
     buildWater();
@@ -605,12 +658,27 @@ export const world = registerSystem({
 
     // ---- 2. the road network, lots and terrain flattening (time-sliced)
     const water = waterQuery;
-    // (roads + lots recorded at build time are restored instead of generated: see bake.js)
-    let bake = await loadBake(seed);
-    HF.state.gen.bake = bakeInfo;
-    mark('bake');
+    if (earlyJob) {
+      // the restore may still be running: finish it
+      guard = 0;
+      while (!earlyJob.done && guard++ < 100000) {
+        G.jobs.flush(SLICE_MS);
+        showLoading(progress);
+        if (earlyJob.done) break;
+        await nextTask();
+      }
+      if (early && early.net && early.lots.length) {
+        net = early.net;
+        setRoadNet(net);
+        lots = early.lots;
+        mark('roadnet');
+      }
+      early = null;
+    }
+    // (without a usable bake: generate — the same network and lots, see bake.js)
     const steps = (function* run() {
-      const it = buildRoadNet({ seed, water, bake: section(bake, 'net') });
+      if (lots.length) return;
+      const it = buildRoadNet({ seed, water });
       for (;;) {
         const r = next(it, 'roadnet');
         if (r.done) {
@@ -622,8 +690,7 @@ export const world = registerSystem({
       }
       setRoadNet(net);
       mark('roadnet');
-      const lt = buildLots(net, { seed, water, bake: bakeInfo.net ? section(bake, 'lots') : null });
-      bake = null;
+      const lt = buildLots(net, { seed, water });
       for (;;) {
         const r = next(lt, 'lots');
         if (r.done) {

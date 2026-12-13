@@ -5,8 +5,9 @@
 // once from a real Chromium run (tools/worldbake.mjs → src/world/worldbake_data.js) and embedded
 // in the page as a deflated blob; at boot it is restored instead of being generated again.
 //
-//   • What is stored is the state of the generators at two fixed points (roadnet.js: after the
-//     vertical profiles / bridge splits, lots.js: the finished lot list) — bit-exact doubles.
+//   • What is stored is the state of the generators at fixed points (roadnet.js: after the
+//     vertical profiles / bridge splits, lots.js: the finished lot list, heightfield.js: the
+//     district grid) — bit-exact doubles.
 //     Everything after those points (strips, junction polygons, indices, lanes, POIs, the map…)
 //     is derived at run time FROM the restored values, on every engine, so the world is
 //     self-consistent everywhere and identical to the generated one where it was recorded.
@@ -337,15 +338,17 @@ export function packObjects(w, prefix, objs, skip) {
 }
 
 /**
- * unpackObjects(reader, prefix, make) → the objects: make(i) creates object i (with its default
- * fields), then every stored property is assigned in the stored order.
+ * unpackColumns(reader, prefix) → {n, get(key), rest(objs)}: the decoded columns of packObjects.
+ *   get(key)    values of a column every object has (throws when it is missing or has gaps) —
+ *               for restorers that build their objects with plain property assignments (fast)
+ *   rest(objs)  assigns every column not fetched through get() to the objects, in the stored
+ *               order, leaving out the objects that did not have the property (generic, slower)
  */
-export function unpackObjects(r, prefix, make) {
+export function unpackColumns(r, prefix) {
   const spec = r.json[prefix];
   if (!spec) throw new Error('bake: no objects ' + prefix);
   const n = spec.n;
-  const out = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = make(i);
+  const cols = new Map();
   for (const col of spec.cols) {
     const k = col.k;
     let vals;
@@ -359,13 +362,29 @@ export function unpackObjects(r, prefix, make) {
     } else if (col.t === 'i') vals = decI32(r.bytes(prefix + '.' + k), n);
     else if (col.t === 'f') vals = decF64(r.bytes(prefix + '.' + k), n, col.m);
     else vals = col.v;
-    if (col.a) {
-      const absent = new Uint8Array(n);
-      for (const i of col.a) absent[i] = 1;
-      for (let i = 0; i < n; i++) if (!absent[i]) out[i][k] = vals[i];
-    } else for (let i = 0; i < n; i++) out[i][k] = vals[i];
+    if (vals.length !== n) throw new Error('bake: column length ' + prefix + '.' + k);
+    cols.set(k, { vals, absent: col.a || null, used: false });
   }
-  return out;
+  return {
+    n,
+    get(k) {
+      const c = cols.get(k);
+      if (!c || c.absent) throw new Error('bake: column ' + prefix + '.' + k);
+      c.used = true;
+      return c.vals;
+    },
+    rest(objs) {
+      for (const [k, c] of cols) {
+        if (c.used) continue;
+        const vals = c.vals;
+        if (c.absent) {
+          const absent = new Uint8Array(n);
+          for (const i of c.absent) absent[i] = 1;
+          for (let i = 0; i < n; i++) if (!absent[i]) objs[i][k] = vals[i];
+        } else for (let i = 0; i < n; i++) objs[i][k] = vals[i];
+      }
+    },
+  };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -418,7 +437,7 @@ export function firstDifference(a, b, skip) {
 // ------------------------------------------------------------------------------------------------
 
 /** what happened to the bake on this boot (→ G.world.genInfo.bake) */
-export const bakeInfo = { used: false, reason: '', ms: 0, net: false, lots: false };
+export const bakeInfo = { used: false, reason: '', ms: 0, net: false, lots: false, district: false };
 
 /** sections recorded during a capture run: {net: Uint8Array, lots: Uint8Array} */
 const recorded = {};
@@ -505,6 +524,7 @@ export async function loadBake(seed) {
   bakeInfo.used = false;
   bakeInfo.net = false;
   bakeInfo.lots = false;
+  bakeInfo.district = false;
   bakeInfo.ms = 0;
   const fail = (reason) => {
     bakeInfo.reason = reason;

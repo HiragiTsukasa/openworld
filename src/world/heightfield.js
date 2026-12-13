@@ -945,6 +945,19 @@ function* buildDistricts() {
   state.district = grid;
 }
 
+let districtBake = null;
+let districtSeed = -1;
+
+/**
+ * useDistrictGrid(grid: Uint8Array DN² | null, seed) — a recorded district grid for `seed`
+ * (world bake, see bake.js): the running / next build() of that seed takes it instead of
+ * computing it. Call before the build reaches its last step; ignored when it does not fit.
+ */
+export function useDistrictGrid(grid, seed) {
+  districtBake = grid && grid.length === DN * DN ? grid : null;
+  districtSeed = seed >>> 0;
+}
+
 // ------------------------------------------------------------------------------------------------
 // build
 // ------------------------------------------------------------------------------------------------
@@ -1098,7 +1111,10 @@ export function* build(seed, makePool) {
   yield;
   carvePonds();
   yield 0.92;
-  yield* buildDistricts();
+  // (the district grid is a function of the coast and the noise only: the world bake carries it)
+  if (districtBake && districtBake.length === DN * DN && districtSeed === state.seed) state.district = districtBake;
+  else yield* buildDistricts();
+  districtBake = null;
   state.stats.land = land * GS * GS;
   state.stats.maxH = maxH;
   state.stats.peak = node(Math.round((I.PEAK.x + HALF) / GS), Math.round((I.PEAK.z + HALF) / GS));

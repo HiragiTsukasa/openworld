@@ -13,6 +13,8 @@
 //                            bandMs / prepMs: how long a band / prepare() took on the main thread
 //   pool.band(i)           → {a, b} row range
 //   pool.isDone(i) / pool.commit(i, land, maxH)   main-thread results (rows written into H)
+//   pool.hold = () => bool  (optional, set by the caller) while it returns true the main thread
+//                            takes no band unless one is overdue: it has better things to do
 //   pool.pending           → bands not finished yet
 //   pool.land / pool.maxH  → accumulated statistics
 //   pool.dispose()
@@ -69,6 +71,8 @@ export function createPool(seed, rows, bandRows, H, rowLen) {
     workers: count,
     /** bands delivered by workers */
     workerBands: 0,
+    /** () => true while the main thread should leave free bands to the workers (see take) */
+    hold: null,
     /** mean time of prepare() / of one band on a worker (ms) */
     timing() {
       return { prep: Math.round(wPrep), band: Math.round(wBand) };
@@ -93,6 +97,8 @@ export function createPool(seed, rows, bandRows, H, rowLen) {
           free++;
         } else if (status[i] === 1 && overdue < 0 && (alive === 0 || t - since[i] > late)) overdue = i;
       }
+      // (the caller has other work for this thread right now: leave the bands to the workers)
+      if (pool.hold && overdue < 0 && pool.hold()) return -1;
       if (last >= 0) {
         // The main thread takes the last free band (the workers take from the front) when it
         // would finish it before the workers get there. Its own speed is measured (bandMs), or

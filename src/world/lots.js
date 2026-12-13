@@ -20,7 +20,7 @@ import { buildCsrGrid, csrCell } from './segstore.js';
 import { due } from './slice.js';
 import { RESERVED } from './roadplan.js';
 import { CURB_H, pointAtStation } from './roadnet.js';
-import { BakeWriter, BakeReader, packObjects, unpackObjects, firstDifference, capturing, record, bakeInfo } from './bake.js';
+import { BakeWriter, BakeReader, packObjects, unpackColumns, firstDifference, capturing, record, bakeInfo } from './bake.js';
 
 /** distance between the sidewalk (or road edge) and the lot front */
 export const LOT_SETBACK = 0.75;
@@ -253,7 +253,7 @@ export function* buildLots(net, env) {
   if (env && env.bake) {
     // the recorded lot list (see bake.js); any problem with it → generate
     try {
-      const lots = restoreLots(env.bake, seed, net);
+      const lots = yield* restoreLots(env.bake, seed, net);
       bakeInfo.lots = true;
       yield 1;
       return { lots, byDistrict: countByDistrict(lots), hash: null };
@@ -261,6 +261,7 @@ export function* buildLots(net, env) {
       bakeInfo.reason = 'lots: ' + (e && e.message ? e.message : e);
     }
   }
+  if (env && env.bakeOnly) return null;
   const res = yield* generateLots(net, env, seed);
   if (capturing()) record('lots', captureLots(res.lots, seed, net));
   return res;
@@ -275,11 +276,6 @@ function countByDistrict(lots) {
 /** lot fields that are a function of the others (set again on restore) */
 const BAKE_LOT_SKIP = ['id', 'frontYaw', 'seed'];
 
-/** the object of one lot, fields in the order the generator creates them */
-function blankLot(id) {
-  return { id, cx: 0, cz: 0, y: 0, w: 0, d: 0, yaw: 0, frontYaw: 0, district: '', zone: '', kind: '', poi: null, seed: 0, spots: null, street: -1, side: 0, site: null };
-}
-
 /** captureLots(lots, seed, net) → Uint8Array (verified by restoring it) */
 function captureLots(lots, seed, net) {
   const w = new BakeWriter();
@@ -287,22 +283,50 @@ function captureLots(lots, seed, net) {
   w.json.segments = net.segments.length;
   packObjects(w, 'lot', lots, BAKE_LOT_SKIP);
   const u8 = w.finish();
-  const diff = firstDifference(lots, restoreLots(u8, seed, net), new Set());
+  const it = restoreLots(u8, seed, net);
+  let res = it.next();
+  while (!res.done) res = it.next();
+  const diff = firstDifference(lots, res.value, new Set());
   if (diff) throw new Error('bake: restored lots differ at ' + diff);
   return u8;
 }
 
-/** restoreLots(bytes, seed, net) → lots (throws on any inconsistency) */
-function restoreLots(u8, seed, net) {
+/** restoreLots(bytes, seed, net) → generator returning the lots (throws on any inconsistency) */
+function* restoreLots(u8, seed, net) {
   const r = new BakeReader(u8);
   if (r.json.seed !== seed || r.json.segments !== net.segments.length) throw new Error('seed / network');
-  const lots = unpackObjects(r, 'lot', blankLot);
-  for (const lot of lots) {
-    lot.frontYaw = lot.yaw;
-    lot.seed = hash2(Math.round(lot.cx * 4), Math.round(lot.cz * 4), seed | 0);
-    if (!(lot.street >= -1 && lot.street < net.segments.length)) throw new Error('lot ' + lot.id);
+  const C = unpackColumns(r, 'lot');
+  const n = C.n;
+  if (!(n > 0)) throw new Error('empty');
+  const cx = C.get('cx');
+  const cz = C.get('cz');
+  const y = C.get('y');
+  const w = C.get('w');
+  const d = C.get('d');
+  const yaw = C.get('yaw');
+  const district = C.get('district');
+  const zone = C.get('zone');
+  const kind = C.get('kind');
+  const poi = C.get('poi');
+  const spots = C.get('spots');
+  const street = C.get('street');
+  const side = C.get('side');
+  const site = C.get('site');
+  yield;
+  const lots = new Array(n);
+  const nseg = net.segments.length;
+  for (let i = 0; i < n; i++) {
+    if ((i & 1023) === 0 && due()) yield;
+    if (!(street[i] >= -1 && street[i] < nseg)) throw new Error('lot ' + i);
+    // (the fields in the order the generator creates them)
+    lots[i] = {
+      id: i, cx: cx[i], cz: cz[i], y: y[i], w: w[i], d: d[i], yaw: yaw[i], frontYaw: yaw[i],
+      district: district[i], zone: zone[i], kind: kind[i], poi: poi[i],
+      seed: hash2(Math.round(cx[i] * 4), Math.round(cz[i] * 4), seed | 0),
+      spots: spots[i], street: street[i], side: side[i], site: site[i],
+    };
   }
-  if (!lots.length) throw new Error('empty');
+  C.rest(lots);
   return lots;
 }
 
