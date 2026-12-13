@@ -133,7 +133,15 @@ function roadClear(net, cx, cz, hw, hd, yaw, need) {
         const az = PZ[q] - cz;
         const bx = PX[q + 1] - cx;
         const bz = PZ[q + 1] - cz;
-        const d = rectSegDistance(0, 0, hw, hd, ax * c - az * s, ax * s + az * c, bx * c - bz * s, bx * s + bz * c);
+        const lax = ax * c - az * s;
+        const laz = ax * s + az * c;
+        const lbx = bx * c - bz * s;
+        const lbz = bx * s + bz * c;
+        // (a piece wholly beyond one side of the rectangle by more than `reach` is farther than
+        // that: no need for the exact distance)
+        const far = reach + 1e-6;
+        if ((lax > hw + far && lbx > hw + far) || (lax < -hw - far && lbx < -hw - far) || (laz > hd + far && lbz > hd + far) || (laz < -hd - far && lbz < -hd - far)) continue;
+        const d = rectSegDistance(0, 0, hw, hd, lax, laz, lbx, lbz);
         if (d < reach) return false;
       }
     }

@@ -1472,6 +1472,30 @@ function* splitCrossings(G, ok) {
   }
   const hits = [];
   const seen = new Set();
+  // bounding box [x0, z0, x1, z1] of an edge's polyline (an edge's points never change once it
+  // exists: splits replace it by new edges)
+  const boxes = new Map();
+  const boxOf = (e) => {
+    let b = boxes.get(e);
+    if (!b) {
+      let x0 = Infinity;
+      let z0 = Infinity;
+      let x1 = -Infinity;
+      let z1 = -Infinity;
+      for (const q of e.pts) {
+        if (q.x < x0) x0 = q.x;
+        if (q.x > x1) x1 = q.x;
+        if (q.z < z0) z0 = q.z;
+        if (q.z > z1) z1 = q.z;
+      }
+      boxes.set(e, (b = [x0, z0, x1, z1]));
+    }
+    return b;
+  };
+  // two pieces can only cross where their boxes overlap: pieces (and whole edges) whose boxes are
+  // more than PAD apart are skipped before the intersection arithmetic (PAD is far beyond its
+  // rounding errors, so the hits found are the same)
+  const PAD = 2;
   yield;
   for (const b of cells.values()) {
     if (due()) yield;
@@ -1483,12 +1507,21 @@ function* splitCrossings(G, ok) {
         const pk = E.id < F.id ? E.id * 1e6 + F.id : F.id * 1e6 + E.id;
         if (seen.has(pk)) continue;
         seen.add(pk);
+        const eb = boxOf(E);
+        const fb = boxOf(F);
+        if (eb[0] > fb[2] + PAD || fb[0] > eb[2] + PAD || eb[1] > fb[3] + PAD || fb[1] > eb[3] + PAD) continue;
         for (let k = 0; k + 1 < E.pts.length; k++) {
           const a = E.pts[k];
           const a2 = E.pts[k + 1];
+          const kx0 = (a.x < a2.x ? a.x : a2.x) - PAD;
+          const kx1 = (a.x > a2.x ? a.x : a2.x) + PAD;
+          const kz0 = (a.z < a2.z ? a.z : a2.z) - PAD;
+          const kz1 = (a.z > a2.z ? a.z : a2.z) + PAD;
+          if (kx0 > fb[2] || kx1 < fb[0] || kz0 > fb[3] || kz1 < fb[1]) continue;
           for (let m = 0; m + 1 < F.pts.length; m++) {
             const c = F.pts[m];
             const c2 = F.pts[m + 1];
+            if ((c.x < kx0 && c2.x < kx0) || (c.x > kx1 && c2.x > kx1) || (c.z < kz0 && c2.z < kz0) || (c.z > kz1 && c2.z > kz1)) continue;
             const rx = a2.x - a.x;
             const rz = a2.z - a.z;
             const sx = c2.x - c.x;
@@ -1510,34 +1543,15 @@ function* splitCrossings(G, ok) {
     }
   }
   let count = 0;
-  // bounding box of an edge's polyline, grown by more than the 0.05 m tolerance below (an
-  // edge's points never change once it exists: splits replace it by new edges)
-  const boxes = new Map();
-  const boxOf = (e) => {
-    let b = boxes.get(e);
-    if (!b) {
-      let x0 = Infinity;
-      let z0 = Infinity;
-      let x1 = -Infinity;
-      let z1 = -Infinity;
-      for (const q of e.pts) {
-        if (q.x < x0) x0 = q.x;
-        if (q.x > x1) x1 = q.x;
-        if (q.z < z0) z0 = q.z;
-        if (q.z > z1) z1 = q.z;
-      }
-      boxes.set(e, (b = [x0 - 0.1, z0 - 0.1, x1 + 0.1, z1 + 0.1]));
-    }
-    return b;
-  };
   for (const h of hits) {
     if (due()) yield;
     // the edges may have been split by an earlier hit: find them again at the point
     const at = [];
     for (const e of G.edges) {
       if (!e.alive || !ok(e) || at.length > 2) continue;
+      // (the point lies within 0.05 m of the edge it is on: far inside the box grown by 0.1)
       const bb = boxOf(e);
-      if (h.x < bb[0] || h.x > bb[2] || h.z < bb[1] || h.z > bb[3]) continue;
+      if (h.x < bb[0] - 0.1 || h.x > bb[2] + 0.1 || h.z < bb[1] - 0.1 || h.z > bb[3] + 0.1) continue;
       const P = e.pts;
       for (let k = 0; k + 1 < P.length; k++) {
         const ex = P[k + 1].x - P[k].x;
