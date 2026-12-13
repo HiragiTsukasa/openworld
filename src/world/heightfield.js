@@ -953,9 +953,7 @@ export function* build(seed) {
   state.ready = false;
   state.seed = seed >>> 0;
   N = { a: createNoise(seed ^ 0x51a7), b: createNoise(seed ^ 0x7e11) };
-  tiles.clear();
-  lastKey = -1;
-  lastTile = null;
+  clearTiles();
   yield 0;
   yield* buildCoast();
   yield 0.04;
@@ -1110,9 +1108,7 @@ export function finalHeight(x, z) {
 export function setFlattener(fn) {
   flattener = typeof fn === 'function' ? fn : null;
   flattenerErrors = 0;
-  tiles.clear();
-  lastKey = -1;
-  lastTile = null;
+  clearTiles();
   state.version++;
 }
 export function getFlattener() {
@@ -1125,6 +1121,109 @@ export function getFlattener() {
 const tiles = new Map();
 let lastKey = -1;
 let lastTile = null;
+
+// Sparse tiles: scattered heightAt queries (lane / sidewalk snapping over the whole island, POI
+// placement, far gameplay look-ups) evaluate only the three lattice vertices of their triangle
+// instead of filling the 65² tile of every chunk they touch. A sparse tile is a NaN-filled
+// Float32Array(65²) + the number of vertices evaluated so far; a chunk that keeps being queried
+// (SPOT_PROMOTE distinct vertices) is completed into a normal tile. Values are identical to the
+// full tile (same world coordinates through finalHeight, same Float32 rounding).
+/** @type {Map<number, Float32Array>} */
+const spots = new Map();
+/** @type {Map<number, number>} */
+const spotCount = new Map();
+let spotKey = -1;
+let spotTile = null;
+let spotN = 0;
+const MAX_SPOTS = 256;
+const SPOT_PROMOTE = 900;
+
+function clearTiles() {
+  tiles.clear();
+  lastKey = -1;
+  lastTile = null;
+  spots.clear();
+  spotCount.clear();
+  spotKey = -1;
+  spotTile = null;
+  spotN = 0;
+}
+
+function dropSpot(key) {
+  spots.delete(key);
+  spotCount.delete(key);
+  if (spotKey === key) {
+    spotKey = -1;
+    spotTile = null;
+    spotN = 0;
+  }
+}
+
+/** selects (creating if needed) the sparse tile of a chunk as the current one */
+function useSpot(key) {
+  if (spotKey >= 0) spotCount.set(spotKey, spotN);
+  let t = spots.get(key);
+  if (!t) {
+    if (spots.size >= MAX_SPOTS) {
+      let n = MAX_SPOTS >> 2;
+      for (const k of spots.keys()) {
+        spots.delete(k);
+        spotCount.delete(k);
+        if (--n <= 0) break;
+      }
+    }
+    t = new Float32Array(TILE_VERTS * TILE_VERTS).fill(NaN);
+    spots.set(key, t);
+    spotCount.set(key, 0);
+  }
+  spotKey = key;
+  spotTile = t;
+  spotN = spotCount.get(key) || 0;
+  return t;
+}
+
+/** final height of the lattice triangle around (ix + fx, iz + fz) from the sparse tile `key` */
+function spotHeight(key, ix, iz, fx, fz) {
+  const t = key === spotKey ? spotTile : useSpot(key);
+  const lx = ix & 63;
+  const lz = iz & 63;
+  const o = lz * TILE_VERTS + lx;
+  const x0 = (ix - lx) * STEP - HALF;
+  const z0 = (iz - lz) * STEP - HALF;
+  let hx1 = t[o + 1];
+  if (hx1 !== hx1) {
+    t[o + 1] = finalHeight(x0 + (lx + 1) * STEP, z0 + lz * STEP);
+    hx1 = t[o + 1];
+    spotN++;
+  }
+  let hz1 = t[o + TILE_VERTS];
+  if (hz1 !== hz1) {
+    t[o + TILE_VERTS] = finalHeight(x0 + lx * STEP, z0 + (lz + 1) * STEP);
+    hz1 = t[o + TILE_VERTS];
+    spotN++;
+  }
+  let r;
+  if (fx + fz <= 1) {
+    let h00 = t[o];
+    if (h00 !== h00) {
+      t[o] = finalHeight(x0 + lx * STEP, z0 + lz * STEP);
+      h00 = t[o];
+      spotN++;
+    }
+    r = h00 + (hx1 - h00) * fx + (hz1 - h00) * fz;
+  } else {
+    let h11 = t[o + TILE_VERTS + 1];
+    if (h11 !== h11) {
+      t[o + TILE_VERTS + 1] = finalHeight(x0 + (lx + 1) * STEP, z0 + (lz + 1) * STEP);
+      h11 = t[o + TILE_VERTS + 1];
+      spotN++;
+    }
+    r = h11 + (hz1 - h11) * (1 - fx) + (hx1 - h11) * (1 - fz);
+  }
+  // a chunk that keeps being queried gets its full tile (the sparse work is kept)
+  if (spotN >= SPOT_PROMOTE) getTile(ix >> 6, iz >> 6);
+  return r;
+}
 
 function fillTileRows(tile, cx, cz, row0, row1) {
   const x0 = cx * CHUNK - HALF;
@@ -1169,6 +1268,7 @@ export function getTile(cx, cz) {
   if (!tile) {
     tile = new Float32Array(TILE_VERTS * TILE_VERTS);
     if (state.ready) fillTileRows(tile, cx, cz, 0, TILE_VERTS);
+    if (spots.size) dropSpot(key);
     storeTile(key, tile);
   }
   lastKey = key;
@@ -1190,6 +1290,7 @@ export function* tileJob(cx, cz) {
   }
   const again = tiles.get(key);
   if (again) return again;
+  if (spots.size) dropSpot(key);
   storeTile(key, tile);
   return tile;
 }
@@ -1222,7 +1323,18 @@ export function heightAt(x, z) {
   }
   const fx = gx - ix;
   const fz = gz - iz;
-  const tile = getTile(ix >> 6, iz >> 6);
+  const key = (ix >> 6) * 64 + (iz >> 6);
+  let tile;
+  if (key === lastKey) tile = lastTile;
+  else {
+    tile = tiles.get(key);
+    if (!tile) {
+      if (state.ready) return spotHeight(key, ix, iz, fx, fz);
+      tile = getTile(ix >> 6, iz >> 6);
+    }
+    lastKey = key;
+    lastTile = tile;
+  }
   const o = (iz & 63) * TILE_VERTS + (ix & 63);
   const h00 = tile[o];
   const hx1 = tile[o + 1];
