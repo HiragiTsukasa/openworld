@@ -47,6 +47,14 @@ const LOOKAHEAD_S = 2.2;
 const LOOKAHEAD_MAX = 700;
 const LOOKAHEAD_PHYS_MAX = 260;
 
+/**
+ * textures on arrival (lazy texture sets, see G.textures.completeNear): the sets drawn within
+ * `radius` metres of the arrival point are generated before ensureLoadedAround returns, for
+ * at most `nearMs` of wall-clock time; farther ones only while less than `ms` has passed. The rest
+ * follows through the frame loop on a raised job budget for `rush` seconds. (G.chunks.arrival)
+ */
+const arrival = { radius: 80, ms: 700, nearMs: 1400, rush: 5 };
+
 /** @type {Map<number, any>} */
 const chunks = new Map();
 /** @type {any[]} sorted by order */
@@ -308,6 +316,18 @@ function score(chunk) {
     s += dot > 0.55 ? 3 : dot > 0 ? 1 : -1;
   }
   return s;
+}
+
+/** a cold jump ended at (x, z): no placeholder textures around the arrival point (real game only) */
+function arriveTextures(x, z) {
+  const T = G.textures;
+  if (!G.ready || !T || !T.lazy || typeof T.completeNear !== 'function') return;
+  try {
+    if (arrival.ms > 0 || arrival.nearMs > 0) T.completeNear(x, z, arrival.radius, arrival.ms, arrival.nearMs);
+    if (arrival.rush > 0 && T.rush) T.rush(arrival.rush);
+  } catch (err) {
+    reportError(err, 'chunks', 'arriveTextures');
+  }
 }
 
 /** fills the in-flight job slots with the best pending chunks */
@@ -691,9 +711,21 @@ export const chunksSystem = registerSystem({
   },
 
   /**
+   * arrival → {radius (m), ms, nearMs, rush (s)}: the texture budget of ensureLoadedAround in
+   * the real game (lazy texture sets): sets drawn within `radius` of the arrival point are
+   * generated before it returns (at most `nearMs` of wall-clock time), farther ones while less
+   * than `ms` has passed; the rest follows in the frame loop (G.textures.rush for `rush` s).
+   * Writable (tuning, tests); ms = nearMs = 0 turns the synchronous part off.
+   */
+  arrival,
+
+  /**
    * ensureLoadedAround(x, z) — synchronously streams the world around (x, z): every chunk in
    * range reaches its target LOD and the physics ring is active when this returns (uses
    * G.jobs.flush). The streaming focus stays pinned to (x, z) until the player / camera moves.
+   * In the real game (G.textures.lazy) the texture sets drawn around (x, z) are generated too,
+   * nearest first, within the `arrival` budget — the first frame after a cold jump shows no flat
+   * placeholder surfaces near the player.
    */
   ensureLoadedAround(x, z) {
     readNatural();
@@ -709,6 +741,7 @@ export const chunksSystem = registerSystem({
       if (busy === 0 && this.pendingCount === 0) break;
     }
     deferFar = defer;
+    arriveTextures(x, z);
   },
 
   /**

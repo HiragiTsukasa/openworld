@@ -252,15 +252,16 @@ function drainBacklog() {
   const base = G.quality && G.quality.touch ? BACKLOG_BUDGET_TOUCH_MS : BACKLOG_BUDGET_MS;
   // (nobody steers while the title screen is up: the backlog gets a larger share of the frame)
   const budget = () => (G.menus && G.menus.titleShown ? BACKLOG_BUDGET_TITLE_MS : base);
-  jobs.boostMs = budget();
+  // (its own boost source: the texture rush after a teleport raises the budget independently)
+  jobs.boost('backlog', budget());
   const t0 = performance.now();
   const iv = setInterval(() => {
     if (left() > 0 && performance.now() - t0 < 180000) {
-      jobs.boostMs = budget();
+      jobs.boost('backlog', budget());
       return;
     }
     clearInterval(iv);
-    jobs.boostMs = 0;
+    jobs.boost('backlog', 0);
     mark('backlog');
   }, 250);
 }

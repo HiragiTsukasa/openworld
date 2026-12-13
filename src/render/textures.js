@@ -426,6 +426,170 @@ function collectSceneSets(out) {
   return out;
 }
 
+const nearBox = new THREE.Box3();
+
+/**
+ * horizontal distance (m) from (x, z) to the world bounds of a scene object: 0 inside, Infinity
+ * for an object that draws nothing, 0 when the bounds are unknown
+ */
+function boundsDistance(o, x, z) {
+  try {
+    let box = null;
+    let temp = false;
+    if (o.boundingBox !== undefined && typeof o.computeBoundingBox === 'function') {
+      // instanced / batched / skinned meshes: the bounds of what they draw (not cached here: their
+      // owners fill the instances at their own pace)
+      if (o.boundingBox === null) {
+        o.computeBoundingBox();
+        temp = true;
+      }
+      box = o.boundingBox;
+      if (temp) o.boundingBox = null;
+    } else if (o.geometry) {
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      box = o.geometry.boundingBox;
+    }
+    if (!box) return 0;
+    if (box.isEmpty()) return Infinity;
+    // (a mesh built since the last frame has no world matrix yet)
+    o.updateWorldMatrix(true, false);
+    nearBox.copy(box).applyMatrix4(o.matrixWorld);
+    const dx = x < nearBox.min.x ? nearBox.min.x - x : x > nearBox.max.x ? x - nearBox.max.x : 0;
+    const dz = z < nearBox.min.z ? nearBox.min.z - z : z > nearBox.max.z ? z - nearBox.max.z : 0;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    return d === d ? d : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/**
+ * the sets without pixels that visible scene objects use → [{set, dist, uses: Texture[]}];
+ * `ranked`: dist = metres from (x, z) to the nearest object that uses the set, nearest first
+ */
+function wantedNear(x, z, ranked) {
+  const scene = G.scene;
+  /** @type {Map<any, {set: any, dist: number, uses: any[]}>} */
+  const found = new Map();
+  const perMaterial = new Map();
+  const entriesOf = (m) => {
+    let list = perMaterial.get(m);
+    if (list !== undefined) return list;
+    list = null;
+    const add = (t) => {
+      if (!t || !t.isTexture || !t.source) return;
+      const s = sourceSet.get(t.source);
+      if (!s || s.fallback || s.generated) return;
+      let e = found.get(s);
+      if (!e) found.set(s, (e = { set: s, dist: Infinity, uses: [] }));
+      if (e.uses.indexOf(t) < 0) e.uses.push(t);
+      if (!list) list = [];
+      if (list.indexOf(e) < 0) list.push(e);
+    };
+    for (let i = 0; i < MAP_SLOTS.length; i++) add(m[MAP_SLOTS[i]]);
+    const u = m.uniforms;
+    if (u) {
+      for (const k in u) {
+        const v = u[k] && u[k].value;
+        if (v && v.isTexture) add(v);
+      }
+    }
+    perMaterial.set(m, list);
+    return list;
+  };
+  if (scene && scene.traverseVisible) {
+    scene.traverseVisible((o) => {
+      const m = o.material;
+      if (!m) return;
+      let d = -1;
+      const multi = Array.isArray(m);
+      const n = multi ? m.length : 1;
+      for (let i = 0; i < n; i++) {
+        const mat = multi ? m[i] : m;
+        const list = mat ? entriesOf(mat) : null;
+        if (!list) continue;
+        if (d < 0) d = ranked ? boundsDistance(o, x, z) : 0;
+        for (let k = 0; k < list.length; k++) if (d < list[k].dist) list[k].dist = d;
+      }
+    });
+  }
+  sets.forEach((s) => {
+    if (s.fallback || s.generated || found.has(s)) return;
+    // shader inputs (noise, water normals) sit in uniforms that no scene walk finds: first.
+    // A placeholder that was drawn by something the walk does not see: last.
+    if (DEFS[s.key] && DEFS[s.key].data) found.set(s, { set: s, dist: 0, uses: [] });
+    else if (s.bound) found.set(s, { set: s, dist: Infinity, uses: [] });
+  });
+  const list = Array.from(found.values());
+  if (ranked) list.sort((a, b) => a.dist - b.dist);
+  return list;
+}
+
+/** uploads the generated images of a set now (the textures the scene uses, else its own maps) */
+function uploadSet(set, uses) {
+  const r = G.renderer && G.renderer.three;
+  if (!r || typeof r.initTexture !== 'function') return;
+  const list = uses && uses.length > 0 ? uses : mapsOf(set);
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    const img = t && t.source ? t.source.data : null;
+    if (!img || img.__ph) continue;
+    const st = textureState(t);
+    if (st && st.gpu) continue;
+    try {
+      r.initTexture(t);
+    } catch (err) {
+      reportError(err, 'textures', 'upload');
+      return;
+    }
+  }
+}
+
+/** per-frame job budget (ms) while a rush is on: touch / desktop */
+const RUSH_BUDGET_TOUCH_MS = 10;
+const RUSH_BUDGET_MS = 12;
+/** the rush looks at the scene this often (ms): the walk is not free */
+const RUSH_CHECK_MS = 200;
+/** performance.now() at which the rush ends (0 = none) / of its next look at the scene */
+let rushUntil = 0;
+let rushNext = 0;
+/** sets the rush queued → the textures to upload when they are done */
+const rushSets = new Map();
+
+function endRush() {
+  rushUntil = 0;
+  rushSets.clear();
+  if (G.jobs && G.jobs.boost) G.jobs.boost('tex', 0);
+}
+
+/** one look at the scene during a rush → number of sets / keys still without pixels */
+function rushStep(t) {
+  rushNext = t + RUSH_CHECK_MS;
+  let left = 0;
+  try {
+    const list = wantedNear(0, 0, false);
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i].set;
+      if (!s._gen) startGeneration(s, false);
+      if (!s.generated) rushSets.set(s, list[i].uses);
+    }
+    left = list.length;
+    // what the rush made goes to the GPU at once: a set that is not in view yet must not lose its
+    // pixels (see trim) and be generated a second time when the camera turns to it
+    rushSets.forEach((uses, s) => {
+      if (s._gen) return;
+      rushSets.delete(s);
+      if (s.generated) uploadSet(s, uses);
+    });
+  } catch (err) {
+    reportError(err, 'textures', 'rush');
+  }
+  left = Math.max(left, pendingCount);
+  if (left === 0 || t >= rushUntil) endRush();
+  else if (G.jobs && G.jobs.boost) G.jobs.boost('tex', G.quality && G.quality.touch ? RUSH_BUDGET_TOUCH_MS : RUSH_BUDGET_MS, (rushUntil - t) / 1000);
+  return left;
+}
+
 /** the sets the next frames will draw and that have no pixels yet */
 function wantedSets() {
   const out = new Set();
@@ -658,6 +822,119 @@ export const textures = registerSystem({
       syncDepth--;
     }
     return n;
+  },
+
+  /**
+   * completeNear(x, z, radius = 80, maxMs = Infinity, nearMs = maxMs) → number of sets finished.
+   * The arrival variant of completeVisible(): synchronously generates the sets that the scene
+   * draws and that still show their placeholder, nearest first — the distance of a set is the
+   * horizontal distance from (x, z) to the bounds of the nearest visible scene object using it.
+   * Sets within `radius` may take up to `nearMs` of wall-clock time in total, the others are
+   * made only while less than `maxMs` has passed; a set that is cut off, and every set that did
+   * not get its turn, continues as a 'tex:<key>' job. Finished sets are uploaded at once.
+   * Follow it with rush() so the rest arrives quickly. No-op (0) outside lazy mode.
+   * @param {number} x
+   * @param {number} z
+   * @param {number} [radius]
+   * @param {number} [maxMs]
+   * @param {number} [nearMs]
+   */
+  completeNear(x, z, radius, maxMs, nearMs) {
+    if (!lazyMode) return 0;
+    const t0 = performance.now();
+    const r = radius === undefined ? 80 : radius;
+    const soft = maxMs === undefined ? Infinity : maxMs;
+    const hard = nearMs === undefined ? soft : Math.max(soft, nearMs);
+    const list = wantedNear(Number(x) || 0, Number(z) || 0, true);
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i].set;
+      const left = (list[i].dist <= r ? hard : soft) - (performance.now() - t0);
+      if (left > 0) {
+        if (!s._gen) startGeneration(s, false);
+        if (s._gen) {
+          // (a generator that asks for another key's pixels gets them synchronously)
+          syncDepth++;
+          try {
+            runFor(s, left);
+          } finally {
+            syncDepth--;
+          }
+        }
+        if (!s._gen && s.generated) {
+          n++;
+          if (G.jobs) G.jobs.cancel('tex:' + s.key);
+          uploadSet(s, list[i].uses);
+          continue;
+        }
+      }
+      // out of time: the frame loop carries on
+      if (!s._gen) startGeneration(s, false);
+    }
+    return n;
+  },
+
+  /**
+   * wanted(x = 0, z = 0) → [{key, dist}] (diagnostics, tests): the sets completeNear(x, z) would
+   * make, in its order — `dist` = metres from (x, z) to the nearest visible scene object using
+   * the set (Infinity: a placeholder was drawn by something the scene walk does not see).
+   * @param {number} [x]
+   * @param {number} [z]
+   */
+  wanted(x, z) {
+    return wantedNear(Number(x) || 0, Number(z) || 0, true).map((e) => ({ key: e.set.key, dist: Math.round(e.dist * 10) / 10 }));
+  },
+
+  /**
+   * rush(seconds = 5) — after a cold jump (teleport, respawn, fast travel): for up to `seconds`
+   * of real time every set the scene draws is queued whether its placeholder was drawn yet or
+   * not, uploaded as soon as it is done, and the job budget is raised (G.jobs.boost('tex', 10 ms
+   * on touch / 12 ms), until nothing is left: visiblePending() === 0 and pending === 0). The scene
+   * is looked at five times per second. G.chunks.ensureLoadedAround starts one by itself.
+   * @param {number} [seconds]
+   */
+  rush(seconds) {
+    if (!lazyMode || !G.jobs) return;
+    const t = performance.now();
+    const s = seconds > 0 ? seconds : 5;
+    rushUntil = Math.max(rushUntil, t + s * 1000);
+    // (the look at the scene happens in the next update(): the caller may still be building it)
+    rushNext = 0;
+    G.jobs.boost('tex', G.quality && G.quality.touch ? RUSH_BUDGET_TOUCH_MS : RUSH_BUDGET_MS, s);
+  },
+
+  /** rushing → true while a rush() is on */
+  get rushing() {
+    return rushUntil > 0;
+  },
+
+  /**
+   * settled(maxSeconds = 2.5) → Promise<number> resolved when the scene shows no placeholder any
+   * more (visiblePending() === 0 and no key is generating) or after `maxSeconds` of real time,
+   * with the number of sets still missing. Starts a rush(). Fades around a teleport wait for it
+   * before fading in: `teleport(); await G.textures.settled(); G.ui.fade(false)`. Resolves at
+   * once outside lazy mode.
+   * @param {number} [maxSeconds]
+   * @returns {Promise<number>}
+   */
+  settled(maxSeconds) {
+    if (!lazyMode || !G.jobs) return Promise.resolve(0);
+    const limit = (maxSeconds > 0 ? maxSeconds : 2.5) * 1000;
+    const t0 = performance.now();
+    this.rush(limit / 1000 + 0.5);
+    return new Promise((resolve) => {
+      const check = () => {
+        let n = 0;
+        try {
+          n = Math.max(wantedSets().length, pendingCount);
+        } catch (_) {
+          n = 0;
+        }
+        if (n === 0 || performance.now() - t0 >= limit) resolve(n);
+        else setTimeout(check, 100);
+      };
+      check();
+    });
   },
 
   /**
@@ -1032,6 +1309,7 @@ export const textures = registerSystem({
 
   update() {
     const now = performance.now();
+    if (rushUntil > 0 && now >= rushNext) rushStep(now);
     if (now - lastTrim < 1000) return;
     lastTrim = now;
     this.trim(false);
