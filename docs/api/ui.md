@@ -279,7 +279,7 @@ context to `'menu'`; the `phone` button toggles it (not during title / loading /
 | `hint(id, text, opts)` → bool | one-time tutorial hint card (see screens.js above: `context`, `while`, `place`); `clearHints(id?)` |
 | `loading({title, text, progress} \| false)` → `{set(p, text), hide()}` | full-screen loader with rotating `G.ui.tips` |
 | `setHudMode(mode)` / `hudMode` | `foot vehicle aircraft boat cinematic photo hidden`; emits `ui:hudmode {mode}` (hud also switches automatically from the input context) |
-| `fade(toBlack, s = 0.5)` → Promise / `faded` | instant in test mode |
+| `fade(toBlack, s = 0.5)` → Promise / `faded` | instant in test mode. After a teleport fade in with `await G.textures.settled(); G.ui.fade(false)` (docs/api/tex.md, cold jumps): `G.player.teleport(…, {fade: true})`, the hospital / arrest flow and the map's fast travel do |
 | `fx.hitMarker(kill)`, `fx.damageArc(dir)` (direction the damage travelled), `fx.moneyDelta(n)` | normally event driven |
 
 `G.hud`: `root`, `radarSlot` (minimap mounts its canvas here), `minimapCanvas`, `visible`,
@@ -387,6 +387,15 @@ Radar: heading-up (camera), ≤ 20 Hz, map image underlay + vector roads / lots,
 clamped, height carets), GPS route, police search circle + cop cones, pursuit rim. Range follows
 speed / altitude (`setRange(m)` to fix, 0 = auto). Tap the radar or press M for the full map.
 
+The map image (`G.world.mapImage`, 2048²) is painted in the background in the real game: the job
+`world:map` runs after the first drawn frame (about 2 s of work on a phone, behind the title
+screen). Until then `mapImage.mgReady === false` and `mapcore.mapExtent()` returns
+`{image: null, pending: true}` with the right extent: the radar draws its roads and icons on
+plain dark glass and never forces the build. An explicit look at the map does:
+`mapcore.finishMapImage()` (the full map calls it when it draws; ≤ 0.6 s once, usually nothing
+is left). Per-frame code must not call `mapImage.mgFinish()`. Test mode (`?test=1`) builds the
+image while loading, as before.
+
 ```js
 const id = G.ui.minimap.addBlip({ id: 'target', entity | pos, icon: 'mission', color: '#FFD23F',
   label: 'タカハシ', edge: true, big, blink, route: true /* GPS to it */, radarOnly, mapOnly, scale });
@@ -394,7 +403,7 @@ G.ui.minimap.removeBlip(id); G.ui.minimap.getBlip(id);
 G.ui.minimap.setWaypoint(x, z) / setWaypoint(null);   // emits ui:waypoint {x, z} | null; auto-clears on arrival
 G.ui.minimap.setSearchArea(x, z, r) / setSearchArea(null);
 G.ui.minimap.route;      // {n, length, failed, …} current GPS route (waypoint, else a route:true blip)
-G.minimap.open({ focus: { x, z }, zoom: 0 | 1 | 2 | pxPerMeter, select: poiId }); close(); toggle(); isOpen();
+G.minimap.open({ focus: { x, z }, zoom: 0 | 1 | 2 | pxPerMeter, select: poiId }); close(); toggle(); G.minimap.isOpen; // getter (boolean), not a method
 G.minimap.setZoom(level); G.minimap.view;  // {open, zoom, cx, cz, filter}
 ```
 

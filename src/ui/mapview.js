@@ -6,7 +6,7 @@
 import { G } from '../core/game.js';
 import { ui, el, icon, esc, injectCSS, onTap, iconButton } from './theme.js';
 import { POI_CATEGORIES, POI_TYPES, poiStyle, poiFound, blipCategory } from './poi.js';
-import { store, blipApi, blipPos, focusPos, mapExtent, drawRoads, drawLots, drawRoute, drawBadge, drawArrow } from './mapcore.js';
+import { store, blipApi, blipPos, focusPos, mapExtent, finishMapImage, drawRoads, drawLots, drawRoute, drawBadge, drawArrow } from './mapcore.js';
 
 const CSS = `
 .mg-mapview{background:#070b14;touch-action:none;overflow:hidden}
@@ -587,7 +587,12 @@ function draw() {
   const vz0 = toWorldZ(0) - 20;
   const vz1 = toWorldZ(V.h) + 20;
   ctx.setTransform(k, 0, 0, k, W / 2 - k * V.cx, H / 2 - k * V.cz);
-  const ext = mapExtent();
+  let ext = mapExtent();
+  if (ext.pending) {
+    // (the background build of the map image has not finished: the open map completes it)
+    finishMapImage();
+    ext = mapExtent();
+  }
   if (ext.image) {
     ctx.imageSmoothingEnabled = true;
     const img = ext.image;
@@ -944,15 +949,15 @@ function fastTravel(poi) {
       const fx = Number.isFinite(poi.yaw) ? Math.sin(poi.yaw) * 3 : 0;
       const fz = Number.isFinite(poi.yaw) ? Math.cos(poi.yaw) * 3 : 0;
       p.teleport(poi.x + fx, NaN, poi.z + fz, Number.isFinite(poi.yaw) ? poi.yaw : yaw);
-      if (G.chunks && typeof G.chunks.ensureLoadedAround === 'function') {
-        try {
-          G.chunks.ensureLoadedAround(p.pos);
-        } catch (_) {
-          /* best effort */
-        }
-      }
       G.events.emit('fasttravel:done', { poi });
-      return ui.fade(false, 0.45);
+      // (teleport() loaded the surroundings; lazy texture sets that did not fit into its budget
+      // finish behind the fade: at most 2.5 s more)
+      const tex = G.textures;
+      if (!tex || !tex.lazy || typeof tex.settled !== 'function') return ui.fade(false, 0.45);
+      return tex
+        .settled(2.5)
+        .catch(() => 0)
+        .then(() => ui.fade(false, 0.45));
     })
     .then(() => ui.banner(poi.name || 'セーフハウス', districtName(poi.x, poi.z), { style: 'area', duration: 2.5 }))
     .catch(() => {});

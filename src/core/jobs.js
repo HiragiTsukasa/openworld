@@ -97,6 +97,25 @@ function now() {
   return performance.now();
 }
 
+/** boost requests by source → {ms, until (performance.now())} */
+const boosts = new Map();
+let boostMax = 0;
+/** earliest expiry among the boosts */
+let boostNext = Infinity;
+
+function refreshBoost(t) {
+  boostMax = 0;
+  boostNext = Infinity;
+  boosts.forEach((b, k) => {
+    if (b.until <= t) {
+      boosts.delete(k);
+      return;
+    }
+    if (b.ms > boostMax) boostMax = b.ms;
+    if (b.until < boostNext) boostNext = b.until;
+  });
+}
+
 export const jobs = registerSystem({
   name: 'jobs',
   order: 1,
@@ -107,10 +126,39 @@ export const jobs = registerSystem({
   /** set true during loading screens to use the larger loading budget */
   loading: false,
   /**
-   * per-frame budget in ms while a streaming backlog drains in the background (after the loading
-   * screen, see main.js); 0 = none. The frame uses max(budgetMs, boostMs).
+   * boostMs → per-frame budget in ms requested by the boost sources (see boost()); 0 = none. The
+   * frame uses max(budgetMs, boostMs). Assigning it sets the anonymous source 'default'.
    */
-  boostMs: 0,
+  get boostMs() {
+    return boostMax;
+  },
+  set boostMs(ms) {
+    this.boost('default', ms);
+  },
+
+  /**
+   * boost(source, ms, seconds=Infinity) — raises the per-frame budget to at least `ms` on behalf
+   * of `source` (any string: 'backlog' = the far ring after the loading screen, 'tex' = textures
+   * after a teleport, …) until boost(source, 0) or for `seconds` of real time. Sources do not
+   * overwrite each other: boostMs is the largest request alive.
+   * @param {string} source
+   * @param {number} ms
+   * @param {number} [seconds]
+   */
+  boost(source, ms, seconds) {
+    const v = Number(ms);
+    if (v > 0) {
+      const until = seconds > 0 && Number.isFinite(seconds) ? now() + seconds * 1000 : Infinity;
+      boosts.set(source, { ms: v, until });
+    } else boosts.delete(source);
+    refreshBoost(now());
+  },
+
+  /** boosted(source) → true while that source's boost is alive */
+  boosted(source) {
+    if (boostNext <= now()) refreshBoost(now());
+    return boosts.has(source);
+  },
   /** statistics of the last run() call */
   stats: { steps: 0, ms: 0, completed: 0 },
   /** `yield G.jobs.NEXT_FRAME` — parks the job until the next frame's run() */
@@ -251,6 +299,7 @@ export const jobs = registerSystem({
     const stats = this.stats;
     stats.steps = 0;
     stats.completed = 0;
+    if (boostNext !== Infinity && boostNext <= now()) refreshBoost(now());
     if (queue.length === 0) {
       stats.ms = 0;
       return 0;

@@ -196,9 +196,13 @@ landmarks, the far skyline around the start and every texture the scene draws ex
 ring beyond `lod1 + 400 m` waits: `G.chunks.setDeferFar`) → `finishBoot` → one simulation
 frame → `G.renderer.precompile()` twice (shader programs incl. the shadow depth variants,
 compiled by the driver in parallel; the second round covers what streamed in meanwhile) → first
-drawn frame → reveal. The far ring, the distant part of the far skyline and held warm-up jobs
-(`G.jobs.hold`) then stream in through the frame loop on `G.jobs.boostMs` (6 ms per frame on
-touch). `G.bootStats` records the timeline. A lost WebGL context suspends the loop and shows a
+drawn frame → reveal. The far ring, the distant part of the far skyline and held late jobs
+(`G.jobs.hold`: vehicle model warm-up, ferry lanes, decal atlas and the map image `world:map`,
+which nothing shows before the title is dismissed) then stream in through the frame loop on a
+raised job budget (`G.jobs.boost('backlog', ms)`: 6 ms per frame on touch, 14 ms behind the
+title). `G.jobs.boostMs` is the largest live request of all boost sources
+(`G.jobs.boost(source, ms, seconds?)`; the texture rush after a teleport is `'tex'`).
+`G.bootStats` records the timeline. A lost WebGL context suspends the loop and shows a
 notice with a reload button (docs/api/foundation.md, docs/api/render.md).
 
 `G.time = { now, game, dt, fixedDt: 1/60, scale, paused, hour (0..24 float), day, dayLengthSec,
@@ -514,7 +518,9 @@ G.world.nearestPoi(x, z, type)
 G.world.lotsInChunk(cx, cz)       // building lots (see below)
 G.world.randomLandPoint(rng, {biome, district, nearRoad})
 G.world.spawnPoint                // {x, y, z, yaw} new-game start (near first safehouse)
-G.world.mapImage                  // HTMLCanvasElement (≥1024²) top-down map: land/sea/roads/districts
+G.world.mapImage                  // HTMLCanvasElement (≥1024²) top-down map: land/sea/roads/districts.
+                                  // Real game: painted by the late job 'world:map' after the first frame;
+                                  // until then .mgReady === false (do not draw it), .mgFinish() completes it now
 G.world.worldToMap(x, z) / mapToWorld(u, v)
 G.world.inBounds(x, z)
 ```
@@ -583,7 +589,9 @@ G.chunks.registerProvider({
   setPhysics(chunk, active) {},        // create/destroy static colliders for this chunk
 });
 G.chunks.get(cx, cz), G.chunks.at(x, z), G.chunks.forEachLoaded(fn), G.chunks.loadedCount
-G.chunks.ensureLoadedAround(x, z)     // sync (uses jobs.flush) — teleports, spawn, tests
+G.chunks.ensureLoadedAround(x, z)     // sync (uses jobs.flush) — teleports, spawn, tests. Real game (lazy texture
+                                      // sets): also generates the sets drawn near (x, z) within the G.chunks.arrival
+                                      // budget and starts G.textures.rush(); fades wait for G.textures.settled()
 G.chunks.isReady(x, z)                // near chunk fully generated + physics active
 ```
 

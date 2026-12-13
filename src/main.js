@@ -184,10 +184,11 @@ const BACKLOG_BUDGET_TITLE_MS = 14;
 
 /**
  * job keys held back until the first frame: the vehicle model warm-up (models are built on
- * demand meanwhile), the ferry lanes (built before the first ferry) and the decal atlas (no decal
- * exists at boot)
+ * demand meanwhile), the ferry lanes (built before the first ferry), the decal atlas (no decal
+ * exists at boot) and the map image (nothing shows the map before the title is dismissed; queued
+ * and held by mapimage.js during the world init, see G.world.mapImage)
  */
-const LATE_JOBS = ['vmodel:prewarm', 'transit:sea', 'fx.decalAtlas'];
+const LATE_JOBS = ['vmodel:prewarm', 'transit:sea', 'fx.decalAtlas', 'world:map'];
 
 /** boot timeline in ms since navigation (G.bootStats; diagnostics and the measurement tools) */
 const bootStats = { init: 0, start: 0, startView: 0, warm: 0, firstFrame: 0, backlog: 0, programs: 0, deferred: 0, capped: false };
@@ -252,15 +253,16 @@ function drainBacklog() {
   const base = G.quality && G.quality.touch ? BACKLOG_BUDGET_TOUCH_MS : BACKLOG_BUDGET_MS;
   // (nobody steers while the title screen is up: the backlog gets a larger share of the frame)
   const budget = () => (G.menus && G.menus.titleShown ? BACKLOG_BUDGET_TITLE_MS : base);
-  jobs.boostMs = budget();
+  // (its own boost source: the texture rush after a teleport raises the budget independently)
+  jobs.boost('backlog', budget());
   const t0 = performance.now();
   const iv = setInterval(() => {
     if (left() > 0 && performance.now() - t0 < 180000) {
-      jobs.boostMs = budget();
+      jobs.boost('backlog', budget());
       return;
     }
     clearInterval(iv);
-    jobs.boostMs = 0;
+    jobs.boost('backlog', 0);
     mark('backlog');
   }, 250);
 }
