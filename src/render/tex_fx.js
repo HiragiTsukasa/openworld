@@ -645,16 +645,37 @@ function* waveField(S, seed, waves, detail, wk, dk) {
   const D = yield* fbm(S, { period: detail, octaves: 3, gain: 0.45, seed: seed + 7 });
   const H = new Float32Array(S * S);
   const Sl = new Slicer();
+  // sin(a(x) + b(y)) = sin a · cos b + cos a · sin b: one sin / cos table per wave along x, two
+  // values per wave and row — no trigonometry per pixel
+  const sx = new Float64Array(waves * S);
+  const cx = new Float64Array(waves * S);
+  const amps = new Float64Array(waves);
+  const sy = new Float64Array(waves);
+  const cy = new Float64Array(waves);
+  for (let k = 0; k < waves; k++) {
+    const w = W[k];
+    amps[k] = w[3];
+    for (let x = 0; x < S; x++) {
+      const a = (TAU * w[0] * x) / S + w[2];
+      sx[k * S + x] = Math.sin(a);
+      cx[k * S + x] = Math.cos(a);
+    }
+  }
   for (let y = 0; y < S; y++) {
+    for (let k = 0; k < waves; k++) {
+      const b = (TAU * W[k][1] * y) / S;
+      sy[k] = Math.sin(b);
+      cy[k] = Math.cos(b);
+    }
+    const row = y * S;
     for (let x = 0; x < S; x++) {
       let h = 0;
-      for (const [kx, ky, ph, amp] of W) {
-        const t = (TAU * (kx * x + ky * y)) / S + ph;
+      for (let k = 0, o = x; k < waves; k++, o += S) {
         // sharpened crests (trochoid-ish)
-        const s = Math.sin(t);
-        h += amp * (s - 0.25 * s * s);
+        const s = sx[o] * cy[k] + cx[o] * sy[k];
+        h += amps[k] * (s - 0.25 * s * s);
       }
-      H[y * S + x] = h * wk + D[y * S + x] * dk;
+      H[row + x] = h * wk + D[row + x] * dk;
     }
     if (Sl.due()) yield;
   }

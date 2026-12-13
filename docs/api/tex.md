@@ -7,8 +7,11 @@ night shader patches.
 * **Files**
   * `src/render/textures.js`: the `G.textures` system (cache, time slicing, upload).
   * `src/render/materials.js`: the `G.materials` system.
-  * Generators: `tex_core.js` (noise, Sobel normals, ORM packing, alpha dilation, text helpers),
-    `tex_ground.js`, `tex_build.js`, `tex_sign.js`, `tex_nature.js` and `tex_fx.js`.
+  * Generators: `tex_core.js` (noise, Sobel normals, ORM packing, alpha dilation, text helpers,
+    **managed textures**), `tex_ground.js`, `tex_build.js`, `tex_sign.js`, `tex_nature.js` and
+    `tex_fx.js`.
+  * `src/render/tex_avg.js`: baked average colours of every key (written by `tools/tex_avg.mjs`;
+    re-run it after changing a generator: `npm run build && node tools/tex_avg.mjs`).
 * **Smoke**: `tools/smoke.d/15_tex.mjs`.
 * `src/render/texgen.js` (the foundation placeholder) is no longer imported.
 
@@ -47,14 +50,85 @@ metadata. Frame tables exist before generation.
 
 ### Controlling generation
 
-* **`ready(key)`** reports whether a key's final images exist.
-* **`whenReady(key)`** returns a Promise and starts generation.
-* **`complete(key | keys?)`** finishes generation synchronously, for tests or pixel reads. It
-  can take 10–100 ms per key.
-* **`stats()`** returns `{keys, ready, pending, gpuMB, slowest, worstStep}`.
+* **`ready(key)`** reports whether a key's final images were generated at least once.
+* **`whenReady(key)`** returns a Promise that resolves when the key's **real pixels are readable**
+  from `set.map.image` (…`normalMap` / `roughnessMap` / `emissiveMap`). It starts generation, or
+  generates again when the CPU copy was released. Read the pixels in the callback (or within
+  about 3 s).
+* **`pixels(key)`** returns the set when its real pixels are readable right now, else `null` (and
+  starts generation). For job generators that poll: `while (!(set = T.pixels(k))) yield;` — a
+  promise cannot resolve inside `G.jobs.flush()`.
+* **`complete(key | keys?)`** makes the real pixels available synchronously, for tests or pixel
+  reads. It can take 10–100 ms per key.
+* **`average(key)`** returns `[albedo hex, ORM hex | -1, alpha 0..1, emissive hex | -1]` from the
+  baked table, at once and without generating anything. Use it instead of averaging an image.
+* **`stats()`** returns `{keys, ready, generated, generations, pending, gpuMB, cpuMB, lost,
+  slowest, worstStep}`.
 * **`generationMs[key]`** and **`stepMaxMs[key]`** record total CPU time and the longest slice
   per key.
 * **`profile(key)`** re-runs a generator and lists slices over 4 ms.
+
+### Lazy generation and the first frame
+
+`G.textures.lazy` is `true` in the real game and `false` in test mode (`?test=1`: every requested
+key is generated at once, as before).
+
+In lazy mode `getSet(key)` only creates the set: its maps are 4 × 4 placeholders in the key's baked
+average colour (`set.ready` is already `true` — the colours are final, the detail is not). The
+pixels are generated when one of these happens:
+
+1. **Something draws the set.** three.js uploads the placeholder, `G.textures` sees the upload
+   and starts the generator (job key `tex:<key>`, priority 65). The detail swaps in a few frames
+   later, with no change of the mean colour.
+2. **A pixel consumer asks**: `whenReady`, `pixels`, `complete`.
+3. **The loading screen.** `start()` adds the job `tex:scan`: while the world streams in it calls
+   `queueVisible()` every few flushes, so the boot's job flush also generates what the start scene
+   draws. On `game:ready` `completeVisible()` finishes whatever is still missing, synchronously,
+   before the first frame.
+
+Hooks for a boot pipeline or a loading screen:
+
+| Call | Result |
+|---|---|
+| `visiblePending()` | number of sets the scene draws that are not generated yet (0 = no placeholder in the next frame) |
+| `queueVisible()` | queues those sets through `G.jobs` (keys `tex:<key>`), returns how many |
+| `completeVisible(maxMs?)` | generates them synchronously (optionally time-boxed), returns how many |
+
+"The scene draws" means: sets referenced by a material of a visible scene object (map slots and
+texture uniforms), sets whose placeholder already reached the GPU, and requested shader inputs
+(`noise`, `water_normal`, `water_ripple`).
+
+Measured on medium-touch (390 × 844, software WebGL): 38 of 118 keys are generated before the
+first frame, 1.6 s at 1× CPU and 3.7 s at 4× throttle (before: 66 keys, 8.4 s at 1×).
+
+### CPU pixels are released after the upload
+
+Every map of a set, every sign and plate, and every atlas registered with `manage()` is a
+**managed texture**: right after three.js uploaded it, its canvas or typed array is swapped for a
+tiny stand-in (`image.__ph === true`, 4 × 4 canvas or 1 × 1 data image in the average colour) and
+the canvas is shrunk to 0 × 0. Pixels that nothing uploaded are dropped after about 3 s.
+
+Rules that follow:
+
+* **Never read `texture.image` of a set directly.** Use `whenReady` / `pixels` / `complete`, then
+  read. `makeSign` / `makePlate` textures redraw themselves when `image` is read.
+* **Never set `needsUpdate` on a managed texture** to change sampler state after it was released;
+  that would upload the stand-in. (`quality:change` skips released textures for this reason.)
+* `texture.dispose()` still works. A texture that is drawn again afterwards uploads its stand-in
+  and regenerates through its `regen` callback.
+* **`manage(texture, opts?)`** registers a texture created outside this module whose pixels never
+  change after the upload. Give it a `name` first. `opts`: `regen(tex)` (re-create the pixels and
+  hand them back with `tex_core.restoreTexture`), `onRelease(tex, image)` (last chance to read),
+  `keep` (track only), `free: false` (do not shrink a shared canvas), `placeholder`, `upload:
+  true` (upload now through `renderer.initTexture`).
+* **`trim(force?)`** releases what can be released (runs by itself once per second).
+* **`inventory()`** lists every managed texture: `{name, w, h, cpuBytes, released, gpu, lost,
+  regen}`.
+* **Lost WebGL context**: after `webglcontextrestored` call **`regenerateAll()`**. It regenerates
+  every generated set (they re-upload when done) and returns `{sets, lost}`. `lost` (also
+  `G.textures.lost`) counts managed textures without a `regen` callback whose GPU copy is gone:
+  when it is above 0 the page should reload. Without the call the same happens lazily, texture by
+  texture.
 
 ### Signs, plates and names
 
@@ -88,7 +162,18 @@ metadata. Frame tables exist before generation.
 * **Sampling**: every map has mipmaps and trilinear filtering. Anisotropy comes from
   `G.quality.get('anisotropy')`.
 * **Wrapping**: surfaces repeat; atlases, sprites and signs clamp.
-* **Size** scales with `G.quality.get('textureSize')`: 0.5 on low, 1 on medium, high and ultra.
+* **Size** scales with quality keys (see `QUALITY_PRESETS` and `TOUCH_CAPS` in `config.js`):
+
+  | Key | low | medium, high, ultra | Touch devices | Used by |
+  |---|---|---|---|---|
+  | `textureSize` | 0.5 | 1 | capped to 0.5 | every `G.textures` key, `makeSign`, `makePlate`, the terrain layer arrays |
+  | `nearTextureSize` | 0.5 | 1 | not capped | `asphalt`, `asphalt_worn`, `tiles`: surfaces that fill the screen from a metre away |
+  | `atlasSize` | 0.5 | 1 | capped to 0.5 | the big shared atlases: buildings, props, vegetation, vehicles, landmarks, decals, particles, the road distance field, the terrain macro texture, NPC atlases |
+
+  Desktop medium, high and ultra are unchanged. `tex_core.texSize(base)` applies `textureSize`;
+  `G.textures` steps the `nearTextureSize` keys with `tex_core.texScaleOverride`.
+* **Names**: every texture has a `name` (`asphalt:normal`, `buildings:signs`, `vehicle_atlas`,
+  `character-atlas`, `roads:sdf`, …), so a GL inventory can attribute memory to its owner.
 
 ### Key catalogue
 
@@ -121,6 +206,10 @@ world metres ÷ tile.
 Measured with headless Chrome on a shared CI machine at quality `high` (texture size 1).
 Generation runs in `G.jobs` slices of about 1.2 ms. A new key gets 3 ms of synchronous budget,
 then the job takes over.
+
+Memory after boot on a phone (medium-touch, 390 × 844): about 26 MB of live 2D canvases (233 MB
+before the release-after-upload lifecycle) and about 103 MB of GL textures (311 MB before).
+The per-key table below predates the faster noise loops; current totals are in the smoke log.
 
 The totals below cover generating **all 118 keys**, which never happens in one scene:
 * CPU: ≈ 9.0 s in total.
@@ -296,6 +385,12 @@ programs. Variants are value-keyed, so a city adds few more.
 
 ## Integration notes for other modules
 
+* **Atlases you build yourself** (a canvas or data texture drawn once): give the texture a `name`
+  and call `G.textures.manage(texture, {regen})`. Keep no reference to the canvas. If you need a
+  few pixels later (colour sampling), keep a small copy made in `onRelease`.
+* **Reading pixels of a key** (terrain layer arrays, the vegetation atlas): `whenReady(key)` or
+  poll `pixels(key)` inside a job; copy what you need, the source is released again.
+
 * **Buildings**: use `G.materials.facade(key, {seed: buildingId})`.
   * Give each building an integer UV offset (u += n × 1, which is seamless) so tiles hash to
     different window phases.
@@ -331,3 +426,6 @@ programs. Variants are value-keyed, so a city adds few more.
    * Windows follow the night factor.
 3. **Uniforms** follow `G.time`, `G.weather` and night.
 4. **Signs and plates**: every `makeSign` style, `makePlate`, and `shopName` variety.
+5. **Lifecycle**: the baked averages match the generators; `trim(true)` drops every CPU copy and
+   leaves 4 × 4 stand-ins in the average colour; `pixels` / `complete` regenerate on request;
+   signs redraw when `image` is read; every managed texture has a name.
