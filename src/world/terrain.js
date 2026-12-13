@@ -850,10 +850,11 @@ export const terrain = registerSystem({
   /**
    * setRoads(texture, roadColor, walkColor, dmax, walkTexture?, walkRange?) — road distance field
    * painted by the ground shader (roadmesh): one RG texture, or two R textures of their own sizes
-   * (carriageway distance; sidewalk as the difference to it, see terrainmat.js)
+   * (carriageway distance; sidewalk as the difference to it, see terrainmat.js). nearShrink: see
+   * terrainmat.js setRoads.
    */
-  setRoads(tex, road, walk, dmax, walkTex, walkDmax) {
-    if (mats) mats.setRoads(tex, road, walk, dmax, walkTex, walkDmax);
+  setRoads(tex, road, walk, dmax, walkTex, walkRange, nearShrink) {
+    if (mats) mats.setRoads(tex, road, walk, dmax, walkTex, walkRange, nearShrink);
   },
 
   morphShader(shader) {

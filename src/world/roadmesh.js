@@ -758,8 +758,9 @@ function splitCollision(c, maxTris) {
  *   medium on phones                two R8 textures: carriageway 4096² (an 8 m texel cannot hold a
  *                                   6 m carriageway, see rm_sdf.js) and the sidewalk as the
  *                                   difference to it at 2048² (28 MB instead of 45 MB)
- *   low                             one RG8 2048² texture; streets narrower than the texel are
- *                                   painted LOW_MIN_HALF wide so they stay continuous strips
+ *   low                             one RG8 2048² texture: R the carriageway, with streets
+ *                                   narrower than the texel painted LOW_MIN_HALF wide so they stay
+ *                                   continuous strips, G the sidewalk as the difference to it
  */
 const LOW_MIN_HALF = 4.4;
 function sdfPlan() {
@@ -807,7 +808,8 @@ async function buildSdf() {
   let tex;
   let walk = null;
   let dmax;
-  let walkDmax = 0;
+  let range = 0;
+  let shrink = 0;
   if (plan.walkSize > 0) {
     // two passes: the carriageway at full size, the sidewalk as a difference to it at half size
     const a = await run(plan.size, { channel: 0 });
@@ -815,15 +817,25 @@ async function buildSdf() {
     tex = sdfTexture(a.data, plan.size, THREE.RedFormat, 'roads:sdf');
     walk = sdfTexture(b.data, plan.walkSize, THREE.RedFormat, 'roads:sdf:walk');
     dmax = a.dmax;
-    walkDmax = b.dmax;
+    range = b.range;
+  } else if (plan.minHalf > 0) {
+    const a = await run(plan.size, { delta: 'rg', minHalf: plan.minHalf });
+    tex = sdfTexture(a.data, plan.size, THREE.RGFormat, 'roads:sdf');
+    dmax = a.dmax;
+    range = a.range;
+    // under the road meshes of LOD 0 chunks the paint steps back to the narrowest real street
+    let narrow = plan.minHalf;
+    const segs = G.roads.segments;
+    for (let i = 0; i < segs.length; i++) if (segs[i].half > 0 && segs[i].half < narrow && sdfSegment(segs[i])) narrow = segs[i].half;
+    shrink = plan.minHalf - narrow;
   } else {
-    const a = await run(plan.size, plan.minHalf > 0 ? { minHalf: plan.minHalf } : undefined);
+    const a = await run(plan.size);
     tex = sdfTexture(a.data, plan.size, THREE.RGFormat, 'roads:sdf');
     dmax = a.dmax;
   }
   for (const old of sdfTex) old.dispose();
   sdfTex = walk ? [tex, walk] : [tex];
-  G.terrain.setRoads(tex, new THREE.Color(FAR_COL[PART.ASPHALT][0], FAR_COL[PART.ASPHALT][1], FAR_COL[PART.ASPHALT][2]), new THREE.Color(FAR_COL[PART.SIDEWALK][0], FAR_COL[PART.SIDEWALK][1], FAR_COL[PART.SIDEWALK][2]), dmax, walk, walkDmax);
+  G.terrain.setRoads(tex, new THREE.Color(FAR_COL[PART.ASPHALT][0], FAR_COL[PART.ASPHALT][1], FAR_COL[PART.ASPHALT][2]), new THREE.Color(FAR_COL[PART.SIDEWALK][0], FAR_COL[PART.SIDEWALK][1], FAR_COL[PART.SIDEWALK][2]), dmax, walk, range, shrink);
   stats.sdfMs = Math.round(performance.now() - t0);
   stats.sdfSize = plan.size;
   stats.sdfWalkSize = plan.walkSize || plan.size;

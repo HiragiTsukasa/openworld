@@ -41,10 +41,11 @@ export function sdfNode(n, heightAt) {
  * → {data, size, dmax, channels}
  *   opts.channel   undefined: both channels interleaved (RG8, data = Uint8Array(size² · 2));
  *                  0 | 1: only that channel (R8, data = Uint8Array(size²))
- *   opts.delta     true: one channel (R8) holding channel 1 − channel 0 in metres, encoded
- *                  255 + delta / DELTA_RANGE · 255 (dmax = DELTA_RANGE); never wider than the
- *                  widest sidewalk nearby, so a point sample of a deep junction corner cannot
- *                  bulge the pavement around it
+ *   opts.delta     the sidewalk as channel 1 − channel 0 in metres, encoded 255 + delta /
+ *                  DELTA_RANGE · 255 (result.range = DELTA_RANGE); never wider than the widest
+ *                  sidewalk nearby, so a point sample of a deep junction corner cannot bulge the
+ *                  pavement around it. true: that channel alone (R8); 'rg': RG8 with channel 0
+ *                  (the carriageway distance, as above) in R and the delta in G
  *   opts.minHalf   minimal painted carriageway half width in metres (0: the real width). A field
  *                  whose texel is wider than the street paints it at this width, so it stays one
  *                  continuous strip; where the segment has a sidewalk its outer edge keeps at
@@ -53,6 +54,7 @@ export function sdfNode(n, heightAt) {
  */
 export function* buildRoadSdf(roads, half, size, heightAt, opts) {
   const delta = !!(opts && opts.delta);
+  const pack = delta && opts.delta === 'rg';
   const only = !delta && opts && (opts.channel === 0 || opts.channel === 1) ? opts.channel : -1;
   const minHalf = (opts && opts.minHalf) || 0;
   const T = (half * 2) / size;
@@ -300,20 +302,30 @@ export function* buildRoadSdf(roads, half, size, heightAt, opts) {
     }
   }
   if (delta) {
-    const out = new Uint8Array(size * size);
+    const n = size * size;
+    const out = new Uint8Array(pack ? n * 2 : n);
     const k = 255 / (DELTA_RANGE * 64);
-    for (let i = 0, n = size * size; i < n; i++) {
+    const bq = Math.round(band * 64);
+    for (let i = 0; i < n; i++) {
+      const v0 = data[i * 2];
       const v1 = data[i * 2 + 1];
       let b = 255;
       if (v1 !== FARQ) {
         // (beyond the band of the carriageway the difference only matters far outside the kerb)
-        const v0 = Math.min(data[i * 2], Math.round(band * 64));
-        const dq = Math.max(v1 - v0, -wide[i] * 4);
+        const dq = Math.max(v1 - Math.min(v0, bq), -wide[i] * 4);
         b = dq >= 0 ? 255 : Math.max(0, Math.round(255 + dq * k));
       }
-      out[i] = b;
+      if (pack) {
+        let r = 255;
+        if (v0 !== FARQ) {
+          r = 128 + (v0 / 64) * scale;
+          r = r < 0 ? 0 : r > 255 ? 255 : r | 0;
+        }
+        out[i * 2] = r;
+        out[i * 2 + 1] = b;
+      } else out[i] = b;
     }
-    return { data: out, size, dmax: DELTA_RANGE, channels: 1, delta: true };
+    return { data: out, size, dmax, channels: pack ? 2 : 1, delta: true, range: DELTA_RANGE };
   }
   return { data, size, dmax, channels: stride };
 }

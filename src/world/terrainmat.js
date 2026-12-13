@@ -40,9 +40,19 @@ varying vec4 vMtC;
 varying vec4 vMtTint;
 varying vec3 vMtPos;
 varying vec3 vMtNrm;
+#if TERRAIN_ROAD == 2
+varying float vMtLod0;
+#endif
 `;
 
 const V_BEGIN = `
+#if TERRAIN_ROAD == 2
+// 1 on LOD 0 chunks: the road meshes are drawn there, the widened paint steps back under them
+vMtLod0 = 0.0;
+#ifndef TERRAIN_FAR
+if (morph.y < 0.5) vMtLod0 = 1.0;
+#endif
+#endif
 #ifndef TERRAIN_FAR
 {
   // geomorph towards the next coarser level near the outer edge of the vertex's LOD ring
@@ -73,7 +83,7 @@ uniform float uMtInvTile[${NL}];
 uniform float uMtRough[${NL}];
 uniform vec2 uMtFade;
 uniform sampler2D tMtRoad;
-#ifdef TERRAIN_ROAD2
+#if TERRAIN_ROAD == 1
 uniform sampler2D tMtWalk;
 #endif
 uniform vec3 uMtRoadCol;
@@ -85,6 +95,9 @@ varying vec4 vMtC;
 varying vec4 vMtTint;
 varying vec3 vMtPos;
 varying vec3 vMtNrm;
+#if TERRAIN_ROAD == 2
+varying float vMtLod0;
+#endif
 `;
 
 // replaces <map_fragment>: declares mtCol / mtRough / mtNr / mtFade in main() scope
@@ -199,12 +212,19 @@ mtCol = mix(mtCol, vec3(0.012, 0.05, 0.08), 1.0 - exp(-max(0.0, -vMtPos.y) * 0.0
 // paved roads beyond the near ring: painted from the road distance field (roadmesh)
 float mtRoadA = 0.0;
 if (uMtRoadK.y > 0.5) {
-#ifdef TERRAIN_ROAD2
+#if TERRAIN_ROAD == 1
   // two single-channel fields of their own sizes: the carriageway distance, and the sidewalk as
   // the difference to it (0 .. -uMtRoadK.z metres; constant along a street, so half the size holds it)
   vec2 mtRuv = (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)};
   vec2 mtRd = vec2((texture2D(tMtRoad, mtRuv).r * 255.0 - 128.0) * (uMtRoadK.x / 127.0));
   mtRd.y += (texture2D(tMtWalk, mtRuv).r - 1.0) * uMtRoadK.z;
+#elif TERRAIN_ROAD == 2
+  // one field: R the carriageway distance, G the sidewalk as the difference to it
+  vec2 mtRg = texture2D(tMtRoad, (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)}).rg;
+  // (uMtRoadK.w: what the field paints narrow streets wider than they are — taken back where
+  // the real road meshes lie on top)
+  vec2 mtRd = vec2((mtRg.r * 255.0 - 128.0) * (uMtRoadK.x / 127.0) + step(0.5, vMtLod0) * uMtRoadK.w);
+  mtRd.y += (mtRg.g - 1.0) * uMtRoadK.z;
 #else
   vec2 mtRd = (texture2D(tMtRoad, (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)}).rg * 255.0 - 128.0) * (uMtRoadK.x / 127.0);
 #endif
@@ -259,8 +279,10 @@ const shared = {
   uMtRingR: { value: new THREE.Vector4(200, 320, 800, 1100) },
 };
 
-// true: the road field comes as two single-channel textures (define TERRAIN_ROAD2, one more sampler)
-let roadSplit = false;
+// layout of the road field (define TERRAIN_ROAD): 0 one RG texture (carriageway, sidewalk
+// distances), 1 two single-channel textures (carriageway distance; sidewalk as the difference to
+// it — one more sampler), 2 one RG texture (carriageway distance, sidewalk difference)
+let roadMode = 0;
 
 function patch(mat, far, tier) {
   if (G.materials && G.materials.applyWetness) {
@@ -279,7 +301,7 @@ function patch(mat, far, tier) {
     if (far) shader.defines.TERRAIN_FAR = '';
     if (tier >= 1) shader.defines.TERRAIN_NORMALS = '';
     if (tier >= 2) shader.defines.TERRAIN_HQ = '';
-    if (roadSplit) shader.defines.TERRAIN_ROAD2 = '';
+    shader.defines.TERRAIN_ROAD = roadMode;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + V_HEAD)
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + V_BEGIN);
@@ -289,7 +311,7 @@ function patch(mat, far, tier) {
       .replace('#include <roughnessmap_fragment>', F_ROUGH)
       .replace('#include <normal_fragment_maps>', F_NORMAL);
   };
-  mat.customProgramCacheKey = () => (typeof prevKey === 'function' ? prevKey.call(mat) : '') + '|mgTerrain:' + (far ? 'far' : 'near') + tier + (roadSplit ? 'r2' : '');
+  mat.customProgramCacheKey = () => (typeof prevKey === 'function' ? prevKey.call(mat) : '') + '|mgTerrain:' + (far ? 'far' : 'near') + tier + 'r' + roadMode;
   mat.needsUpdate = true;
   return mat;
 }
@@ -441,7 +463,7 @@ export function createTerrainMaterials(opts) {
   }
   if (!shared.tMtWalk.value) shared.tMtWalk.value = shared.tMtRoad.value;
   // the layout roadmesh will hand over (see roadmesh.js sdfPlan): compiled once, in the boot warm-up
-  roadSplit = tier > 0 && !!(G.quality && G.quality.get && G.quality.get('atlasSize') < 0.99);
+  roadMode = tier === 0 ? 2 : G.quality && G.quality.get && G.quality.get('atlasSize') < 0.99 ? 1 : 0;
   const fade = tier >= 2 ? [110, 650] : tier === 1 ? [80, 460] : [50, 260];
   shared.uMtFade.value.set(fade[0], fade[1]);
 
@@ -543,27 +565,31 @@ export function createTerrainMaterials(opts) {
     /**
      * setRoads(texture | null, roadColor, walkColor, dmax, walkTexture?, walkRange?) — whole-world
      * road distance field (see rm_sdf.js) painted as asphalt / paving; null switches it off.
-     * Without walkTexture `texture` is RG (R carriageway, G sidewalk). With it `texture` is the
-     * single-channel carriageway field and walkTexture the single-channel difference sidewalk −
-     * carriageway (255 = 0 m .. 0 = −walkRange m), each of its own size.
+     *   (tex, …, dmax)                   RG: R carriageway, G sidewalk distance
+     *   (tex, …, dmax, null, walkRange)  RG: R carriageway distance, G the difference sidewalk −
+     *                                    carriageway (255 = 0 m .. 0 = −walkRange m)
+     *   (tex, …, dmax, walkTex, walkRange)  the same two values in two single-channel textures of
+     *                                    their own sizes
+     * nearShrink (RG + difference layout only): metres the painted edges step back on LOD 0
+     * chunks, for a field that paints narrow streets wider than their meshes.
      */
-    setRoads(tex, road, walk, dmax, walkTex, walkDmax) {
+    setRoads(tex, road, walk, dmax, walkTex, walkRange, nearShrink) {
       if (tex && !tex.name) tex.name = 'roads:sdf';
       if (walkTex && !walkTex.name) walkTex.name = 'roads:sdf:walk';
       if (tex) {
         shared.tMtRoad.value = tex;
         shared.tMtWalk.value = walkTex || tex;
-        const split = !!walkTex;
-        if (split !== roadSplit) {
-          // not the predicted layout: the two programs are rebuilt with / without the second sampler
-          roadSplit = split;
+        const mode = walkTex ? 1 : walkRange > 0 ? 2 : 0;
+        if (mode !== roadMode) {
+          // not the predicted layout: the two programs are rebuilt for it
+          roadMode = mode;
           near.needsUpdate = true;
           far.needsUpdate = true;
         }
       }
       if (road) shared.uMtRoadCol.value.copy(road);
       if (walk) shared.uMtWalkCol.value.copy(walk);
-      shared.uMtRoadK.value.set(dmax || 10, tex ? 1 : 0, walkDmax || 0, 0);
+      shared.uMtRoadK.value.set(dmax || 10, tex ? 1 : 0, walkRange || 0, nearShrink || 0);
     },
     /** setMacro(texture) — the whole-world macro normal / cavity texture (see header) */
     setMacro(tex) {
