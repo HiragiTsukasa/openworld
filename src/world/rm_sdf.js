@@ -1,10 +1,11 @@
 // MUGEN CITY — whole-world road distance field for the terrain shader. Beyond the near ring the
-// paved ground roads are not geometry at all: the terrain material paints them from this texture
-// (R: signed distance to the carriageway edge, G: to the outer sidewalk edge, metres, encoded
-// 128 ± d / DMAX · 127). Bilinear filtering of a distance field reconstructs straight edges
-// exactly, so a 4 m texel draws crisp 3 m sidewalks and never z-fights or pokes through.
-
-const _q = { d: 0 };
+// paved ground roads are not geometry at all: the terrain material paints them from this field
+// (channel 0: signed distance to the carriageway edge, channel 1: to the outer sidewalk edge,
+// metres, encoded 128 ± d / DMAX · 127). Bilinear filtering of a distance field reconstructs
+// straight edges exactly as long as the painted strip is wider than about one texel (the distance
+// has a kink at the centre line): a 4 m texel draws crisp 6 m streets and 3 m sidewalks and never
+// z-fights or pokes through. An 8 m texel cannot hold a 6 m carriageway (it breaks into blobs),
+// which is why the two channels can be built at different sizes (see roadmesh.js buildSdf).
 
 /** which segments the field paints (bridges, dirt tracks and airfield pavements stay geometry) */
 export function sdfSegment(seg) {
@@ -30,58 +31,125 @@ export function sdfNode(n, heightAt) {
 }
 
 /**
- * buildRoadSdf(roads, half, size, heightAt) — generator (yields every few thousand features) →
- * {data: Uint8Array(size² · 2), size, dmax}
+ * buildRoadSdf(roads, half, size, heightAt, opts) — generator (yields every few thousand features)
+ * → {data, size, dmax, channels}
+ *   opts.channel   undefined: both channels interleaved (RG8, data = Uint8Array(size² · 2));
+ *                  0 | 1: only that channel (R8, data = Uint8Array(size²))
+ *   opts.minHalf   minimal painted carriageway half width in metres (0: the real width). A field
+ *                  whose texel is wider than the street paints it at this width, so it stays one
+ *                  continuous strip; where the segment has a sidewalk its outer edge keeps at
+ *                  least 1.5 m beyond the widened carriageway.
+ * The values of a channel do not depend on which other channel is built in the same pass.
  */
-export function* buildRoadSdf(roads, half, size, heightAt) {
+export function* buildRoadSdf(roads, half, size, heightAt, opts) {
+  const only = opts && (opts.channel === 0 || opts.channel === 1) ? opts.channel : -1;
+  const minHalf = (opts && opts.minHalf) || 0;
   const T = (half * 2) / size;
   const dmax = T * 2 + 2;
   const band = T * 2 + 1;
-  const data = new Uint8Array(size * size * 2).fill(255);
+  const stride = only < 0 ? 2 : 1;
+  // byte offset of each channel inside a texel (-1: not built)
+  const o0 = only === 1 ? -1 : 0;
+  const o1 = only === 0 ? -1 : only === 1 ? 0 : 1;
+  const data = new Uint8Array(size * size * stride).fill(255);
   const scale = 127 / dmax;
-  const write = (i, j, ch, d) => {
+  const put = (o, d) => {
     let b = 128 + d * scale;
     b = b < 0 ? 0 : b > 255 ? 255 : b | 0;
-    const o = (j * size + i) * 2 + ch;
     if (b < data[o]) data[o] = b;
   };
   const toI = (x) => (x + half) / T - 0.5;
-  // capsule / flat-capped box around one centre-line edge
-  const edge = (ax, az, bx, bz, h, capA, capB, ch) => {
+  // capsule / flat-capped box around one centre-line edge: h0 / h1 = half widths of the two
+  // channels (h0 <= h1; a channel that is not built is skipped). One pass computes the geometry
+  // of a texel once for both channels.
+  const edge = (ax, az, bx, bz, capA, capB, h0, h1) => {
     const dx = bx - ax;
     const dz = bz - az;
     const L = Math.hypot(dx, dz);
     if (L < 1e-3) return;
     const ux = dx / L;
     const uz = dz / L;
-    const r = h + band;
-    const i0 = Math.max(0, Math.floor(toI(Math.min(ax, bx) - r)));
-    const i1 = Math.min(size - 1, Math.ceil(toI(Math.max(ax, bx) + r)));
-    const j0 = Math.max(0, Math.floor(toI(Math.min(az, bz) - r)));
-    const j1 = Math.min(size - 1, Math.ceil(toI(Math.max(az, bz) + r)));
+    const minX = Math.min(ax, bx);
+    const maxX = Math.max(ax, bx);
+    const minZ = Math.min(az, bz);
+    const maxZ = Math.max(az, bz);
+    // loop box: the wider channel that is built
+    const hm = o1 >= 0 ? h1 : h0;
+    const r = hm + band;
+    const i0 = Math.max(0, Math.floor(toI(minX - r)));
+    const i1 = Math.min(size - 1, Math.ceil(toI(maxX + r)));
+    const j0 = Math.max(0, Math.floor(toI(minZ - r)));
+    const j1 = Math.min(size - 1, Math.ceil(toI(maxZ + r)));
+    // channel 0 keeps its own (smaller) texel box when both are built
+    const both = o0 >= 0 && o1 >= 0;
+    let a0 = i0;
+    let a1 = i1;
+    let b0 = j0;
+    let b1 = j1;
+    if (both && h0 < h1) {
+      const r0 = h0 + band;
+      a0 = Math.max(0, Math.floor(toI(minX - r0)));
+      a1 = Math.min(size - 1, Math.ceil(toI(maxX + r0)));
+      b0 = Math.max(0, Math.floor(toI(minZ - r0)));
+      b1 = Math.min(size - 1, Math.ceil(toI(maxZ + r0)));
+    }
+    // round ends: nothing is written at or beyond r (a hair of slack: the exact test follows)
+    const rr = r * r * 1.000001;
     for (let j = j0; j <= j1; j++) {
       const z = -half + (j + 0.5) * T;
-      for (let i = i0; i <= i1; i++) {
+      const pz = z - az;
+      const row0 = both ? j >= b0 && j <= b1 : o0 >= 0;
+      let o = (j * size + i0) * stride;
+      for (let i = i0; i <= i1; i++, o += stride) {
         const x = -half + (i + 0.5) * T;
         const px = x - ax;
-        const pz = z - az;
         const t = px * ux + pz * uz;
         const lat = Math.abs(px * -uz + pz * ux);
-        let d;
-        if (t < 0) d = capA ? Math.max(-t, lat - h) : Math.hypot(px, pz) - h;
-        else if (t > L) d = capB ? Math.max(t - L, lat - h) : Math.hypot(x - bx, z - bz) - h;
-        else d = lat - h;
-        if (d < band) write(i, j, ch, d);
+        // d(channel) = max(m, s - h): m = distance beyond a flat cap, s = lateral / end distance
+        let m = -Infinity;
+        let s = lat;
+        if (t < 0) {
+          if (capA) {
+            m = -t;
+            if (m >= band || lat - hm >= band) continue;
+          } else {
+            const dd = px * px + pz * pz;
+            if (dd >= rr) continue;
+            s = Math.sqrt(dd);
+          }
+        } else if (t > L) {
+          if (capB) {
+            m = t - L;
+            if (m >= band || lat - hm >= band) continue;
+          } else {
+            const qx = x - bx;
+            const qz = z - bz;
+            const dd = qx * qx + qz * qz;
+            if (dd >= rr) continue;
+            s = Math.sqrt(dd);
+          }
+        } else if (lat - hm >= band) continue;
+        if (row0 && i >= a0 && i <= a1) {
+          const d = Math.max(m, s - h0);
+          if (d < band) put(o + o0, d);
+        }
+        if (o1 >= 0) {
+          const d = Math.max(m, s - h1);
+          if (d < band) put(o + o1, d);
+        }
       }
     }
   };
-  // signed distance to a simple polygon (flat [x, z, …]): unsigned distance from each boundary
-  // edge within the band into a local buffer, sign from an even-odd scanline fill
+  // signed distance to a simple polygon (flat [x, z, …]) grown by `grow` metres: unsigned distance
+  // from each boundary edge within the band into a local buffer, sign from an even-odd scanline
+  // fill; written to channel 0 and / or 1
   let loc = new Float32Array(4096);
   let ins = new Uint8Array(4096);
   const xs = [];
-  const poly = (p, ch) => {
+  const poly = (p, c0, c1, grow) => {
+    if (!c0 && !c1) return;
     const n = p.length >> 1;
+    const bnd = band + grow;
     let minX = Infinity;
     let minZ = Infinity;
     let maxX = -Infinity;
@@ -92,10 +160,10 @@ export function* buildRoadSdf(roads, half, size, heightAt) {
       minZ = Math.min(minZ, p[k * 2 + 1]);
       maxZ = Math.max(maxZ, p[k * 2 + 1]);
     }
-    const i0 = Math.max(0, Math.floor(toI(minX - band)));
-    const i1 = Math.min(size - 1, Math.ceil(toI(maxX + band)));
-    const j0 = Math.max(0, Math.floor(toI(minZ - band)));
-    const j1 = Math.min(size - 1, Math.ceil(toI(maxZ + band)));
+    const i0 = Math.max(0, Math.floor(toI(minX - bnd)));
+    const i1 = Math.min(size - 1, Math.ceil(toI(maxX + bnd)));
+    const j0 = Math.max(0, Math.floor(toI(minZ - bnd)));
+    const j1 = Math.min(size - 1, Math.ceil(toI(maxZ + bnd)));
     const w = i1 - i0 + 1;
     const hgt = j1 - j0 + 1;
     if (w <= 0 || hgt <= 0) return;
@@ -128,10 +196,10 @@ export function* buildRoadSdf(roads, half, size, heightAt) {
       const ex = p[k * 2] - ax;
       const ez = p[k * 2 + 1] - az;
       const l2 = ex * ex + ez * ez || 1e-9;
-      const ei0 = Math.max(i0, Math.floor(toI(Math.min(ax, ax + ex) - band)));
-      const ei1 = Math.min(i1, Math.ceil(toI(Math.max(ax, ax + ex) + band)));
-      const ej0 = Math.max(j0, Math.floor(toI(Math.min(az, az + ez) - band)));
-      const ej1 = Math.min(j1, Math.ceil(toI(Math.max(az, az + ez) + band)));
+      const ei0 = Math.max(i0, Math.floor(toI(Math.min(ax, ax + ex) - bnd)));
+      const ei1 = Math.min(i1, Math.ceil(toI(Math.max(ax, ax + ex) + bnd)));
+      const ej0 = Math.max(j0, Math.floor(toI(Math.min(az, az + ez) - bnd)));
+      const ej1 = Math.min(j1, Math.ceil(toI(Math.max(az, az + ez) + bnd)));
       for (let j = ej0; j <= ej1; j++) {
         const z = -half + (j + 0.5) * T;
         const row = (j - j0) * w - i0;
@@ -148,31 +216,40 @@ export function* buildRoadSdf(roads, half, size, heightAt) {
     }
     for (let j = j0; j <= j1; j++) {
       const row = (j - j0) * w - i0;
-      for (let i = i0; i <= i1; i++) {
+      let o = (j * size + i0) * stride;
+      for (let i = i0; i <= i1; i++, o += stride) {
         const inside = ins[row + i] === 1;
         const dd = loc[row + i];
+        let d;
         if (dd >= 1e9) {
-          if (inside) write(i, j, ch, -band);
-          continue;
+          if (!inside) continue;
+          d = -band;
+        } else {
+          d = Math.sqrt(dd) * (inside ? -1 : 1) - grow;
+          if (!(d < band)) continue;
         }
-        const d = Math.sqrt(dd) * (inside ? -1 : 1);
-        if (d < band) write(i, j, ch, d);
+        if (c0) put(o + o0, d);
+        if (c1) put(o + o1, d);
       }
     }
   };
+  const c0 = o0 >= 0;
+  const c1 = o1 >= 0;
   let work = 0;
   for (let si = 0; si < roads.segments.length; si++) {
     const seg = roads.segments[si];
     if (!sdfSegment(seg)) continue;
     const st = seg.strip;
-    const outer = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0);
+    let h0 = seg.half;
+    let outer = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0);
+    if (h0 < minHalf) {
+      h0 = minHalf;
+      outer = Math.max(outer, seg.sidewalk ? h0 + 1.5 : h0);
+    }
     for (let k = 0; k + 1 < st.length; k++) {
       const a = st[k];
       const b = st[k + 1];
-      const capA = k === 0;
-      const capB = k === st.length - 2;
-      edge(a.x, a.z, b.x, b.z, seg.half, capA, capB, 0);
-      edge(a.x, a.z, b.x, b.z, outer, capA, capB, 1);
+      edge(a.x, a.z, b.x, b.z, k === 0, k === st.length - 2, h0, outer);
     }
     work += st.length;
     if (work > 3000) {
@@ -183,15 +260,20 @@ export function* buildRoadSdf(roads, half, size, heightAt) {
   for (let ni = 0; ni < roads.nodes.length; ni++) {
     const n = roads.nodes[ni];
     if (!sdfNode(n, heightAt)) continue;
-    poly(n.poly, 0);
-    poly(n.poly, 1);
-    if (n.corners) for (const c of n.corners) if (c.poly && c.poly.length >= 6) poly(c.poly, 1);
+    // a junction of streets that are all painted wider grows with them
+    let grow = 0;
+    if (minHalf > 0) {
+      let hmax = 0;
+      for (let i = 0; i < n.segments.length; i++) if (sdfSegment(n.segments[i])) hmax = Math.max(hmax, n.segments[i].half || 0);
+      grow = Math.max(0, minHalf - hmax);
+    }
+    poly(n.poly, c0, c1, grow);
+    if (c1 && n.corners) for (const c of n.corners) if (c.poly && c.poly.length >= 6) poly(c.poly, false, true, grow);
     work += 40;
     if (work > 3000) {
       work = 0;
       yield;
     }
   }
-  void _q;
-  return { data, size, dmax };
+  return { data, size, dmax, channels: stride };
 }
