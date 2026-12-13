@@ -117,9 +117,52 @@ export default async (page, h) => {
     h.assert(rush.settled === 0 && rush.near === 0, 'settled() resolves with 0 once nothing is pending (' + rush.settled + ')');
     h.assert(rush.rushEnd && rush.boostEnd === 0, 'rush and boost end by themselves (rushing ' + !rush.rushEnd + ', boost ' + rush.boostEnd + ')');
 
+    // ---- 2b. generated, but dropped before the first upload: such a set shows its placeholder too --
+    // (a set made for a scene that was never drawn — behind the loading screen, behind the camera —
+    // loses its pixels in trim(); `generated` stays true)
+    const dropped = await h.evalG(
+      (G, a) => {
+        const T = G.textures;
+        const A = G.chunks.arrival;
+        G.player.teleport(a.away.x, NaN, a.away.z);
+        T.invalidate(a.keys);
+        T.complete(a.keys); // pixels on the CPU, no frame drew them …
+        T.trim(true); // … and gone again
+        const out = { ready: a.keys.filter((k) => T.ready(k)).length, frames: -1 };
+        const gen0 = T.stats().generations;
+        const keep = Object.assign({}, A);
+        A.ms = A.nearMs = A.frameMs = 0;
+        G.player.teleport(a.neon.x, NaN, a.neon.z);
+        Object.assign(A, keep);
+        out.pending0 = T.visiblePending();
+        out.wanted0 = T.wanted(a.neon.x, a.neon.z).length;
+        for (let i = 0; i <= 900; i++) {
+          if (T.visiblePending() === 0 && T.pending === 0) {
+            out.frames = i;
+            break;
+          }
+          G.frame(1 / 60, false);
+        }
+        out.generations = T.stats().generations - gen0;
+        out.wanted1 = T.wanted(a.neon.x, a.neon.z).length;
+        return out;
+      },
+      { keys: warm.keys, neon: NEON, away: AWAY }
+    );
+    h.log('dropped before upload: ' + JSON.stringify(dropped));
+    h.assert(dropped.ready === warm.keys.length, 'sets that lost their pixels before the first upload still count as generated (' + dropped.ready + ')');
+    h.assert(dropped.pending0 >= 2 && dropped.wanted0 >= 2, 'visiblePending() / wanted() see them as missing (' + dropped.pending0 + ', ' + dropped.wanted0 + ')');
+    h.assert(dropped.frames > 0 && dropped.frames <= 900 && dropped.generations >= 2 && dropped.wanted1 === 0, 'the rush regenerates and uploads them (' + dropped.frames + ' frames, ' + dropped.generations + ' generations)');
+
     // ---- 3. boost sources do not overwrite each other ------------------------------------------
     const boost = await h.evalG(async (G) => {
       const J = G.jobs;
+      // (the rush of the step before ends first: its boost would hide the smaller requests below)
+      const t0 = performance.now();
+      while (performance.now() - t0 < 6000 && (G.textures.rushing || J.boosted('tex'))) {
+        await new Promise((r) => setTimeout(r, 50));
+        G.frame(1 / 60, false);
+      }
       const before = J.boostMs;
       J.boost('a', 4);
       J.boost('b', 9, 0.15);
@@ -136,6 +179,7 @@ export default async (page, h) => {
       return { before, both, one, expired, legacy, after: J.boostMs };
     });
     h.log('boost: ' + JSON.stringify(boost));
+    h.assert(boost.before < 4, 'no boost is left once the rush is over (' + boost.before + ')');
     h.assert(boost.both === Math.max(9, boost.before) && boost.one === Math.max(4, boost.before), 'boostMs is the largest live request');
     h.assert(boost.expired[0] === false && boost.expired[1] === Math.max(4, boost.before), 'a timed boost expires');
     h.assert(boost.legacy >= 7 && boost.after === boost.before, 'assigning boostMs still works; sources clear');

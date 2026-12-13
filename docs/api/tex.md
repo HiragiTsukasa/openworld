@@ -90,7 +90,7 @@ Hooks for a boot pipeline or a loading screen:
 
 | Call | Result |
 |---|---|
-| `visiblePending()` | number of sets the scene draws that are not generated yet (0 = no placeholder in the next frame) |
+| `visiblePending()` | number of sets the scene draws that would show their placeholder: not generated yet, or (lazy mode) generated but dropped by `trim()` before their first upload (0 = no placeholder in the next frame) |
 | `queueVisible()` | queues those sets through `G.jobs` (keys `tex:<key>`), returns how many |
 | `completeVisible(maxMs?)` | generates them synchronously (optionally time-boxed), returns how many |
 
@@ -448,9 +448,13 @@ Switches lazy mode on inside the eager test page: building sets around the neon 
 back with `invalidate()`, then a teleport there must return with no set missing inside the
 arrival radius; with the synchronous budget set to 0 the rush must raise the job budget and
 bring `visiblePending()` to 0 within a bounded number of frames, `settled()` must resolve with
-0, and rush and boost must end by themselves. Also checks that boost sources are independent.
+0, and rush and boost must end by themselves. Sets that were generated and lost their pixels
+again before any upload (`complete()` + `trim(true)`) must count as missing and come back the
+same way. Also checks that boost sources are independent.
 The fade wait itself is not reachable in test mode (fades are instant there):
-`node tools/shot.mjs --script tools/shot.d/lazy_tp.mjs` checks the real game.
+`node tools/shot.d/lazy_tp.mjs [--q medium] [--throttle 4] [--only neon,beach] [--early]` checks
+the real game (plain and faded teleports, fast travel through the map panel, death → hospital
+respawn; prints ok / FAIL lines and writes screenshots to `dist/shots/lazy`).
 
 ## Smoke scenario (`15_tex.mjs`)
 

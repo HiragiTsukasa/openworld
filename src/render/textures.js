@@ -401,12 +401,14 @@ function onBind(set) {
 
 /**
  * true when drawing texture `t` of set `s` now would show the placeholder: the set was never
- * generated, or its pixels were dropped again before this map reached the GPU (trim(): generated
- * for a scene that was never drawn — behind the loading screen, behind the camera)
+ * generated, or (lazy mode) its pixels were dropped again before this map reached the GPU
+ * (trim(): generated for a scene that was never drawn — behind the loading screen, behind the
+ * camera). Eager sets (test mode) keep their pixels until the first upload: nothing to look for
  */
 function showsPlaceholder(t, s) {
   if (s.fallback) return false;
   if (!s.generated) return true;
+  if (!lazyMode) return false;
   const img = t.source.data;
   if (img && !img.__ph) return false;
   const st = textureState(t);
