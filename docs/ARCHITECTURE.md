@@ -194,7 +194,8 @@ Boot (`main.js`): loading screen → Rapier → manifest → `init` of every sys
 `start` → **start view** (job slices of 30 ms until the near and mid rings, the great far
 landmarks, the far skyline around the start and every texture the scene draws exist; the far
 ring beyond `lod1 + 400 m` waits: `G.chunks.setDeferFar`) → `finishBoot` → one simulation
-frame → `G.renderer.precompile()` (shader programs, compiled by the driver in parallel) → first
+frame → `G.renderer.precompile()` twice (shader programs incl. the shadow depth variants,
+compiled by the driver in parallel; the second round covers what streamed in meanwhile) → first
 drawn frame → reveal. The far ring, the distant part of the far skyline and held warm-up jobs
 (`G.jobs.hold`) then stream in through the frame loop on `G.jobs.boostMs` (6 ms per frame on
 touch). `G.bootStats` records the timeline. A lost WebGL context suspends the loop and shows a

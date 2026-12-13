@@ -509,8 +509,19 @@ everything synchronously (teleports, tests).
 
 * Static chunk meshes release their CPU arrays after the upload (`releaseOnUpload`, see
   foundation.md `G.geomem`): building LOD 0 / LOD 1 meshes (glass keeps `position`: panes break),
-  the far skyline batches and the far terrain batch. A provider that edits or reads an
-  attribute later must list it in `keep`.
+  the far skyline batches and the far terrain batch (`releaseBatch`: per-instance bounds are
+  forced first, the batches stay culled per tile / chunk). A provider that edits or reads an
+  attribute later must list it in `keep`. The terrain macro texture drops its pixel copy after
+  the upload (`releaseTexture`).
+* Road pools (`VarBatch`, roadmesh.js): start capacities are the measured peaks of a tour of
+  every built-up district. On touch presets the five street pools (asphalt, worn, sidewalk,
+  curb, markings) start at 40 % of that and go to the full size in one step when a dense
+  district needs it (`opts.growVerts / growIndices`); a pool that grew shrinks back once its
+  live data fills less than 40 %, but not within 45 s of the growth. `G.roadmesh.stats()
+  .batches[name]` → `{live, verts, indices, maxVerts, maxIndices, grows, shrinks, compactions}`.
+* The dynamic prop pool (knocked-over props, three BatchedMeshes) starts with an eighth of its
+  geometry space (20 000 of 160 000 vertices for painted parts) and doubles on demand up to the
+  old limits (`PropRenderer._dynRoom`).
 * Building shells (LOD 1 and the far skyline) use `Bucket.toShellGeometry()`, 27 B / vertex
   instead of 60: position Int16 normalized (metres / `SHELL_POS_SCALE` = 1024 → 3.1 cm steps; the
   mesh / batch instance is scaled by 1024), normal Int8 normalized, colour Uint16 normalized

@@ -11,13 +11,19 @@ Everything in the contract is implemented as written unless listed under **Devia
   + 400)` and `jobs.flush(30)` slices until `G.jobs.pending === 0` and `G.chunks.blockingCount
   === 0` (near + mid rings with colliders, great far landmarks, far terrain, the far skyline
   around the start, atlases, every texture the scene draws; 25 s cap) → `G.finishBoot()` → one
-  simulation frame without drawing → `G.renderer.precompile()` (the far ring streams meanwhile)
+  simulation frame without drawing → `G.renderer.precompile()` (the far ring streams meanwhile),
+  then a second `precompile()` round for what those jobs added to the scene
   → first drawn frame → loading screen fades → `G.jobs.release()`, `setDeferFar(0)` and the
   backlog (far ring, `buildings:far2`, held warm-ups) drains through the frame loop on
   `G.jobs.boostMs` = 6 ms (touch) / 8 ms (desktop) / 14 ms while the title screen is up.
   `G.bootStats` = `{init, start, startView, warm, firstFrame, backlog, programs, deferred,
   capped}` (ms since navigation; `backlog` is set when the background streaming finished).
   Test mode (`?test=1`) streams everything synchronously as before and skips the warm-up.
+  The loading loops yield with a message task (`breathe()`: nested timers are clamped to 4 ms
+  each) and write the status text only when it changes (a new text node lays the page out).
+  The loader's running light is its own SVG layer (`#boot .emr`): animating it inside the logo
+  SVG re-rasterised that SVG's two blur filters every frame, which took a third of the main
+  thread at 4x CPU throttle. Keep animated parts of the loading screen out of filtered elements.
 * Lost WebGL context: `main.js` shows the notice 描画が停止しました with the 再読み込み button on
   `renderer:contextlost`; on `renderer:contextrestored {reload}` it hides the notice
   (`reload: false`) or reloads the page — automatically once per minute (sessionStorage guard),
@@ -91,6 +97,10 @@ Everything in the contract is implemented as written unless listed under **Devia
   stays; `count` is kept; a missing bounding sphere is computed first unless `bounds` is false);
   `keep` lists attribute names that stay (`'index'` for the index). `releaseObject(root, keep?)`
   does it for a subtree. `G.geomem.stats()` → `{released, mb, geometries}`, `G.geomem.released`,
+  `releaseBatch(batchedMesh)` is the same for a complete, never edited `THREE.BatchedMesh`: it
+  first forces the per-geometry bounds (three computes them lazily from the vertex data; without
+  them the per-instance culling draws every instance). `releaseTexture(dataTexture)` drops the
+  pixel array of a DataTexture nobody reads again once it is uploaded.
   `G.geomem.hold(on)` (tests that hash vertex data hold the copies and regenerate),
   `?geokeep=1` keeps every copy. Only for geometry nobody reads or edits after the upload (no
   raycast against it, no attribute edits, no `toNonIndexed` / merge). A released geometry cannot

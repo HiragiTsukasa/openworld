@@ -179,9 +179,15 @@ Quality changes resize the targets immediately (no one-frame canvas / pixel-rati
   post passes (linear targets; the final blit against the canvas). With
   `KHR_parallel_shader_compile` the driver links on its own threads while the loading screen
   animates. Call it after one simulation frame (`G.frame(0, false)`): lights, camera and pooled
-  meshes must be where the first drawn frame has them, or the program keys differ. The first
-  frame then only compiles the shadow depth variants and a few stragglers (11 of 87 programs at
-  medium-touch).
+  meshes must be where the first drawn frame has them, or the program keys differ. The depth
+  programs of the shadow pass are created too: one proxy object per kind of shadow caster
+  (instanced / skinned / batched / alpha-tested, attribute set) carrying the depth material
+  three will pick for it, compiled against the scene's lights and without fog (the shadow pass
+  draws without a scene). May be called again (boot does, after the jobs that ran during the
+  first round): existing programs cost a key comparison. At medium-touch 88 programs exist
+  before the first drawn frame and 1 is created in it.
+* `getDefaultEnvironment()` is prefiltered from a 64² cube (0.7 MB; `PMREMGenerator.fromScene`
+  always works at 256² = a 6 MB half-float target that stayed allocated for the session).
 * `three.debug.checkShaderErrors` is on in dev / test / `?debug=1` builds only (release: no
   info-log round trip per program).
 * `webglcontextlost` → `G.renderer.contextLost = true`, `contextLosses++`, `G.suspend
