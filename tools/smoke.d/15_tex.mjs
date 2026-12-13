@@ -179,16 +179,23 @@ export default async (page, h) => {
     T.complete(['asphalt', 'facade_office_1', 'leaves_1']);
     const s = T.getSet('asphalt');
     const real = s.map.image.width;
-    const before = T.stats().cpuMB;
+    // CPU pixels held by what G.textures generates (sets, signs, plates). Atlases that other
+    // modules registered keep theirs until their first upload (an NPC atlas that was never drawn,
+    // the terrain layer arrays waiting for their last layer): they are not counted here
+    const own = (r) => T.has(r.name.split(':')[0]) || /^(sign|plate):/.test(r.name);
+    const ownMB = () => Math.round((T.inventory().filter(own).reduce((n, r) => n + r.cpuBytes, 0) / 1048576) * 10) / 10;
+    const before = ownMB();
+    const totalBefore = T.stats().cpuMB;
     const released = T.trim(true);
     const ph = s.map.image;
     const a = T.average('asphalt');
     // the stand-in: tiny, tagged, in the baked average colour
     const c = ph.getContext('2d').getImageData(0, 0, 1, 1).data;
     const phOk = ph.__ph === true && ph.width <= 4 && Math.abs(c[0] - ((a[0] >> 16) & 255)) <= 2 && Math.abs(c[1] - ((a[0] >> 8) & 255)) <= 2 && Math.abs(c[2] - (a[0] & 255)) <= 2;
-    const after = T.stats().cpuMB;
+    const after = ownMB();
+    const totalAfter = T.stats().cpuMB;
     const inv = T.inventory();
-    const held = inv.filter((r) => r.cpuBytes > 65536 && (T.has(r.name.split(':')[0]) || /^(sign|plate):/.test(r.name))).map((r) => r.name);
+    const held = inv.filter((r) => r.cpuBytes > 65536 && own(r)).map((r) => r.name);
     // pixels on request
     const gens = T.stats().generations;
     const again = T.pixels('asphalt') || (T.complete('asphalt'), T.pixels('asphalt'));
@@ -201,9 +208,10 @@ export default async (page, h) => {
     const signPh = !!sign.source.data.__ph;
     const signBack = sign.image.width === sw && !sign.image.__ph;
     T.trim(true);
-    return { real, before, after, released, phOk, held, back, regen, lost: T.lost, signPh, signBack, unnamed: inv.filter((r) => !r.name).length, lazy: T.lazy, visiblePending: T.visiblePending() };
+    return { real, before, after, totalBefore, totalAfter, released, phOk, held, back, regen, lost: T.lost, signPh, signBack, unnamed: inv.filter((r) => !r.name).length, lazy: T.lazy, visiblePending: T.visiblePending() };
   });
-  h.assert(life.released > 0 && life.after < life.before && life.after < 4, 'trim(true) drops the CPU pixels of every generated set (' + life.before + ' → ' + life.after + ' MB, ' + life.released + ' images)');
+  h.assert(life.released > 0 && life.after < life.before && life.after < 0.5, 'trim(true) drops the CPU pixels of every generated set, sign and plate (' + life.before + ' → ' + life.after + ' MB, ' + life.released + ' images)');
+  h.log('CPU pixels of all managed textures: ' + life.totalBefore + ' → ' + life.totalAfter + ' MB after trim (the rest: registered atlases that were not uploaded yet, e.g. NPC atlases never drawn)');
   h.assert(life.phOk, 'a released texture keeps a 4 × 4 stand-in in the baked average colour');
   h.assert(life.held.length === 0, 'no generated set, sign or plate keeps a large CPU copy after trim (' + life.held.slice(0, 8).join(' ') + ')');
   h.assert(life.back && life.regen === 1, 'pixels(key) / complete(key) regenerate released pixels on request (' + life.real + ' px, ' + life.regen + ' generation)');
