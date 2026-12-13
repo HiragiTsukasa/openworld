@@ -475,12 +475,122 @@ export const PAD_APRON = 4.5;
 export class LotPads {
   constructor(lots) {
     this.hash = new GridHash(32);
-    for (const l of lots) {
+    const n = lots.length;
+    // struct-of-arrays copy for applyTile (lot order = tie-break order of apply)
+    const A = (this.soa = {
+      cx: new Float64Array(n), cz: new Float64Array(n), c: new Float64Array(n), s: new Float64Array(n),
+      hw: new Float64Array(n), hd: new Float64Array(n), y: new Float64Array(n), r: new Float64Array(n),
+    });
+    const NC = Math.round(CONFIG.WORLD_SIZE / CONFIG.CHUNK);
+    const start = new Uint32Array(NC * NC + 1);
+    const range = (i, out) => {
+      // closed boxes: a chunk's lattice includes its far edge
+      out[0] = Math.max(0, Math.ceil((A.cx[i] - A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK) - 1);
+      out[1] = Math.min(NC - 1, Math.floor((A.cx[i] + A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK));
+      out[2] = Math.max(0, Math.ceil((A.cz[i] - A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK) - 1);
+      out[3] = Math.min(NC - 1, Math.floor((A.cz[i] + A.r[i] + CONFIG.WORLD_HALF) / CONFIG.CHUNK));
+    };
+    const q = [0, 0, 0, 0];
+    for (let i = 0; i < n; i++) {
+      const l = lots[i];
       const r = Math.hypot(l.w, l.d) / 2 + PAD_APRON + 11;
       l._c = Math.cos(l.yaw);
       l._s = Math.sin(l.yaw);
       this.hash.insert(l.cx - r, l.cz - r, l.cx + r, l.cz + r, l);
+      A.cx[i] = l.cx;
+      A.cz[i] = l.cz;
+      A.c[i] = l._c;
+      A.s[i] = l._s;
+      A.hw[i] = l.w * 0.5;
+      A.hd[i] = l.d * 0.5;
+      A.y[i] = l.y;
+      A.r[i] = r;
+      range(i, q);
+      for (let cx = q[0]; cx <= q[1]; cx++) for (let cz = q[2]; cz <= q[3]; cz++) start[cx * NC + cz + 1]++;
     }
+    for (let i = 0; i < NC * NC; i++) start[i + 1] += start[i];
+    const items = new Uint32Array(start[NC * NC]);
+    const fill = new Uint32Array(NC * NC);
+    for (let i = 0; i < n; i++) {
+      range(i, q);
+      for (let cx = q[0]; cx <= q[1]; cx++) {
+        for (let cz = q[2]; cz <= q[3]; cz++) {
+          const c = cx * NC + cz;
+          items[start[c] + fill[c]++] = i;
+        }
+      }
+    }
+    this.NC = NC;
+    this.cStart = start;
+    this.cItems = items;
+  }
+
+  /**
+   * applyTile(cx, cz, n, step, padD, padY, padIn) → number of candidate lots. The search of
+   * apply() for every vertex of a chunk lattice at once (n × n vertices `step` m apart,
+   * row-major by z): padIn[v] = 1 inside a lot (padY[v] = lot.y), else padD[v] = distance to the
+   * nearest lot (Infinity = none within reach) and padY[v] its y; feed them to padTail.
+   * Bit-identical to apply() per vertex (lots are visited in the same order).
+   */
+  applyTile(cx, cz, n, step, padD, padY, padIn) {
+    const c = cx * this.NC + cz;
+    const a = this.cStart[c];
+    const b = this.cStart[c + 1];
+    if (a === b) return 0;
+    padD.fill(Infinity);
+    padIn.fill(0);
+    const A = this.soa;
+    const x0 = cx * CONFIG.CHUNK - CONFIG.WORLD_HALF;
+    const z0 = cz * CONFIG.CHUNK - CONFIG.WORLD_HALF;
+    const inv = 1 / step;
+    // beyond the apron + the widest blend a lot changes nothing (see padTail)
+    const far = PAD_APRON + 10;
+    for (let i = a; i < b; i++) {
+      const li = this.cItems[i];
+      const lcx = A.cx[li];
+      const lcz = A.cz[li];
+      const r = A.r[li];
+      let i0 = Math.ceil((lcx - r - x0) * inv);
+      let i1 = Math.floor((lcx + r - x0) * inv);
+      let j0 = Math.ceil((lcz - r - z0) * inv);
+      let j1 = Math.floor((lcz + r - z0) * inv);
+      if (i0 < 0) i0 = 0;
+      if (j0 < 0) j0 = 0;
+      if (i1 > n - 1) i1 = n - 1;
+      if (j1 > n - 1) j1 = n - 1;
+      if (i0 > i1 || j0 > j1) continue;
+      const lc = A.c[li];
+      const ls = A.s[li];
+      const hw = A.hw[li];
+      const hd = A.hd[li];
+      const ly = A.y[li];
+      for (let jz = j0; jz <= j1; jz++) {
+        const dz = z0 + jz * step - lcz;
+        const row = jz * n;
+        for (let jx = i0; jx <= i1; jx++) {
+          const v = row + jx;
+          if (padIn[v] !== 0) continue;
+          const dx = x0 + jx * step - lcx;
+          const lx = Math.abs(dx * lc - dz * ls) - hw;
+          const lz = Math.abs(dx * ls + dz * lc) - hd;
+          if (lx <= 0 && lz <= 0) {
+            padIn[v] = 1;
+            padY[v] = ly;
+            continue;
+          }
+          // hypot(a, b) ≥ max(a, b): a lot that cannot beat the current nearest (or lies beyond
+          // the blend reach) is skipped without the square root
+          const m = lx > lz ? lx : lz;
+          if (m >= far || m >= padD[v]) continue;
+          const d = Math.hypot(lx > 0 ? lx : 0, lz > 0 ? lz : 0);
+          if (d < padD[v]) {
+            padD[v] = d;
+            padY[v] = ly;
+          }
+        }
+      }
+    }
+    return b - a;
   }
 
   apply(x, z, h, out) {
@@ -508,18 +618,22 @@ export class LotPads {
       }
     }
     if (bd === Infinity) return out;
-    // a level apron around the pad (the terrain lattice is 4 m: lot edges stay level), then the
-    // blend back to the natural ground
-    if (bd <= PAD_APRON) {
-      out.y = by;
-      return out;
-    }
-    let bw = 3 + Math.abs(by - h) * 0.9;
-    if (bw > 10) bw = 10;
-    const e = bd - PAD_APRON;
-    if (e >= bw) return out;
-    const u = e / bw;
-    out.y = h + (by - h) * (1 - u * u * (3 - 2 * u));
+    out.y = padTail(bd, by, h);
     return out;
   }
+}
+
+/**
+ * padTail(bd, by, h) → terrain height near (not inside) a lot pad: bd = distance to the nearest
+ * lot, by = its y, h = natural height. A level apron around the pad (the terrain lattice is 4 m:
+ * lot edges stay level), then the blend back to the natural ground over 3–10 m.
+ */
+export function padTail(bd, by, h) {
+  if (bd <= PAD_APRON) return by;
+  let bw = 3 + Math.abs(by - h) * 0.9;
+  if (bw > 10) bw = 10;
+  const e = bd - PAD_APRON;
+  if (e >= bw) return h;
+  const u = e / bw;
+  return h + (by - h) * (1 - u * u * (3 - 2 * u));
 }

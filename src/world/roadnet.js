@@ -1038,7 +1038,6 @@ function flatHalf(seg) {
 function buildIndices(net) {
   const corridor = new GridHash(32);
   const edges = new GridHash(64);
-  const flat = new GridHash(32);
   for (const seg of net.segments) {
     const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
     const strip = seg.strip;
@@ -1048,13 +1047,10 @@ function buildIndices(net) {
       corridor.insert(Math.min(a.x, b.x) - reach, Math.min(a.z, b.z) - reach, Math.max(a.x, b.x) + reach, Math.max(a.z, b.z) + reach, { seg, k, node: null });
     }
     const pts = seg.points;
-    const fr = flatHalf(seg) + FLAT_BLEND + 1;
     for (let k = 0; k < pts.length - 1; k++) {
       const a = pts[k];
       const b = pts[k + 1];
-      const item = { seg, k };
-      edges.insert(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), item);
-      if (seg.flatten) flat.insert(Math.min(a.x, b.x) - fr, Math.min(a.z, b.z) - fr, Math.max(a.x, b.x) + fr, Math.max(a.z, b.z) + fr, item);
+      edges.insert(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), { seg, k });
     }
   }
   for (const n of net.nodes) {
@@ -1075,8 +1071,159 @@ function buildIndices(net) {
   }
   net.corridorHash = corridor;
   net.edgeHash = edges;
-  net.flatHash = flat;
+  net.flat = buildFlatIndex(net);
   trimCorners(net);
+}
+
+// ---- terrain flattening index ---------------------------------------------------------------
+//
+// roadFlatten is the hottest function of the world (every lattice vertex of every height tile
+// goes through it), so the centre lines of the flattening roads live in flat typed arrays:
+//
+//   px / pz / py   every point of every `flatten` segment, in segment order
+//   segOf          index into sHalf / sFh (half roadway width, flatHalf) per point
+//   piece p        the centre line piece p → p + 1 (valid when both points belong to one segment)
+//   cStart / cItems  per chunk (64 × 64): the pieces whose influence box touches the chunk, ascending
+//
+// "Piece order" (segment order, then along the segment) is the tie-break order of the search:
+// the first piece with the smallest distance wins, exactly as the former per-cell object buckets
+// did. A piece can only change the result within flatHalf + FLAT_BLEND of its centre line, so any
+// candidate set that contains those pieces — visited in ascending order — gives the same answer.
+
+const FLAT_CELL = 16;
+const FLAT_CELLS = 16; // per chunk side (CHUNK / FLAT_CELL)
+const FLAT_EPS = 0.01;
+
+function buildFlatIndex(net) {
+  const CHUNK = CONFIG.CHUNK;
+  const HALF = CONFIG.WORLD_HALF;
+  const NC = Math.round(CONFIG.WORLD_SIZE / CHUNK);
+  let np = 0;
+  let ns = 0;
+  for (const seg of net.segments) {
+    if (!seg.flatten) continue;
+    np += seg.points.length;
+    ns++;
+  }
+  const px = new Float64Array(np + 1);
+  const pz = new Float64Array(np + 1);
+  const py = new Float64Array(np + 1);
+  const segOf = ns < 65535 ? new Uint16Array(np + 1) : new Uint32Array(np + 1);
+  const sHalf = new Float64Array(ns + 1);
+  const sFh = new Float64Array(ns + 1);
+  let o = 0;
+  let si = 0;
+  for (const seg of net.segments) {
+    if (!seg.flatten) continue;
+    sHalf[si] = seg.half;
+    sFh[si] = flatHalf(seg);
+    const pts = seg.points;
+    for (let k = 0; k < pts.length; k++) {
+      px[o] = pts[k].x;
+      pz[o] = pts[k].z;
+      py[o] = pts[k].y;
+      segOf[o] = si;
+      o++;
+    }
+    si++;
+  }
+  segOf[np] = ns; // sentinel: the last point starts no piece
+  // chunk lists (two passes: count, fill)
+  const cStart = new Uint32Array(NC * NC + 1);
+  const range = (p, out) => {
+    const R = sFh[segOf[p]] + FLAT_BLEND + FLAT_EPS;
+    const minX = Math.min(px[p], px[p + 1]) - R + HALF;
+    const maxX = Math.max(px[p], px[p + 1]) + R + HALF;
+    const minZ = Math.min(pz[p], pz[p + 1]) - R + HALF;
+    const maxZ = Math.max(pz[p], pz[p + 1]) + R + HALF;
+    // a chunk's lattice includes its far edge (x0 + CHUNK): closed boxes on both sides
+    out[0] = Math.max(0, Math.ceil(minX / CHUNK) - 1);
+    out[1] = Math.min(NC - 1, Math.floor(maxX / CHUNK));
+    out[2] = Math.max(0, Math.ceil(minZ / CHUNK) - 1);
+    out[3] = Math.min(NC - 1, Math.floor(maxZ / CHUNK));
+  };
+  const r = [0, 0, 0, 0];
+  for (let p = 0; p < np; p++) {
+    if (segOf[p] !== segOf[p + 1]) continue;
+    range(p, r);
+    for (let cx = r[0]; cx <= r[1]; cx++) for (let cz = r[2]; cz <= r[3]; cz++) cStart[cx * NC + cz + 1]++;
+  }
+  for (let i = 0; i < NC * NC; i++) cStart[i + 1] += cStart[i];
+  const cItems = new Uint32Array(cStart[NC * NC]);
+  const fill = new Uint32Array(NC * NC);
+  for (let p = 0; p < np; p++) {
+    if (segOf[p] !== segOf[p + 1]) continue;
+    range(p, r);
+    for (let cx = r[0]; cx <= r[1]; cx++) {
+      for (let cz = r[2]; cz <= r[3]; cz++) {
+        const c = cx * NC + cz;
+        cItems[cStart[c] + fill[c]++] = p;
+      }
+    }
+  }
+  // point queries: per chunk a FLAT_CELLS² grid of cells, each a list of piece RUNS (consecutive
+  // pieces of one centre line, packed as first << 8 | count) in ascending order
+  const M = FLAT_CELLS;
+  const MM = M * M;
+  const inv = 1 / FLAT_CELL;
+  const chunkSlot = new Int16Array(NC * NC).fill(-1);
+  let used = 0;
+  for (let c = 0; c < NC * NC; c++) if (cStart[c + 1] > cStart[c]) chunkSlot[c] = used++;
+  const counts = new Uint32Array(used * (MM + 1));
+  const base = new Uint32Array(used + 1);
+  const last = new Int32Array(MM);
+  const len = new Uint16Array(MM);
+  let runs = null;
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass === 1) runs = new Uint32Array(base[used]);
+    for (let c = 0; c < NC * NC; c++) {
+      const slot = chunkSlot[c];
+      if (slot < 0) continue;
+      const cx = (c / NC) | 0;
+      const x0 = cx * CHUNK - HALF;
+      const z0 = (c - cx * NC) * CHUNK - HALF;
+      const so = slot * (MM + 1);
+      last.fill(-2);
+      len.fill(0);
+      for (let i = cStart[c]; i < cStart[c + 1]; i++) {
+        const p = cItems[i];
+        const R = sFh[segOf[p]] + FLAT_BLEND + FLAT_EPS;
+        let i0 = Math.floor((Math.min(px[p], px[p + 1]) - R - x0) * inv);
+        let i1 = Math.floor((Math.max(px[p], px[p + 1]) + R - x0) * inv);
+        let j0 = Math.floor((Math.min(pz[p], pz[p + 1]) - R - z0) * inv);
+        let j1 = Math.floor((Math.max(pz[p], pz[p + 1]) + R - z0) * inv);
+        if (i0 < 0) i0 = 0;
+        if (j0 < 0) j0 = 0;
+        if (i1 > M - 1) i1 = M - 1;
+        if (j1 > M - 1) j1 = M - 1;
+        for (let ix = i0; ix <= i1; ix++) {
+          for (let iz = j0; iz <= j1; iz++) {
+            const k = ix * M + iz;
+            if (last[k] === p - 1 && len[k] > 0 && (pass === 0 ? len[k] < 255 : (runs[base[slot] + counts[so + k] + len[k] - 1] & 255) < 255)) {
+              if (pass === 0) len[k]++;
+              else runs[base[slot] + counts[so + k] + len[k] - 1]++;
+            } else if (pass === 0) {
+              counts[so + k + 1]++;
+              len[k] = 1;
+            } else {
+              runs[base[slot] + counts[so + k] + len[k]] = (p << 8) | 1;
+              len[k]++;
+            }
+            last[k] = p;
+          }
+        }
+      }
+      if (pass === 0) {
+        // counts → cell starts (relative to the chunk's base)
+        for (let k = 0; k < MM; k++) counts[so + k + 1] += counts[so + k];
+        base[slot + 1] = base[slot] + counts[so + MM];
+      }
+    }
+  }
+  let maxRel = 0;
+  for (let i = 0; i < counts.length; i++) if (counts[i] > maxRel) maxRel = counts[i];
+  const cellStart = maxRel < 65536 ? Uint16Array.from(counts) : counts;
+  return { px, pz, py, segOf, sHalf, sFh, cStart, cItems, NC, CHUNK, HALF, chunkSlot, base, cellStart, runs };
 }
 
 /**
@@ -1335,25 +1482,70 @@ export function roadFlatten(net, x, z, h, out) {
   out.y = h;
   out.w = 0;
   out.road = h;
-  const bucket = net.flatHash.at(x, z);
-  if (!bucket) return out;
+  const F = net.flat;
+  let cx = Math.floor((x + F.HALF) / F.CHUNK);
+  let cz = Math.floor((z + F.HALF) / F.CHUNK);
+  if (!(cx >= 0)) cx = 0;
+  else if (cx >= F.NC) cx = F.NC - 1;
+  if (!(cz >= 0)) cz = 0;
+  else if (cz >= F.NC) cz = F.NC - 1;
+  const slot = F.chunkSlot[cx * F.NC + cz];
+  if (slot < 0) return out;
+  let ix = Math.floor((x - (cx * F.CHUNK - F.HALF)) * (1 / FLAT_CELL));
+  let iz = Math.floor((z - (cz * F.CHUNK - F.HALF)) * (1 / FLAT_CELL));
+  if (ix < 0) ix = 0;
+  else if (ix > FLAT_CELLS - 1) ix = FLAT_CELLS - 1;
+  if (iz < 0) iz = 0;
+  else if (iz > FLAT_CELLS - 1) iz = FLAT_CELLS - 1;
+  const k = slot * (FLAT_CELLS * FLAT_CELLS + 1) + ix * FLAT_CELLS + iz;
+  const b0 = F.base[slot];
+  const i1 = b0 + F.cellStart[k + 1];
+  let i = b0 + F.cellStart[k];
+  if (i === i1) return out;
+  const runs = F.runs;
+  const px = F.px;
+  const pz = F.pz;
+  const py = F.py;
+  const segOf = F.segOf;
   let best = Infinity;
   let y = 0;
-  for (let i = 0; i < bucket.length; i++) {
-    const seg = bucket[i].seg;
-    const k = bucket[i].k;
-    const a = seg.points[k];
-    const b = seg.points[k + 1];
-    closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-    const dc = Math.sqrt(_c.d2);
-    // on a carriageway the nearest centre line wins (as in corridorAt): a ramp running beside
-    // the main line in its taper keeps its own profile instead of the wider road's flat margin
-    const d = dc <= seg.half ? dc - 1000 : dc - flatHalf(seg);
-    if (d < best) {
-      best = d;
-      y = a.y + (b.y - a.y) * _c.t;
+  for (; i < i1; i++) {
+    const run = runs[i];
+    let p = run >>> 8;
+    const pe = p + (run & 255);
+    const sg = segOf[p];
+    const half = F.sHalf[sg];
+    const fh = F.sFh[sg];
+    for (; p < pe; p++) {
+      // closestOnSeg, inlined (same operations in the same order)
+      const ax = px[p];
+      const az = pz[p];
+      const ex = px[p + 1] - ax;
+      const ez = pz[p + 1] - az;
+      const len2 = ex * ex + ez * ez;
+      let t = len2 > 1e-12 ? ((x - ax) * ex + (z - az) * ez) / len2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = ax + ex * t;
+      const qz = az + ez * t;
+      const dc = Math.sqrt((x - qx) * (x - qx) + (z - qz) * (z - qz));
+      // on a carriageway the nearest centre line wins (as in corridorAt): a ramp running beside
+      // the main line in its taper keeps its own profile instead of the wider road's flat margin
+      const d = dc <= half ? dc - 1000 : dc - fh;
+      if (d < best) {
+        best = d;
+        y = py[p] + (py[p + 1] - py[p]) * t;
+      }
     }
   }
+  return flatTail(best, y, h, out);
+}
+
+/** the blend of roadFlatten from the winning piece: (smallest distance, its profile height) → out */
+export function flatTail(best, y, h, out) {
+  out.y = h;
+  out.w = 0;
+  out.road = h;
   if (best === Infinity) return out;
   out.road = y;
   if (best <= 0) {
@@ -1368,6 +1560,74 @@ export function roadFlatten(net, x, z, h, out) {
   out.y = h + (y - h) * w;
   out.w = w;
   return out;
+}
+
+/**
+ * roadFlattenTile(net, cx, cz, n, step, bestD, bestY) → number of candidate pieces. The search of
+ * roadFlatten for every vertex of a chunk lattice at once (n × n vertices, `step` m apart,
+ * row-major by z): bestD[v] = smallest distance (Infinity = no road near), bestY[v] = its
+ * profile height; feed both to flatTail. Bit-identical to roadFlatten per vertex.
+ */
+export function roadFlattenTile(net, cx, cz, n, step, bestD, bestY) {
+  const F = net.flat;
+  const c = cx * F.NC + cz;
+  const a = F.cStart[c];
+  const b = F.cStart[c + 1];
+  if (a === b) return 0;
+  bestD.fill(Infinity);
+  const x0 = cx * F.CHUNK - F.HALF;
+  const z0 = cz * F.CHUNK - F.HALF;
+  const px = F.px;
+  const pz = F.pz;
+  const py = F.py;
+  const segOf = F.segOf;
+  const cItems = F.cItems;
+  const inv = 1 / step;
+  for (let i = a; i < b; i++) {
+    const p = cItems[i];
+    const sg = segOf[p];
+    const half = F.sHalf[sg];
+    const fh = F.sFh[sg];
+    const R = fh + FLAT_BLEND + FLAT_EPS;
+    const ax = px[p];
+    const az = pz[p];
+    const bx = px[p + 1];
+    const bz = pz[p + 1];
+    let i0 = Math.ceil(((ax < bx ? ax : bx) - R - x0) * inv);
+    let i1 = Math.floor(((ax > bx ? ax : bx) + R - x0) * inv);
+    let j0 = Math.ceil(((az < bz ? az : bz) - R - z0) * inv);
+    let j1 = Math.floor(((az > bz ? az : bz) + R - z0) * inv);
+    if (i0 < 0) i0 = 0;
+    if (j0 < 0) j0 = 0;
+    if (i1 > n - 1) i1 = n - 1;
+    if (j1 > n - 1) j1 = n - 1;
+    if (i0 > i1 || j0 > j1) continue;
+    const ex = bx - ax;
+    const ez = bz - az;
+    const len2 = ex * ex + ez * ez;
+    const ok = len2 > 1e-12;
+    const ay = py[p];
+    const ey = py[p + 1] - ay;
+    for (let jz = j0; jz <= j1; jz++) {
+      const z = z0 + jz * step;
+      const row = jz * n;
+      for (let jx = i0; jx <= i1; jx++) {
+        const x = x0 + jx * step;
+        let t = ok ? ((x - ax) * ex + (z - az) * ez) / len2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const qx = ax + ex * t;
+        const qz = az + ez * t;
+        const dc = Math.sqrt((x - qx) * (x - qx) + (z - qz) * (z - qz));
+        const d = dc <= half ? dc - 1000 : dc - fh;
+        if (d < bestD[row + jx]) {
+          bestD[row + jx] = d;
+          bestY[row + jx] = ay + ey * t;
+        }
+      }
+    }
+  }
+  return b - a;
 }
 
 const _rf = { y: 0, w: 0 };

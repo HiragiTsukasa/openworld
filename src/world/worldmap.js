@@ -18,8 +18,8 @@ import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import * as S from './surface.js';
-import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, CURB_H, KERB_RAMP } from './roadnet.js';
-import { buildLots, LotPads, LOT_SETBACK } from './lots.js';
+import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, roadFlattenTile, flatTail, CURB_H, KERB_RAMP } from './roadnet.js';
+import { buildLots, LotPads, padTail, LOT_SETBACK } from './lots.js';
 import { buildPois } from './pois.js';
 import { GridHash } from './geo2d.js';
 import { createMap } from './mapimage.js';
@@ -72,6 +72,51 @@ function finalFlatten(x, z, h) {
   if (_lf.inside || _rf.w <= 0) return _lf.y;
   return _lf.y + (_rf.road - _lf.y) * _rf.w;
 }
+
+// tile variant (heightfield.js calls it for whole 65² lattice tiles): the road and lot searches
+// run once per piece / lot over the vertices in their reach instead of once per vertex over the
+// pieces near it. Same candidates in the same order, same arithmetic → bit-identical heights.
+const TV = HF.TILE_VERTS * HF.TILE_VERTS;
+const _roadD = new Float64Array(TV);
+const _roadY = new Float64Array(TV);
+const _padD = new Float64Array(TV);
+const _padY = new Float64Array(TV);
+const _padIn = new Uint8Array(TV);
+
+/** finalFlatten.tile(cx, cz, base, out): out[v] = finalFlatten(x, z, base[v]) for the chunk lattice */
+finalFlatten.tile = function flattenTile(cx, cz, base, out) {
+  const n = HF.TILE_VERTS;
+  const roadsNear = roadFlattenTile(net, cx, cz, n, STEP, _roadD, _roadY);
+  const lotsNear = pads.applyTile(cx, cz, n, STEP, _padD, _padY, _padIn);
+  if (!roadsNear && !lotsNear) {
+    for (let v = 0; v < TV; v++) out[v] = base[v];
+    return;
+  }
+  for (let v = 0; v < TV; v++) {
+    const h = base[v];
+    let w = 0;
+    let road = h;
+    if (roadsNear && _roadD[v] !== Infinity) {
+      flatTail(_roadD[v], _roadY[v], h, _rf);
+      if (_rf.w >= 1) {
+        out[v] = Number.isFinite(_rf.y) ? _rf.y : h;
+        continue;
+      }
+      w = _rf.w;
+      road = _rf.road;
+    }
+    let ly = h;
+    let inside = false;
+    if (lotsNear) {
+      if (_padIn[v] !== 0) {
+        ly = _padY[v];
+        inside = true;
+      } else if (_padD[v] !== Infinity) ly = padTail(_padD[v], _padY[v], h);
+    }
+    const y = inside || w <= 0 ? ly : ly + (road - ly) * w;
+    out[v] = Number.isFinite(y) ? y : h;
+  }
+};
 
 // ------------------------------------------------------------------------------------------------
 // districts

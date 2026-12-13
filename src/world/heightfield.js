@@ -1235,6 +1235,135 @@ function fillTileRows(tile, cx, cz, row0, row1) {
   }
 }
 
+// ---- whole-tile evaluation ------------------------------------------------------------------
+//
+// fillTileRows asks finalHeight 4225 times; each call runs the 16-tap bicubic, the detail noise
+// and the flattener's spatial searches from scratch. A tile is a regular lattice, so:
+//   * the bicubic is separable and the 4 m lattice only ever hits the 8 m grid at t = 0 or 0.5
+//     (Catmull-Rom weights 0,1,0,0 / -1/16, 9/16, 9/16, -1/16 — exact in binary): one horizontal
+//     pass over 36 grid rows, one vertical pass. Terms with weight 0 add ±0 and are dropped, the
+//     remaining products are summed in the original order → the same doubles as gridHeight;
+//   * a flattener with a `.tile(cx, cz, base, out)` method (worldmap.js finalFlatten) flattens
+//     the lattice in one sweep over the roads / lots of the chunk.
+// Every vertex gets exactly the value finalHeight returns (tools/worldhash.mjs proves it).
+
+const TV = TILE_VERTS * TILE_VERTS;
+const GPC = CHUNK / GS; // grid cells per chunk side (32)
+const NCH_SIDE = SIZE / CHUNK; // 64
+const W0 = -0.0625;
+const W1 = 0.5625;
+const _rs = new Float64Array((GPC + 4) * TILE_VERTS);
+/** scratch pool of Float64Array(TV) base-height buffers */
+const basePool = [];
+
+/** true when the tile's bicubic footprint stays inside the grid (no index clamping) */
+function interiorChunk(cx, cz) {
+  return cx > 0 && cz > 0 && cx < NCH_SIDE - 1 && cz < NCH_SIDE - 1 && CHUNK === 256 && STEP === 4 && GS === 8;
+}
+
+/** base[v] = baseHeight at every lattice vertex of an interior chunk */
+function fillBase(base, cx, cz) {
+  const H = state.H;
+  const gx0 = cx * GPC;
+  const gz0 = cz * GPC;
+  const x0 = cx * CHUNK - HALF;
+  const z0 = cz * CHUNK - HALF;
+  const a = N.a;
+  // horizontal pass: the row sums of gridHeight for grid rows gz0 - 1 … gz0 + 34
+  for (let r = 0; r < GPC + 4; r++) {
+    const row = (gz0 - 1 + r) * GN + gx0;
+    const o = r * TILE_VERTS;
+    for (let ix = 0; ix < TILE_VERTS; ix += 2) _rs[o + ix] = 0 + H[row + (ix >> 1)];
+    for (let ix = 1; ix < TILE_VERTS; ix += 2) {
+      const g = row + (ix >> 1);
+      let rs = 0;
+      rs += H[g - 1] * W0;
+      rs += H[g] * W1;
+      rs += H[g + 1] * W1;
+      rs += H[g + 2] * W0;
+      _rs[o + ix] = rs;
+    }
+  }
+  for (let iz = 0; iz < TILE_VERTS; iz++) {
+    const z = z0 + iz * STEP;
+    const r1 = ((iz >> 1) + 1) * TILE_VERTS;
+    const cell = (gz0 + (iz >> 1)) * GN + gx0;
+    const odd = (iz & 1) === 1;
+    const out = iz * TILE_VERTS;
+    for (let ix = 0; ix < TILE_VERTS; ix++) {
+      let g;
+      const o = cell + (ix >> 1);
+      if (!odd && (ix & 1) === 0) g = H[o];
+      else {
+        let sum = 0;
+        if (odd) {
+          sum += _rs[r1 - TILE_VERTS + ix] * W0;
+          sum += _rs[r1 + ix] * W1;
+          sum += _rs[r1 + TILE_VERTS + ix] * W1;
+          sum += _rs[r1 + 2 * TILE_VERTS + ix] * W0;
+        } else sum += _rs[r1 + ix];
+        const p = H[o];
+        const q = H[o + 1];
+        const c = H[o + GN];
+        const d = H[o + GN + 1];
+        const lo = Math.min(p, q, c, d);
+        const hi = Math.max(p, q, c, d);
+        g = sum < lo ? lo : sum > hi ? hi : sum;
+      }
+      if (g >= -40) {
+        const x = x0 + ix * STEP;
+        const amp = detailAmp(x, z, g);
+        if (amp >= 0.01) g = g + amp * (0.62 * a.s(x / 23, z / 23) + 0.3 * a.s(x / 10.3 + 7.7, z / 10.3 - 3.1));
+      }
+      base[out + ix] = g;
+    }
+  }
+}
+
+/** tile[v] = flattener(x, z, base[v]) (per vertex, or in one sweep when the flattener can) */
+function flattenBase(tile, cx, cz, base) {
+  if (!flattener) {
+    tile.set(base);
+    return;
+  }
+  if (typeof flattener.tile === 'function') {
+    try {
+      flattener.tile(cx, cz, base, tile);
+      return;
+    } catch (err) {
+      if (flattenerErrors++ < 3 && typeof console !== 'undefined') console.warn('world tile flattener failed', err);
+    }
+  }
+  const x0 = cx * CHUNK - HALF;
+  const z0 = cz * CHUNK - HALF;
+  for (let iz = 0; iz < TILE_VERTS; iz++) {
+    const z = z0 + iz * STEP;
+    const o = iz * TILE_VERTS;
+    for (let ix = 0; ix < TILE_VERTS; ix++) {
+      const h = base[o + ix];
+      let v = h;
+      try {
+        v = flattener(x0 + ix * STEP, z, h);
+      } catch (err) {
+        if (flattenerErrors++ < 3 && typeof console !== 'undefined') console.warn('world flattener failed', err);
+      }
+      tile[o + ix] = Number.isFinite(v) ? v : h;
+    }
+  }
+}
+
+/** fills a whole tile (fast path for interior chunks) */
+function fillTile(tile, cx, cz) {
+  if (!interiorChunk(cx, cz)) {
+    fillTileRows(tile, cx, cz, 0, TILE_VERTS);
+    return;
+  }
+  const base = basePool.pop() || new Float64Array(TV);
+  fillBase(base, cx, cz);
+  flattenBase(tile, cx, cz, base);
+  basePool.push(base);
+}
+
 function deepTile(cx, cz) {
   // all of the chunk is far offshore: the grid alone (no detail / flattening) is exact enough
   const x0 = cx * CHUNK - HALF;
@@ -1267,7 +1396,7 @@ export function getTile(cx, cz) {
   let tile = tiles.get(key);
   if (!tile) {
     tile = new Float32Array(TILE_VERTS * TILE_VERTS);
-    if (state.ready) fillTileRows(tile, cx, cz, 0, TILE_VERTS);
+    if (state.ready) fillTile(tile, cx, cz);
     if (spots.size) dropSpot(key);
     storeTile(key, tile);
   }
@@ -1283,9 +1412,22 @@ export function* tileJob(cx, cz) {
   if (tile) return tile;
   tile = new Float32Array(TILE_VERTS * TILE_VERTS);
   if (state.ready) {
-    for (let row = 0; row < TILE_VERTS; row += 9) {
-      fillTileRows(tile, cx, cz, row, Math.min(TILE_VERTS, row + 9));
+    if (interiorChunk(cx, cz)) {
+      // two slices: natural heights, then the road / lot flattening
+      const base = basePool.pop() || new Float64Array(TV);
+      try {
+        fillBase(base, cx, cz);
+        yield;
+        flattenBase(tile, cx, cz, base);
+      } finally {
+        basePool.push(base);
+      }
       yield;
+    } else {
+      for (let row = 0; row < TILE_VERTS; row += 9) {
+        fillTileRows(tile, cx, cz, row, Math.min(TILE_VERTS, row + 9));
+        yield;
+      }
     }
   }
   const again = tiles.get(key);
