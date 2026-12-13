@@ -598,6 +598,83 @@ function setTint(value) {
 // System
 // ------------------------------------------------------------------------------------------------
 
+// ---- shadow pass warm-up -------------------------------------------------------------------------
+// three creates the depth programs of the shadow pass inside the first drawn frame, one blocking
+// link after the other (nine variants: 3 s on a software rasteriser). precompile() creates them
+// ahead: one proxy per kind of caster (instanced / skinned / batched / alpha-tested ...) that
+// carries the depth material the shadow pass will choose for it. A proxy inherits everything
+// from the real object, so three derives the very same program key; a key that still differs
+// (three shares one depth material and compiles it for the first caster it meets) only means
+// that variant is compiled in the first frame as before.
+const SHADOW_SIDE = { [THREE.FrontSide]: THREE.BackSide, [THREE.BackSide]: THREE.FrontSide, [THREE.DoubleSide]: THREE.DoubleSide };
+/** depth materials of the warm-up, kept alive: disposing one would delete its program */
+const warmDepth = new Map();
+let warmScene = null;
+
+function warmDepthMaterial(sig) {
+  let m = warmDepth.get(sig);
+  if (!m) {
+    m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    m.name = 'shadow:warm';
+    warmDepth.set(sig, m);
+  }
+  return m;
+}
+
+function shadowWarmScene(root, cam) {
+  const list = [];
+  const seen = new Set();
+  const one = (object, material) => {
+    if (!material || material.visible === false) return;
+    const geo = object.geometry;
+    if (!geo || !geo.attributes) return;
+    const a = geo.attributes;
+    const mo = geo.morphAttributes || {};
+    const custom = object.customDepthMaterial;
+    const side = material.shadowSide !== null && material.shadowSide !== undefined ? material.shadowSide : SHADOW_SIDE[material.side];
+    const cut = material.alphaTest > 0;
+    const unique = !custom && ((material.displacementMap && material.displacementScale !== 0) || (material.alphaMap && cut) || (material.map && cut));
+    const sig =
+      (custom ? custom.uuid : unique ? material.uuid : 'd') + '|' + side + '|' + (cut ? 1 : 0) + (material.map ? 'm' + material.map.channel : '') + (material.alphaMap ? 'a' + material.alphaMap.channel : '') +
+      '|' + (object.isInstancedMesh ? 'i' + (object.instanceColor ? 'c' : '') + (object.morphTexture ? 'm' : '') : '') + (object.isBatchedMesh ? 'b' + (object._colorsTexture ? 'c' : '') : '') +
+      (object.isSkinnedMesh ? 's' : '') + (object.isPoints ? 'p' : '') + (object.isLine ? 'l' : '') +
+      '|' + (a.uv ? 'u' : '') + (a.uv1 ? '1' : '') + (a.uv2 ? '2' : '') + (a.uv3 ? '3' : '') + (a.color ? 'c' + a.color.itemSize : '') +
+      '|' + (mo.position ? mo.position.length : 0) + (mo.normal ? 'n' : '') + (mo.color ? 'c' : '') + (material.wireframe ? 'w' : '');
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    const dm = custom || warmDepthMaterial(sig);
+    // (what WebGLShadowMap.getDepthMaterial copies over before the draw)
+    dm.visible = material.visible;
+    dm.wireframe = material.wireframe;
+    dm.side = side;
+    dm.alphaMap = material.alphaMap;
+    dm.alphaTest = material.alphaTest;
+    dm.map = material.map;
+    dm.clipShadows = material.clipShadows;
+    dm.clippingPlanes = material.clippingPlanes;
+    dm.clipIntersection = material.clipIntersection;
+    dm.displacementMap = material.displacementMap;
+    dm.displacementScale = material.displacementScale;
+    dm.displacementBias = material.displacementBias;
+    const proxy = Object.create(object);
+    proxy.material = dm;
+    proxy.children = [];
+    list.push(proxy);
+  };
+  root.traverseVisible((object) => {
+    if (!object.castShadow || !(object.isMesh || object.isLine || object.isPoints)) return;
+    if (cam && !object.layers.test(cam.layers)) return;
+    const material = object.material;
+    if (Array.isArray(material)) for (let i = 0; i < material.length; i++) one(object, material[i]);
+    else one(object, material);
+  });
+  if (list.length === 0) return null;
+  if (!warmScene) warmScene = new THREE.Scene();
+  // (not .add(): a proxy must not change the parent of the object it stands for)
+  warmScene.children = list;
+  return warmScene;
+}
+
 export const renderer = registerSystem({
   name: 'renderer',
   order: 10,
@@ -1015,7 +1092,8 @@ export const renderer = registerSystem({
    * real pass), plus the post passes. With KHR_parallel_shader_compile the driver compiles them
    * on its own threads while the caller's loading screen keeps animating; the promise resolves
    * when they are linked (or after `maxMs`). Without the extension this only front-loads the
-   * work. The first frame then compiles what is left (shadow depth variants, sky / water passes).
+   * work. The depth programs of the shadow pass are created the same way (see shadowWarmScene).
+   * May be called again: materials that already have their program cost a key comparison only.
    * @param {number} [maxMs]
    * @returns {Promise<{programs: number, ms: number, parallel: boolean}>}
    */
@@ -1025,6 +1103,7 @@ export const renderer = registerSystem({
     if (!three || this.contextLost) return Promise.resolve(out);
     const before = three.info.programs ? three.info.programs.length : 0;
     let wait = null;
+    let waitShadow = null;
     try {
       if (needsResize || needsTargets) applySize(this);
       out.parallel = !!three.extensions.get('KHR_parallel_shader_compile');
@@ -1049,6 +1128,22 @@ export const renderer = registerSystem({
       three.setRenderTarget(null);
       fsMesh.material = matComposite;
       three.compile(fsMesh, fsCam);
+      // shadow pass: the depth-material variants of the casters (compiled with the scene's
+      // lights; the shadow pass finds them in the program cache by their key)
+      if (three.shadowMap.enabled) {
+        three.setRenderTarget(rtScene);
+        const proxies = shadowWarmScene(activeScene, activeCamera);
+        if (proxies) {
+          // (the shadow pass draws without a scene: no fog in its program keys)
+          const fog = activeScene.fog;
+          activeScene.fog = null;
+          try {
+            waitShadow = three.compileAsync(proxies, activeCamera, activeScene);
+          } finally {
+            activeScene.fog = fog;
+          }
+        }
+      }
       three.setRenderTarget(prev);
     } catch (err) {
       reportError(err, 'renderer', 'precompile');
@@ -1058,7 +1153,7 @@ export const renderer = registerSystem({
       out.ms = performance.now() - t0;
       return out;
     };
-    if (!wait) return Promise.resolve(done());
+    if (!wait && !waitShadow) return Promise.resolve(done());
     return new Promise((resolve) => {
       let settled = false;
       const finish = () => {
@@ -1066,7 +1161,7 @@ export const renderer = registerSystem({
         settled = true;
         resolve(done());
       };
-      wait.then(finish, finish);
+      Promise.all([wait, waitShadow]).then(finish, finish);
       setTimeout(finish, Math.max(0, maxMs));
     });
   },

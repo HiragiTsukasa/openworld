@@ -54,12 +54,37 @@ function setProgress(fraction, text) {
   const f = Math.max(shownProgress, Math.min(1, fraction));
   shownProgress = f;
   if (dom.bar) dom.bar.style.transform = 'scaleX(' + f.toFixed(3) + ')';
-  if (dom.status && text !== undefined) dom.status.textContent = text;
+  // (same text again: no new text node, the page does not lay out again)
+  if (dom.status && text !== undefined && dom.status.textContent !== text) dom.status.textContent = text;
 }
 
-/** Yields to the browser so the loading screen can repaint (never uses rAF: hidden tabs). */
+/**
+ * Yields to the browser so the loading screen can repaint (never uses rAF: hidden tabs). A
+ * message task, not a timer: nested timers are clamped to 4 ms each, which cost the loading
+ * loops (several hundred slices) seconds of doing nothing.
+ */
+let yieldPort = null;
+let yieldResolve = null;
 function breathe() {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+  if (yieldPort === null) {
+    yieldPort = false;
+    try {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        const r = yieldResolve;
+        yieldResolve = null;
+        if (r) r();
+      };
+      yieldPort = ch.port2;
+    } catch (_) {
+      yieldPort = false;
+    }
+  }
+  if (!yieldPort || yieldResolve) return new Promise((resolve) => setTimeout(resolve, 0));
+  return new Promise((resolve) => {
+    yieldResolve = resolve;
+    yieldPort.postMessage(0);
+  });
 }
 
 function fatal(title, text, err) {
@@ -392,6 +417,9 @@ async function boot() {
       }
       await warm;
       bootStats.programs = r.programs || 0;
+      // (what those jobs added to the scene meanwhile: second round, nothing new may appear now)
+      const more = await G.renderer.precompile();
+      bootStats.programs += (more && more.programs) || 0;
     } catch (err) {
       reportError(err, 'renderer', 'precompile');
     }

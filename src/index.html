@@ -48,7 +48,9 @@ body{position:fixed;left:0;top:0;right:0;bottom:0;width:100%}
 #boot.done{opacity:0;pointer-events:none}
 #boot .logo{display:flex;flex-direction:column;align-items:center}
 #boot .em{display:block;overflow:visible;filter:drop-shadow(0 0 10px rgba(45,226,230,.55)) drop-shadow(0 0 18px rgba(255,61,113,.35))}
-#boot .em .run{stroke-dasharray:9 91;animation:mgBootRun 1.6s linear infinite;filter:drop-shadow(0 0 6px #fff)}
+#boot .emw{position:relative;display:block;line-height:0}
+#boot .emr{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;will-change:transform}
+#boot .emr .run{stroke-dasharray:9 91;animation:mgBootRun 1.6s linear infinite;filter:drop-shadow(0 0 6px #fff)}
 @keyframes mgBootRun{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
 #boot .w1{margin-top:6px;font:italic 900 clamp(54px,17.5vw,92px)/.92 "SF Pro Display","Roboto","Helvetica Neue","Noto Sans JP",system-ui,sans-serif;
   letter-spacing:.02em;padding:0 .08em;
@@ -111,12 +113,14 @@ body{position:fixed;left:0;top:0;right:0;bottom:0;width:100%}
     <div id="ui"></div>
     <div id="boot" role="status" aria-live="polite">
       <div class="logo">
-        <svg class="em" viewBox="0 0 128 64" width="112" height="56" aria-hidden="true">
+        <span class="emw"><svg class="em" viewBox="0 0 128 64" width="112" height="56" aria-hidden="true">
           <defs><linearGradient id="bootEm" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2DE2E6"/><stop offset=".5" stop-color="#ffffff"/><stop offset="1" stop-color="#FF3D71"/></linearGradient></defs>
           <path d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="url(#bootEm)" stroke-width="14" stroke-linecap="round" opacity=".22"/>
           <path d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="url(#bootEm)" stroke-width="8" stroke-linecap="round" pathLength="100"/>
-          <path class="run" d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" pathLength="100"/>
         </svg>
+        <svg class="emr" viewBox="0 0 128 64" aria-hidden="true">
+          <path class="run" d="M64 32C54 14 26 12 20 32S50 52 64 32 92 12 108 32 78 52 64 32Z" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" pathLength="100"/>
+        </svg></span>
         <div class="w1">MUGEN</div>
         <div class="w2"><i></i>CITY<i></i></div>
         <div class="jp">ムゲンシティ</div>
