@@ -492,9 +492,8 @@ function create(key, opts) {
       const set = T.getSet(k);
       const md = mgData(m);
       md.uWinSeed = { value: (((opts && opts.seed) | 0) & 3) * 17.31 + (hashKey(k) % 97) * 0.731 };
+      // litRatio is part of the static facade meta (no need to wait for the images)
       md.uLitRatio = { value: set.meta.litRatio || 0.5 };
-      // litRatio lands in meta when the generator finishes
-      if (!set.ready) T.whenReady(k).then((s) => (md.uLitRatio.value = s.meta.litRatio || 0.5));
       addPatch(m, 'windows');
     }
     if (WEATHER_RE.test(k)) {

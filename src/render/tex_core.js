@@ -54,6 +54,20 @@ export function texSize(base) {
   return 1 << Math.round(Math.log2(s));
 }
 
+/** canvases created by the generator that is currently being stepped (see canvasScope) */
+let scope = null;
+
+/**
+ * canvasScope(list | null) — while a list is set, every canvas made by makeCanvas() is recorded in
+ * it, so the driver can free the scratch canvases of a finished generator (freeCanvas) instead of
+ * leaving their pixel memory to the garbage collector.
+ */
+export function canvasScope(list) {
+  const prev = scope;
+  scope = list || null;
+  return prev;
+}
+
 export function makeCanvas(w, h) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, w | 0);
@@ -61,7 +75,384 @@ export function makeCanvas(w, h) {
   // CPU-backed 2D context: drawing cost is paid inside the generator slice that draws (a GPU
   // canvas would defer every op to the next getImageData and stall one slice for ~100 ms)
   c.getContext('2d', { willReadFrequently: true });
+  if (scope) scope.push(c);
   return c;
+}
+
+/** newImageData(w, h?) → blank ImageData (no canvas needed) */
+export function newImageData(w, h) {
+  return new ImageData(w, h === undefined ? w : h);
+}
+
+/** freeCanvas(c) — drops a canvas' pixel memory now (the element stays valid but is 0 × 0). */
+export function freeCanvas(c) {
+  if (!c || typeof c.getContext !== 'function') return;
+  try {
+    c.width = 0;
+    c.height = 0;
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Managed textures: the CPU copy of a texture is only needed for the upload
+// ------------------------------------------------------------------------------------------------
+//
+// manageTexture(tex, opts) makes a texture "one-shot": right after three.js uploaded its image the
+// canvas / typed array is swapped for a tiny placeholder (a 4 × 4 canvas or 1 × 1 data image with
+// the average colour) and its memory is freed. The GPU keeps the real pixels; nothing reads the
+// placeholder again unless the GPU copy is lost (texture.dispose() + reuse, a clone with other
+// sampler parameters, a restored WebGL context). In that case three.js uploads the placeholder
+// (a flat colour instead of garbage) and the texture's `regen` callback — when the owner gave one —
+// re-creates the pixels (restoreTexture). All clones share the state of their Source.
+
+/** Source → state */
+const META = new WeakMap();
+/** every managed texture (WeakRefs; pruned lazily) */
+let registry = [];
+const HAS_WEAKREF = typeof WeakRef === 'function';
+const weak = (o) => (HAS_WEAKREF ? new WeakRef(o) : { deref: () => o });
+let lostCount = 0;
+
+function isCanvas(img) {
+  return !!img && typeof img.getContext === 'function';
+}
+
+/** CPU bytes held by a texture image (canvas, {data}, array) */
+export function imageBytes(img) {
+  if (!img) return 0;
+  if (img.data && img.data.byteLength !== undefined) return img.data.byteLength;
+  if (isCanvas(img)) return img.width * img.height * 4;
+  return 0;
+}
+
+const phCanvases = new Map();
+/** placeholderCanvas(hex, alpha = 1) → shared 4 × 4 canvas in a flat colour (tagged `__ph`) */
+export function placeholderCanvas(hex, a) {
+  const al = a === undefined ? 1 : a;
+  const key = (hex >>> 0) + '/' + al;
+  let c = phCanvases.get(key);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = c.height = 4;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(' + ((hex >> 16) & 255) + ',' + ((hex >> 8) & 255) + ',' + (hex & 255) + ',' + al + ')';
+    ctx.fillRect(0, 0, 4, 4);
+    c.__ph = true;
+    phCanvases.set(key, c);
+  }
+  return c;
+}
+
+/** placeholderData(hex, alpha = 1) → 1 × 1 RGBA data image in a flat colour (tagged `__ph`) */
+export function placeholderData(hex, a) {
+  return { data: new Uint8Array([(hex >> 16) & 255, (hex >> 8) & 255, hex & 255, Math.round((a === undefined ? 1 : a) * 255)]), width: 1, height: 1, __ph: true };
+}
+
+/** tiny stand-in for an image that is about to be released (keeps its average colours) */
+function shrink(img) {
+  if (isCanvas(img)) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 4;
+    try {
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, 4, 4);
+    } catch (_) {
+      /* stays transparent */
+    }
+    c.__ph = true;
+    return c;
+  }
+  const d = img.data;
+  const out = new Uint8Array(4);
+  if (d && d.length >= 4 && img.width > 0 && img.height > 0) {
+    const n = img.width * img.height * (img.depth || 1);
+    const ch = Math.max(1, Math.round(d.length / n));
+    const step = Math.max(1, Math.floor(n / 1024));
+    const acc = [0, 0, 0, 0];
+    let k = 0;
+    for (let i = 0; i < n; i += step, k++) for (let c = 0; c < ch && c < 4; c++) acc[c] += d[i * ch + c];
+    const sc = d instanceof Float32Array ? 255 : 1;
+    for (let c = 0; c < 4; c++) out[c] = c < ch ? Math.round((acc[c] / Math.max(1, k)) * sc) : c === 3 ? 255 : 0;
+  }
+  return { data: out, width: 1, height: 1, __ph: true };
+}
+
+function later(fn) {
+  Promise.resolve().then(fn).catch(() => {});
+}
+
+function onUploaded(tex) {
+  const st = META.get(tex.source);
+  if (!st) return;
+  if (st.chain) {
+    try {
+      st.chain(tex);
+    } catch (_) {
+      /* owner callback */
+    }
+  }
+  const img = tex.source.data;
+  if (img && img.__ph) {
+    // a placeholder went to the GPU
+    if (st.released) {
+      // ... although the real pixels had been uploaded before: the GPU copy is gone
+      st.released = false;
+      st.gpu = false;
+      if (st.regen && !st.regenBusy) {
+        st.regenBusy = true;
+        // not inside three.js' upload: the owner may dispose / re-upload the texture
+        later(() => {
+          try {
+            st.regen(tex);
+          } catch (_) {
+            st.regenBusy = false;
+          }
+        });
+      } else if (!st.regen && !st.lost) {
+        st.lost = true;
+        lostCount++;
+      }
+    } else if (st.onBind) {
+      const fn = st.onBind;
+      later(() => fn(tex));
+    }
+    return;
+  }
+  st.gpu = true;
+  st.regenBusy = false;
+  if (st.lost) {
+    st.lost = false;
+    lostCount--;
+  }
+  if (!st.keep) {
+    // released after the current task: promise callbacks that still read the pixels run first
+    releaseQueue.push(tex);
+    if (!releaseTimer) releaseTimer = setTimeout(flushReleases, 0);
+  }
+}
+
+const releaseQueue = [];
+let releaseTimer = 0;
+
+/** flushReleases() — drops the CPU image of every texture uploaded since the last call (runs by itself after each frame) */
+export function flushReleases() {
+  releaseTimer = 0;
+  const q = releaseQueue.splice(0);
+  for (let i = 0; i < q.length; i++) {
+    const st = META.get(q[i].source);
+    if (st && st.gpu && !st.keep) releaseTexture(q[i]);
+  }
+}
+
+/**
+ * redrawable(tex, redraw, opts?) → tex. A managed texture whose pixels can be re-created
+ * synchronously (`redraw(tex)` → canvas / {data, width, height}): reading `tex.image` while only
+ * the placeholder is left redraws it first, so pixel readers and a forced re-upload always get the
+ * real image.
+ */
+export function redrawable(tex, redraw, opts) {
+  let busy = false;
+  const fresh = () => {
+    if (busy) return null;
+    busy = true;
+    try {
+      return redraw(tex) || null;
+    } catch (_) {
+      return null;
+    } finally {
+      busy = false;
+    }
+  };
+  manageTexture(
+    tex,
+    Object.assign(
+      {
+        regen: () => {
+          const img = fresh();
+          if (img) restoreTexture(tex, img, true);
+        },
+      },
+      opts || null
+    )
+  );
+  Object.defineProperty(tex, 'image', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const img = this.source.data;
+      if (!img || !img.__ph) return img;
+      const st = META.get(this.source);
+      const next = fresh();
+      if (!next) return img;
+      this.source.data = next;
+      if (st) {
+        // the GPU copy (if any) stays valid: no upload is scheduled here
+        st.w = next.width || 0;
+        st.h = next.height || 0;
+        st.bytes = imageBytes(next);
+        st.fresh = performance.now();
+      }
+      return next;
+    },
+    set(v) {
+      this.source.data = v === undefined ? null : v;
+    },
+  });
+  return tex;
+}
+
+/**
+ * manageTexture(tex, opts?) → tex. Call it once on a texture whose pixels never change after the
+ * upload. opts:
+ *   regen(tex)   re-create the pixels after the GPU copy was lost and hand them back with
+ *                restoreTexture(tex, image) (optional; without it the texture shows its average
+ *                colour and counts in lostTextures())
+ *   onBind(tex)  the placeholder (not yet generated image) was uploaded = the texture is in use
+ *   onRelease(tex, image)  called right before the image is dropped (last chance to read pixels)
+ *   keep         true: track only (inventory), never release
+ *   free         false: do not shrink the canvas to 0 × 0 on release (it is shared / reused)
+ *   placeholder  the stand-in image used on release (default: a 4 × 4 / 1 × 1 average)
+ * An existing `tex.onUpdate` keeps being called.
+ */
+export function manageTexture(tex, opts) {
+  if (!tex || !tex.isTexture) return tex;
+  let st = META.get(tex.source);
+  if (!st) {
+    st = { w: 0, h: 0, bytes: 0, released: false, gpu: false, lost: false, regen: null, regenBusy: false, onBind: null, onRelease: null, keep: false, free: true, placeholder: null, chain: null, users: [] };
+    META.set(tex.source, st);
+  }
+  if (opts) {
+    if (opts.regen !== undefined) st.regen = opts.regen;
+    if (opts.onBind !== undefined) st.onBind = opts.onBind;
+    if (opts.onRelease !== undefined) st.onRelease = opts.onRelease;
+    if (opts.keep !== undefined) st.keep = !!opts.keep;
+    if (opts.free !== undefined) st.free = !!opts.free;
+    if (opts.placeholder !== undefined) st.placeholder = opts.placeholder;
+  }
+  if (tex.onUpdate !== onUploaded) {
+    if (typeof tex.onUpdate === 'function') st.chain = tex.onUpdate;
+    tex.onUpdate = onUploaded;
+    st.users.push(weak(tex));
+    registry.push(weak(tex));
+    if (registry.length > 4096) pruneRegistry();
+    // clones share the Source (and its GPU texture): keep them managed too
+    const base = tex.clone;
+    tex.clone = function clone() {
+      const c = base.call(this);
+      c.onUpdate = null;
+      return manageTexture(c);
+    };
+  }
+  return tex;
+}
+
+function pruneRegistry() {
+  registry = registry.filter((r) => r.deref());
+}
+
+/** isManaged(tex) → true when manageTexture() tracks the texture */
+export function isManaged(tex) {
+  return !!(tex && tex.source && META.get(tex.source));
+}
+
+/** textureState(tex) → the shared state of a managed texture ({released, gpu, lost, w, h, ...}) or null */
+export function textureState(tex) {
+  return (tex && tex.source && META.get(tex.source)) || null;
+}
+
+/**
+ * releaseTexture(tex, placeholder?) → true when the CPU image was dropped: the texture's image
+ * becomes `placeholder` (default: a 4 × 4 / 1 × 1 average of the image). Called automatically
+ * after the upload; call it yourself for an image that was only a pixel source and is never drawn.
+ */
+export function releaseTexture(tex, placeholder) {
+  const st = tex && tex.source && META.get(tex.source);
+  if (!st) return false;
+  const src = tex.source;
+  const img = src.data;
+  if (!img || img.__ph) return false;
+  if (st.onRelease) {
+    try {
+      st.onRelease(tex, img);
+    } catch (_) {
+      /* owner callback */
+    }
+  }
+  st.w = img.width || 0;
+  st.h = img.height || 0;
+  st.bytes = imageBytes(img);
+  src.data = placeholder || st.placeholder || shrink(img);
+  st.released = st.gpu;
+  if (st.free && isCanvas(img)) freeCanvas(img);
+  return true;
+}
+
+/**
+ * restoreTexture(tex, image, upload = true) — gives a managed texture real pixels again (after a
+ * regen, or for another pixel read). `upload: true` re-creates the GPU texture of every clone and
+ * uploads; `false` only makes the pixels readable (the GPU copy is still valid).
+ */
+export function restoreTexture(tex, image, upload) {
+  if (!tex || !image) return;
+  const st = tex.source && META.get(tex.source);
+  tex.source.data = image;
+  if (!st) {
+    if (upload !== false) tex.needsUpdate = true;
+    return;
+  }
+  st.w = image.width || 0;
+  st.h = image.height || 0;
+  st.bytes = imageBytes(image);
+  if (upload === false) {
+    st.released = false;
+    return;
+  }
+  st.released = false;
+  st.gpu = false;
+  // the placeholder's GPU storage (if any) has another size: every user re-allocates
+  let any = false;
+  for (let i = st.users.length - 1; i >= 0; i--) {
+    const t = st.users[i].deref();
+    if (!t) {
+      st.users.splice(i, 1);
+      continue;
+    }
+    t.dispose();
+    t.version++;
+    any = true;
+  }
+  if (!any) tex.version++;
+  tex.source.needsUpdate = true;
+}
+
+/**
+ * managedTextures() → [{name, w, h, cpuBytes, released, gpu, lost, regen}] of every live managed
+ * texture (one row per Source), for diagnostics.
+ */
+export function managedTextures() {
+  pruneRegistry();
+  const seen = new Set();
+  const out = [];
+  for (const r of registry) {
+    const t = r.deref();
+    if (!t || seen.has(t.source)) continue;
+    seen.add(t.source);
+    const st = META.get(t.source);
+    if (!st) continue;
+    const img = t.source.data;
+    const ph = !!(img && img.__ph);
+    out.push({ name: t.name || '', w: ph ? st.w : (img && img.width) || 0, h: ph ? st.h : (img && img.height) || 0, cpuBytes: ph ? 0 : imageBytes(img), released: st.released, gpu: st.gpu, lost: st.lost, regen: !!st.regen, texture: t });
+  }
+  return out;
+}
+
+/** lostTextures() → number of managed textures whose GPU copy was lost and that cannot regenerate */
+export function lostTextures() {
+  return lostCount;
 }
 
 export function ctx2d(c) {
@@ -184,6 +575,10 @@ export function* fbm(size, o) {
     const cy = columns(size, py);
     const { gx, gy } = gradients(px, py, seed + k * 1013);
     const a = amp * scale;
+    const xi0 = cx.i0;
+    const xi1 = cx.i1;
+    const xf = cx.f;
+    const xu = cx.u;
     for (let y = 0; y < size; y++) {
       const r0 = cy.i0[y] * px;
       const r1 = cy.i1[y] * px;
@@ -191,29 +586,43 @@ export function* fbm(size, o) {
       const v = cy.u[y];
       const fy1 = fy - 1;
       let row = y * size;
-      for (let x = 0; x < size; x++, row++) {
-        const fx = cx.f[x];
-        const fx1 = fx - 1;
-        const a0 = r0 + cx.i0[x];
-        const a1 = r0 + cx.i1[x];
-        const b0 = r1 + cx.i0[x];
-        const b1 = r1 + cx.i1[x];
-        const n00 = gx[a0] * fx + gy[a0] * fy;
-        const n10 = gx[a1] * fx1 + gy[a1] * fy;
-        const n01 = gx[b0] * fx + gy[b0] * fy1;
-        const n11 = gx[b1] * fx1 + gy[b1] * fy1;
-        const u = cx.u[x];
-        const nx0 = n00 + (n10 - n00) * u;
-        const nx1 = n01 + (n11 - n01) * u;
-        let n = (nx0 + (nx1 - nx0) * v) * 1.41;
-        if (mode === 1) {
-          n = 1 - (n < 0 ? -n : n);
-          n = n * n;
-        } else if (mode === 2) n = n < 0 ? -n : n;
-        else n = n * 0.5 + 0.5;
-        out[row] += n * a;
+      if (mode === 0) {
+        for (let x = 0; x < size; x++, row++) {
+          const fx = xf[x];
+          const fx1 = fx - 1;
+          const i0 = xi0[x];
+          const i1 = xi1[x];
+          const n00 = gx[r0 + i0] * fx + gy[r0 + i0] * fy;
+          const n10 = gx[r0 + i1] * fx1 + gy[r0 + i1] * fy;
+          const n01 = gx[r1 + i0] * fx + gy[r1 + i0] * fy1;
+          const n11 = gx[r1 + i1] * fx1 + gy[r1 + i1] * fy1;
+          const u = xu[x];
+          const nx0 = n00 + (n10 - n00) * u;
+          const nx1 = n01 + (n11 - n01) * u;
+          out[row] += ((nx0 + (nx1 - nx0) * v) * 1.41 * 0.5 + 0.5) * a;
+        }
+      } else {
+        for (let x = 0; x < size; x++, row++) {
+          const fx = xf[x];
+          const fx1 = fx - 1;
+          const i0 = xi0[x];
+          const i1 = xi1[x];
+          const n00 = gx[r0 + i0] * fx + gy[r0 + i0] * fy;
+          const n10 = gx[r0 + i1] * fx1 + gy[r0 + i1] * fy;
+          const n01 = gx[r1 + i0] * fx + gy[r1 + i0] * fy1;
+          const n11 = gx[r1 + i1] * fx1 + gy[r1 + i1] * fy1;
+          const u = xu[x];
+          const nx0 = n00 + (n10 - n00) * u;
+          const nx1 = n01 + (n11 - n01) * u;
+          let n = (nx0 + (nx1 - nx0) * v) * 1.41;
+          if (mode === 1) {
+            n = 1 - (n < 0 ? -n : n);
+            n = n * n;
+          } else n = n < 0 ? -n : n;
+          out[row] += n * a;
+        }
       }
-      if (S.due()) yield;
+      if ((y & 7) === 7 && S.due()) yield;
     }
     amp *= gain;
     px = Math.round(px * lac);
@@ -335,35 +744,49 @@ export function* warp(F, size, WX, WY, amt) {
 
 /** separable box blur with wrap, radius r px (in place on a copy), `passes` ≈ gaussian */
 export function* blur(F, size, r, passes = 2) {
-  let src = Float32Array.from(F);
+  let src = new Float32Array(F);
   let dst = new Float32Array(F.length);
   const S = new Slicer();
   const w = 2 * r + 1;
   const inv = 1 / w;
+  // wrapped tap indices: the sample entering (x + r + 1) and leaving (x - r) the window
+  const tin = new Int32Array(size);
+  const tout = new Int32Array(size);
+  for (let x = 0; x < size; x++) {
+    tin[x] = (x + r + 1) % size;
+    tout[x] = (((x - r) % size) + size) % size;
+  }
+  // Float64: the running sums stay bit-identical to scalar double arithmetic
+  const acc = new Float64Array(size);
   for (let p = 0; p < passes; p++) {
     // horizontal
     for (let y = 0; y < size; y++) {
       const row = y * size;
-      let acc = 0;
-      for (let k = -r; k <= r; k++) acc += src[row + ((k % size) + size) % size];
+      let a = 0;
+      for (let k = -r; k <= r; k++) a += src[row + ((k % size) + size) % size];
       for (let x = 0; x < size; x++) {
-        dst[row + x] = acc * inv;
-        const xa = x - r;
-        const xb = x + r + 1;
-        acc += src[row + (xb % size)] - src[row + ((xa % size) + size) % size];
+        dst[row + x] = a * inv;
+        a += src[row + tin[x]] - src[row + tout[x]];
       }
+      if ((y & 31) === 31 && S.due()) yield;
     }
     if (S.due()) yield;
-    // vertical
-    for (let x = 0; x < size; x++) {
-      let acc = 0;
-      for (let k = -r; k <= r; k++) acc += dst[(((k % size) + size) % size) * size + x];
-      for (let y = 0; y < size; y++) {
-        src[y * size + x] = acc * inv;
-        const ya = y - r;
-        const yb = y + r + 1;
-        acc += dst[(yb % size) * size + x] - dst[(((ya % size) + size) % size) * size + x];
+    // vertical: one running sum per column, walked row by row (sequential memory access)
+    acc.fill(0);
+    for (let k = -r; k <= r; k++) {
+      const row = ((((k % size) + size) % size)) * size;
+      for (let x = 0; x < size; x++) acc[x] += dst[row + x];
+    }
+    for (let y = 0; y < size; y++) {
+      const row = y * size;
+      const ra = tin[y] * size;
+      const rb = tout[y] * size;
+      for (let x = 0; x < size; x++) {
+        const a = acc[x];
+        src[row + x] = a * inv;
+        acc[x] = a + (dst[ra + x] - dst[rb + x]);
       }
+      if ((y & 31) === 31 && S.due()) yield;
     }
     if (S.due()) yield;
   }
@@ -594,38 +1017,34 @@ export function* normalCanvas(H, size, strength, o) {
   const d = img.data;
   const S = new Slicer();
   const k = strength * (s / 256);
-  const idx = (x, y) => {
-    if (wrap) {
-      x = x < 0 ? x + s : x >= s ? x - s : x;
-      y = y < 0 ? y + s : y >= s ? y - s : y;
-    } else {
-      x = x < 0 ? 0 : x >= s ? s - 1 : x;
-      y = y < 0 ? 0 : y >= s ? s - 1 : y;
-    }
-    return y * s + x;
-  };
   for (let y = 0; y < s; y++) {
-    for (let x = 0; x < s; x++) {
-      const tl = F[idx(x - 1, y - 1)];
-      const t = F[idx(x, y - 1)];
-      const tr = F[idx(x + 1, y - 1)];
-      const l = F[idx(x - 1, y)];
-      const r = F[idx(x + 1, y)];
-      const bl = F[idx(x - 1, y + 1)];
-      const b = F[idx(x, y + 1)];
-      const br = F[idx(x + 1, y + 1)];
+    // neighbour rows / columns: wrapped (seamless tiles) or clamped
+    const ym = (y > 0 ? y - 1 : wrap ? s - 1 : 0) * s;
+    const y0 = y * s;
+    const yp = (y < s - 1 ? y + 1 : wrap ? 0 : s - 1) * s;
+    let j = y0 * 4;
+    for (let x = 0; x < s; x++, j += 4) {
+      const xm = x > 0 ? x - 1 : wrap ? s - 1 : 0;
+      const xp = x < s - 1 ? x + 1 : wrap ? 0 : s - 1;
+      const tl = F[ym + xm];
+      const t = F[ym + x];
+      const tr = F[ym + xp];
+      const l = F[y0 + xm];
+      const r = F[y0 + xp];
+      const bl = F[yp + xm];
+      const b = F[yp + x];
+      const br = F[yp + xp];
       const dx = (tr + 2 * r + br - tl - 2 * l - bl) * k;
       const dy = (bl + 2 * b + br - tl - 2 * t - tr) * k;
       const nx = -dx;
       const ny = dy;
       const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
-      const j = (y * s + x) * 4;
       d[j] = (nx * inv * 0.5 + 0.5) * 255;
       d[j + 1] = (ny * inv * 0.5 + 0.5) * 255;
       d[j + 2] = (inv * 0.5 + 0.5) * 255;
       d[j + 3] = 255;
     }
-    if (S.due()) yield;
+    if ((y & 7) === 7 && S.due()) yield;
   }
   yield;
   ctx.putImageData(img, 0, 0);
@@ -646,19 +1065,24 @@ export function* rectNormal(hc, strength) {
   const d = img.data;
   const S = new Slicer();
   const k = (strength * (w / 256)) / 255;
-  const at = (x, y) => src[((y < 0 ? 0 : y >= h ? h - 1 : y) * w + (x < 0 ? 0 : x >= w ? w - 1 : x)) * 4];
   for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) * k;
-      const dy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) * k;
+    const ym = (y > 0 ? y - 1 : 0) * w * 4;
+    const y0 = y * w * 4;
+    const yp = (y < h - 1 ? y + 1 : h - 1) * w * 4;
+    let j = y0;
+    for (let x = 0; x < w; x++, j += 4) {
+      const xm = (x > 0 ? x - 1 : 0) * 4;
+      const xc = x * 4;
+      const xp = (x < w - 1 ? x + 1 : w - 1) * 4;
+      const dx = (src[ym + xp] + 2 * src[y0 + xp] + src[yp + xp] - src[ym + xm] - 2 * src[y0 + xm] - src[yp + xm]) * k;
+      const dy = (src[yp + xm] + 2 * src[yp + xc] + src[yp + xp] - src[ym + xm] - 2 * src[ym + xc] - src[ym + xp]) * k;
       const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
-      const j = (y * w + x) * 4;
       d[j] = (-dx * inv * 0.5 + 0.5) * 255;
       d[j + 1] = (dy * inv * 0.5 + 0.5) * 255;
       d[j + 2] = (inv * 0.5 + 0.5) * 255;
       d[j + 3] = 255;
     }
-    if (S.due()) yield;
+    if ((y & 7) === 7 && S.due()) yield;
   }
   octx.putImageData(img, 0, 0);
   return out;

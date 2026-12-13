@@ -13,7 +13,7 @@ import {
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 function newImg(S) {
-  return makeCanvas(1, 1).getContext('2d').createImageData(S, S);
+  return new ImageData(S, S);
 }
 
 // ------------------------------------------------------------------------------------------------

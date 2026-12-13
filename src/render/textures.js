@@ -20,12 +20,16 @@
 import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { RNG, hashString } from '../core/rng.js';
-import { makeCanvas } from './tex_core.js';
+import {
+  makeCanvas, canvasScope, freeCanvas, manageTexture, releaseTexture, restoreTexture, redrawable, textureState, placeholderCanvas, placeholderData,
+  managedTextures, lostTextures, flushReleases,
+} from './tex_core.js';
 import { GROUND } from './tex_ground.js';
 import { BUILD } from './tex_build.js';
 import { SIGNS, SIGN_STYLES, drawSignTo, drawPlate, shopName, slogan, brandNames } from './tex_sign.js';
 import { NATURE } from './tex_nature.js';
 import { FX } from './tex_fx.js';
+import { TEX_AVG } from './tex_avg.js';
 
 /** key → definition {gen, base, baseAlpha, maps ('n' normal, 'r' ORM, 'e' emissive canvas, 'E' emissive data, 'm' emissive = map), alpha, clamp, data, rough, metal, meta} */
 const DEFS = Object.assign({}, GROUND, BUILD, SIGNS, NATURE, FX);
@@ -46,6 +50,8 @@ const ALIASES = {
 };
 
 const sets = new Map();
+/** Source → set (every map of a set and all their clones share the Source) */
+const sourceSet = new WeakMap();
 const signs = new Map();
 const plates = new Map();
 const warned = new Set();
@@ -55,26 +61,29 @@ const generationMs = {};
 const stepMaxMs = {};
 let pendingCount = 0;
 let syncDepth = 0;
+/** number of generator runs (first generations + re-generations) */
+let generations = 0;
 
 /** synchronous budget (ms) spent on a new key before it is handed to G.jobs */
 const SYNC_MS = 3;
 const JOB_PRIORITY = 65;
+let lazyMode = false;
+/** generated pixels that nothing uploaded stay readable for at least this long (ms) */
+const KEEP_MS = 3000;
 
 function canonical(key) {
   key = String(key);
   return ALIASES[key] || key;
 }
 
-function tinyCanvas(hex, a) {
-  const c = makeCanvas(4, 4);
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = 'rgba(' + ((hex >> 16) & 255) + ',' + ((hex >> 8) & 255) + ',' + (hex & 255) + ',' + (a === undefined ? 1 : a) + ')';
-  ctx.fillRect(0, 0, 4, 4);
-  return c;
+function texScale() {
+  return G.quality ? G.quality.get('textureSize') || 1 : 1;
 }
 
-function tinyData(hex, a) {
-  return new Uint8Array([(hex >> 16) & 255, (hex >> 8) & 255, hex & 255, Math.round((a === undefined ? 1 : a) * 255)]);
+/** baked averages of a key at the current texture scale: [albedo hex, ORM hex, albedo alpha 0..1] or null */
+function averageOf(key) {
+  const t = TEX_AVG[texScale() >= 0.99 ? 1 : 0.5];
+  return (t && t[key]) || null;
 }
 
 /** canvas → {data, width, height} with rows bottom-up (for DataTextures fed a canvas) */
@@ -102,126 +111,184 @@ function canvasTex(canvas, srgb, clamp) {
   return setupTex(new THREE.CanvasTexture(canvas), srgb, clamp);
 }
 
-function dataTex(w, h, data, srgb, clamp) {
-  const t = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
-  t.flipY = false;
-  return setupTex(t, srgb, clamp);
-}
-
 function gpuBytes(img) {
   if (!img || !img.width) return 0;
   return Math.round(img.width * img.height * 4 * 1.333);
 }
 
-function trackClones(set, tex) {
-  const base = tex.clone;
-  tex.clone = function clone() {
-    const c = base.call(this);
-    if (!set.ready) {
-      c.clone = clone;
-      set.clones.push(c);
-    }
-    return c;
-  };
+/** GPU estimate of a managed texture whose image may have been released */
+function gpuBytesOf(tex) {
+  const img = tex.source.data;
+  if (img && !img.__ph) return gpuBytes(img);
+  const st = textureState(tex);
+  return st ? Math.round(st.w * st.h * 4 * 1.333) : 0;
+}
+
+function mapsOf(set) {
+  const out = [set.map];
+  if (set.normalMap) out.push(set.normalMap);
+  if (set.roughnessMap) out.push(set.roughnessMap);
+  if (set.emissiveMap && set.emissiveMap !== set.map) out.push(set.emissiveMap);
+  return out;
+}
+
+/** true while every map of the set holds its real pixels on the CPU */
+function hasPixels(set) {
+  if (!set.generated) return false;
+  const maps = mapsOf(set);
+  for (let i = 0; i < maps.length; i++) {
+    const img = maps[i].source.data;
+    if (!img || img.__ph) return false;
+  }
+  return true;
 }
 
 /** create the set object with placeholder textures for a definition */
 function createSet(key, def, fallback) {
   const maps = def.maps || '';
   const clamp = !!def.clamp;
+  const avg = fallback ? null : averageOf(key);
   const set = {
     key,
-    map: def.dataMap ? dataTex(1, 1, tinyData(def.base === undefined ? 0x808080 : def.base, def.baseAlpha), !def.data, clamp) : canvasTex(tinyCanvas(def.base === undefined ? 0x808080 : def.base, def.baseAlpha), !def.data, clamp),
+    map: null,
     normalMap: null,
     roughnessMap: null,
     emissiveMap: null,
     alpha: !!def.alpha,
     meta: Object.assign({}, def.meta || null),
     fallback: !!fallback,
-    ready: false,
+    /** colours are final: the images were generated, or the placeholders already show the exact average */
+    ready: !!avg,
+    /** the images were generated at least once */
+    generated: false,
+    /** a placeholder of this set was uploaded: something draws it */
+    bound: false,
     error: null,
     bytes: 0,
     variants: [],
-    clones: [],
+    liveAt: 0,
     _resolve: null,
     _promise: null,
     _gen: null,
+    _scope: null,
   };
-  if (maps.indexOf('n') >= 0) set.normalMap = canvasTex(tinyCanvas(0x8080ff), false, clamp);
+  const make = (name, hex, alpha, isData, srgb) => {
+    let t;
+    let ph;
+    if (isData) {
+      ph = placeholderData(hex, alpha);
+      t = new THREE.DataTexture(ph.data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+      t.image = ph;
+      t.flipY = false;
+      setupTex(t, srgb, clamp);
+    } else {
+      ph = placeholderCanvas(hex, alpha);
+      t = canvasTex(ph, srgb, clamp);
+    }
+    t.name = name;
+    if (!fallback) {
+      manageTexture(t, { placeholder: ph, onBind: () => onBind(set), regen: () => onBind(set) });
+      sourceSet.set(t.source, set);
+    }
+    return t;
+  };
+  const base = avg && avg[0] !== undefined ? avg[0] : def.base === undefined ? 0x808080 : def.base;
+  const baseAlpha = avg && avg[2] !== undefined && def.baseAlpha === undefined ? avg[2] : def.baseAlpha;
+  set.map = make(key, base, baseAlpha, !!def.dataMap, !def.data);
+  set.map.userData.meta = set.meta;
+  if (maps.indexOf('n') >= 0) set.normalMap = make(key + ':normal', 0x8080ff, 1, false, false);
   if (maps.indexOf('r') >= 0) {
     const r = Math.round((def.rough === undefined ? 0.8 : def.rough) * 255);
     const m = Math.round((def.metal || 0) * 255);
-    set.roughnessMap = canvasTex(tinyCanvas((255 << 16) | (r << 8) | m), false, clamp);
+    set.roughnessMap = make(key + ':orm', avg && avg[1] !== undefined ? avg[1] : (255 << 16) | (r << 8) | m, 1, false, false);
   }
-  if (maps.indexOf('E') >= 0) set.emissiveMap = dataTex(1, 1, new Uint8Array([0, 0, 0, 255]), true, clamp);
-  else if (maps.indexOf('e') >= 0) set.emissiveMap = canvasTex(tinyCanvas(0x000000), true, clamp);
+  if (maps.indexOf('E') >= 0) set.emissiveMap = make(key + ':emissive', 0x000000, 1, true, true);
+  else if (maps.indexOf('e') >= 0) set.emissiveMap = make(key + ':emissive', 0x000000, 1, false, true);
   else if (maps.indexOf('m') >= 0) set.emissiveMap = set.map;
-  // clones made elsewhere (e.g. `get(key).clone()` for an own repeat) share the placeholder's
-  // immutable GPU storage: track them until the real image lands so finish() can re-allocate
-  for (const t of [set.map, set.normalMap, set.roughnessMap, set.emissiveMap]) if (t) trackClones(set, t);
-  set.map.name = key;
-  set.map.userData.meta = set.meta;
-  if (set.normalMap) set.normalMap.name = key + ':normal';
-  if (set.roughnessMap) set.roughnessMap.name = key + ':orm';
-  if (set.emissiveMap && set.emissiveMap !== set.map) set.emissiveMap.name = key + ':emissive';
   return set;
 }
 
-function swapImage(tex, img) {
-  if (!tex || !img) return;
-  const isCanvas = typeof HTMLCanvasElement !== 'undefined' && img instanceof HTMLCanvasElement;
-  if (tex.isDataTexture) tex.image = isCanvas ? canvasData(img) : { data: img.data, width: img.width, height: img.height };
-  else if (!isCanvas && img.data) {
+/** final image of the right kind for a texture (canvas / data image), from what the generator returned */
+function imageFor(tex, img) {
+  const isCanvas = typeof img.getContext === 'function';
+  if (tex.isDataTexture) return isCanvas ? canvasData(img) : { data: img.data, width: img.width, height: img.height };
+  if (!isCanvas && img.data) {
     // data image for a canvas texture: paint it into a canvas (rows bottom-up → top-down)
     const c = makeCanvas(img.width, img.height);
     const ctx = c.getContext('2d');
     const id = ctx.createImageData(img.width, img.height);
     for (let y = 0; y < img.height; y++) id.data.set(img.data.subarray((img.height - 1 - y) * img.width * 4, (img.height - y) * img.width * 4), y * img.width * 4);
     ctx.putImageData(id, 0, 0);
-    tex.image = c;
-  } else tex.image = img;
-  tex.dispose();
-  tex.needsUpdate = true;
+    return c;
+  }
+  return img;
+}
+
+/** installs a generated image; uploads it unless the GPU still holds the same pixels */
+function swapImage(tex, img, used) {
+  if (!tex || !img) return 0;
+  const image = imageFor(tex, img);
+  used.push(image);
+  const st = textureState(tex);
+  if (st) restoreTexture(tex, image, !st.gpu);
+  else {
+    tex.image = image;
+    tex.dispose();
+    tex.needsUpdate = true;
+  }
+  return gpuBytes(image);
 }
 
 function finish(set, raw) {
+  const first = !set.generated;
+  const used = [];
   if (raw) {
-    swapImage(set.map, raw.map);
-    if (set.normalMap) swapImage(set.normalMap, raw.normalMap);
-    if (set.roughnessMap) swapImage(set.roughnessMap, raw.roughnessMap);
-    if (set.emissiveMap && set.emissiveMap !== set.map) swapImage(set.emissiveMap, raw.emissiveMap);
-    if (raw.meta) Object.assign(set.meta, raw.meta);
-    for (const v of set.variants.concat(set.clones)) {
-      v.dispose();
-      v.needsUpdate = true;
+    const prev = canvasScope(set._scope);
+    let bytes = 0;
+    try {
+      bytes += swapImage(set.map, raw.map, used);
+      bytes += swapImage(set.normalMap, raw.normalMap, used);
+      bytes += swapImage(set.roughnessMap, raw.roughnessMap, used);
+      if (set.emissiveMap !== set.map) bytes += swapImage(set.emissiveMap, raw.emissiveMap, used);
+    } finally {
+      canvasScope(prev);
     }
-    set.clones.length = 0;
-    let bytes = gpuBytes(raw.map);
-    if (set.normalMap) bytes += gpuBytes(raw.normalMap);
-    if (set.roughnessMap) bytes += gpuBytes(raw.roughnessMap);
-    if (set.emissiveMap && set.emissiveMap !== set.map) bytes += gpuBytes(raw.emissiveMap);
+    if (raw.meta) Object.assign(set.meta, raw.meta);
     set.bytes = bytes;
+    set.generated = true;
+    set.liveAt = performance.now();
+  }
+  // scratch canvases of the generator: free their pixels now instead of waiting for the GC
+  if (set._scope) {
+    for (let i = 0; i < set._scope.length; i++) if (used.indexOf(set._scope[i]) < 0) freeCanvas(set._scope[i]);
+    set._scope = null;
   }
   set.ready = true;
   set._gen = null;
   pendingCount = Math.max(0, pendingCount - 1);
-  if (set._resolve) set._resolve(set);
-  if (G.events) G.events.emit('texture:ready', { key: set.key, set });
+  const res = set._resolve;
+  set._resolve = null;
+  set._promise = null;
+  if (res) res(set);
+  if (first && G.events) G.events.emit('texture:ready', { key: set.key, set });
 }
 
 /** advance a set's generator by one slice; true when finished */
 function stepSet(set) {
-  if (set.ready || !set._gen) return true;
+  if (!set._gen) return true;
+  const prev = canvasScope(set._scope);
   const t0 = performance.now();
   let r;
   try {
     r = set._gen.next();
   } catch (err) {
+    canvasScope(prev);
     reportError(err, 'textures', set.key);
     set.error = err;
     finish(set, null);
     return true;
   }
+  canvasScope(prev);
   const dt = performance.now() - t0;
   generationMs[set.key] = Math.round(((generationMs[set.key] || 0) + dt) * 100) / 100;
   if (dt > (stepMaxMs[set.key] || 0)) stepMaxMs[set.key] = Math.round(dt * 100) / 100;
@@ -234,21 +301,28 @@ function stepSet(set) {
 
 function runFor(set, ms) {
   const t0 = performance.now();
-  while (!set.ready && performance.now() - t0 < ms) stepSet(set);
-  return set.ready;
+  while (set._gen && performance.now() - t0 < ms) stepSet(set);
+  return !set._gen;
 }
 
-function startGeneration(set, def) {
+/** starts (or re-starts) the generator of a set unless it is running */
+function startGeneration(set, sync) {
+  if (set._gen || set.fallback) return;
+  const def = DEFS[set.key];
+  if (!def) return;
   const seed = hashString(set.key) ^ 0x5bd1e995;
+  set._scope = [];
   try {
     set._gen = def.gen(set.key, seed >>> 0, def);
   } catch (err) {
     reportError(err, 'textures', set.key);
+    set._scope = null;
     set.ready = true;
     return;
   }
+  generations++;
   pendingCount++;
-  if (!G.jobs || syncDepth > 0) {
+  if (!G.jobs || syncDepth > 0 || sync) {
     runFor(set, Infinity);
     return;
   }
@@ -259,6 +333,69 @@ function startGeneration(set, def) {
     },
     { priority: JOB_PRIORITY, key: 'tex:' + set.key }
   );
+}
+
+/** a placeholder of the set went to the GPU: it is drawn (or its GPU copy was lost) → make the pixels */
+function onBind(set) {
+  set.bound = true;
+  if (!set._gen && !hasPixels(set)) startGeneration(set, false);
+}
+
+/** every G.textures set referenced by a material of a visible scene object → out (Set) */
+const MAP_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'lightMap'];
+function collectSceneSets(out) {
+  const scene = G.scene;
+  if (!scene || !scene.traverseVisible) return out;
+  const seen = new Set();
+  const add = (t) => {
+    if (!t || !t.isTexture || !t.source) return;
+    const s = sourceSet.get(t.source);
+    if (s) out.add(s);
+  };
+  const visit = (m) => {
+    if (!m || seen.has(m)) return;
+    seen.add(m);
+    for (let i = 0; i < MAP_SLOTS.length; i++) add(m[MAP_SLOTS[i]]);
+    const u = m.uniforms;
+    if (u) {
+      for (const k in u) {
+        const v = u[k] && u[k].value;
+        if (v && v.isTexture) add(v);
+      }
+    }
+  };
+  scene.traverseVisible((o) => {
+    const m = o.material;
+    if (!m) return;
+    if (Array.isArray(m)) for (let i = 0; i < m.length; i++) visit(m[i]);
+    else visit(m);
+  });
+  return out;
+}
+
+/** the sets the next frames will draw and that have no pixels yet */
+function wantedSets() {
+  const out = new Set();
+  collectSceneSets(out);
+  sets.forEach((s) => {
+    // shader inputs (noise, water normals) sit in uniforms that no scene walk finds
+    if (s.bound || (DEFS[s.key] && DEFS[s.key].data)) out.add(s);
+  });
+  const list = [];
+  out.forEach((s) => {
+    if (!s.fallback && !s.generated) list.push(s);
+  });
+  return list;
+}
+
+function redrawSign(text, st, w, h) {
+  const c = makeCanvas(w, h);
+  try {
+    drawSignTo(c.getContext('2d'), 0, 0, w, h, String(text), st);
+  } catch (err) {
+    reportError(err, 'textures', 'makeSign');
+  }
+  return c;
 }
 
 const uvOut = { u0: 0, v0: 0, u1: 1, v1: 1 };
@@ -301,7 +438,8 @@ export const textures = registerSystem({
       v = tex.clone();
       v.userData = { vkey, meta: set.meta };
       v.repeat.set(rx, ry);
-      v.needsUpdate = true;
+      // shares the Source's GPU texture: bump only the clone (no re-upload of the image)
+      v.version++;
       set.variants.push(v);
     }
     return v;
@@ -331,7 +469,9 @@ export const textures = registerSystem({
     }
     set = createSet(k, def, false);
     sets.set(k, set);
-    startGeneration(set, def);
+    // lazy: the pixels are made when something draws the set (its placeholder reaches the GPU),
+    // when a pixel consumer asks (whenReady / complete) or by completeVisible()
+    if (!lazyMode) startGeneration(set, false);
     return set;
   },
 
@@ -340,26 +480,54 @@ export const textures = registerSystem({
     return !!DEFS[canonical(key)];
   },
 
-  /** ready(key) → true once the key's final images exist (false for never-requested keys). */
+  /** ready(key) → true once the key's final images were generated (false for never-requested keys). */
   ready(key) {
     const s = sets.get(canonical(key));
-    return !!(s && s.ready);
+    return !!(s && (s.generated || s.fallback));
   },
 
   /**
-   * whenReady(key) → Promise<set> resolved when the key's images are final (starts generation).
+   * whenReady(key) → Promise<set> resolved when the key's real pixels are readable from
+   * `set.map.image` (…normalMap / roughnessMap / emissiveMap): starts generation, or generates
+   * again when the CPU copy was released after the upload. Read the pixels in the callback (or
+   * within ~3 s): they are dropped again once uploaded / unused.
    * @param {string} key
    */
   whenReady(key) {
     const s = this.getSet(key);
-    if (s.ready) return Promise.resolve(s);
+    if (s.fallback) return Promise.resolve(s);
+    if (hasPixels(s)) {
+      s.liveAt = performance.now();
+      return Promise.resolve(s);
+    }
+    if (!s._gen) startGeneration(s, false);
+    if (!s._gen) return Promise.resolve(s);
     if (!s._promise) s._promise = new Promise((res) => (s._resolve = res));
     return s._promise;
   },
 
   /**
-   * complete(keyOrKeys?) → finishes generation synchronously (all pending keys when omitted).
-   * Use only where pixels are needed now (tests, reading image data); it can take 10–100 ms.
+   * pixels(key) → the set when its real pixels are readable right now (see whenReady), else null
+   * — and generation is started. For job generators that poll: `while (!(set = T.pixels(k))) yield;`
+   * (the texture job has a higher priority, so it runs in between).
+   * @param {string} key
+   */
+  pixels(key) {
+    const s = this.getSet(key);
+    if (s.fallback) return s;
+    if (hasPixels(s)) {
+      s.liveAt = performance.now();
+      return s;
+    }
+    if (!s._gen) startGeneration(s, false);
+    if (!s._gen && (hasPixels(s) || s.error)) return s;
+    return null;
+  },
+
+  /**
+   * complete(keyOrKeys?) → makes the real pixels of the keys (every requested key when omitted)
+   * available synchronously, like whenReady(). Use only where pixels are needed now (tests,
+   * reading image data); it can take 10–100 ms per key.
    * @param {string|string[]} [keys]
    */
   complete(keys) {
@@ -368,11 +536,130 @@ export const textures = registerSystem({
       const list = keys === undefined ? Array.from(sets.keys()) : Array.isArray(keys) ? keys : [keys];
       for (const k of list) {
         const s = this.getSet(k);
+        if (s.fallback) continue;
+        if (!s._gen && !hasPixels(s)) startGeneration(s, true);
         runFor(s, Infinity);
+        s.liveAt = performance.now();
       }
     } finally {
       syncDepth--;
     }
+  },
+
+  /**
+   * completeVisible(maxMs = Infinity) → number of sets finished. Synchronously generates every
+   * set that the scene draws and that still shows its placeholder: sets referenced by materials
+   * of visible scene objects, sets whose placeholder already reached the GPU, and requested
+   * shader inputs (noise, water normals). Called by itself on `game:ready` (before the first
+   * frame); call it behind a loading screen after a teleport to avoid placeholders.
+   * @param {number} [maxMs]
+   */
+  completeVisible(maxMs) {
+    const list = wantedSets();
+    const t0 = performance.now();
+    const limit = maxMs === undefined ? Infinity : maxMs;
+    let n = 0;
+    syncDepth++;
+    try {
+      for (const s of list) {
+        if (performance.now() - t0 > limit) break;
+        if (!s._gen) startGeneration(s, true);
+        runFor(s, Infinity);
+        n++;
+      }
+    } finally {
+      syncDepth--;
+    }
+    return n;
+  },
+
+  /**
+   * visiblePending() → number of sets that the scene draws (see completeVisible) and that are not
+   * generated yet. 0 = the next frame shows no placeholder.
+   */
+  visiblePending() {
+    return wantedSets().length;
+  },
+
+  /**
+   * queueVisible() → number of sets queued: like completeVisible() but through G.jobs (sliced,
+   * key 'tex:<key>') — a loading loop that waits for `G.jobs.pending === 0` waits for them.
+   */
+  queueVisible() {
+    const list = wantedSets();
+    let n = 0;
+    for (const s of list) {
+      if (s._gen) continue;
+      startGeneration(s, false);
+      n++;
+    }
+    return n;
+  },
+
+  /**
+   * regenerateAll() → {sets, lost}. For a restored WebGL context: re-generates every generated
+   * set (they re-upload when done) and reports how many other managed textures lost their GPU
+   * copy without a way to re-create it (`lost` > 0 → reload the page). Without this call the same
+   * happens lazily, texture by texture, as three.js re-uploads the placeholders.
+   */
+  regenerateAll() {
+    let n = 0;
+    sets.forEach((s) => {
+      if (s.fallback || !s.generated) return;
+      for (const t of mapsOf(s)) {
+        const st = textureState(t);
+        if (st) {
+          st.gpu = false;
+          st.released = false;
+        }
+      }
+      if (!s._gen && !hasPixels(s)) {
+        startGeneration(s, false);
+        n++;
+      }
+    });
+    return { sets: n, lost: lostTextures() };
+  },
+
+  /** lost → managed textures whose GPU copy is gone and that cannot regenerate (see regenerateAll) */
+  get lost() {
+    return lostTextures();
+  },
+
+  /**
+   * inventory() → [{name, w, h, cpuBytes, released, gpu, lost, regen}] of every managed texture
+   * (sets, signs, plates and the atlases other modules registered with tex_core.manageTexture).
+   * `cpuBytes` > 0 = the pixels are still held on the CPU.
+   */
+  inventory() {
+    return managedTextures().map((r) => ({ name: r.name, w: r.w, h: r.h, cpuBytes: r.cpuBytes, released: r.released, gpu: r.gpu, lost: r.lost, regen: r.regen }));
+  },
+
+  /**
+   * trim(force = false) → number of images released: drops the CPU pixels of generated sets,
+   * signs and plates that were uploaded, or that nothing used for a few seconds (`force`: now).
+   * Runs by itself about once per second.
+   */
+  trim(force) {
+    flushReleases();
+    const now = performance.now();
+    let n = 0;
+    sets.forEach((s) => {
+      if (!s.generated || s._gen || s._resolve) return;
+      if (!force && now - s.liveAt < KEEP_MS) return;
+      for (const t of mapsOf(s)) if (releaseTexture(t)) n++;
+    });
+    const sweep = (t) => {
+      const img = t.source.data;
+      if (!img || img.__ph) return;
+      const st = textureState(t);
+      if (!st) return;
+      if (!force && now - (st.fresh || 0) < KEEP_MS) return;
+      if (releaseTexture(t)) n++;
+    };
+    signs.forEach(sweep);
+    plates.forEach(sweep);
+    return n;
   },
 
   /** pending → number of keys still generating */
@@ -465,19 +752,16 @@ export const textures = registerSystem({
     const ckey = String(text) + '|' + JSON.stringify(st);
     let tex = signs.get(ckey);
     if (tex) return tex;
-    const k = G.quality ? G.quality.get('textureSize') || 1 : 1;
+    const k = texScale();
     const w = Math.max(32, Math.round((st.w || 256) * k));
     const h = Math.max(16, Math.round((st.h || 64) * k));
-    const c = makeCanvas(w, h);
-    try {
-      drawSignTo(c.getContext('2d'), 0, 0, w, h, String(text), st);
-    } catch (err) {
-      reportError(err, 'textures', 'makeSign');
-    }
-    tex = canvasTex(c, true, true);
+    tex = canvasTex(redrawSign(text, st, w, h), true, true);
     tex.name = 'sign:' + text;
     tex.userData.aspect = w / h;
     tex.userData.emissive = !!(st.neon || st.lit);
+    // the canvas is dropped after the upload (or when unused); reading tex.image redraws it
+    redrawable(tex, () => redrawSign(text, st, w, h));
+    textureState(tex).fresh = performance.now();
     signs.set(ckey, tex);
     return tex;
   },
@@ -495,19 +779,24 @@ export const textures = registerSystem({
     const ck = String(seed) + '|' + (kind || '');
     let tex = plates.get(ck);
     if (tex) return tex;
-    const k = G.quality ? G.quality.get('textureSize') || 1 : 1;
+    const k = texScale();
     const w = Math.round(256 * k);
-    const c = makeCanvas(w, w / 2);
     let text = '';
-    try {
-      text = drawPlate(c.getContext('2d'), w, w / 2, new RNG(typeof seed === 'number' ? seed : hashString(String(seed))), kind);
-    } catch (err) {
-      reportError(err, 'textures', 'makePlate');
-    }
-    tex = canvasTex(c, true, true);
+    const draw = () => {
+      const c = makeCanvas(w, w / 2);
+      try {
+        text = drawPlate(c.getContext('2d'), w, w / 2, new RNG(typeof seed === 'number' ? seed : hashString(String(seed))), kind);
+      } catch (err) {
+        reportError(err, 'textures', 'makePlate');
+      }
+      return c;
+    };
+    tex = canvasTex(draw(), true, true);
     tex.name = 'plate:' + text;
     tex.userData.text = text;
     tex.userData.aspect = 2;
+    redrawable(tex, draw);
+    textureState(tex).fresh = performance.now();
     plates.set(ck, tex);
     return tex;
   },
@@ -542,10 +831,19 @@ export const textures = registerSystem({
       bytes += s.bytes;
       if (s.ready) ready++;
     });
-    signs.forEach((t) => (bytes += gpuBytes(t.image)));
-    plates.forEach((t) => (bytes += gpuBytes(t.image)));
+    let generated = 0;
+    let cpu = 0;
+    sets.forEach((s) => {
+      if (s.generated) generated++;
+    });
+    signs.forEach((t) => (bytes += gpuBytesOf(t)));
+    plates.forEach((t) => (bytes += gpuBytesOf(t)));
+    for (const r of managedTextures()) cpu += r.cpuBytes;
     const top = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    return { keys: sets.size, ready, pending: pendingCount, gpuMB: Math.round(bytes / 1048576 * 10) / 10, slowest: top(generationMs), worstStep: top(stepMaxMs) };
+    return {
+      keys: sets.size, ready, generated, generations, pending: pendingCount, gpuMB: Math.round(bytes / 1048576 * 10) / 10, cpuMB: Math.round(cpu / 1048576 * 10) / 10,
+      lost: lostTextures(), slowest: top(generationMs), worstStep: top(stepMaxMs),
+    };
   },
 
   /**
@@ -571,12 +869,36 @@ export const textures = registerSystem({
     return { total: Math.round(performance.now() - t0), steps, slow };
   },
 
+  /**
+   * lazy → true: a set's images are generated on first use (see getSet); false: as soon as the
+   * key is requested. Default: lazy in the real game, eager in test mode (`?test=1`: scenarios
+   * settle the job queue and expect final textures).
+   */
+  get lazy() {
+    return lazyMode;
+  },
+  set lazy(v) {
+    lazyMode = !!v;
+  },
+
   init() {
+    lazyMode = !(G.flags && G.flags.test);
+    // the start scene shows final textures: whatever the scene around the start position draws is
+    // generated behind the loading screen (sliced by the scan job in start(); the rest here)
+    G.events.on('game:ready', () => {
+      if (!lazyMode) return;
+      try {
+        this.completeVisible();
+      } catch (err) {
+        reportError(err, 'textures', 'completeVisible');
+      }
+    });
     G.events.on('quality:change', (e) => {
       if (e.reason !== 'level' && e.reason !== 'detect') return;
       const aniso = G.quality.get('anisotropy') || 1;
       const apply = (t) => {
-        if (t && t.anisotropy !== aniso) {
+        // a released image cannot be uploaded again: those keep their sampler state
+        if (t && t.anisotropy !== aniso && t.source.data && !t.source.data.__ph) {
           t.anisotropy = aniso;
           t.needsUpdate = true;
         }
@@ -590,6 +912,40 @@ export const textures = registerSystem({
       });
     });
   },
+
+  start() {
+    if (!lazyMode || !G.jobs) return;
+    // loading: once the streaming jobs have built the start scene, queue the sets it draws (the
+    // boot's job flush waits for them); `game:ready` completes whatever is still missing
+    const self = this;
+    G.jobs.add(
+      function* textureScan() {
+        let idle = 0;
+        for (let i = 0; i < 4000 && !G.ready; i++) {
+          const busy = G.jobs.pending > 1;
+          // while the world still streams in, look every few flushes; then until nothing is left
+          if (busy && i % 6 !== 5) {
+            idle = 0;
+            yield G.jobs.NEXT_FRAME;
+            continue;
+          }
+          if (self.queueVisible() > 0 || busy) idle = 0;
+          else if (++idle >= 2) return;
+          yield G.jobs.NEXT_FRAME;
+        }
+      },
+      { priority: -100, key: 'tex:scan' }
+    );
+  },
+
+  update() {
+    const now = performance.now();
+    if (now - lastTrim < 1000) return;
+    lastTrim = now;
+    this.trim(false);
+  },
 });
+
+let lastTrim = 0;
 
 export default textures;

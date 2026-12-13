@@ -15,7 +15,7 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const TAU = Math.PI * 2;
 
 function newImg(S, h) {
-  return makeCanvas(1, 1).getContext('2d').createImageData(S, h === undefined ? S : h);
+  return new ImageData(S, h === undefined ? S : h);
 }
 
 /** tangent-space normal → css colour (canvas y down → +v up) */

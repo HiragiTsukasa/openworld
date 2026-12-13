@@ -368,6 +368,7 @@ export function createTerrainMaterials(opts) {
 
   let disposed = false;
   const filled = new Array(NL).fill(false);
+  const asked = new Array(NL).fill(false);
 
   function fillLayer(l) {
     if (disposed || filled[l]) return;
@@ -452,14 +453,21 @@ export function createTerrainMaterials(opts) {
     /** copies the ground textures into the arrays as they become ready */
     fill() {
       const T = G.textures;
-      if (!T) return;
+      if (!T || !T.whenReady) return;
       for (let l = 0; l < NL; l++) {
-        if (filled[l]) continue;
-        if (T.ready && T.ready(LAYERS[l])) fillLayer(l);
-        else if (T.whenReady) {
-          const key = LAYERS[l];
-          T.whenReady(key).then(() => fillLayer(l), () => {});
-        }
+        if (filled[l] || asked[l]) continue;
+        asked[l] = true;
+        // whenReady: the set's real pixels are readable in this callback (they are dropped again
+        // afterwards — the layer arrays are the only copy the terrain needs)
+        T.whenReady(LAYERS[l]).then(
+          () => {
+            asked[l] = false;
+            fillLayer(l);
+          },
+          () => {
+            asked[l] = false;
+          }
+        );
       }
     },
     get filledCount() {

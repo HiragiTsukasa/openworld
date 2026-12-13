@@ -693,8 +693,6 @@ const PAINT_STRIP = {
 export function* build() {
   atlasTexture();
   const T = G.textures;
-  const keys = [...new Set(Object.values(SRC))];
-  if (T && T.whenReady) for (const k of keys) T.whenReady(k).catch(() => {});
   // painted cards first (no dependency)
   const rng = new RNG(9137);
   for (const name of Object.keys(PAINT)) {
@@ -726,13 +724,17 @@ export function* build() {
   // texture sources from G.textures (time-sliced generation by the tex module)
   let waited = 0;
   for (const [cellName, key] of Object.entries(SRC)) {
-    while (T && T.ready && !T.ready(key) && waited < 3000) {
-      waited++;
-      yield G.jobs && G.jobs.NEXT_FRAME !== undefined ? G.jobs.NEXT_FRAME : undefined;
-    }
+    // one source at a time: wait for the set's real pixels (generated on request, released again
+    // afterwards) and copy them out at once
     let src = null;
+    let set = null;
+    while (T && T.pixels && !(set = T.pixels(key)) && waited < 60000) {
+      waited++;
+      // the texture job has a higher priority: a plain yield lets it run; park when it cannot
+      yield (waited & 63) === 63 && G.jobs && G.jobs.NEXT_FRAME !== undefined ? G.jobs.NEXT_FRAME : undefined;
+    }
     try {
-      const set = T.getSet(key);
+      if (!set && T) set = T.getSet(key);
       src = sourceOf(set && set.map && set.map.image);
     } catch (_) {
       src = null;

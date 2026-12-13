@@ -950,7 +950,7 @@ function* facadeOld(key, seed, v) {
 // ------------------------------------------------------------------------------------------------
 
 function newImg(S) {
-  return makeCanvas(1, 1).getContext('2d').createImageData(S, S);
+  return new ImageData(S, S);
 }
 
 /** generic tiling material from a painter callback on (colour ctx, height ctx) + noise finish */
@@ -1430,14 +1430,16 @@ function* glass(key, seed) {
 // ------------------------------------------------------------------------------------------------
 
 const FACADES = { office: [facadeOffice, 4, 0x9d9a93], glass: [facadeGlass, 3, 0x2f4a5e], apartment: [facadeApartment, 4, 0xc8bfae], house: [facadeHouse, 4, 0xd8d0c0], shop: [facadeShop, 4, 0x8a8580], industrial: [facadeIndustrial, 3, 0x9a9e9f], old: [facadeOld, 2, 0x6b5a48] };
+// static part of the facade meta (known before the images are generated; the generators return
+// the same litRatio / groundFloor in finishFacade)
 const FACADE_META = {
-  office: (v) => ({ tileW: 4 * [3.2, 3.2, 3.0, 3.2][v - 1], tileH: 4 * [3.8, 3.8, 3.9, 3.8][v - 1], floors: 4, bays: 4 }),
-  glass: () => ({ tileW: 12, tileH: 15.6, floors: 4, bays: 4 }),
-  apartment: () => ({ tileW: 14.4, tileH: 11.8, floors: 4, bays: 4 }),
-  house: () => ({ tileW: 7.2, tileH: 5.8, floors: 2, bays: 2 }),
-  shop: () => ({ tileW: 7.2, tileH: 4.4, floors: 1, bays: 1 }),
-  industrial: () => ({ tileW: 10, tileH: 8, floors: 2, bays: 2 }),
-  old: () => ({ tileW: 5.4, tileH: 6, floors: 2, bays: 2 }),
+  office: (v) => ({ tileW: 4 * [3.2, 3.2, 3.0, 3.2][v - 1], tileH: 4 * [3.8, 3.8, 3.9, 3.8][v - 1], floors: 4, bays: 4, litRatio: 0.6, groundFloor: 'facade_shop_' + (1 + (v % 4)) }),
+  glass: () => ({ tileW: 12, tileH: 15.6, floors: 4, bays: 4, litRatio: 0.55, groundFloor: 'facade_shop_4' }),
+  apartment: (v) => ({ tileW: 14.4, tileH: 11.8, floors: 4, bays: 4, litRatio: 0.62, groundFloor: v === 4 ? null : 'facade_shop_' + v }),
+  house: () => ({ tileW: 7.2, tileH: 5.8, floors: 2, bays: 2, litRatio: 0.55, groundFloor: null }),
+  shop: () => ({ tileW: 7.2, tileH: 4.4, floors: 1, bays: 1, litRatio: 0.92, groundFloor: null }),
+  industrial: () => ({ tileW: 10, tileH: 8, floors: 2, bays: 2, litRatio: 0.35, groundFloor: null }),
+  old: () => ({ tileW: 5.4, tileH: 6, floors: 2, bays: 2, litRatio: 0.6, groundFloor: null }),
 };
 
 export const BUILD = {};
