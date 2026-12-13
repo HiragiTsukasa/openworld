@@ -53,7 +53,7 @@ let batches = [];
 let root = null;
 /** the road field texture(s): [RG] or [carriageway R, sidewalk R] */
 let sdfTex = [];
-const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0, sdfWalkSize: 0, sdfMinHalf: 0, slices: 0, slicesLong: 0 };
+const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0, sdfWalkSize: 0, sdfMinHalf: 0, sdfLayout: '', slices: 0, slicesLong: 0 };
 
 function chunkKeyOf(x, z) {
   return Math.floor((x + HALF) / CHUNK) * 64 + Math.floor((z + HALF) / CHUNK);
@@ -840,6 +840,7 @@ async function buildSdf() {
   stats.sdfSize = plan.size;
   stats.sdfWalkSize = plan.walkSize || plan.size;
   stats.sdfMinHalf = plan.minHalf;
+  stats.sdfLayout = walk ? 'split' : range > 0 ? 'rg+delta' : 'rg';
 }
 
 const provider = {
@@ -1009,6 +1010,79 @@ export const roadmesh = registerSystem({
     return out;
   },
 
+  /**
+   * sdfSelfTest() → {fineGaps, coarseGaps, lowGaps, splitErr, lowWalkErr, coarseErr} (tests): one
+   * bent 6.5 m street with 2.5 m sidewalks through the field layouts of buildSdf, read back with
+   * bilinear filtering like the terrain shader. *Gaps: share of centre-line points that are not
+   * carriageway in the 4 m field / the plain 8 m field / the 8 m field of the low preset; *Err:
+   * largest distance (m) of the reconstructed outer sidewalk edge from the real one — 4 m
+   * carriageway + 8 m difference field (phones, medium), low preset, plain 8 m field.
+   */
+  sdfSelfTest() {
+    const H = 256;
+    const w = 2.5;
+    const seg = { strip: [{ x: -200, z: -150 }, { x: 0, z: 10 }, { x: 200, z: 120 }], half: 3.25, sidewalk: true, sidewalkWidth: w, type: 'street', bridge: false };
+    const roads = { segments: [seg], nodes: [] };
+    const run = (size, opts) => {
+      const it = buildRoadSdf(roads, H, size, null, opts);
+      for (;;) {
+        const r = it.next();
+        if (r.done) return r.value;
+      }
+    };
+    // bilinear read of one channel (clamped at the border), as a byte value
+    const read = (f, ch, x, z) => {
+      const n = f.size;
+      const u = Math.min(n - 1.001, Math.max(0, ((x + H) / (2 * H)) * n - 0.5));
+      const v = Math.min(n - 1.001, Math.max(0, ((z + H) / (2 * H)) * n - 0.5));
+      const i = u | 0;
+      const j = v | 0;
+      const fu = u - i;
+      const fv = v - j;
+      const c = f.channels;
+      const at = (a, b) => f.data[(b * n + a) * c + ch];
+      return (at(i, j) * (1 - fu) + at(i + 1, j) * fu) * (1 - fv) + (at(i, j + 1) * (1 - fu) + at(i + 1, j + 1) * fu) * fv;
+    };
+    const dist = (f, ch, x, z) => ((read(f, ch, x, z) - 128) * f.dmax) / 127;
+    const diff = (f, ch, x, z) => (read(f, ch, x, z) / 255 - 1) * f.range;
+    const fine = run(128, { channel: 0 });
+    const delta = run(64, { delta: true });
+    const coarse = run(64);
+    const low = run(64, { delta: 'rg', minHalf: LOW_MIN_HALF });
+    const out = { fineGaps: 0, coarseGaps: 0, lowGaps: 0, splitErr: 0, lowWalkErr: 0, coarseErr: 0 };
+    let n = 0;
+    for (let k = 0; k + 1 < seg.strip.length; k++) {
+      const a = seg.strip[k];
+      const b = seg.strip[k + 1];
+      const L = Math.hypot(b.x - a.x, b.z - a.z);
+      const ux = (b.x - a.x) / L;
+      const uz = (b.z - a.z) / L;
+      // (away from the ends and the bend: straight edges only)
+      for (let t = 30; t < L - 30; t += 1) {
+        const x = a.x + ux * t;
+        const z = a.z + uz * t;
+        n++;
+        if (dist(fine, 0, x, z) >= 0) out.fineGaps++;
+        if (dist(coarse, 0, x, z) >= 0) out.coarseGaps++;
+        if (dist(low, 0, x, z) >= 0) out.lowGaps++;
+        for (let side = -1; side <= 1; side += 2) {
+          const e = seg.half + w;
+          const ex = x - uz * e * side;
+          const ez = z + ux * e * side;
+          out.splitErr = Math.max(out.splitErr, Math.abs(dist(fine, 0, ex, ez) + diff(delta, 0, ex, ez)));
+          out.coarseErr = Math.max(out.coarseErr, Math.abs(dist(coarse, 1, ex, ez)));
+          // low: the sidewalk follows the widened carriageway at its own width
+          const e2 = Math.max(e, LOW_MIN_HALF + 1.5) - Math.max(seg.half, LOW_MIN_HALF);
+          out.lowWalkErr = Math.max(out.lowWalkErr, Math.abs(-diff(low, 1, ex, ez) - e2));
+        }
+      }
+    }
+    out.fineGaps /= n;
+    out.coarseGaps /= n;
+    out.lowGaps /= n;
+    return out;
+  },
+
   /** profileNodes(lod, top) → the `top` slowest far-LOD junction builds [{id, ms, poly, sdf}] (debug) */
   profileNodes(lod = 2, top = 5) {
     const out = [];
@@ -1040,7 +1114,7 @@ export const roadmesh = registerSystem({
 
   /** stats() → {batches: {name: {live, verts, ...}}, builds [lod0, lod1, lod2], maxMs, sliceMax, colliders, colliderMs, drawCalls} */
   stats() {
-    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, sdfWalkSize: stats.sdfWalkSize, sdfMinHalf: stats.sdfMinHalf, slices: stats.slices, slicesLong: stats.slicesLong, drawCalls: 0 };
+    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, sdfWalkSize: stats.sdfWalkSize, sdfMinHalf: stats.sdfMinHalf, sdfLayout: stats.sdfLayout, slices: stats.slices, slicesLong: stats.slicesLong, drawCalls: 0 };
     for (const b of batches) {
       out.batches[b.name] = b.stats();
       if (b.live > 0) out.drawCalls++;

@@ -26,7 +26,7 @@ road colliders, bridges and the road distance field painted by the terrain (stag
 | `src/world/rm_edge.js` | strip extrusion, guard rails, noise walls, posts |
 | `src/world/rm_mark.js` | markings from the `road_markings` atlas (lines, stop lines, arrows, 止まれ, zebras, chevrons, bays, bus stops, runway marks) |
 | `src/world/rm_bridge.js` | bridge decks, parapets, railings, piers, abutments, suspension towers / cables / hangers / anchorages, cable-stayed pylons / stays |
-| `src/world/rm_sdf.js` | whole-world road distance field (RG8) for the terrain shader |
+| `src/world/rm_sdf.js` | whole-world road distance field for the terrain shader (`buildRoadSdf`: RG8, single channels, sidewalk as a difference field, minimum painted width) |
 | `src/world/testspots.js` | position finders for tests / tools / debug (`G.debug.findDriveSpot` …, see *Finding test positions*) |
 
 Smoke: `tools/smoke.d/10_world.mjs` (API, roads, lots, colliders, streaming tour),
@@ -240,6 +240,17 @@ their district centre.
   normal + cavity) gives LOD 1 / far ground gully-scale shading. Works with fog, shadows
   (receive) and `G.materials.applyWetness`. Quality tiers: low = one sample per layer, no normal
   maps, 1024² macro; medium + normal maps; high / ultra + anti-tiling.
+  The layer arrays are 512² (256² on low and wherever the quality key `textureSize` is 0.5, i.e.
+  on phones). **Half-size sets on a medium / high preset** (phones) are corrected while they are
+  copied into the array (`fillLayer`), because the generators draw a quarter of the blades /
+  leaves into a half-size tile and gravel with stones twice as large: `DENSE` overlays `grass`,
+  `grass_dry` and `forest_floor` with shifted copies of themselves (the texel that shows a blade
+  / leaf wins, with its normal and roughness), `RETILE` repeats `gravel` twice per `meta.tile`,
+  and every layer is scaled to the mean colour of its full-size set (`src/render/tex_avg.js`,
+  `TEX_AVG[1]`), which is also the colour the ground fades to in the distance (`uMtAvg`). The
+  result has the tone, feature size and coverage of the 512² look at a quarter of the memory;
+  only the sharpness within about 3 m of the camera is lower. Low keeps its own (unchanged) look;
+  a new ground layer whose half-size set looks different needs an entry in those two tables.
 * Colliders: one Rapier heightfield (group `TERRAIN`, friction 0.9) per physics chunk, built
   from the same lattice tile → identical to `heightAt` (smoke checks ≤ 3 cm at 100 points).
 * `lodHeight(x, z, lod)` → height of a LOD's surface (0 = `heightAt`, 1 = 16 m lattice, ≥ 2 = far
@@ -387,9 +398,26 @@ profile (smoke 12: 0 ramp profile samples off the ground).
   `TERRAIN`, friction 0.9, ≤ 2000 triangles per piece, one piece per job step) inside the
   physics ring.
 * **LOD 1 / 2**: ground roads are **painted by the terrain shader** from a whole-world road
-  distance field (`rm_sdf.js`, RG8, 4096² at 4 m — 2048² on low; R = carriageway, G = sidewalk
-  edge; antialiased with `fwidth`), so far roads cost no geometry. Only bridges (deck, piers,
-  towers, cables), dirt tracks (LOD 1) and runways / taxiways get far geometry.
+  distance field (`rm_sdf.js`; signed distance to the carriageway edge and to the outer sidewalk
+  edge, antialiased with `fwidth`), so far roads cost no geometry. Only bridges (deck, piers,
+  towers, cables), dirt tracks (LOD 1) and runways / taxiways get far geometry. On phones only
+  the 2 × 2 chunks around the player are LOD 0, so the paint starts a few tens of metres away:
+  it has to look like the meshes. Bilinear filtering cannot rebuild a strip narrower than about
+  one texel (the distance has a kink at the centre line), hence three layouts (`roadmesh.js`
+  `sdfPlan`, terrain define `TERRAIN_ROAD`, `stats().sdfLayout`):
+
+  | quality | layout | textures (GL, with mips) |
+  |---|---|---|
+  | desktop medium / high / ultra (`atlasSize` 1) | `rg`: RG8 4096² (4 m texels), R carriageway, G sidewalk distance | `roads:sdf` 44.7 MB |
+  | medium / high on phones (`atlasSize` 0.5) | `split`: R8 4096² carriageway distance + R8 2048² **difference** sidewalk − carriageway (constant along a street = minus the sidewalk width, so 8 m texels hold it exactly; clamped to the widest sidewalk nearby) | `roads:sdf` 22.4 MB + `roads:sdf:walk` 5.6 MB |
+  | low | `rg+delta`: RG8 2048² (8 m texels), R carriageway distance with every street painted at least 4.4 m half width (0.55 texel: a continuous strip instead of blobs), G the difference as above | `roads:sdf` 11.2 MB |
+
+  On low the paint is wider than a narrow street's mesh; on LOD 0 chunks (vertex attribute
+  `morph.y` = 0) the shader therefore steps the painted edges back by `minHalf −` the narrowest
+  real half width, so nothing shows beside the road meshes. `G.terrain.setRoads(tex, roadColor,
+  walkColor, dmax, walkTex?, walkRange?, nearShrink?)` takes all three layouts (see
+  `terrainmat.js`); the terrain programs use at most 11 samplers (medium on phones, the layout
+  with the extra one).
 * Great bridges: 焔島大橋 (suspension: vermilion painted-steel towers on concrete caissons, main
   cables, hangers, anchorages) and ムゲンベイブリッジ (cable-stayed: H-pylons, stay fans that
   thicken with distance so they stay visible); both drawn at every LOD.
@@ -405,9 +433,12 @@ profile (smoke 12: 0 ramp profile samples off the ground).
   Normals are stored as normalized `Int8` (unit vectors). `VarBatch.stats()` →
   `{live, verts, indices, maxVerts, maxIndices, grows, compactions}`.
 * API: `stats()` → `{batches {name: {live, verts, maxVerts, maxIndices, …}}, builds [lod0, lod1, lod2],
-  sliceMax, slices, slicesLong, itemMax, itemWhat, colliders, colliderMs, sdfMs, sdfSize,
+  sliceMax, slices, slicesLong, itemMax, itemWhat, colliders, colliderMs, sdfMs, sdfSize
+  (carriageway field), sdfWalkSize, sdfMinHalf, sdfLayout ('rg' | 'split' | 'rg+delta'),
   drawCalls}`, `resetStats()`, `piecesInChunk(cx, cz)` → `{edges: [{seg, k}], nodes}`,
-  debug timers `profileEdge(segId, k, reps)` / `profileNodes(lod, top)`, `dispose()`.
+  debug timers `profileEdge(segId, k, reps)` / `profileNodes(lod, top)`, `sdfSelfTest()` (one
+  synthetic street through the field layouts, read back like the shader: gaps and edge errors
+  for the smoke test), `dispose()`.
 * Rebuilds every loaded chunk on `world:heights`.
 
 ### Road mesh memory

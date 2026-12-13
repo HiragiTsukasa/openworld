@@ -1,5 +1,6 @@
 // Smoke scenario: road meshes and colliders (world module, stage 3).
-//   - pooled batches: few road draw calls; the far road field (terrain-painted) is built
+//   - pooled batches: few road draw calls; the far road field (terrain-painted) is built in the
+//     layout of the quality preset, and its layouts reconstruct a street as the shader reads them
 //   - colliders agree with world.groundAt: carriageway hits within 3 cm (and no terrain collider
 //     above a road), raised sidewalks at heightAt + 15 cm, at downtown / spawn / mountain sites
 //   - bridge decks carry a collider at the deck height (walkable); groundAt(refY) agrees
@@ -9,10 +10,24 @@ export default async (page, h) => {
   const base = await h.evalG((G) => {
     const rm = G.roadmesh;
     const st = rm.stats();
-    return { ok: !!rm, sdf: st.sdfMs, sdfSize: st.sdfSize, batches: Object.keys(st.batches).length };
+    const Q = G.quality;
+    const small = Q.get('atlasSize') < 0.99;
+    // the layout the quality asks for (see roadmesh.js sdfPlan)
+    const want = Q.level === 'low' ? ['rg+delta', 2048, 2048] : small ? ['split', 4096, 2048] : ['rg', 4096, 4096];
+    return { ok: !!rm, sdf: st.sdfMs, sdfSize: st.sdfSize, walk: st.sdfWalkSize, layout: st.sdfLayout, minHalf: st.sdfMinHalf, want, batches: Object.keys(st.batches).length, self: rm.sdfSelfTest() };
   });
   h.assert(base.ok && base.batches >= 8, 'roadmesh pools its meshes in per-material batches (' + base.batches + ')');
   h.assert(base.sdfSize >= 2048, 'the far road field is built for the terrain (' + base.sdfSize + '², ' + base.sdf + ' ms)');
+  h.assert(base.layout === base.want[0] && base.sdfSize === base.want[1] && base.walk === base.want[2], 'road field layout follows the quality: ' + base.layout + ' ' + base.sdfSize + ' / ' + base.walk + ' (expected ' + base.want.join(' ') + ')');
+  h.assert((base.minHalf > 0) === (base.layout === 'rg+delta'), 'only the low preset paints narrow streets wider (' + base.minHalf + ' m)');
+  // the field layouts read back like the shader does: a 6.5 m street is solid at 4 m texels, breaks
+  // up at plain 8 m texels (why phones on medium keep the 4 m carriageway field) and is solid again
+  // with the minimum painted width of the low preset; the sidewalk edge from carriageway +
+  // difference field is as exact as the carriageway
+  const sf = base.self;
+  h.assert(sf.fineGaps === 0 && sf.lowGaps === 0, 'painted carriageway is continuous (gaps: 4 m field ' + sf.fineGaps + ', low preset ' + sf.lowGaps + ')');
+  h.assert(sf.coarseGaps > 0.1, 'a plain 8 m field cannot hold a 6.5 m carriageway (gaps ' + sf.coarseGaps.toFixed(2) + ')');
+  h.assert(sf.splitErr < 0.4 && sf.lowWalkErr < 0.2, 'sidewalk edge from the difference field (error ' + sf.splitErr.toFixed(2) + ' m, low width error ' + sf.lowWalkErr.toFixed(2) + ' m; plain 8 m field ' + sf.coarseErr.toFixed(2) + ' m)');
 
   const sites = [
     ['downtown', 11.5, 54],
