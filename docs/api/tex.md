@@ -101,6 +101,35 @@ texture uniforms), sets whose placeholder already reached the GPU, and requested
 Measured on medium-touch (390 × 844, software WebGL): 38 of 118 keys are generated before the
 first frame, 1.6 s at 1× CPU and 3.7 s at 4× throttle (before: 66 keys, 8.4 s at 1×).
 
+### Cold jumps: teleport, respawn, fast travel
+
+A jump to a place whose sets were never drawn would show flat placeholder facades and floors for
+seconds (one set costs 70–200 ms on a phone, the frame loop gives texture jobs 3 ms per frame).
+`G.chunks.ensureLoadedAround(x, z)` — behind every `G.player.teleport`, respawn, checkpoint and
+fast travel — therefore ends with the arrival sequence (lazy mode only, budget in
+`G.chunks.arrival`):
+
+1. `completeNear(x, z, radius, maxMs, nearMs)`: the sets the loaded scene draws are generated
+   synchronously, nearest first, and uploaded at once.
+2. `rush(seconds, at)`: the frame loop takes over what is left and what appears in the next
+   frames.
+3. Fades wait: `teleport(); await G.textures.settled(); G.ui.fade(false)`.
+
+| Call | Result |
+|---|---|
+| `completeNear(x, z, radius = 80, maxMs = Infinity, nearMs = maxMs)` | number of sets finished. Distance of a set = horizontal distance from (x, z) to the bounds of the nearest visible scene object that uses it. Sets within `radius` get up to `nearMs` of wall-clock time in total, the others only run while less than `maxMs` has passed; whatever is cut off continues as a `tex:<key>` job. 0 outside lazy mode |
+| `wanted(x = 0, z = 0)` | `[{key, dist}]`: what `completeNear(x, z)` would make, in its order (diagnostics) |
+| `rush(seconds = 5, at?)` | for up to `seconds`: every set the scene draws is queued whether its placeholder was drawn or not and uploaded when done; while sets are missing the job budget is raised with `G.jobs.boost('tex', 10 ms on touch / 12 ms)`. The scene is looked at after the updates of each of the first three frames (`lateUpdate`), then five times per second. `at = {x, z, radius, ms}`: near sets that turn up in those first three frames are finished before the frame is drawn (at most `ms` in total). Ends when nothing is left, not before 1.5 s |
+| `rushing` | `true` while a rush is on |
+| `settled(maxSeconds = 2.5)` | `Promise<number>`: resolved when `visiblePending() === 0` and no key is generating (checked after two frames at the earliest), or after `maxSeconds`, with the number of sets still missing. Keeps a rush going. Resolves at once with 0 outside lazy mode, so callers need no mode check |
+| `invalidate(keys?)` | puts generated sets back to their placeholder (CPU pixels and GPU copy dropped) — tests and diagnostics; returns how many |
+
+Callers of `ensureLoadedAround` get steps 1 and 2 for free. A caller that fades the screen
+around the jump should add step 3 (`G.player.teleport(x, y, z, yaw, {fade: true})`, the hospital /
+arrest flow and the map's fast travel do). `G.jobs.boost(source, ms, seconds?)` keeps one request
+per source — the texture rush (`'tex'`) and the streaming backlog (`'backlog'`) do not overwrite
+each other; `G.jobs.boostMs` is the largest live request.
+
 ### CPU pixels are released after the upload
 
 Every map of a set, every sign and plate, and every atlas registered with `manage()` is a
@@ -408,6 +437,16 @@ programs. Variants are value-keyed, so a city adds few more.
     swaying shadows.
 * **Particles and fx**: `particle_atlas` and `sprite_atlas` use a 4×4 grid (`atlasUV`); the
   particle atlas is greyscale, so tint it per particle.
+
+## Smoke scenario `16_tex_lazy.mjs`
+
+Switches lazy mode on inside the eager test page: building sets around the neon district are put
+back with `invalidate()`, then a teleport there must return with no set missing inside the
+arrival radius; with the synchronous budget set to 0 the rush must raise the job budget and
+bring `visiblePending()` to 0 within a bounded number of frames, `settled()` must resolve with
+0, and rush and boost must end by themselves. Also checks that boost sources are independent.
+The fade wait itself is not reachable in test mode (fades are instant there):
+`node tools/shot.mjs --script tools/shot.d/lazy_tp.mjs` checks the real game.
 
 ## Smoke scenario (`15_tex.mjs`)
 

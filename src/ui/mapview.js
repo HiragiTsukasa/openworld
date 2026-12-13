@@ -6,7 +6,7 @@
 import { G } from '../core/game.js';
 import { ui, el, icon, esc, injectCSS, onTap, iconButton } from './theme.js';
 import { POI_CATEGORIES, POI_TYPES, poiStyle, poiFound, blipCategory } from './poi.js';
-import { store, blipApi, blipPos, focusPos, mapExtent, drawRoads, drawLots, drawRoute, drawBadge, drawArrow } from './mapcore.js';
+import { store, blipApi, blipPos, focusPos, mapExtent, finishMapImage, drawRoads, drawLots, drawRoute, drawBadge, drawArrow } from './mapcore.js';
 
 const CSS = `
 .mg-mapview{background:#070b14;touch-action:none;overflow:hidden}
@@ -587,7 +587,12 @@ function draw() {
   const vz0 = toWorldZ(0) - 20;
   const vz1 = toWorldZ(V.h) + 20;
   ctx.setTransform(k, 0, 0, k, W / 2 - k * V.cx, H / 2 - k * V.cz);
-  const ext = mapExtent();
+  let ext = mapExtent();
+  if (ext.pending) {
+    // (the background build of the map image has not finished: the open map completes it)
+    finishMapImage();
+    ext = mapExtent();
+  }
   if (ext.image) {
     ctx.imageSmoothingEnabled = true;
     const img = ext.image;

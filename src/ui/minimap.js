@@ -469,6 +469,11 @@ function drawRadar() {
     // dim the map for the dark glass look
     ctx.fillStyle = 'rgba(8,12,24,.38)';
     ctx.fillRect(vx0, vz0, vx1 - vx0, vz1 - vz0);
+  } else if (ext.pending) {
+    // the map image is still being painted (the first seconds after the loading screen): roads
+    // and icons on plain dark glass
+    ctx.fillStyle = 'rgb(17,27,40)';
+    ctx.fillRect(vx0, vz0, vx1 - vx0, vz1 - vz0);
   } else {
     // flat test scenes: subtle 50 m grid
     ctx.strokeStyle = 'rgba(120,150,200,.12)';

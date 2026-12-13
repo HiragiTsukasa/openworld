@@ -71,8 +71,12 @@ export function focusPos(out) {
   return out;
 }
 
-/** world extent covered by G.world.mapImage → {x0, z0, x1, z1, image} */
-const ext = { x0: -500, z0: -500, x1: 500, z1: 500, image: null };
+/**
+ * world extent covered by G.world.mapImage → {x0, z0, x1, z1, image, pending}. `pending`: the
+ * image is still being painted in the background (real game, the first seconds after the loading
+ * screen): `image` is null — draw without the underlay — and the extent is already right.
+ */
+const ext = { x0: -500, z0: -500, x1: 500, z1: 500, image: null, pending: false };
 const tmpW = { x: 0, z: 0 };
 export function mapExtent() {
   const w = G.world;
@@ -82,8 +86,10 @@ export function mapExtent() {
   } catch (_) {
     img = null;
   }
-  ext.image = img && img.width > 0 ? img : null;
-  if (ext.image && w.mapToWorld) {
+  const usable = !!(img && img.width > 0);
+  ext.pending = usable && img.mgReady === false;
+  ext.image = usable && !ext.pending ? img : null;
+  if (usable && w.mapToWorld) {
     const a = w.mapToWorld(0, 0, tmpW);
     const x0 = a.x;
     const z0 = a.z;
@@ -100,6 +106,22 @@ export function mapExtent() {
     ext.x1 = ext.z1 = h;
   }
   return ext;
+}
+
+/**
+ * finishMapImage() → true when the map image is painted. For an explicit look at the map (the
+ * full map, the phone's map app): completes the background build synchronously (≤ 0.6 s once
+ * per session, usually nothing: the build ends a few seconds after the loading screen).
+ */
+export function finishMapImage() {
+  try {
+    const img = G.world && G.world.mapImage;
+    if (!img) return false;
+    if (img.mgReady === false && typeof img.mgFinish === 'function') img.mgFinish();
+    return img.mgReady !== false;
+  } catch (_) {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -9,12 +9,20 @@
 // into the image: place names are vector labels drawn by the radar / full map (src/ui), which
 // stay crisp at every zoom. `canvas.mgTile(x0, z0, metres, n, data)` renders crisp base-terrain
 // tiles for the full map's street zoom; `canvas.mgLayers()` lists the overlay layer names.
+//
+// In the real game nothing shows the map while the world loads or behind the title screen: the
+// build (about 2 s on a phone) runs as the sliced job 'world:map' after the first frame (held
+// until main.js releases the late jobs). Meanwhile `canvas.mgReady === false`: per-frame readers
+// (the radar) draw without the underlay; an explicit reader (the full map, the phone's map app)
+// calls `canvas.mgFinish()` first, which completes the image synchronously. Test mode (?test=1)
+// builds while loading, as before.
 
 import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import * as S from './surface.js';
-import { due } from './slice.js';
+import { due, sliceStart } from './slice.js';
+import { G } from '../core/game.js';
 
 const SIZE = CONFIG.WORLD_SIZE;
 const HALF = CONFIG.WORLD_HALF;
@@ -38,10 +46,20 @@ function smooth(a, b, x) {
   return t * t * (3 - 2 * t);
 }
 
+/** key / priority of the background build job (above the far streaming ring, below near chunks) */
+const JOB_KEY = 'world:map';
+const JOB_PRIORITY = 25;
+
 /**
  * createMap({lots: () => lots, net: () => roadnet, water(x, z, out)}) → map
- *   map.build()        generator rendering the base layer (yields every few rows)
- *   map.canvas()       the 2048² canvas (renders synchronously what is missing)
+ *   map.build()        generator rendering the base layer (yields every few rows). In the real
+ *                      game, before the game is ready, it only queues the job 'world:map' (on
+ *                      hold until the first frame was drawn) and returns
+ *   map.canvas()       the 2048² canvas. Renders synchronously what is missing — except while the
+ *                      background job is pending: then the canvas comes back as it is
+ *                      (`canvas.mgReady === false`, unpainted) and `canvas.mgFinish()` completes it
+ *   map.finish()       completes the image now (same as canvas.mgFinish())
+ *   map.ready          true once base + overlays are painted
  *   map.redraw()       recomposes base + layers
  *   map.addLayer(name, draw(ctx, m), order) / map.removeLayer(name)
  */
@@ -50,7 +68,12 @@ export function createMap(opts) {
   let canvas = null;
   let base = null;
   let built = false;
+  /** base + overlays are on the canvas */
+  let ready = false;
+  /** the one build in progress (boot drain, background job and synchronous finisher share it) */
   let iter = null;
+  /** true while the background job owns the build: canvas() does not force it */
+  let background = false;
   let colGrid = null; // 32 m colour grid kept for tiles
   let tileH = null;
   const tileWq = { level: -Infinity, dist: Infinity, kind: 0, width: 0 };
@@ -62,8 +85,40 @@ export function createMap(opts) {
     py: (z) => (z + HALF) * (MAP / SIZE),
   };
 
+  /**
+   * what worldmap.js drains while loading: the whole build in test mode; in the real game only
+   * the hand-over to the job queue
+   */
   function* build() {
     if (!hasDom) return;
+    if (!iter) iter = buildNow();
+    const jobs = G.jobs;
+    if (!ready && !G.ready && G.flags && !G.flags.test && jobs && typeof jobs.add === 'function' && typeof jobs.hold === 'function') {
+      if (!canvas) makeCanvas();
+      background = true;
+      // (held like the other late jobs of main.js until the first frame is out; this hold is set
+      // here because the job is queued long before main.js sets its own)
+      jobs.hold([JOB_KEY]);
+      jobs.add(
+        function* mapJob() {
+          try {
+            for (;;) {
+              sliceStart();
+              if (!iter || iter.next().done) break;
+              yield;
+            }
+          } finally {
+            background = false;
+          }
+        },
+        { priority: JOB_PRIORITY, key: JOB_KEY }
+      );
+      return;
+    }
+    yield* iter;
+  }
+
+  function* buildNow() {
     base = document.createElement('canvas');
     base.width = base.height = BASE;
     const bctx = base.getContext('2d');
@@ -230,6 +285,12 @@ export function createMap(opts) {
     // (the overlays in slices too: thousands of lots and road strokes)
     pending = redrawSliced();
     yield* pending;
+    setReady();
+  }
+
+  function setReady() {
+    ready = true;
+    if (canvas) canvas.mgReady = true;
   }
 
   /**
@@ -338,18 +399,36 @@ export function createMap(opts) {
     canvas.mgTile = tile;
     canvas.mgLayers = () => layers.map((l) => l.name);
     canvas.mgNoText = true;
+    /** false while the image is not painted yet (background build): do not draw it; mgFinish() completes it */
+    canvas.mgReady = ready;
+    canvas.mgFinish = finish;
+  }
+
+  /** completes the image synchronously (whatever a background build has left) → true when painted */
+  function finish() {
+    if (!hasDom) return false;
+    if (!canvas) makeCanvas();
+    if (!ready) {
+      if (!iter) iter = buildNow();
+      for (let n = 0; n < 1000000; n++) {
+        if (iter.next().done) break;
+      }
+      // (a build that failed half-way: whatever is there is composed once)
+      if (!ready) {
+        if (built) redraw();
+        setReady();
+      }
+      if (background && G.jobs && G.jobs.cancel) G.jobs.cancel(JOB_KEY);
+      background = false;
+    }
+    return ready;
   }
 
   function ensure() {
     if (!hasDom) return;
     if (!canvas) makeCanvas();
-    if (!built) {
-      if (!iter) iter = build();
-      for (let n = 0; n < 100000 && !built; n++) {
-        if (iter.next().done) break;
-      }
-      if (built) redraw();
-    }
+    // (the background job is on its way: per-frame readers get the canvas as it is)
+    if (!ready && !background) finish();
   }
 
   function drawWater(ctx) {
@@ -571,8 +650,12 @@ export function createMap(opts) {
       ensure();
       return canvas;
     },
+    finish,
     get built() {
       return built;
+    },
+    get ready() {
+      return ready;
     },
     redraw() {
       if (built) redraw();
