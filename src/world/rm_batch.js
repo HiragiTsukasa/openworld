@@ -19,6 +19,8 @@ const GROW = 1.25;
 const SHRINK_FILL = 0.4;
 /** ... to this multiple of the live data (never below its start size) */
 const SHRINK_ROOM = 1.6;
+/** a pool keeps its grown size at least this long (ms) */
+const SHRINK_DELAY_MS = 45000;
 
 export class VarBatch {
   /**
@@ -37,6 +39,7 @@ export class VarBatch {
     /** first growth target (0 = none): see roadmesh.js start capacities */
     this.growVerts = opts.growVerts || 0;
     this.growIndices = opts.growIndices || 0;
+    this.grewAt = -1e9;
     this.baseVerts = this.maxVerts;
     this.baseIndices = this.maxIndices;
     this.shrinks = 0;
@@ -104,6 +107,7 @@ export class VarBatch {
         this.maxVerts = v;
         this.maxIndices = i;
         this.grows++;
+        this.grewAt = performance.now();
       }
     }
     if (this.live >= this.maxInstances) {
@@ -156,6 +160,9 @@ export class VarBatch {
     const mesh = this.mesh;
     if (!mesh || (this.maxVerts <= this.baseVerts && this.maxIndices <= this.baseIndices)) return;
     if (this.usedVerts > this.maxVerts * SHRINK_FILL || this.usedIndices > this.maxIndices * SHRINK_FILL) return;
+    // (not right after a growth: hopping between a dense and a sparse district must not
+    // reallocate the pool every time)
+    if (performance.now() - this.grewAt < SHRINK_DELAY_MS) return;
     const v = Math.max(this.baseVerts, Math.ceil(this.usedVerts * SHRINK_ROOM));
     const i = Math.max(this.baseIndices, Math.ceil(this.usedIndices * SHRINK_ROOM));
     if (v > this.maxVerts * 0.8 && i > this.maxIndices * 0.8) return;

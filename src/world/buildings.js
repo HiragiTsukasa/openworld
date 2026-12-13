@@ -20,7 +20,7 @@ import { Bucket, Builder, glowGeometry, SHELL_POS_SCALE } from './bld_geom.js';
 import { SignAtlas } from './bld_atlas.js';
 import { planLot } from './bld_plan.js';
 import { detailBuilding, detailOpen } from './bld_detail.js';
-import { releaseOnUpload } from '../core/geomem.js';
+import { releaseOnUpload, releaseBatch } from '../core/geomem.js';
 import { shellBuilding, warningLights, createShellMaterial, createShellUniforms } from './bld_lod.js';
 import { LANDMARK_POI_TYPES, isLandmarkLot, districtStyle, FACADE_KEYS, FACADE_DEFAULTS, facadeKind } from './bld_shared.js';
 
@@ -1301,7 +1301,7 @@ function* buildFarPart(list) {
     if ((i & 63) === 63) yield;
   }
   // the batch is complete and never edited (chunks are shown / hidden per instance)
-  releaseOnUpload(batch.geometry, null, false);
+  releaseBatch(batch);
   farGroup.add(batch);
   farMeshes.push(batch);
 }

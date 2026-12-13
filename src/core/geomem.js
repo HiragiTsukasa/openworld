@@ -18,6 +18,7 @@
 // `hold(true)` suspends the mechanism for geometry created from then on (tests that hash vertex
 // data); `?geokeep=1` (flag `geokeep`) switches it off for a whole session.
 
+import { Box3, Sphere } from 'three';
 import { G } from './game.js';
 
 /** @type {Map<Function, any>} zero-length arrays per typed-array constructor */
@@ -88,9 +89,38 @@ export function releaseObject(root, keep) {
   });
 }
 
+/**
+ * releaseBatch(batchedMesh) — releaseOnUpload for the shared geometry of a complete, never
+ * edited THREE.BatchedMesh. Its per-geometry bounds (the per-instance frustum culling and the
+ * depth sort read them) are computed lazily from the vertex data: they are forced first.
+ * @param {any} batch
+ */
+export function releaseBatch(batch) {
+  if (!batch || !batch.geometry) return batch;
+  if (off()) return batch;
+  try {
+    const n = batch._geometryInfo ? batch._geometryInfo.length : 0;
+    const box = new Box3();
+    const sphere = new Sphere();
+    for (let i = 0; i < n; i++) {
+      if (batch._geometryInfo[i].active === false) continue;
+      batch.getBoundingBoxAt(i, box);
+      batch.getBoundingSphereAt(i, sphere);
+    }
+    if (batch.boundingBox === null) batch.computeBoundingBox();
+    if (batch.boundingSphere === null) batch.computeBoundingSphere();
+  } catch (_) {
+    // bounds could not be forced: keep the data (culling stays correct)
+    return batch;
+  }
+  releaseOnUpload(batch.geometry, null, false);
+  return batch;
+}
+
 export const geomem = {
   releaseOnUpload,
   releaseObject,
+  releaseBatch,
   /** hold(on) — while on, new geometry keeps its CPU arrays (tests) */
   hold(on) {
     state.held = !!on;

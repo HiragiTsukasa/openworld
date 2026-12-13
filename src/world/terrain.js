@@ -28,7 +28,7 @@ import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
 import * as S from './surface.js';
 import { createTerrainMaterials } from './terrainmat.js';
-import { releaseOnUpload } from '../core/geomem.js';
+import { releaseBatch } from '../core/geomem.js';
 
 const CHUNK = CONFIG.CHUNK;
 const HALF = CONFIG.WORLD_HALF;
@@ -567,7 +567,7 @@ function* buildFar() {
     farMesh.dispose();
   }
   // complete and never edited (a rebuild makes a new batch): the CPU copy goes after the upload
-  releaseOnUpload(batch.geometry, null, false);
+  releaseBatch(batch);
   farMesh = batch;
   root.add(farMesh);
   farH = nH;

@@ -694,16 +694,18 @@ function createBatches() {
   // Phones start at 40 % of that (a residential neighbourhood fills about a quarter: 23 MB of
   // pool, CPU and GPU each, were 78 % empty at the spawn) and jump to the full size in one step
   // when a dense district needs it; the pool shrinks back after leaving (VarBatch._shrink).
+  // (the five street pools only: 80 % of the bytes; the small pools follow the district, not the
+  // ring, and would grow and shrink at every other neighbourhood)
   const lean = G.quality && G.quality.touch ? 0.4 : 1;
-  const cap = (v, ipv, extra) =>
-    Object.assign({ verts: Math.ceil(v * k * lean), indices: Math.ceil(v * k * ipv * lean), growVerts: Math.ceil(v * k), growIndices: Math.ceil(v * k * ipv) }, extra);
-  opts[PART.ASPHALT] = cap(94000, 2.65);
-  opts[PART.WORN] = cap(87000, 2.35);
+  const cap = (v, ipv, extra, f = 1) =>
+    Object.assign({ verts: Math.ceil(v * k * f), indices: Math.ceil(v * k * ipv * f), growVerts: Math.ceil(v * k), growIndices: Math.ceil(v * k * ipv) }, extra);
+  opts[PART.ASPHALT] = cap(94000, 2.65, null, lean);
+  opts[PART.WORN] = cap(87000, 2.35, null, lean);
   opts[PART.CONCRETE] = cap(12000, 2.8);
   opts[PART.GRAVEL] = cap(10000, 2);
-  opts[PART.SIDEWALK] = cap(87000, 2.15);
-  opts[PART.CURB] = cap(88000, 2.3);
-  opts[PART.MARK] = cap(70000, 1.65, { renderOrder: 1 });
+  opts[PART.SIDEWALK] = cap(87000, 2.15, null, lean);
+  opts[PART.CURB] = cap(88000, 2.3, null, lean);
+  opts[PART.MARK] = cap(70000, 1.65, { renderOrder: 1 }, lean);
   opts[PART.STRUCT] = cap(40000, 2.9, { castShadow: true });
   opts[PART.METAL] = cap(36000, 2.1, { castShadow: true });
   opts[PART.FAR] = cap(13000, 2.8, { instances: 256 });
