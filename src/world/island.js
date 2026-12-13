@@ -9,6 +9,7 @@
 // coastal plain, with the mountains 無限岳 (720 m) three kilometres north of it.
 
 import { CONFIG } from '../core/config.js';
+import { due } from './slice.js';
 
 export const HALF = CONFIG.WORLD_HALF;
 
@@ -448,31 +449,43 @@ function edt1d(f, n, d, v, zz) {
  * exact Euclidean distance between cell centres, ±half a cell at the boundary.
  */
 export function signedDistance(mask, n, step) {
+  const it = signedDistanceSliced(mask, n, step);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** signedDistance as a generator (time-sliced loading): yields now and then, returns the field */
+export function* signedDistanceSliced(mask, n, step) {
   const INF = 1e20;
   const out = new Float32Array(n * n);
   const f = new Float64Array(n);
   const d = new Float64Array(n);
   const v = new Int32Array(n);
   const zz = new Float64Array(n + 1);
-  const pass = (inside) => {
+  const pass = function* (inside) {
     const g = new Float64Array(n * n);
     for (let i = 0; i < n * n; i++) g[i] = (mask[i] !== 0) === inside ? INF : 0;
     // columns
     for (let x = 0; x < n; x++) {
+      if ((x & 15) === 0 && due()) yield;
       for (let y = 0; y < n; y++) f[y] = g[y * n + x];
       edt1d(f, n, d, v, zz);
       for (let y = 0; y < n; y++) g[y * n + x] = d[y];
     }
     // rows
     for (let y = 0; y < n; y++) {
+      if ((y & 15) === 0 && due()) yield;
       for (let x = 0; x < n; x++) f[x] = g[y * n + x];
       edt1d(f, n, d, v, zz);
       for (let x = 0; x < n; x++) g[y * n + x] = d[x];
     }
     return g;
   };
-  const dIn = pass(true); // for inside cells: squared distance to the nearest outside cell
-  const dOut = pass(false);
+  const dIn = yield* pass(true); // for inside cells: squared distance to the nearest outside cell
+  const dOut = yield* pass(false);
+  if (due()) yield;
   for (let i = 0; i < n * n; i++) {
     out[i] = mask[i] !== 0 ? (Math.sqrt(dIn[i]) - 0.5) * step : -(Math.sqrt(dOut[i]) - 0.5) * step;
   }

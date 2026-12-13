@@ -64,6 +64,8 @@ export function polyBounds(poly, out) {
   return out;
 }
 
+const _rsd = { t: 0, x: 0, z: 0, d2: 0 };
+
 /**
  * rectSegDistance(cx, cz, hw, hd, ax, az, bx, bz) → distance between an axis-aligned rectangle
  * (centre, half sizes) and a segment (0 when they touch / overlap).
@@ -80,17 +82,17 @@ export function rectSegDistance(cx, cz, hw, hd, ax, az, bx, bz) {
   const dx = x1 - x0;
   const dz = z1 - z0;
   let hit = true;
-  const p = [-dx, dx, -dz, dz];
-  const q = [x0 + hw, hw - x0, z0 + hd, hd - z0];
   for (let i = 0; i < 4; i++) {
-    if (Math.abs(p[i]) < 1e-12) {
-      if (q[i] < 0) {
+    const pi = i === 0 ? -dx : i === 1 ? dx : i === 2 ? -dz : dz;
+    const qi = i === 0 ? x0 + hw : i === 1 ? hw - x0 : i === 2 ? z0 + hd : hd - z0;
+    if (Math.abs(pi) < 1e-12) {
+      if (qi < 0) {
         hit = false;
         break;
       }
     } else {
-      const r = q[i] / p[i];
-      if (p[i] < 0) {
+      const r = qi / pi;
+      if (pi < 0) {
         if (r > t1) {
           hit = false;
           break;
@@ -108,14 +110,13 @@ export function rectSegDistance(cx, cz, hw, hd, ax, az, bx, bz) {
   if (hit) return 0;
   // otherwise the minimum is reached at a segment end point or at a rectangle corner
   let best = Infinity;
-  const ends = [x0, z0, x1, z1];
-  for (let i = 0; i < 4; i += 2) {
-    const ox = Math.max(Math.abs(ends[i]) - hw, 0);
-    const oz = Math.max(Math.abs(ends[i + 1]) - hd, 0);
+  for (let i = 0; i < 2; i++) {
+    const ox = Math.max(Math.abs(i === 0 ? x0 : x1) - hw, 0);
+    const oz = Math.max(Math.abs(i === 0 ? z0 : z1) - hd, 0);
     const d = ox * ox + oz * oz;
     if (d < best) best = d;
   }
-  const tmp = { t: 0, x: 0, z: 0, d2: 0 };
+  const tmp = _rsd;
   for (let sx = -1; sx <= 1; sx += 2) {
     for (let sz = -1; sz <= 1; sz += 2) {
       closestOnSeg(sx * hw, sz * hd, x0, z0, x1, z1, tmp);

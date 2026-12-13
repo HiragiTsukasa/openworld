@@ -537,6 +537,99 @@ everything synchronously (teleports, tests).
 * `corridorAt` / `groundAt` are hash lookups (≈ 1 µs) and allocation-free.
 * Wide-area sampling (thousands of points spread over the island): `approxHeightAt` — no tile
   fills, ≈ 1 µs per call.
+* Boot (phone emulation, 4x CPU throttle): `world.init` + `roads.init` ≈ 6–7 s with the world
+  bake (≈ 15 s when the world is generated, 49 s before the perf-world pass); no step blocks the
+  main thread for more than ≈ 0.2 s. See "Island build" below.
+
+## Island build: pipeline, world bake, typed stores, fingerprint (perf-world)
+
+The island is a deterministic function of `CONFIG.WORLD_SEED`; saves and ~45 smoke scenarios pin
+world positions. Everything below is an optimisation that keeps the generated world **bit for
+bit** (heights, roads, lanes, sidewalks, lots, POIs, districts, map image).
+
+**Pipeline of `world.init`** (async, time-sliced: steps of ≈ 8 ms through `G.jobs` / `slice.js`,
+the loading text keeps moving; `roads.init` is async and sliced as well):
+
+| phase | what | where it runs |
+|---|---|---|
+| heights | macro grids (coast / lake distance, region channels), the 2049² height grid in bands of 64 rows, rivers / lake / ponds, district grid | ≤ 4 blob workers (`hf_pool.js`, `hf_worker.js`; bundled as a string by `build.mjs`) + the main thread; the result never depends on the workers (`?hfw=0` switches them off) |
+| roads + lots | the planned network with vertical profiles ("stage 1"), then strips / junction polygons / control / indices ("final geometry"), then the lots | main thread — with the world bake stage 1 and the lots are **restored**, and that job runs while the workers compute the heights |
+| pois, map | POIs, spawn point, base layer of the map image | main thread, after the heights |
+
+`G.world.genInfo` (diagnostics): `{workers, ready, bands, workerBands, main: {prep, band, waited},
+worker: {prep, band}, macro: 'worker' | 'main', ms: {heights, roadnet, lots, pois, map}` (wall time
+per phase; with the bake `roadnet` is only what was left to do after the heights), `busy: {…}`
+(time inside the steps of each phase — phases overlap with the bake), `slow: [{step, at, ms}]`
+(longest uninterrupted steps), `bake: {used, reason, ms, net, lots, district}}`.
+`G.roads.lazyInfo()` → lane / sidewalk store statistics.
+
+**World bake** (`src/world/bake.js`, data in `src/world/worldbake_data.js`, ≈ 2.4 MB of base64
+deflate in the page). Recorded once from a real Chromium run and embedded; restored at boot
+instead of generated (≈ −8 s of main-thread work on a phone):
+
+* sections: `net` = the network after stage 1 (nodes, segments + attribute sets, centre lines
+  with heights — bit-exact doubles), `lots` = the finished lot list, `district` = the district
+  grid. Everything else (strips, junction geometry, indices, lanes, sidewalks, POIs, the map)
+  is derived at run time **from the restored values**, so the world is self-consistent on every
+  JS engine and identical to the generated one where it was recorded.
+* `npm run bake` (= `node tools/worldbake.mjs`): builds, boots `dist/dev.html` in headless
+  Chromium in capture mode (`globalThis.__WORLD_BAKE_CAPTURE`), writes the data file, builds
+  again. The capture proves itself: the restored object graph must equal the live one (same
+  keys, key order, object sharing; numbers by `Object.is`). `node tools/worldbake.mjs --check`
+  reports whether the committed bake is current.
+* **Staleness**: the data file stores a hash of the generator sources (minified, so comments
+  and formatting do not count) + the `CONFIG` values they read — list in
+  `tools/worldbake.hash.mjs` (`core/rng.js`, `world/{island, heightfield, wnoise, geo2d,
+  roadgraph, roadplan, roadnet, segstore, lots, worldmap, bake}.js`). `npm run build` leaves a
+  stale bake out, prints a warning, and the game generates the world at boot as before (slower,
+  same world). **After changing one of those files run `npm run bake` and commit the data
+  file**; smoke `10_world` fails while the bake is not in use.
+* Not used (the generators run instead): no / stale bake, another seed (`?seed=`), `?bake=0`,
+  no `DecompressionStream`, a big-endian machine, any error while restoring. `net` and `lots`
+  are only used together.
+* Node runs of the world modules (`tools/worldhash.mjs` without `--bake`) set
+  `globalThis.__WORLD_BAKE_OFF`: the bake holds Chromium's floats, Node's own generator differs
+  from it in the last bits of some `Math` functions.
+
+**Typed geometry stores** (the object-per-point arrays are gone; ≈ 80 MB less JS heap):
+
+* `net.store` (`SegStore`, `segstore.js`): centre lines `PX / PY / PZ` (Float64), `PC`
+  (Float32 arc length), `pSeg`, ranges `pOff[id] … pOff[id + 1]`; strips `SX SY SZ SS STX STZ SNX
+  SNZ`, `sSeg`, `sOff`. **`seg.points`, `seg.cum`, `seg.strip` are getters** that build the
+  classic arrays on demand and keep the 256 most recently used: treat them as read-only
+  snapshots and do not hold on to them; loops over many segments should read the store.
+* `G.roads`: `lane.points` / `lane.cum` and the sidewalk edges' `points` / `cum` are getters
+  too (1536 cached views per set); heights are snapped lazily per lane / edge and re-snapped
+  after `world:heights`.
+* `net.corridor`, `net.edges` (CSR grids: `{inv, cx0, cx1, cz0, cz1, nz, start, items}`, see
+  `csrCell`) replace the former `GridHash` buckets — same cells, same per-cell order, so every
+  nearest-road search visits the same candidates in the same order. `net.flat`: the terrain
+  flattening index (SoA centre lines + per-chunk piece lists + 16 m cells).
+* Scattered `heightAt` queries evaluate only the three lattice vertices of their triangle
+  (sparse tiles, promoted to a full 65² tile after 900 vertices); whole tiles are filled by
+  `roadFlattenTile` / `LotPads.applyTile` over the lattice (≈ 0.7 ms per tile at 1x).
+
+**Fingerprint** (`tools/worldhash.mjs`, hashes in `tools/worldhash.fp.js`): reduces the whole
+generated world to ≈ 200 hashes (heights on a 64 m grid + 5 000 seeded points, every node /
+segment / lane / sidewalk, lots, POIs, districts, water, sites, map image, test spots).
+
+```
+node tools/worldhash.mjs --out base                 # Node run of the world modules (~15 s)
+node tools/worldhash.mjs --compare base.json        # exit 1 + the differing fields on any change
+node tools/worldhash.mjs --browser --out b          # real boot of dist/dev.html (adds map + spots)
+node tools/worldhash.mjs --browser --compare b.json           # with the bake
+node tools/worldhash.mjs --browser --nobake --compare b.json  # generated at run time — must match too
+```
+
+Record a fingerprint before touching the generators and compare after: an optimisation must
+reproduce it exactly (Node and Chromium each against their own baseline — the two engines agree
+on every discrete field but not on the last bits of float geometry). A deliberate change of the
+world needs a new bake.
+
+**Writing generator code**: long loops yield on `due()` (`slice.js`; the driver calls
+`sliceStart()` before every step) instead of on fixed counts; where the yields fall must never
+change a result. The final geometry of the network must not read the terrain (it runs before
+the heights exist when the bake is used) — heights belong to stage 1.
 
 ## Finding test positions (`src/world/testspots.js`)
 

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { bakeState } from './tools/worldbake.hash.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(ROOT, 'src');
@@ -22,8 +23,64 @@ function kb(bytes) {
   return (bytes / 1024).toFixed(1).padStart(9) + ' kB';
 }
 
-async function bundle(dev) {
+/**
+ * The height-synthesis worker (src/world/hf_worker.js) as one self-contained script. It is
+ * embedded as a string (see workerSourcePlugin) and started from a Blob, so the page still
+ * loads nothing.
+ */
+async function bundleWorker(dev) {
   const result = await build({
+    entryPoints: [path.join(SRC, 'world', 'hf_worker.js')],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2020'],
+    charset: 'utf8',
+    legalComments: 'none',
+    minify: !dev,
+    treeShaking: true,
+    define: { __DEV__: dev ? 'true' : 'false' },
+    logLevel: 'warning',
+  });
+  return result.outputFiles[0].text;
+}
+
+/** replaces src/world/hf_worker_src.js (a null stub in the repository) with the worker bundle */
+function workerSourcePlugin(code) {
+  return {
+    name: 'hf-worker-source',
+    setup(b) {
+      b.onLoad({ filter: /[\\/]world[\\/]hf_worker_src\.js$/ }, () => ({
+        contents: 'export const HF_WORKER_SRC = ' + JSON.stringify(code) + ';',
+        loader: 'js',
+      }));
+    },
+  };
+}
+
+/**
+ * The world bake (src/world/worldbake_data.js, recorded by `npm run bake`) is only embedded when
+ * it was recorded from the current generator sources; a stale one is replaced by `null` and the
+ * game generates the world at run time (slower boot, same world).
+ */
+function worldBakePlugin(fresh) {
+  return {
+    name: 'world-bake',
+    setup(b) {
+      if (fresh) return;
+      b.onLoad({ filter: /[\\/]world[\\/]worldbake_data\.js$/ }, () => ({
+        contents: 'export const WORLD_BAKE = null;',
+        loader: 'js',
+      }));
+    },
+  };
+}
+
+async function bundle(dev, bakeFresh) {
+  const worker = await bundleWorker(dev);
+  const result = await build({
+    plugins: [workerSourcePlugin(worker), worldBakePlugin(bakeFresh)],
     entryPoints: [path.join(SRC, 'main.js')],
     bundle: true,
     write: false,
@@ -79,7 +136,11 @@ async function main() {
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
   fs.mkdirSync(DIST, { recursive: true });
 
-  const [devCode, relCode] = await Promise.all([bundle(true), bundle(false)]);
+  const bake = bakeState(ROOT);
+  if (!bake.fresh) {
+    console.warn('  WARNING: the world bake is ' + (bake.have ? 'STALE (recorded from ' + bake.have + ', sources are ' + bake.hash + ')' : 'missing') + ': built WITHOUT it — the island is generated at boot (≈ +9 s on a phone). Run `npm run bake`.');
+  }
+  const [devCode, relCode] = await Promise.all([bundle(true, bake.fresh), bundle(false, bake.fresh)]);
   const dev = escapeInlineScript(devCode);
   const rel = escapeInlineScript(relCode);
 

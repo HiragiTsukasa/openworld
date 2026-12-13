@@ -22,6 +22,9 @@ import { RNG } from '../core/rng.js';
 import * as HF from './heightfield.js';
 import { planRoads } from './roadplan.js';
 import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, GridHash } from './geo2d.js';
+import { SegStore, buildCsrGridSliced, csrCell } from './segstore.js';
+import { due } from './slice.js';
+import { BakeWriter, BakeReader, packObjects, unpackColumns, encI32, decI32, encLines, decLines, assertJson, firstDifference, capturing, record, bakeInfo } from './bake.js';
 import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
@@ -147,23 +150,130 @@ function relaxCurves(pts, rmin) {
     } else k++;
   }
   const n2 = p.length;
-  for (let it = 0; it < 400 && n2 >= 3; it++) {
+  if (n2 < 3) return p;
+  // Gauss–Seidel sweeps (each vertex sees its already-moved predecessor). A vertex is only
+  // re-tested when one of its three inputs changed since its last test — vertex k − 1 in this
+  // sweep, k or k + 1 in the previous one; otherwise the verdict ("stays") is the same, so the
+  // sweeps give exactly the result of testing every vertex every time.
+  const X = new Float64Array(n2);
+  const Z = new Float64Array(n2);
+  for (let k = 0; k < n2; k++) {
+    X[k] = p[k].x;
+    Z[k] = p[k].z;
+  }
+  let prev = new Uint8Array(n2 + 1).fill(1);
+  let cur = new Uint8Array(n2 + 1);
+  for (let it = 0; it < 400; it++) {
     let moved = false;
     for (let k = 1; k < n2 - 1; k++) {
-      const a = p[k - 1];
-      const b = p[k];
-      const c = p[k + 1];
-      const area2 = Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+      if (!(cur[k - 1] | prev[k] | prev[k + 1])) continue;
+      const ax = X[k - 1];
+      const az = Z[k - 1];
+      const bx = X[k];
+      const bz = Z[k];
+      const cx = X[k + 1];
+      const cz = Z[k + 1];
+      const area2 = Math.abs((bx - ax) * (cz - az) - (bz - az) * (cx - ax));
       if (area2 < 1e-6) continue;
-      const R = (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(c.x - b.x, c.z - b.z) * Math.hypot(a.x - c.x, a.z - c.z)) / (2 * area2);
+      const R = (Math.hypot(bx - ax, bz - az) * Math.hypot(cx - bx, cz - bz) * Math.hypot(ax - cx, az - cz)) / (2 * area2);
       if (R >= rmin) continue;
-      b.x += ((a.x + c.x) * 0.5 - b.x) * 0.5;
-      b.z += ((a.z + c.z) * 0.5 - b.z) * 0.5;
+      X[k] = bx + ((ax + cx) * 0.5 - bx) * 0.5;
+      Z[k] = bz + ((az + cz) * 0.5 - bz) * 0.5;
+      cur[k] = 1;
       moved = true;
     }
     if (!moved) break;
+    const t = prev;
+    prev = cur;
+    cur = t;
+    cur.fill(0);
+  }
+  for (let k = 1; k < n2 - 1; k++) {
+    p[k].x = X[k];
+    p[k].z = Z[k];
   }
   return p;
+}
+
+/**
+ * A road segment. `points` / `cum` / `strip` are plain arrays while the network is being built;
+ * once it is finished they move into the typed arrays of the SegStore (`net.store`) and these
+ * accessors hand out read-only snapshots built on demand (see segstore.js).
+ */
+class Seg {
+  constructor() {
+    this._pts = null;
+    this._cum = null;
+    this._strip = null;
+    this._store = null;
+    // every field of mkSeg, in its order: the objects keep one compact shape (properties added
+    // one by one through Object.assign would turn each segment into a hash table)
+    this.id = 0;
+    this.a = null;
+    this.b = null;
+    this.type = '';
+    this.cls = '';
+    this.lanes = 0;
+    this.laneWidth = 0;
+    this.median = 0;
+    this.shoulder = 0;
+    this.width = 0;
+    this.half = 0;
+    this.speedLimit = 0;
+    this.sidewalk = false;
+    this.sidewalkWidth = 0;
+    this.oneWay = false;
+    this.parking = false;
+    this.divided = false;
+    this.name = '';
+    this.district = null;
+    this.ramp = false;
+    this.cul = false;
+    this.gradeSep = false;
+    this.exclusive = false;
+    this.traffic = true;
+    this.maxGrade = 0;
+    this.bridge = false;
+    this.bridgeKind = null;
+    this.bridgeName = '';
+    this.length = 0;
+    this.cutA = 0;
+    this.cutB = 0;
+    this.flatten = true;
+    this.lanesFwd = null;
+    this.lanesBack = null;
+    this.attrs = null;
+  }
+
+  /** [{x, y, z}] centre polyline a → b (node to node) with heights */
+  get points() {
+    const v = this._pts;
+    return v !== null ? v : this._store !== null ? this._store.points(this.id) : null;
+  }
+
+  set points(v) {
+    this._pts = v;
+  }
+
+  /** Float32Array: station (arc length) of every centre-line point */
+  get cum() {
+    const v = this._cum;
+    return v !== null ? v : this._store !== null ? this._store.cum(this.id) : null;
+  }
+
+  set cum(v) {
+    this._cum = v;
+  }
+
+  /** [{x, y, z, s, tx, tz, nx, nz}] between the intersections; (nx, nz) = mitred right normal */
+  get strip() {
+    const v = this._strip;
+    return v !== null ? v : this._store !== null ? this._store.strip(this.id) : null;
+  }
+
+  set strip(v) {
+    this._strip = v;
+  }
 }
 
 function mkSeg(net, a, b, at, pts2d) {
@@ -184,7 +294,7 @@ function mkSeg(net, a, b, at, pts2d) {
     if (l > 7.9) k--;
   }
   const width = at.width;
-  const s = {
+  const s = Object.assign(new Seg(), {
     id: net.segments.length, a, b,
     type: at.type,
     /** finer class: expressway / ramp / arterial / street / narrow / alley / rural / mountain / dirt / runway / taxiway */
@@ -224,7 +334,7 @@ function mkSeg(net, a, b, at, pts2d) {
     flatten: true,
     lanesFwd: [], lanesBack: [],
     attrs: at,
-  };
+  });
   net.segments.push(s);
   a.segments.push(s);
   b.segments.push(s);
@@ -305,10 +415,11 @@ function cornerPoint(n, A, B, ha, hb, out) {
   return out;
 }
 
-function computeNodeArms(net, list) {
+function* computeNodeArms(net, list) {
   const tmp = { x: 0, z: 0, straight: false };
   const nodes = list || net.nodes;
   for (let ni = 0; ni < nodes.length; ni++) {
+    if (due()) yield;
     const n = nodes[ni];
     const arms = [];
     for (let k = 0; k < n.segments.length; k++) {
@@ -524,8 +635,9 @@ function nodeMinFromLow(seg, low) {
  */
 const MAX_SHIFT = 9;
 const MAX_SHIFT_RURAL = 24;
-function relaxNodes(segments, iterations) {
+function* relaxNodes(segments, iterations) {
   for (let it = 0; it < iterations; it++) {
+    if (due()) yield;
     let worst = 0;
     for (const s of segments) {
       const L = Math.max(s.length - s.cutA - s.cutB - 3, s.length * 0.4, 1);
@@ -771,7 +883,7 @@ function splitSegment(net, seg, cuts) {
 }
 
 function mkSegRaw(net, a, b, proto, pts) {
-  const s = Object.assign({}, proto);
+  const s = Object.assign(new Seg(), proto);
   s.id = net.segments.length;
   s.a = a;
   s.b = b;
@@ -793,9 +905,10 @@ function mkSegRaw(net, a, b, proto, pts) {
 // strips, polygons, crosswalks, control
 // ------------------------------------------------------------------------------------------------
 
-function buildStrips(net) {
+function* buildStrips(net) {
   const p = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
   for (const seg of net.segments) {
+    if (due()) yield;
     const s0 = seg.cutA;
     const s1 = Math.max(s0 + 0.5, seg.length - seg.cutB);
     const raw = [];
@@ -863,8 +976,9 @@ function buildStrips(net) {
   }
 }
 
-function buildNodePolys(net, rng) {
+function* buildNodePolys(net, rng) {
   for (const n of net.nodes) {
+    if (due()) yield;
     const arms = n.arms;
     const m = arms.length;
     let radius = 0;
@@ -950,9 +1064,10 @@ function buildNodePolys(net, rng) {
   }
 }
 
-function assignControl(net, rng) {
+function* assignControl(net, rng) {
   const intersections = [];
   for (const n of net.nodes) {
+    if (due()) yield;
     const arms = n.arms;
     const m = arms.length;
     n.signalOffset = Math.floor(rng.range(0, 38));
@@ -1035,48 +1150,253 @@ function flatHalf(seg) {
   return seg.half + seg.sidewalkWidth + (seg.sidewalk ? FLAT_MARGIN : 1.2);
 }
 
-function buildIndices(net) {
-  const corridor = new GridHash(32);
-  const edges = new GridHash(64);
-  const flat = new GridHash(32);
-  for (const seg of net.segments) {
-    const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
-    const strip = seg.strip;
-    for (let k = 0; k < strip.length - 1; k++) {
-      const a = strip[k];
-      const b = strip[k + 1];
-      corridor.insert(Math.min(a.x, b.x) - reach, Math.min(a.z, b.z) - reach, Math.max(a.x, b.x) + reach, Math.max(a.z, b.z) + reach, { seg, k, node: null });
-    }
-    const pts = seg.points;
-    const fr = flatHalf(seg) + FLAT_BLEND + 1;
-    for (let k = 0; k < pts.length - 1; k++) {
-      const a = pts[k];
-      const b = pts[k + 1];
-      const item = { seg, k };
-      edges.insert(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), item);
-      if (seg.flatten) flat.insert(Math.min(a.x, b.x) - fr, Math.min(a.z, b.z) - fr, Math.max(a.x, b.x) + fr, Math.max(a.z, b.z) + fr, item);
-    }
+function* buildIndices(net) {
+  // ---- the geometry is final: move it into typed arrays (seg.points / cum / strip become views)
+  const segs = net.segments;
+  yield;
+  const st = new SegStore(segs);
+  net.store = st;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    seg._store = st;
+    seg._pts = null;
+    seg._cum = null;
+    seg._strip = null;
   }
+  yield;
+  // ---- corridor grid (32 m cells): strip pieces (item = index of the piece's first strip
+  // point) and junction areas (item = −1 − node index), strips first
+  net.corridor = yield* buildCsrGridSliced(32, (emit) => {
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
+      for (let q = st.sOff[i], e = st.sOff[i + 1] - 1; q < e; q++) {
+        const ax = st.SX[q];
+        const az = st.SZ[q];
+        const bx = st.SX[q + 1];
+        const bz = st.SZ[q + 1];
+        emit(Math.min(ax, bx) - reach, Math.min(az, bz) - reach, Math.max(ax, bx) + reach, Math.max(az, bz) + reach, q);
+      }
+    }
+    for (let ni = 0; ni < net.nodes.length; ni++) {
+      const n = net.nodes[ni];
+      let minX = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxZ = -Infinity;
+      const grow = (poly) => {
+        polyBounds(poly, _b);
+        if (_b.minX < minX) minX = _b.minX;
+        if (_b.minZ < minZ) minZ = _b.minZ;
+        if (_b.maxX > maxX) maxX = _b.maxX;
+        if (_b.maxZ > maxZ) maxZ = _b.maxZ;
+      };
+      if (n.poly) grow(n.poly);
+      for (let k = 0; k < n.corners.length; k++) if (n.corners[k].poly) grow(n.corners[k].poly);
+      if (minX <= maxX) emit(minX, minZ, maxX, maxZ, -1 - ni);
+    }
+  });
+  // ---- centre-line grid (64 m cells): item = index of the piece's first centre-line point
+  net.edges = yield* buildCsrGridSliced(64, (emit) => {
+    for (let i = 0; i < segs.length; i++) {
+      for (let q = st.pOff[i], e = st.pOff[i + 1] - 1; q < e; q++) {
+        const ax = st.PX[q];
+        const az = st.PZ[q];
+        const bx = st.PX[q + 1];
+        const bz = st.PZ[q + 1];
+        emit(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), q);
+      }
+    }
+  });
+  net.flat = yield* buildFlatIndex(net);
+  yield* trimCorners(net);
+  yield;
+  compactArrays(net);
+}
+
+/**
+ * The junction arrays were grown by push() and carry up to twice their length as spare
+ * capacity: replace each by an exact-size copy (same values; arrays referenced from two places
+ * stay shared).
+ */
+function compactArrays(net) {
+  const done = new Map();
+  const fit = (a) => {
+    if (!Array.isArray(a)) return a;
+    let c = done.get(a);
+    if (!c) {
+      c = a.slice();
+      done.set(a, c);
+      done.set(c, c);
+    }
+    return c;
+  };
   for (const n of net.nodes) {
-    let minX = Infinity;
-    let minZ = Infinity;
-    let maxX = -Infinity;
-    let maxZ = -Infinity;
-    const grow = (poly) => {
-      polyBounds(poly, _b);
-      if (_b.minX < minX) minX = _b.minX;
-      if (_b.minZ < minZ) minZ = _b.minZ;
-      if (_b.maxX > maxX) maxX = _b.maxX;
-      if (_b.maxZ > maxZ) maxZ = _b.maxZ;
-    };
-    if (n.poly) grow(n.poly);
-    for (let k = 0; k < n.corners.length; k++) if (n.corners[k].poly) grow(n.corners[k].poly);
-    if (minX <= maxX) corridor.insert(minX, minZ, maxX, maxZ, { seg: null, k: 0, node: n });
+    n.segments = fit(n.segments);
+    n.arms = fit(n.arms);
+    n.corners = fit(n.corners);
+    if (n.poly) n.poly = fit(n.poly);
+    if (n.crosswalks) n.crosswalks = fit(n.crosswalks);
+    for (const c of n.corners) {
+      if (c.poly) c.poly = fit(c.poly);
+      if (c.kerb) c.kerb = fit(c.kerb);
+      if (c.arc) c.arc = fit(c.arc);
+    }
   }
-  net.corridorHash = corridor;
-  net.edgeHash = edges;
-  net.flatHash = flat;
-  trimCorners(net);
+}
+
+// ---- terrain flattening index ---------------------------------------------------------------
+//
+// roadFlatten is the hottest function of the world (every lattice vertex of every height tile
+// goes through it), so the centre lines of the flattening roads live in flat typed arrays:
+//
+//   px / pz / py   every point of every `flatten` segment, in segment order
+//   segOf          index into sHalf / sFh (half roadway width, flatHalf) per point
+//   piece p        the centre line piece p → p + 1 (valid when both points belong to one segment)
+//   cStart / cItems  per chunk (64 × 64): the pieces whose influence box touches the chunk, ascending
+//
+// "Piece order" (segment order, then along the segment) is the tie-break order of the search:
+// the first piece with the smallest distance wins, exactly as the former per-cell object buckets
+// did. A piece can only change the result within flatHalf + FLAT_BLEND of its centre line, so any
+// candidate set that contains those pieces — visited in ascending order — gives the same answer.
+
+const FLAT_CELL = 16;
+const FLAT_CELLS = 16; // per chunk side (CHUNK / FLAT_CELL)
+const FLAT_EPS = 0.01;
+
+function* buildFlatIndex(net) {
+  const CHUNK = CONFIG.CHUNK;
+  const HALF = CONFIG.WORLD_HALF;
+  const NC = Math.round(CONFIG.WORLD_SIZE / CHUNK);
+  const st = net.store;
+  let np = 0;
+  let ns = 0;
+  for (const seg of net.segments) {
+    if (!seg.flatten) continue;
+    np += st.pOff[seg.id + 1] - st.pOff[seg.id];
+    ns++;
+  }
+  const px = new Float64Array(np + 1);
+  const pz = new Float64Array(np + 1);
+  const py = new Float64Array(np + 1);
+  const segOf = ns < 65535 ? new Uint16Array(np + 1) : new Uint32Array(np + 1);
+  const sHalf = new Float64Array(ns + 1);
+  const sFh = new Float64Array(ns + 1);
+  let o = 0;
+  let si = 0;
+  for (const seg of net.segments) {
+    if (!seg.flatten) continue;
+    sHalf[si] = seg.half;
+    sFh[si] = flatHalf(seg);
+    for (let q = st.pOff[seg.id], e = st.pOff[seg.id + 1]; q < e; q++) {
+      px[o] = st.PX[q];
+      pz[o] = st.PZ[q];
+      py[o] = st.PY[q];
+      segOf[o] = si;
+      o++;
+    }
+    si++;
+  }
+  segOf[np] = ns; // sentinel: the last point starts no piece
+  yield;
+  // chunk lists (two passes: count, fill)
+  const cStart = new Uint32Array(NC * NC + 1);
+  const range = (p, out) => {
+    const R = sFh[segOf[p]] + FLAT_BLEND + FLAT_EPS;
+    const minX = Math.min(px[p], px[p + 1]) - R + HALF;
+    const maxX = Math.max(px[p], px[p + 1]) + R + HALF;
+    const minZ = Math.min(pz[p], pz[p + 1]) - R + HALF;
+    const maxZ = Math.max(pz[p], pz[p + 1]) + R + HALF;
+    // a chunk's lattice includes its far edge (x0 + CHUNK): closed boxes on both sides
+    out[0] = Math.max(0, Math.ceil(minX / CHUNK) - 1);
+    out[1] = Math.min(NC - 1, Math.floor(maxX / CHUNK));
+    out[2] = Math.max(0, Math.ceil(minZ / CHUNK) - 1);
+    out[3] = Math.min(NC - 1, Math.floor(maxZ / CHUNK));
+  };
+  const r = [0, 0, 0, 0];
+  for (let p = 0; p < np; p++) {
+    if (segOf[p] !== segOf[p + 1]) continue;
+    range(p, r);
+    for (let cx = r[0]; cx <= r[1]; cx++) for (let cz = r[2]; cz <= r[3]; cz++) cStart[cx * NC + cz + 1]++;
+  }
+  for (let i = 0; i < NC * NC; i++) cStart[i + 1] += cStart[i];
+  yield;
+  const cItems = new Uint32Array(cStart[NC * NC]);
+  const fill = new Uint32Array(NC * NC);
+  for (let p = 0; p < np; p++) {
+    if (segOf[p] !== segOf[p + 1]) continue;
+    range(p, r);
+    for (let cx = r[0]; cx <= r[1]; cx++) {
+      for (let cz = r[2]; cz <= r[3]; cz++) {
+        const c = cx * NC + cz;
+        cItems[cStart[c] + fill[c]++] = p;
+      }
+    }
+  }
+  // point queries: per chunk a FLAT_CELLS² grid of cells, each a list of piece RUNS (consecutive
+  // pieces of one centre line, packed as first << 8 | count) in ascending order
+  const M = FLAT_CELLS;
+  const MM = M * M;
+  const inv = 1 / FLAT_CELL;
+  const chunkSlot = new Int16Array(NC * NC).fill(-1);
+  let used = 0;
+  for (let c = 0; c < NC * NC; c++) if (cStart[c + 1] > cStart[c]) chunkSlot[c] = used++;
+  const counts = new Uint32Array(used * (MM + 1));
+  const base = new Uint32Array(used + 1);
+  const last = new Int32Array(MM);
+  const len = new Uint16Array(MM);
+  let runs = null;
+  for (let pass = 0; pass < 2; pass++) {
+    if (pass === 1) runs = new Uint32Array(base[used]);
+    for (let c = 0; c < NC * NC; c++) {
+      const slot = chunkSlot[c];
+      if (slot < 0) continue;
+      if (due()) yield;
+      const cx = (c / NC) | 0;
+      const x0 = cx * CHUNK - HALF;
+      const z0 = (c - cx * NC) * CHUNK - HALF;
+      const so = slot * (MM + 1);
+      last.fill(-2);
+      len.fill(0);
+      for (let i = cStart[c]; i < cStart[c + 1]; i++) {
+        const p = cItems[i];
+        const R = sFh[segOf[p]] + FLAT_BLEND + FLAT_EPS;
+        let i0 = Math.floor((Math.min(px[p], px[p + 1]) - R - x0) * inv);
+        let i1 = Math.floor((Math.max(px[p], px[p + 1]) + R - x0) * inv);
+        let j0 = Math.floor((Math.min(pz[p], pz[p + 1]) - R - z0) * inv);
+        let j1 = Math.floor((Math.max(pz[p], pz[p + 1]) + R - z0) * inv);
+        if (i0 < 0) i0 = 0;
+        if (j0 < 0) j0 = 0;
+        if (i1 > M - 1) i1 = M - 1;
+        if (j1 > M - 1) j1 = M - 1;
+        for (let ix = i0; ix <= i1; ix++) {
+          for (let iz = j0; iz <= j1; iz++) {
+            const k = ix * M + iz;
+            if (last[k] === p - 1 && len[k] > 0 && (pass === 0 ? len[k] < 255 : (runs[base[slot] + counts[so + k] + len[k] - 1] & 255) < 255)) {
+              if (pass === 0) len[k]++;
+              else runs[base[slot] + counts[so + k] + len[k] - 1]++;
+            } else if (pass === 0) {
+              counts[so + k + 1]++;
+              len[k] = 1;
+            } else {
+              runs[base[slot] + counts[so + k] + len[k]] = (p << 8) | 1;
+              len[k]++;
+            }
+            last[k] = p;
+          }
+        }
+      }
+      if (pass === 0) {
+        // counts → cell starts (relative to the chunk's base)
+        for (let k = 0; k < MM; k++) counts[so + k + 1] += counts[so + k];
+        base[slot + 1] = base[slot] + counts[so + MM];
+      }
+    }
+  }
+  let maxRel = 0;
+  for (let i = 0; i < counts.length; i++) if (counts[i] > maxRel) maxRel = counts[i];
+  const cellStart = maxRel < 65536 ? Uint16Array.from(counts) : counts;
+  return { px, pz, py, segOf, sHalf, sFh, cStart, cItems, NC, CHUNK, HALF, chunkSlot, base, cellStart, runs };
 }
 
 /**
@@ -1084,7 +1404,7 @@ function buildIndices(net) {
  * covers another road ≥ 4 m below without a registered crossing become viaduct decks, so the
  * ground keeps the lower road and both stay drivable.
  */
-function liftOverlaps(net) {
+function* liftOverlaps(net) {
   const box = (s) => {
     let x0 = Infinity;
     let z0 = Infinity;
@@ -1101,6 +1421,7 @@ function liftOverlaps(net) {
   const others = net.segments.filter((o) => !o.bridge && !o.gradeSep).map((o) => ({ o, b: box(o) }));
   for (const s of net.segments) {
     if (s.bridge || !s.gradeSep || s.length > 400) continue;
+    if (due()) yield;
     const b = box(s);
     const r = s.half + 1;
     let lift = false;
@@ -1169,8 +1490,9 @@ function cornerClear(net, n, cp, nOuter) {
  * / 0.25) until clear, or dropped. Runs once the corridor hash exists (the hash buckets cover
  * the original, larger polygon).
  */
-function trimCorners(net) {
+function* trimCorners(net) {
   for (const n of net.nodes) {
+    if (due()) yield;
     for (const c of n.corners) {
       if (!c.poly || !c.kerb) continue;
       if (cornerClear(net, n, c.poly, 3)) continue;
@@ -1233,12 +1555,15 @@ export function corridorAt(net, x, z, out, refY) {
   out.lateral = 0;
   out.y = 0;
   out.bridge = false;
-  const bucket = net.corridorHash.at(x, z);
-  if (!bucket) return out;
+  const grid = net.corridor;
+  const cell = csrCell(grid, x, z);
+  if (cell < 0) return out;
+  const st = net.store;
+  const items = grid.items;
   const useRef = refY !== undefined && refY === refY;
   let bestScore = -Infinity;
-  for (let i = 0; i < bucket.length; i++) {
-    const item = bucket[i];
+  for (let i = grid.start[cell], end = grid.start[cell + 1]; i < end; i++) {
+    const item = items[i];
     let kind = 0;
     let y = 0;
     let seg = null;
@@ -1246,8 +1571,8 @@ export function corridorAt(net, x, z, out, refY) {
     let lat = 0;
     let bridge = false;
     let over = 0;
-    if (item.node) {
-      const n = item.node;
+    if (item < 0) {
+      const n = net.nodes[-1 - item];
       if (n.poly && pointInPoly(x, z, n.poly)) {
         kind = 1;
       } else {
@@ -1264,16 +1589,17 @@ export function corridorAt(net, x, z, out, refY) {
       seg = n.mainSegment;
       y = n.y;
     } else {
-      const sg = item.seg;
-      const strip = sg.strip;
-      const k = item.k;
-      const a = strip[k];
-      const b = strip[k + 1];
-      const ex = b.x - a.x;
-      const ez = b.z - a.z;
+      const sid = st.sSeg[item];
+      const sg = net.segments[sid];
+      const k = item - st.sOff[sid];
+      const lastK = st.sOff[sid + 1] - st.sOff[sid] - 2;
+      const ax = st.SX[item];
+      const az = st.SZ[item];
+      const ex = st.SX[item + 1] - ax;
+      const ez = st.SZ[item + 1] - az;
       const len2 = ex * ex + ez * ez;
       if (len2 < 1e-9) continue;
-      let t = ((x - a.x) * ex + (z - a.z) * ez) / len2;
+      let t = ((x - ax) * ex + (z - az) * ez) / len2;
       const tu = t;
       // the strip ends meet the junction polygons: a 0.5 m tolerance closes seams; inside the
       // strip the pieces overlap at the joints (outside of bends) by up to 3 m, where the height
@@ -1282,22 +1608,22 @@ export function corridorAt(net, x, z, out, refY) {
         if (t * t * len2 > (k === 0 ? 0.25 : 9)) continue;
         t = 0;
       } else if (t > 1) {
-        if ((t - 1) * (t - 1) * len2 > (k === strip.length - 2 ? 0.25 : 9)) continue;
+        if ((t - 1) * (t - 1) * len2 > (k === lastK ? 0.25 : 9)) continue;
         t = 1;
       }
-      const qx = a.x + ex * t;
-      const qz = a.z + ez * t;
+      const qx = ax + ex * t;
+      const qz = az + ez * t;
       const d2 = (x - qx) * (x - qx) + (z - qz) * (z - qz);
       const reach = sg.half + (sg.sidewalk ? sg.sidewalkWidth : 0);
       if (d2 > reach * reach) continue;
       const d = Math.sqrt(d2);
-      const side = ex * (z - a.z) - ez * (x - a.x) >= 0 ? 1 : -1;
+      const side = ex * (z - az) - ez * (x - ax) >= 0 ? 1 : -1;
       kind = d <= sg.half ? 1 : 2;
       seg = sg;
       lat = d * side;
-      y = a.y + (b.y - a.y) * (len2 > 4 ? tu : t);
+      y = st.SY[item] + (st.SY[item + 1] - st.SY[item]) * (len2 > 4 ? tu : t);
       // (interior joints only; the 0.5 m end tolerance towards a junction is not penalised)
-      if ((tu < 0 && k > 0) || (tu > 1 && k < strip.length - 2)) over = (tu - t) * (tu - t) * len2;
+      if ((tu < 0 && k > 0) || (tu > 1 && k < lastK)) over = (tu - t) * (tu - t) * len2;
       bridge = sg.bridge;
     }
     const top = kind === 2 ? y + CURB_H : y;
@@ -1335,25 +1661,70 @@ export function roadFlatten(net, x, z, h, out) {
   out.y = h;
   out.w = 0;
   out.road = h;
-  const bucket = net.flatHash.at(x, z);
-  if (!bucket) return out;
+  const F = net.flat;
+  let cx = Math.floor((x + F.HALF) / F.CHUNK);
+  let cz = Math.floor((z + F.HALF) / F.CHUNK);
+  if (!(cx >= 0)) cx = 0;
+  else if (cx >= F.NC) cx = F.NC - 1;
+  if (!(cz >= 0)) cz = 0;
+  else if (cz >= F.NC) cz = F.NC - 1;
+  const slot = F.chunkSlot[cx * F.NC + cz];
+  if (slot < 0) return out;
+  let ix = Math.floor((x - (cx * F.CHUNK - F.HALF)) * (1 / FLAT_CELL));
+  let iz = Math.floor((z - (cz * F.CHUNK - F.HALF)) * (1 / FLAT_CELL));
+  if (ix < 0) ix = 0;
+  else if (ix > FLAT_CELLS - 1) ix = FLAT_CELLS - 1;
+  if (iz < 0) iz = 0;
+  else if (iz > FLAT_CELLS - 1) iz = FLAT_CELLS - 1;
+  const k = slot * (FLAT_CELLS * FLAT_CELLS + 1) + ix * FLAT_CELLS + iz;
+  const b0 = F.base[slot];
+  const i1 = b0 + F.cellStart[k + 1];
+  let i = b0 + F.cellStart[k];
+  if (i === i1) return out;
+  const runs = F.runs;
+  const px = F.px;
+  const pz = F.pz;
+  const py = F.py;
+  const segOf = F.segOf;
   let best = Infinity;
   let y = 0;
-  for (let i = 0; i < bucket.length; i++) {
-    const seg = bucket[i].seg;
-    const k = bucket[i].k;
-    const a = seg.points[k];
-    const b = seg.points[k + 1];
-    closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-    const dc = Math.sqrt(_c.d2);
-    // on a carriageway the nearest centre line wins (as in corridorAt): a ramp running beside
-    // the main line in its taper keeps its own profile instead of the wider road's flat margin
-    const d = dc <= seg.half ? dc - 1000 : dc - flatHalf(seg);
-    if (d < best) {
-      best = d;
-      y = a.y + (b.y - a.y) * _c.t;
+  for (; i < i1; i++) {
+    const run = runs[i];
+    let p = run >>> 8;
+    const pe = p + (run & 255);
+    const sg = segOf[p];
+    const half = F.sHalf[sg];
+    const fh = F.sFh[sg];
+    for (; p < pe; p++) {
+      // closestOnSeg, inlined (same operations in the same order)
+      const ax = px[p];
+      const az = pz[p];
+      const ex = px[p + 1] - ax;
+      const ez = pz[p + 1] - az;
+      const len2 = ex * ex + ez * ez;
+      let t = len2 > 1e-12 ? ((x - ax) * ex + (z - az) * ez) / len2 : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const qx = ax + ex * t;
+      const qz = az + ez * t;
+      const dc = Math.sqrt((x - qx) * (x - qx) + (z - qz) * (z - qz));
+      // on a carriageway the nearest centre line wins (as in corridorAt): a ramp running beside
+      // the main line in its taper keeps its own profile instead of the wider road's flat margin
+      const d = dc <= half ? dc - 1000 : dc - fh;
+      if (d < best) {
+        best = d;
+        y = py[p] + (py[p + 1] - py[p]) * t;
+      }
     }
   }
+  return flatTail(best, y, h, out);
+}
+
+/** the blend of roadFlatten from the winning piece: (smallest distance, its profile height) → out */
+export function flatTail(best, y, h, out) {
+  out.y = h;
+  out.w = 0;
+  out.road = h;
   if (best === Infinity) return out;
   out.road = y;
   if (best <= 0) {
@@ -1368,6 +1739,74 @@ export function roadFlatten(net, x, z, h, out) {
   out.y = h + (y - h) * w;
   out.w = w;
   return out;
+}
+
+/**
+ * roadFlattenTile(net, cx, cz, n, step, bestD, bestY) → number of candidate pieces. The search of
+ * roadFlatten for every vertex of a chunk lattice at once (n × n vertices, `step` m apart,
+ * row-major by z): bestD[v] = smallest distance (Infinity = no road near), bestY[v] = its
+ * profile height; feed both to flatTail. Bit-identical to roadFlatten per vertex.
+ */
+export function roadFlattenTile(net, cx, cz, n, step, bestD, bestY) {
+  const F = net.flat;
+  const c = cx * F.NC + cz;
+  const a = F.cStart[c];
+  const b = F.cStart[c + 1];
+  if (a === b) return 0;
+  bestD.fill(Infinity);
+  const x0 = cx * F.CHUNK - F.HALF;
+  const z0 = cz * F.CHUNK - F.HALF;
+  const px = F.px;
+  const pz = F.pz;
+  const py = F.py;
+  const segOf = F.segOf;
+  const cItems = F.cItems;
+  const inv = 1 / step;
+  for (let i = a; i < b; i++) {
+    const p = cItems[i];
+    const sg = segOf[p];
+    const half = F.sHalf[sg];
+    const fh = F.sFh[sg];
+    const R = fh + FLAT_BLEND + FLAT_EPS;
+    const ax = px[p];
+    const az = pz[p];
+    const bx = px[p + 1];
+    const bz = pz[p + 1];
+    let i0 = Math.ceil(((ax < bx ? ax : bx) - R - x0) * inv);
+    let i1 = Math.floor(((ax > bx ? ax : bx) + R - x0) * inv);
+    let j0 = Math.ceil(((az < bz ? az : bz) - R - z0) * inv);
+    let j1 = Math.floor(((az > bz ? az : bz) + R - z0) * inv);
+    if (i0 < 0) i0 = 0;
+    if (j0 < 0) j0 = 0;
+    if (i1 > n - 1) i1 = n - 1;
+    if (j1 > n - 1) j1 = n - 1;
+    if (i0 > i1 || j0 > j1) continue;
+    const ex = bx - ax;
+    const ez = bz - az;
+    const len2 = ex * ex + ez * ez;
+    const ok = len2 > 1e-12;
+    const ay = py[p];
+    const ey = py[p + 1] - ay;
+    for (let jz = j0; jz <= j1; jz++) {
+      const z = z0 + jz * step;
+      const row = jz * n;
+      for (let jx = i0; jx <= i1; jx++) {
+        const x = x0 + jx * step;
+        let t = ok ? ((x - ax) * ex + (z - az) * ez) / len2 : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const qx = ax + ex * t;
+        const qz = az + ez * t;
+        const dc = Math.sqrt((x - qx) * (x - qx) + (z - qz) * (z - qz));
+        const d = dc <= half ? dc - 1000 : dc - fh;
+        if (d < bestD[row + jx]) {
+          bestD[row + jx] = d;
+          bestY[row + jx] = ay + ey * t;
+        }
+      }
+    }
+  }
+  return b - a;
 }
 
 const _rf = { y: 0, w: 0 };
@@ -1389,19 +1828,30 @@ export function rectClearance(net, cx, cz, hw, hd, yaw) {
   // world → rect frame (inverse of lotWorld: x = cx + lx·c + lz·s, z = cz − lx·s + lz·c)
   const lx = (x, z) => (x - cx) * c - (z - cz) * s;
   const lz = (x, z) => (x - cx) * s + (z - cz) * c;
-  const seen = new Set();
-  net.edgeHash.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
-    for (let i = 0; i < bucket.length; i++) {
-      const item = bucket[i];
-      if (seen.has(item)) continue;
-      seen.add(item);
-      const seg = item.seg;
-      const a = seg.points[item.k];
-      const b = seg.points[item.k + 1];
-      const d = rectSegDistance(0, 0, hw, hd, lx(a.x, a.z), lz(a.x, a.z), lx(b.x, b.z), lz(b.x, b.z)) - seg.half - (seg.sidewalk ? seg.sidewalkWidth : 0);
-      if (d < best) best = d;
+  const st = net.store;
+  const g = net.edges;
+  const stamp = st.nextStamp();
+  const x0 = Math.max(g.cx0, Math.floor((cx - R) * g.inv));
+  const x1 = Math.min(g.cx1, Math.floor((cx + R) * g.inv));
+  const z0 = Math.max(g.cz0, Math.floor((cz - R) * g.inv));
+  const z1 = Math.min(g.cz1, Math.floor((cz + R) * g.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+      for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+        const q = g.items[i];
+        if (st.pStamp[q] === stamp) continue;
+        st.pStamp[q] = stamp;
+        const seg = net.segments[st.pSeg[q]];
+        const ax = st.PX[q];
+        const az = st.PZ[q];
+        const bx = st.PX[q + 1];
+        const bz = st.PZ[q + 1];
+        const d = rectSegDistance(0, 0, hw, hd, lx(ax, az), lz(ax, az), lx(bx, bz), lz(bx, bz)) - seg.half - (seg.sidewalk ? seg.sidewalkWidth : 0);
+        if (d < best) best = d;
+      }
     }
-  });
+  }
   const nodes = net.nodeHash;
   if (nodes) {
     nodes.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
@@ -1422,15 +1872,310 @@ export function rectClearance(net, cx, cz, hw, hd, yaw) {
 // build
 // ------------------------------------------------------------------------------------------------
 
+// ------------------------------------------------------------------------------------------------
+// world bake: record / restore stage 1 (see bake.js)
+// ------------------------------------------------------------------------------------------------
+
+/** node fields that hold objects (rebuilt on restore or computed by the final geometry) */
+const BAKE_NODE_SKIP = ['id', 'segments', 'arms', 'corners', 'crosswalks', 'poly', 'mainSegment'];
+/** segment fields that hold objects, are recomputed from the points on restore (stations: length) or by the final geometry (cuts) */
+const BAKE_SEG_SKIP = ['_pts', '_cum', '_strip', '_store', 'a', 'b', 'attrs', 'lanesFwd', 'lanesBack', 'length', 'cutA', 'cutB'];
+/** computed again by the final geometry (computeNodeArms) before anything reads them */
+const BAKE_RECOMPUTED = new Set(['arms', 'corners', 'mainSegment', 'cutA', 'cutB']);
+
+/** captureProfiles(net) → Uint8Array: the network after stage 1 (verified by restoring it) */
+function captureProfiles(net) {
+  const w = new BakeWriter();
+  const nodes = net.nodes;
+  const live = net.segments.length;
+  for (let i = 0; i < nodes.length; i++) if (nodes[i].id !== i) throw new Error('bake: node ids');
+  // the segments + the split-up originals the crossing list still refers to ("ghosts")
+  const segs = net.segments.slice();
+  const index = new Map();
+  for (let i = 0; i < live; i++) {
+    if (segs[i].id !== i) throw new Error('bake: segment ids');
+    index.set(segs[i], i);
+  }
+  for (const c of net.crossings) {
+    if (Object.keys(c).join() !== 'x,z,upper,yLow') throw new Error('bake: crossing fields');
+    if (!index.has(c.upper)) {
+      index.set(c.upper, segs.length);
+      segs.push(c.upper);
+    }
+  }
+  const ns = segs.length;
+  // attribute sets (shared between the segments of a road)
+  const attrs = [];
+  const attrIdx = new Map();
+  const sa = new Int32Array(ns);
+  const sb = new Int32Array(ns);
+  const sat = new Int32Array(ns);
+  const off = new Uint32Array(ns + 1);
+  for (let i = 0; i < ns; i++) {
+    const s = segs[i];
+    let k = attrIdx.get(s.attrs);
+    if (k === undefined) {
+      k = attrs.length;
+      attrIdx.set(s.attrs, k);
+      attrs.push(s.attrs);
+    }
+    sat[i] = k;
+    sa[i] = s.a.id;
+    sb[i] = s.b.id;
+    off[i + 1] = off[i] + s.points.length;
+    if (s.lanesFwd.length || s.lanesBack.length || s.strip) throw new Error('bake: segment ' + i + ' is past stage 1');
+  }
+  if (net.intersections.length || net.bridges.length) throw new Error('bake: net is past stage 1');
+  if (net.interchanges !== net.meta.interchanges) throw new Error('bake: interchanges');
+  assertJson(net.meta, 'meta');
+  w.json.seed = net.seed;
+  w.json.live = live;
+  // (every set keeps its own keys in its own order; [key] alone stands for an undefined value)
+  w.json.attrs = attrs.map((a) => Object.keys(a).map((k) => (a[k] === undefined ? [k] : [k, a[k]])));
+  assertJson(w.json.attrs, 'attrs');
+  w.json.meta = net.meta;
+  w.json.crossings = net.crossings.map((c) => ({ x: c.x, z: c.z, upper: index.get(c.upper), yLow: c.yLow }));
+  assertJson(w.json.crossings, 'crossings');
+  packObjects(w, 'node', nodes, BAKE_NODE_SKIP);
+  packObjects(w, 'seg', segs, BAKE_SEG_SKIP);
+  w.bytes('seg.a', encI32(sa));
+  w.bytes('seg.b', encI32(sb));
+  w.bytes('seg.attrs', encI32(sat));
+  // segments around every node, in their order
+  const cnt = new Int32Array(nodes.length);
+  const flat = [];
+  for (let i = 0; i < nodes.length; i++) {
+    cnt[i] = nodes[i].segments.length;
+    for (const s of nodes[i].segments) flat.push(s.id);
+  }
+  w.json.nodeSegs = flat.length;
+  w.bytes('node.nseg', encI32(cnt));
+  w.bytes('node.segs', encI32(Int32Array.from(flat)));
+  // centre lines: the ends are predicted by the end nodes
+  const np = off[ns];
+  const X = new Float64Array(np);
+  const Y = new Float64Array(np);
+  const Z = new Float64Array(np);
+  const cn = new Int32Array(ns);
+  const f = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  const l = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  for (let i = 0; i < ns; i++) {
+    const s = segs[i];
+    const pts = s.points;
+    cn[i] = pts.length;
+    for (let k = 0, q = off[i]; k < pts.length; k++, q++) {
+      if (Object.keys(pts[k]).join() !== 'x,y,z') throw new Error('bake: point fields');
+      X[q] = pts[k].x;
+      Y[q] = pts[k].y;
+      Z[q] = pts[k].z;
+    }
+    f.x[i] = s.a.x;
+    f.y[i] = s.a.y;
+    f.z[i] = s.a.z;
+    l.x[i] = s.b.x;
+    l.y[i] = s.b.y;
+    l.z[i] = s.b.z;
+  }
+  w.bytes('pt.n', encI32(cn));
+  w.bytes('pt.x', encLines(X, off, f.x, l.x));
+  w.bytes('pt.y', encLines(Y, off, f.y, l.y));
+  w.bytes('pt.z', encLines(Z, off, f.z, l.z));
+  const u8 = w.finish();
+  // prove that restoring gives this very network back
+  const it = restoreProfiles(u8, net.seed);
+  let res = it.next();
+  while (!res.done) res = it.next();
+  const diff = firstDifference(net, res.value, BAKE_RECOMPUTED);
+  if (diff) throw new Error('bake: restored network differs at ' + diff);
+  return u8;
+}
+
+/** restoreProfiles(bytes, seed) → generator returning the network after stage 1 (throws on any inconsistency) */
+function* restoreProfiles(u8, seed) {
+  const r = new BakeReader(u8);
+  const J = r.json;
+  if (J.seed !== seed) throw new Error('seed');
+  const meta = J.meta;
+  const net = { nodes: [], segments: [], intersections: [], bridges: [], interchanges: meta.interchanges, crossings: [], seed, meta, stats: {} };
+  const attrs = J.attrs.map((pairs) => {
+    const a = {};
+    for (const e of pairs) a[e[0]] = e.length > 1 ? e[1] : undefined;
+    return a;
+  });
+  yield;
+  // ---- nodes (plain assignments for the fields every node has; anything else generically)
+  const NC = unpackColumns(r, 'node');
+  const nn = NC.n;
+  const nodes = net.nodes;
+  {
+    const x = NC.get('x');
+    const y = NC.get('y');
+    const z = NC.get('z');
+    const kind = NC.get('kind');
+    const control = NC.get('control');
+    const signal = NC.get('signal');
+    const signalOffset = NC.get('signalOffset');
+    const deadEnd = NC.get('deadEnd');
+    const radius = NC.get('radius');
+    const clearR = NC.get('clearR');
+    const ramp = NC.get('ramp');
+    const fixedY = NC.get('fixedY');
+    const minY = NC.get('minY');
+    const y0 = NC.get('y0');
+    for (let i = 0; i < nn; i++) {
+      const n = mkNode(net, x[i], z[i]);
+      n.y = y[i];
+      n.kind = kind[i];
+      n.control = control[i];
+      n.signal = signal[i];
+      n.signalOffset = signalOffset[i];
+      n.deadEnd = deadEnd[i];
+      n.radius = radius[i];
+      n.clearR = clearR[i];
+      n.ramp = ramp[i];
+      n.fixedY = fixedY[i];
+      n.minY = minY[i];
+      n.y0 = y0[i];
+    }
+    NC.rest(nodes);
+  }
+  yield;
+  // ---- segments (+ the ghosts of the crossing list)
+  const SC = unpackColumns(r, 'seg');
+  const ns = SC.n;
+  const live = J.live;
+  const segs = new Array(ns);
+  {
+    const id = SC.get('id');
+    const type = SC.get('type');
+    const cls = SC.get('cls');
+    const lanes = SC.get('lanes');
+    const laneWidth = SC.get('laneWidth');
+    const median = SC.get('median');
+    const shoulder = SC.get('shoulder');
+    const width = SC.get('width');
+    const half = SC.get('half');
+    const speedLimit = SC.get('speedLimit');
+    const sidewalk = SC.get('sidewalk');
+    const sidewalkWidth = SC.get('sidewalkWidth');
+    const oneWay = SC.get('oneWay');
+    const parking = SC.get('parking');
+    const divided = SC.get('divided');
+    const name = SC.get('name');
+    const district = SC.get('district');
+    const ramp = SC.get('ramp');
+    const cul = SC.get('cul');
+    const gradeSep = SC.get('gradeSep');
+    const exclusive = SC.get('exclusive');
+    const traffic = SC.get('traffic');
+    const maxGrade = SC.get('maxGrade');
+    const bridge = SC.get('bridge');
+    const bridgeKind = SC.get('bridgeKind');
+    const bridgeName = SC.get('bridgeName');
+    const flatten = SC.get('flatten');
+    for (let i = 0; i < ns; i++) {
+      const s = new Seg();
+      s.id = id[i];
+      s.type = type[i];
+      s.cls = cls[i];
+      s.lanes = lanes[i];
+      s.laneWidth = laneWidth[i];
+      s.median = median[i];
+      s.shoulder = shoulder[i];
+      s.width = width[i];
+      s.half = half[i];
+      s.speedLimit = speedLimit[i];
+      s.sidewalk = sidewalk[i];
+      s.sidewalkWidth = sidewalkWidth[i];
+      s.oneWay = oneWay[i];
+      s.parking = parking[i];
+      s.divided = divided[i];
+      s.name = name[i];
+      s.district = district[i];
+      s.ramp = ramp[i];
+      s.cul = cul[i];
+      s.gradeSep = gradeSep[i];
+      s.exclusive = exclusive[i];
+      s.traffic = traffic[i];
+      s.maxGrade = maxGrade[i];
+      s.bridge = bridge[i];
+      s.bridgeKind = bridgeKind[i];
+      s.bridgeName = bridgeName[i];
+      s.flatten = flatten[i];
+      segs[i] = s;
+    }
+    SC.rest(segs);
+  }
+  yield;
+  const sa = decI32(r.bytes('seg.a'), ns);
+  const sb = decI32(r.bytes('seg.b'), ns);
+  const sat = decI32(r.bytes('seg.attrs'), ns);
+  const cn = decI32(r.bytes('pt.n'), ns);
+  const off = new Uint32Array(ns + 1);
+  const f = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  const l = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  for (let i = 0; i < ns; i++) {
+    const a = nodes[sa[i]];
+    const b = nodes[sb[i]];
+    if (!a || !b || !attrs[sat[i]] || !(cn[i] >= 2)) throw new Error('segment ' + i);
+    off[i + 1] = off[i] + cn[i];
+    f.x[i] = a.x;
+    f.y[i] = a.y;
+    f.z[i] = a.z;
+    l.x[i] = b.x;
+    l.y[i] = b.y;
+    l.z[i] = b.z;
+  }
+  yield;
+  const X = decLines(r.bytes('pt.x'), off, f.x, l.x);
+  yield;
+  const Y = decLines(r.bytes('pt.y'), off, f.y, l.y);
+  yield;
+  const Z = decLines(r.bytes('pt.z'), off, f.z, l.z);
+  yield;
+  for (let i = 0; i < ns; i++) {
+    if (due()) yield;
+    const s = segs[i];
+    s.a = nodes[sa[i]];
+    s.b = nodes[sb[i]];
+    s.attrs = attrs[sat[i]];
+    const pts = new Array(cn[i]);
+    for (let k = 0, q = off[i]; k < pts.length; k++, q++) pts[k] = { x: X[q], y: Y[q], z: Z[q] };
+    s.points = pts;
+    s.lanesFwd = [];
+    s.lanesBack = [];
+    stations(s);
+    if (i < live) {
+      if (s.id !== i) throw new Error('segment id ' + i);
+      net.segments.push(s);
+    }
+  }
+  yield;
+  const cnt = decI32(r.bytes('node.nseg'), nn);
+  const flat = decI32(r.bytes('node.segs'), J.nodeSegs);
+  let q = 0;
+  for (let i = 0; i < nn; i++) {
+    const list = nodes[i].segments;
+    for (let k = 0; k < cnt[i]; k++) {
+      const s = net.segments[flat[q++]];
+      if (!s || (s.a !== nodes[i] && s.b !== nodes[i])) throw new Error('node ' + i);
+      list.push(s);
+    }
+  }
+  if (q !== flat.length) throw new Error('node segments');
+  for (const c of J.crossings) {
+    if (!segs[c.upper]) throw new Error('crossing');
+    net.crossings.push({ x: c.x, z: c.z, upper: segs[c.upper], yLow: c.yLow });
+  }
+  return net;
+}
+
 /**
- * buildRoadNet({seed, water}) → generator (yields progress 0..1) returning the network:
- * {nodes, segments, intersections, bridges, interchanges, crossings, corridorHash, edgeHash,
- * flatHash, nodeHash, seed, stats}
+ * Stage 1 of the network: the planned graph as nodes / segments with their vertical profiles,
+ * bridge spans split off and overlapping roads lifted. This is the state the world bake records
+ * (captureProfiles) and restores (restoreProfiles); everything after it is derived from it.
  */
-export function* buildRoadNet(opts) {
-  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
-  const seed = (opts && opts.seed !== undefined ? opts.seed : CONFIG.WORLD_SEED) >>> 0;
-  const water = (opts && opts.water) || null;
+function* buildProfiles(seed, water, opts) {
   const plan = planRoads({ seed, water, onPhase: opts && opts.onPhase });
   let res;
   for (;;) {
@@ -1439,12 +2184,11 @@ export function* buildRoadNet(opts) {
       res = r.value;
       break;
     }
-    if (typeof r.value === 'number') yield r.value * 0.6;
+    yield typeof r.value === 'number' ? r.value * 0.6 : r.value;
   }
   const G = res.graph;
   const meta = res.meta;
   const net = { nodes: [], segments: [], intersections: [], bridges: [], interchanges: meta.interchanges, crossings: [], seed, meta, stats: {} };
-  const rng = new RNG((seed ^ 0x51ed270b) >>> 0);
   // ---- compact the graph
   const map = new Map();
   const nodeOf = (gn) => {
@@ -1458,13 +2202,16 @@ export function* buildRoadNet(opts) {
   };
   for (const e of G.edges) {
     if (!e.alive || e.a === e.b) continue;
+    if (due()) yield;
     mkSeg(net, nodeOf(e.a), nodeOf(e.b), e.attrs, e.pts);
   }
   for (const ic of net.interchanges) ic.nodes = ic.nodes.map((id) => map.get(G.nodes[id])).filter(Boolean).map((n) => n.id);
   yield 0.62;
-  computeNodeArms(net);
+  yield* computeNodeArms(net);
   // ---- heights
+  yield;
   initNodeHeights(net, water);
+  yield;
   const forced = meta.forcedBridges || [];
   const ctx = {
     water,
@@ -1492,17 +2239,20 @@ export function* buildRoadNet(opts) {
     const lb = lowBounds(s, ctx, null);
     lbOf.set(s, lb);
     nodeMinFromLow(s, lb.low);
-    if (++count % 600 === 0) yield 0.62 + (0.04 * count) / net.segments.length;
+    count++;
+    if (due()) yield 0.62 + (0.04 * count) / net.segments.length;
   }
   for (const n of net.nodes) if (n.y < n.minY) n.y = n.minY;
-  relaxNodes(lowerFirst, 80);
+  yield* relaxNodes(lowerFirst, 80);
   yield 0.68;
   count = 0;
   for (const s of lowerFirst) {
     spansOf.set(s, profile(s, lbOf.get(s)));
     if (DEBUG_PROFILES) s._lb = lbOf.get(s);
-    if (++count % 500 === 0) yield 0.68 + (0.06 * count) / net.segments.length;
+    count++;
+    if (due()) yield 0.68 + (0.06 * count) / net.segments.length;
   }
+  yield;
   for (const s of lowerFirst) {
     s.a.fixedY = s.a.y;
     s.b.fixedY = s.b.y;
@@ -1510,6 +2260,7 @@ export function* buildRoadNet(opts) {
   // crossings: the upper road clears the lower one by CLEARANCE
   const lowIdx = new GridHash(64);
   for (const s of lowerFirst) {
+    if (due()) yield;
     const pts = s.points;
     for (let k = 0; k < pts.length - 1; k++) lowIdx.insert(Math.min(pts[k].x, pts[k + 1].x), Math.min(pts[k].z, pts[k + 1].z), Math.max(pts[k].x, pts[k + 1].x), Math.max(pts[k].z, pts[k + 1].z), { s, k });
   }
@@ -1529,6 +2280,7 @@ export function* buildRoadNet(opts) {
     });
     return best;
   };
+  yield;
   const upIdx = new GridHash(64);
   for (const s of upper) {
     const pts = s.points;
@@ -1545,6 +2297,7 @@ export function* buildRoadNet(opts) {
     return false;
   };
   for (const c of G.crossings) {
+    if (due()) yield;
     const low = lowerAt(c.x, c.z);
     if (!low) continue;
     upIdx.forBox(c.x - 3, c.z - 3, c.x + 3, c.z + 3, (bk) => {
@@ -1571,21 +2324,24 @@ export function* buildRoadNet(opts) {
     });
   }
   for (const s of upper) {
+    if (due()) yield;
     const lb = lowBounds(s, ctx, extra.get(s) || null);
     lbOf.set(s, lb);
     nodeMinFromLow(s, lb.low);
   }
   for (const n of net.nodes) if (n.fixedY === null && n.y < n.minY) n.y = n.minY;
-  relaxNodes(upper, 120);
+  yield* relaxNodes(upper, 120);
   for (const s of upper) {
     spansOf.set(s, profile(s, lbOf.get(s)));
     if (DEBUG_PROFILES) s._lb = lbOf.get(s);
-    if (++count % 500 === 0) yield 0.74 + (0.04 * count) / net.segments.length;
+    count++;
+    if (due()) yield 0.74 + (0.04 * count) / net.segments.length;
   }
   yield 0.78;
   // ---- bridges: split the spans off into their own segments
   const all = net.segments.slice();
   for (const s of all) {
+    if (due()) yield;
     const flags = spansOf.get(s);
     if (!flags) continue;
     const spans = bridgeSpans(s, flags, ctx);
@@ -1616,7 +2372,42 @@ export function* buildRoadNet(opts) {
   }
   net.segments = net.segments.filter((s) => !s.dead);
   net.segments.forEach((s, i) => (s.id = i));
-  liftOverlaps(net);
+  yield;
+  yield* liftOverlaps(net);
+  yield;
+  return net;
+}
+
+/**
+ * buildRoadNet({seed, water}) → generator (yields progress 0..1) returning the network:
+ * {nodes, segments, intersections, bridges, interchanges, crossings, store (SegStore: typed
+ * centre lines / strips), corridor / edges (CSR grids over the strip pieces + junctions / the
+ * centre-line pieces, see buildIndices), flat (terrain flattening index), nodeHash, seed, stats}
+ */
+export function* buildRoadNet(opts) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+  const seed = (opts && opts.seed !== undefined ? opts.seed : CONFIG.WORLD_SEED) >>> 0;
+  const water = (opts && opts.water) || null;
+  let net = null;
+  if (opts && opts.bake) {
+    // the recorded stage 1 (see bake.js); any problem with it → generate
+    try {
+      net = yield* restoreProfiles(opts.bake, seed);
+      bakeInfo.net = true;
+    } catch (e) {
+      net = null;
+      bakeInfo.reason = 'net: ' + (e && e.message ? e.message : e);
+    }
+    yield 0.79;
+  }
+  if (!net) {
+    // (bakeOnly: the caller only wants the recorded network — it generates later, once the heights exist)
+    if (opts && opts.bakeOnly) return null;
+    net = yield* buildProfiles(seed, water, opts);
+    if (capturing()) record('net', captureProfiles(net));
+  }
+  const rng = new RNG((seed ^ 0x51ed270b) >>> 0);
+  const forced = net.meta.forcedBridges || [];
   // bridge names + list
   for (const s of net.segments) {
     if (!s.bridge) continue;
@@ -1632,13 +2423,17 @@ export function* buildRoadNet(opts) {
   }
   yield 0.8;
   // ---- final geometry
-  computeNodeArms(net);
-  buildStrips(net);
-  buildNodePolys(net, rng);
-  assignControl(net, rng);
+  yield* computeNodeArms(net);
+  yield 0.82;
+  yield* buildStrips(net);
+  yield 0.84;
+  yield* buildNodePolys(net, rng);
+  yield 0.86;
+  yield* assignControl(net, rng);
   net.nodeHash = new GridHash(64);
   for (const n of net.nodes) net.nodeHash.insert(n.x, n.z, n.x, n.z, n);
-  buildIndices(net);
+  yield 0.88;
+  yield* buildIndices(net);
   yield 0.95;
   // roads not connected to the main network (isolated dirt tracks, islets) carry no ambient
   // traffic and are not routed through (still drivable)
