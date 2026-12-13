@@ -143,58 +143,70 @@ try {
     check(r.fadeIn.length === 1 && r.fadeIn[0].pending === 0, name + ': visiblePending() is 0 when the faded teleport fades in');
   }
 
-  // fast travel through the map UI
+  // fast travel through the map UI: from the mountain to the farthest safehouse the player owns
+  // (the property system refuses the others with a toast)
   const ft = await page.evaluate(async () => {
     const G = window.__game;
+    G.debug.setTime(13);
+    G.player.teleport(-720, NaN, -2910);
+    await new Promise((res) => setTimeout(res, 1500));
     const p = G.player.pos;
-    const homes = G.world.pois.filter((q) => q.type === 'safehouse').sort((a, b) => Math.hypot(b.x - p.x, b.z - p.z) - Math.hypot(a.x - p.x, a.z - p.z));
-    if (!homes.length) return { error: 'no safehouse' };
+    const props = G.economy && G.economy.properties;
+    const mine = (q) => {
+      const rec = props && props.forPoi ? props.forPoi(q) : null;
+      return !rec || rec.owned;
+    };
+    const homes = G.world.pois.filter((q) => q.type === 'safehouse' && mine(q)).sort((a, b) => Math.hypot(b.x - p.x, b.z - p.z) - Math.hypot(a.x - p.x, a.z - p.z));
+    if (!homes.length) return { error: 'no owned safehouse' };
     window.__fadeIn.length = 0;
     G.minimap.open({ select: homes[0].id });
     await new Promise((res) => setTimeout(res, 600));
     const btn = Array.from(document.querySelectorAll('.mg-mapview .mg-btn.cyan')).find((b) => /ファストトラベル/.test(b.textContent));
-    return { poi: homes[0].id, dist: Math.round(Math.hypot(homes[0].x - p.x, homes[0].z - p.z)), button: !!btn, mapReady: G.world.mapImage ? G.world.mapImage.mgReady !== false : null };
+    return { poi: homes[0].id, dist: Math.round(Math.hypot(homes[0].x - p.x, homes[0].z - p.z)), button: !!btn, mapReady: G.world.mapImage ? G.world.mapImage.mgReady !== false : null, wanted: G.police ? G.police.level : 0 };
   });
   log('fast travel ' + JSON.stringify(ft));
-  check(ft.button, 'the map card of a safehouse offers ファストトラベル');
+  check(ft.button, 'the map card of an owned safehouse offers ファストトラベル');
   if (ft.button) {
     await shot('map');
-    await page.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('.mg-mapview .mg-btn.cyan')).find((b) => /ファストトラベル/.test(b.textContent));
-      const r = btn.getBoundingClientRect();
-      const o = { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
-      btn.dispatchEvent(new PointerEvent('pointerdown', o));
-      btn.dispatchEvent(new PointerEvent('pointerup', o));
-      btn.dispatchEvent(new MouseEvent('click', o));
-    });
+    const gen0 = await page.evaluate(() => window.__game.textures.stats().generations);
+    // a real tap on the button (the fade, the teleport and the fade-in follow on their own)
+    await page.locator('.mg-mapview .mg-btn.cyan', { hasText: 'ファストトラベル' }).first().tap({ timeout: 60000 });
     let res = null;
     for (let i = 0; i < 120 && !res; i++) {
-      await sleep(500);
-      res = await page.evaluate(() => (window.__fadeIn.length ? { fadeIn: window.__fadeIn.slice(), panel: window.__game.ui.panelOpen || null } : null));
+      await sleep(250);
+      res = await page.evaluate(
+        (gen0) => (window.__fadeIn.length ? { fadeIn: window.__fadeIn.slice(), panel: window.__game.ui.panelOpen || null, made: window.__game.textures.stats().generations - gen0, pos: [Math.round(window.__game.player.pos.x), Math.round(window.__game.player.pos.z)] } : null),
+        gen0
+      );
     }
     await shot('ft');
     log('fast travel fade-in ' + JSON.stringify(res));
     check(!!res && res.fadeIn[0].pending === 0, 'fast travel: visiblePending() is 0 when the screen fades in');
   }
 
-  // death → hospital respawn (the down flow fades out, respawns, fades in)
+  // death → hospital respawn (the down flow fades out, respawns, fades in): in the forest, far
+  // from every hospital
   const dead = await page.evaluate(async () => {
     const G = window.__game;
     await new Promise((res) => setTimeout(res, 1500));
-    window.__fadeIn.length = 0;
     G.player.teleport(-1810.98, NaN, -5104.8);
+    await new Promise((res) => setTimeout(res, 1500));
+    window.__fadeIn.length = 0;
     try {
-      G.player.damage(100000, { type: 'fall' });
+      G.player.kill({ type: 'fall' });
     } catch (e) {
       return { error: String(e) };
     }
-    return { alive: G.player.alive, state: G.player.state };
+    return { alive: G.player.alive, state: G.player.state, gen: G.textures.stats().generations };
   });
   log('death ' + JSON.stringify(dead));
   let back = null;
-  for (let i = 0; i < 240 && !back; i++) {
-    await sleep(500);
-    back = await page.evaluate(() => (window.__fadeIn.length && window.__game.player.alive ? { fadeIn: window.__fadeIn.slice(), pos: [Math.round(window.__game.player.pos.x), Math.round(window.__game.player.pos.z)] } : null));
+  for (let i = 0; i < 480 && !back; i++) {
+    await sleep(250);
+    back = await page.evaluate(
+      (gen0) => (window.__fadeIn.length && window.__game.player.alive ? { fadeIn: window.__fadeIn.slice(), made: window.__game.textures.stats().generations - gen0, pos: [Math.round(window.__game.player.pos.x), Math.round(window.__game.player.pos.z)] } : null),
+      dead.gen || 0
+    );
   }
   await shot('respawn');
   log('respawn ' + JSON.stringify(back));

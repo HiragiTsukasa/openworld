@@ -52,6 +52,9 @@ const JOB_PRIORITY = 25;
 /** its helping per frame in ms (the slices themselves are those of slice.js: ≤ 8 ms): title screen / play */
 const JOB_TITLE_MS = 12;
 const JOB_PLAY_MS = 4;
+/** on a device whose frames take long the helping grows with them: this share of the frame time, up to the cap */
+const JOB_SLOW_SHARE = 0.08;
+const JOB_SLOW_MS = 48;
 
 /**
  * createMap({lots: () => lots, net: () => roadnet, water(x, z, out)}) → map
@@ -104,12 +107,17 @@ export function createMap(opts) {
       jobs.hold([JOB_KEY]);
       jobs.add(
         function* mapJob() {
+          let last = 0;
           try {
             for (;;) {
               // one helping per frame — larger while the title screen is up (nobody steers) — and
-              // parked in between: a teleport's job flush does not run the whole build
+              // parked in between: a teleport's job flush does not run the whole build. Where a
+              // frame takes 100 ms and more, 4 ms helpings would stretch the build over minutes:
+              // the helping follows the frame time there (nobody notices 8 % on top)
               const t0 = performance.now();
-              const span = G.menus && G.menus.titleShown ? JOB_TITLE_MS : JOB_PLAY_MS;
+              const gap = last > 0 ? t0 - last : 0;
+              last = t0;
+              const span = Math.max(G.menus && G.menus.titleShown ? JOB_TITLE_MS : JOB_PLAY_MS, Math.min(JOB_SLOW_MS, gap * JOB_SLOW_SHARE));
               let done = false;
               do {
                 sliceStart();
