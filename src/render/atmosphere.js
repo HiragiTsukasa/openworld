@@ -364,6 +364,7 @@ export function noiseTexture() {
   const N = NOISE_N;
   const data = new Uint8Array(N * N * 4).fill(128);
   const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.name = 'sky:noise';
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;

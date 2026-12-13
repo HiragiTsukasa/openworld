@@ -61,6 +61,7 @@ function makeGlowTexture() {
   g.fillStyle = l;
   g.fillRect(64, 0, 64, 64);
   const t = new THREE.CanvasTexture(cv);
+  t.name = 'props:glow';
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   return t;

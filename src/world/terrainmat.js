@@ -19,7 +19,7 @@
 import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
-import { LAYERS, LAYER_COLOR } from './surface.js';
+import { LAYERS, LAYER_COLOR, splatAt } from './surface.js';
 import { texSize, manageTexture, restoreTexture } from '../render/tex_core.js';
 
 const NL = LAYERS.length;
@@ -304,6 +304,35 @@ function pixelsOf(tex, size) {
   }
 }
 
+/**
+ * nearLayers(x, z, radius) → boolean[NL]: the ground layers that occur within `radius` of a point
+ * (coarse grid of splat samples), or null when the world cannot be sampled.
+ */
+function nearLayers(x, z, radius) {
+  const W = G.world;
+  if (!W || typeof W.heightAt !== 'function') return null;
+  const near = new Array(NL).fill(false);
+  const sp = new Float32Array(16);
+  const n = 10;
+  const e = 4;
+  try {
+    for (let j = -n; j <= n; j++) {
+      for (let i = -n; i <= n; i++) {
+        const px = x + (i / n) * radius;
+        const pz = z + (j / n) * radius;
+        const h = W.heightAt(px, pz);
+        const hx = W.heightAt(px + e, pz) - h;
+        const hz = W.heightAt(px, pz + e) - h;
+        splatAt(px, pz, h, e / Math.sqrt(hx * hx + hz * hz + e * e), sp);
+        for (let l = 0; l < NL; l++) if (sp[l] > 0.02) near[l] = true;
+      }
+    }
+  } catch (_) {
+    return null;
+  }
+  return near;
+}
+
 function srgbToLinear(v) {
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
@@ -322,16 +351,25 @@ export function createTerrainMaterials(opts) {
   const phN = { data: new Uint8Array(4 * NL), width: 1, height: 1, depth: NL, __ph: true };
   // tier 0 never samples the normal / roughness array: it stays a 1 × 1 stand-in
   const useNormal = tier > 0;
+  // flat colour of a layer until its texture arrives: the baked average of the texture (no change
+  // of the mean colour when it fills in), else the palette colour
+  const flat = [];
+  for (let l = 0; l < NL; l++) {
+    const a = G.textures && G.textures.average ? G.textures.average(LAYERS[l]) : null;
+    flat.push(a ? [(a[0] >> 16) & 255, (a[0] >> 8) & 255, a[0] & 255] : [LAYER_COLOR[l][0] * 255, LAYER_COLOR[l][1] * 255, LAYER_COLOR[l][2] * 255]);
+    if (a) shared.uMtAvg.value[l].setRGB(flat[l][0] / 255, flat[l][1] / 255, flat[l][2] / 255, THREE.SRGBColorSpace);
+    if (a && a[1] >= 0) shared.uMtRough.value[l] = ((a[1] >> 8) & 255) / 255;
+  }
   const alloc = () => {
     albedo = new Uint8Array(size * size * 4 * NL);
     normal = useNormal ? new Uint8Array(size * size * 4 * NL) : null;
     for (let l = 0; l < NL; l++) {
-      const c = LAYER_COLOR[l];
+      const c = flat[l];
       const o = l * size * size * 4;
       for (let i = 0; i < size * size; i++) {
-        albedo[o + i * 4] = c[0] * 255;
-        albedo[o + i * 4 + 1] = c[1] * 255;
-        albedo[o + i * 4 + 2] = c[2] * 255;
+        albedo[o + i * 4] = c[0];
+        albedo[o + i * 4 + 1] = c[1];
+        albedo[o + i * 4 + 2] = c[2];
         albedo[o + i * 4 + 3] = 255;
       }
       if (normal) {
@@ -342,7 +380,7 @@ export function createTerrainMaterials(opts) {
           normal[o + i * 4 + 3] = 235;
         }
       }
-      phA.data.set([c[0] * 255, c[1] * 255, c[2] * 255, 255], l * 4);
+      phA.data.set([c[0], c[1], c[2], 255], l * 4);
       phN.data.set([128, 128, 255, 235], l * 4);
     }
   };
@@ -447,6 +485,9 @@ export function createTerrainMaterials(opts) {
   }
 
   let api = null;
+  /** layers needed before the first frame (null: not known yet) */
+  let first = null;
+  let waiting = false;
   refill = () => {
     if (disposed || albedo) return;
     alloc();
@@ -514,8 +555,29 @@ export function createTerrainMaterials(opts) {
     fill() {
       const T = G.textures;
       if (!T || !T.whenReady) return;
+      // behind the loading screen only the layers around the start position are made (the detail
+      // textures fade to the layer's average colour beyond uMtFade.y); the others follow in the
+      // background once the game runs. Tests (eager textures) fill everything at once.
+      if (!G.ready && T.lazy && !first) {
+        if (!waiting && G.jobs && G.jobs.add) {
+          waiting = true;
+          G.jobs.add(
+            function* () {
+              let n = 0;
+              while (G.state !== 'started' && G.state !== 'ready' && n++ < 2000) yield G.jobs.NEXT_FRAME;
+              const p = (G.player && G.player.pos) || (G.chunks && G.chunks.focus) || null;
+              first = (p && nearLayers(p.x, p.z, shared.uMtFade.value.y + 80)) || new Array(NL).fill(true);
+              waiting = false;
+              if (!disposed) api.fill();
+            },
+            { priority: 70, key: 'terrain:layers' }
+          );
+        }
+        return;
+      }
       for (let l = 0; l < NL; l++) {
         if (filled[l] || asked[l]) continue;
+        if (!G.ready && first && !first[l]) continue;
         asked[l] = true;
         // whenReady: the set's real pixels are readable in this callback (they are dropped again
         // afterwards — the layer arrays are the only copy the terrain needs)

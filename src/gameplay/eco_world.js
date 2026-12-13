@@ -177,8 +177,11 @@ function drawSignTexture(emissive) {
   g.fillRect(0, 240, 256, 16);
   g.fillRect(0, 496, 256, 16);
   const t = new THREE.CanvasTexture(c);
+  t.name = emissive ? 'eco:signs:emissive' : 'eco:signs';
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
+  // drawn once: the canvas is only needed for the upload
+  if (G.textures && G.textures.manage) G.textures.manage(t);
   return t;
 }
 

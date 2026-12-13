@@ -306,6 +306,7 @@ function makeGrid(n) {
 function makeHeightTexture(n) {
   const data = new Uint16Array(n * n).fill(THREE.DataUtils.toHalfFloat(-60));
   const tex = new THREE.DataTexture(data, n, n, THREE.RedFormat, THREE.HalfFloatType);
+  tex.name = 'water:height';
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;

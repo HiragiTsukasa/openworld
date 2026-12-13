@@ -930,6 +930,7 @@ function noiseTex() {
     }
   }
   NOISE = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  NOISE.name = 'vehicle_noise';
   NOISE.wrapS = NOISE.wrapT = THREE.RepeatWrapping;
   NOISE.magFilter = THREE.LinearFilter;
   NOISE.minFilter = THREE.LinearMipmapLinearFilter;

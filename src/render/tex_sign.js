@@ -1897,6 +1897,12 @@ function* vendingGen(key, seed, idx) {
       const bcol = sold ? 0xd82020 : 0x30d060;
       R(x0 + iw * 0.25, sy + rh * 0.12, iw * 0.5, rh * 0.07, 0x2a2b30, null, 170, 0.35, 0);
       R(x0 + iw * 0.3, sy + rh * 0.135, iw * 0.4, rh * 0.04, shade(bcol, 0.8), bcol, 180, 0.25, 0);
+      if ((i & 1) === 1 && i < per - 1) {
+        // two items (bottle + label text on both canvases) per slice
+        flush(cx);
+        flush(ex);
+        yield;
+      }
     }
     // shelf lip
     R(wx, y0 + rh * 0.705, ww, 4, 0x9aa0a8, 0x3a3e44, 120, 0.4, 0.6);

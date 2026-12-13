@@ -905,7 +905,7 @@ export const textures = registerSystem({
       const t = performance.now();
       const r = gen.next();
       const dt = performance.now() - t;
-      if (dt > 4) slow.push([steps, Math.round(dt * 10) / 10]);
+      if (dt > 2) slow.push([steps, Math.round(dt * 10) / 10]);
       steps++;
       if (r.done) break;
     }

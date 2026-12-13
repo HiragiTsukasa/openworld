@@ -246,6 +246,7 @@ totalEmissiveRadiance += bLitCol * bLit;`);
 export function createShellUniforms() {
   const data = new Uint8Array(64 * 64);
   const mask = new THREE.DataTexture(data, 64, 64, THREE.RedFormat, THREE.UnsignedByteType);
+  mask.name = 'buildings:mask';
   mask.minFilter = THREE.NearestFilter;
   mask.magFilter = THREE.NearestFilter;
   mask.generateMipmaps = false;

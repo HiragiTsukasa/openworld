@@ -836,6 +836,7 @@ function spillTexture() {
   }
   g.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(cv);
+  t.name = 'buildings:spill';
   t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   return t;
 }

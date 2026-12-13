@@ -79,17 +79,20 @@ export class PropAtlas {
     this.plateNames = [];
     this.plateIndex = new Map();
     this._pack();
-    const mk = () => {
+    const mk = (px) => {
       let cv;
       if (typeof document !== 'undefined') {
         cv = document.createElement('canvas');
-        cv.width = size;
-        cv.height = size;
+        cv.width = px;
+        cv.height = px;
       }
       return cv;
     };
-    this.canvas = mk();
-    this.emCanvas = mk();
+    // the emissive map only carries soft glow areas (screens, back-lit panels): half the
+    // resolution of the colour map on the half-size atlas
+    this.emK = size < BASE ? this.k / 2 : this.k;
+    this.canvas = mk(size);
+    this.emCanvas = mk(Math.round(BASE * this.emK));
     this.map = new THREE.CanvasTexture(this.canvas);
     this.map.colorSpace = THREE.SRGBColorSpace;
     this.emissive = new THREE.CanvasTexture(this.emCanvas);
@@ -108,7 +111,7 @@ export class PropAtlas {
       g.fillRect(0, 0, size, size);
       const e = this.emCanvas.getContext('2d');
       e.fillStyle = '#000';
-      e.fillRect(0, 0, size, size);
+      e.fillRect(0, 0, this.emCanvas.width, this.emCanvas.height);
     }
   }
 
@@ -169,8 +172,8 @@ export class PropAtlas {
     const g = this.canvas.getContext('2d');
     const e = this.emCanvas.getContext('2d');
     for (const [name, cell] of this.cells) {
-      const k = this.k;
       for (const ctx of [g, e]) {
+        const k = ctx === e ? this.emK : this.k;
         ctx.save();
         ctx.setTransform(k, 0, 0, k, cell.x * k, cell.y * k);
         ctx.beginPath();
