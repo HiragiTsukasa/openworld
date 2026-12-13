@@ -6,6 +6,23 @@ Everything in the contract is implemented as written unless listed under **Devia
 
 ## Boot, systems, loop (`core/game.js`, `main.js`)
 
+* Boot pipeline (`main.js`): init systems → save load → `G.jobs.hold(['vmodel:prewarm',
+  'transit:sea', 'fx.decalAtlas'])` → start systems → **start view**: `G.chunks.setDeferFar(lod1
+  + 400)` and `jobs.flush(30)` slices until `G.jobs.pending === 0` and `G.chunks.blockingCount
+  === 0` (near + mid rings with colliders, great far landmarks, far terrain, the far skyline
+  around the start, atlases, every texture the scene draws; 25 s cap) → `G.finishBoot()` → one
+  simulation frame without drawing → `G.renderer.precompile()` (the far ring streams meanwhile)
+  → first drawn frame → loading screen fades → `G.jobs.release()`, `setDeferFar(0)` and the
+  backlog (far ring, `buildings:far2`, held warm-ups) drains through the frame loop on
+  `G.jobs.boostMs` = 6 ms (touch) / 8 ms (desktop) / 14 ms while the title screen is up.
+  `G.bootStats` = `{init, start, startView, warm, firstFrame, backlog, programs, deferred,
+  capped}` (ms since navigation; `backlog` is set when the background streaming finished).
+  Test mode (`?test=1`) streams everything synchronously as before and skips the warm-up.
+* Lost WebGL context: `main.js` shows the notice 描画が停止しました with the 再読み込み button on
+  `renderer:contextlost`; on `renderer:contextrestored {reload}` it hides the notice
+  (`reload: false`) or reloads the page — automatically once per minute (sessionStorage guard),
+  after that only through the button; the save is written first.
+
 * Boot: loading screen → `loadRapier()` → `import('./manifest.js')` → `G.initSystems()` (async
   inits awaited in `order`) → `G.save.load()` → `G.startSystems()` → first-load job flush →
   `G.finishBoot()` (`G.ready = true`, `game:ready`, `game:start {newGame}`) → `G.run()`.
@@ -63,6 +80,21 @@ Everything in the contract is implemented as written unless listed under **Devia
   `ui:phoneapp {app}`.
 
 ## Jobs, entities, rng, mathx
+
+* Loading helpers: `G.jobs.list()` → `[{key, priority, parked}]` (diagnostics),
+  `G.jobs.pendingAbove(priority)`, `G.jobs.hold(keys)` / `release()` (jobs with these keys are
+  neither run nor counted by `pending` until the release: warm-ups a loading screen must not
+  wait for), `G.jobs.boostMs` (per-frame budget while a streaming backlog drains after the
+  loading screen; the frame uses `max(budgetMs, boostMs, 20 % of a long frame up to 120 ms)`).
+* `G.geomem` (`core/geomem.js`): `releaseOnUpload(geometry, keep?, bounds = true)` drops the CPU
+  array of every attribute / the index once three uploaded it (an empty array of the same type
+  stays; `count` is kept; a missing bounding sphere is computed first unless `bounds` is false);
+  `keep` lists attribute names that stay (`'index'` for the index). `releaseObject(root, keep?)`
+  does it for a subtree. `G.geomem.stats()` → `{released, mb, geometries}`, `G.geomem.released`,
+  `G.geomem.hold(on)` (tests that hash vertex data hold the copies and regenerate),
+  `?geokeep=1` keeps every copy. Only for geometry nobody reads or edits after the upload (no
+  raycast against it, no attribute edits, no `toNonIndexed` / merge). A released geometry cannot
+  be re-uploaded: after a lost WebGL context the page reloads (see Renderer).
 
 * `G.jobs.add()` returns a handle `{cancel(), done, cancelled, error, promise}`; a new job with
   the same `key` cancels the pending one. Also `G.jobs.cancel(key)`, `.has(key)`, `.pending`,
@@ -199,9 +231,26 @@ Everything in the contract is implemented as written unless listed under **Devia
   `detect()` calls (next boot, settings 自動) never exceed it. `G.quality.autoCeiling` (getter,
   level or null), `G.quality.resetAutoCeiling()`.
 * Quality keys beyond §3.8: `minRenderScale, shadowSoft, bloomLevels, fxaa, anisotropy,
-  textureSize, lod0Radius, lod1Radius, lod2Radius, physicsRadius, parkedCap, animalCap, decalCap,
-  debrisCap, vegetationDensity, propDensity, waterQuality, cloudQuality, dynamicLights,
-  envMapSize`.
+  textureSize, atlasSize, nearTextureSize, lod0Radius, lod1Radius, lod2Radius, physicsRadius,
+  parkedCap, animalCap, decalCap, debrisCap, vegetationDensity, propDensity, waterQuality,
+  cloudQuality, dynamicLights, envMapSize`.
+* Phone-safe detection: `G.quality.detect(gpuName?, hints?)` gives a touch device `medium` only
+  when it is strong — a flagship GPU family (Adreno 7xx+, Mali-G7x / G6xx+, Immortalis, Xclipse)
+  and more than 4 GB where `navigator.deviceMemory` is reported (`<= 4` → `low` whatever the
+  GPU), an iOS device of the 6 GB+ screen classes (logical short side >= 393 pt, iPads >= 834 x
+  1194) on iOS 16+, an unknown GPU with >= 8 cores and >= 8 GB. Everything else → `low`.
+  `hints = {mem, cores, touch, ios, iosStrong}` replaces what the browser reports (tools, tests).
+* Crash memory: `G.quality.noteCrash(reason, level?)` → new ceiling | null. When the level is
+  automatic the next detection stays one level below the level that failed (the running session
+  keeps its level). Called for a lost WebGL context and for the *boot marker*: `quality.init`
+  stores `{level, t}` under the settings key `bootMark` when a boot starts at an automatic
+  level; `G.quality.bootSurvived()` (main.js, 15 s after the first frame and on `pagehide`)
+  removes it. A marker younger than 5 minutes found at the next boot means the page died while
+  loading (on phones: the tab was killed for its memory) → `G.quality.crashedLastBoot` holds
+  that level and the automatic level starts one step lower.
+* Early fallback: during the first minute of sampled play two consecutive evaluation windows
+  slower than 45 ms on average step the automatic level down at once (8 s between two such
+  steps) instead of first walking the resolution to its floor.
 
 ## Textures / materials (`render/textures.js`, `render/texgen.js`, `render/materials.js`)
 

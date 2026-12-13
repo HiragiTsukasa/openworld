@@ -29,6 +29,8 @@ class Job {
     this.wakeRun = 0;
     /** performance.now() before which the job is parked (sleep) */
     this.wakeAt = 0;
+    /** true while the job's key is on hold (see jobs.hold): not run, not counted as pending */
+    this.held = false;
     this._promise = null;
     this._resolve = null;
   }
@@ -77,8 +79,11 @@ const NEXT_FRAME = Object.freeze({ jobsNextFrame: true });
 
 /** true when the job may be stepped in the current run */
 function runnable(job, t) {
-  return !job.done && !job.running && job.wakeRun <= runId && job.wakeAt <= t;
+  return !job.done && !job.running && !job.held && job.wakeRun <= runId && job.wakeAt <= t;
 }
+
+/** keys on hold (see jobs.hold) */
+const heldKeys = new Set();
 
 function finish(job, err) {
   job.done = true;
@@ -101,6 +106,11 @@ export const jobs = registerSystem({
   budgetMs: CONFIG.JOBS_BUDGET_MS,
   /** set true during loading screens to use the larger loading budget */
   loading: false,
+  /**
+   * per-frame budget in ms while a streaming backlog drains in the background (after the loading
+   * screen, see main.js); 0 = none. The frame uses max(budgetMs, boostMs).
+   */
+  boostMs: 0,
   /** statistics of the last run() call */
   stats: { steps: 0, ms: 0, completed: 0 },
   /** `yield G.jobs.NEXT_FRAME` — parks the job until the next frame's run() */
@@ -138,6 +148,7 @@ export const jobs = registerSystem({
       gen = work;
     }
     const job = new Job(gen, priority, key, seqNo++);
+    if (key !== undefined && heldKeys.has(key)) job.held = true;
     if (!gen || typeof gen.next !== 'function') {
       reportError(new Error('jobs.add: expected a generator or function'), 'jobs', 'add');
       finish(job, new Error('invalid job'));
@@ -176,11 +187,58 @@ export const jobs = registerSystem({
     return keyed.has(key);
   },
 
+  /**
+   * list() → [{key, priority, parked}] of the unfinished jobs, in running order (debug, loading
+   * diagnostics; allocates). `parked`: waiting for the next frame or a sleep.
+   * @returns {{key: any, priority: number, parked: boolean}[]}
+   */
+  list() {
+    const t = now();
+    const out = [];
+    for (let i = 0; i < queue.length; i++) {
+      const j = queue[i];
+      if (!j.done) out.push({ key: j.key, priority: j.priority, parked: j.held || j.wakeRun > runId || j.wakeAt > t });
+    }
+    return out;
+  },
+
+  /**
+   * pendingAbove(priority) → number of unfinished jobs with a priority above `priority`
+   * (loading screens: "is anything more urgent than the far streaming still queued?").
+   * @param {number} priority
+   * @returns {number}
+   */
+  pendingAbove(priority) {
+    let n = 0;
+    for (let i = 0; i < queue.length; i++) {
+      if (queue[i].priority <= priority) break;
+      if (!queue[i].done && !queue[i].held) n++;
+    }
+    return n;
+  },
+
   /** pending → number of unfinished jobs in the queue. */
   get pending() {
     let n = 0;
-    for (let i = 0; i < queue.length; i++) if (!queue[i].done) n++;
+    for (let i = 0; i < queue.length; i++) if (!queue[i].done && !queue[i].held) n++;
     return n;
+  },
+
+  /**
+   * hold(keys) — jobs with one of these keys (queued now or added later) are neither run nor
+   * counted by `pending` until `release()`: warm-ups that a loading screen must not wait for
+   * (main.js holds them until the first frame is drawn). `has(key)` stays true.
+   * @param {any[]} keys
+   */
+  hold(keys) {
+    for (const k of keys) heldKeys.add(k);
+    for (let i = 0; i < queue.length; i++) if (!queue[i].done && heldKeys.has(queue[i].key)) queue[i].held = true;
+  },
+
+  /** release() — ends every hold (see hold); the jobs run in their normal priority order. */
+  release() {
+    heldKeys.clear();
+    for (let i = 0; i < queue.length; i++) queue[i].held = false;
   },
 
   /**
@@ -207,7 +265,7 @@ export const jobs = registerSystem({
         queue.splice(i, 1);
         continue;
       }
-      if (job.running || job.wakeRun > runId || job.wakeAt > t0) {
+      if (job.running || job.held || job.wakeRun > runId || job.wakeAt > t0) {
         // running: re-entrant run()/flush() from inside this job; else parked (NEXT_FRAME / sleep)
         i++;
         continue;

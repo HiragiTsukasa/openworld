@@ -54,7 +54,6 @@ let shellU = null;
 let farGroup = null;
 let farMeshes = [];
 /** far skyline BatchedMesh (one instance per chunk with buildings) and chunk key → instance id */
-let farBatch = null;
 const farInst = new Map();
 let lights = null;
 let allBuildings = [];
@@ -529,8 +528,8 @@ function setMask(key, on) {
     shellU.uMask.value.needsUpdate = true;
   }
   // the far skyline chunk is not drawn at all while its near buildings stand
-  const id = farBatch ? farInst.get(key) : undefined;
-  if (id !== undefined) farBatch.setVisibleAt(id, !on);
+  const inst = farInst.get(key);
+  if (inst) inst.batch.setVisibleAt(inst.id, !on);
 }
 
 function addMesh(chunk, list, geo, mat, shadow, keep) {
@@ -1218,103 +1217,157 @@ function onCollision(e) {
 // far skyline + warning lights
 // ------------------------------------------------------------------------------------------------
 
-function* buildFar() {
+/** far loads of the skyline farther than the mid ring + this (m) are built after the loading screen */
+const FAR_START_MARGIN = 700;
+/** warning-light positions of every far part built so far */
+let farLightPos = [];
+
+/**
+ * builds the far skyline of the chunks in `list` ([cx, cz] pairs): one geometry per chunk
+ * (chunk-local vertices), all of them in one BatchedMesh — one draw call, culled per chunk
+ * against the view; chunks whose near buildings stand are left out of the draw (setMask) instead
+ * of being collapsed in the vertex shader.
+ */
+function* buildFarPart(list) {
   const W = G.world;
-  if (!W || typeof W.lotsInChunk !== 'function') return;
-  // one geometry per chunk (chunk-local vertices), all of them in one BatchedMesh: one draw call,
-  // culled per chunk against the view, and chunks whose near buildings stand are left out of the
-  // draw (setMask) instead of being collapsed in the vertex shader. (The 4 × 4-chunk regions were
-  // 16+ draw calls drawn in full, the masked near chunks included.)
   const parts = [];
   const B = new Builder();
-  const lightPos = [];
+  const lightPos = farLightPos;
   let t0 = performance.now();
   let nv = 0;
   let ni = 0;
-  for (let cx = 0; cx < NCH; cx++) {
-    for (let cz = 0; cz < NCH; cz++) {
-      const lots = W.lotsInChunk(cx, cz);
-      if (!lots || !lots.length) continue;
-      const ox = cx * CHUNK - HALF;
-      const oz = cz * CHUNK - HALF;
-      let bucket = null;
-      for (let i = 0; i < lots.length; i++) {
-        const lot = lots[i];
-        if (!lot || isLandmarkLot(lot) || !(lot.w > 0)) continue;
-        const plan = getPlan(lot);
-        if (!plan.buildings.length) continue;
-        if (!bucket) bucket = new Bucket('far', true);
-        B.setFrame(lot.cx - ox, lot.y, lot.cz - oz, lot.yaw);
-        B.wChunk = cx * 64 + cz;
-        const c = Math.cos(lot.yaw);
-        const s = Math.sin(lot.yaw);
-        for (const b of plan.buildings) {
-          allBuildings.push(b);
-          for (const p of b.parts) if (p.fac >= 0) facadeUsed[p.fac] = 1;
-          shellBuilding(B, bucket, b, true, metrics, col);
-          warningLights(b, (x, y, z) => {
-            lightPos.push(lot.cx + x * c + z * s, lot.y + y, lot.cz - x * s + z * c);
-          });
-        }
-        if (performance.now() - t0 > 1.5) {
-          yield;
-          t0 = performance.now();
-        }
+  for (let n = 0; n < list.length; n++) {
+    const cx = list[n][0];
+    const cz = list[n][1];
+    const lots = W.lotsInChunk(cx, cz);
+    if (!lots || !lots.length) continue;
+    const ox = cx * CHUNK - HALF;
+    const oz = cz * CHUNK - HALF;
+    let bucket = null;
+    for (let i = 0; i < lots.length; i++) {
+      const lot = lots[i];
+      if (!lot || isLandmarkLot(lot) || !(lot.w > 0)) continue;
+      const plan = getPlan(lot);
+      if (!plan.buildings.length) continue;
+      if (!bucket) bucket = new Bucket('far', true);
+      B.setFrame(lot.cx - ox, lot.y, lot.cz - oz, lot.yaw);
+      B.wChunk = cx * 64 + cz;
+      const c = Math.cos(lot.yaw);
+      const s = Math.sin(lot.yaw);
+      for (const b of plan.buildings) {
+        allBuildings.push(b);
+        for (const p of b.parts) if (p.fac >= 0) facadeUsed[p.fac] = 1;
+        shellBuilding(B, bucket, b, true, metrics, col);
+        warningLights(b, (x, y, z) => {
+          lightPos.push(lot.cx + x * c + z * s, lot.y + y, lot.cz - x * s + z * c);
+        });
       }
-      const geo = bucket ? bucket.toGeometry() : null;
-      if (geo) {
-        parts.push({ key: cx * 64 + cz, ox, oz, geo });
-        nv += geo.attributes.position.count;
-        ni += geo.index.count;
+      if (performance.now() - t0 > 1.5) {
+        yield;
+        t0 = performance.now();
       }
     }
+    const geo = bucket ? bucket.toGeometry() : null;
+    if (geo) {
+      parts.push({ key: cx * 64 + cz, ox, oz, geo });
+      nv += geo.attributes.position.count;
+      ni += geo.index.count;
+    }
   }
-  // mesh
+  if (!parts.length) return;
   if (!farGroup) {
     farGroup = new THREE.Group();
     farGroup.name = 'buildings:far';
     farGroup.matrixAutoUpdate = false;
     G.scene.add(farGroup);
   }
-  if (farBatch) {
-    // (a rebuild replaces the old batch)
-    if (farBatch.parent) farBatch.parent.remove(farBatch);
-    farBatch.dispose();
-    farMeshes = farMeshes.filter((m) => m !== farBatch);
-    farBatch = null;
-    farInst.clear();
+  const batch = new THREE.BatchedMesh(parts.length, nv, ni, mats.shell);
+  batch.name = 'buildings:far';
+  batch.frustumCulled = false;
+  batch.perObjectFrustumCulled = true;
+  batch.sortObjects = false;
+  batch.matrixAutoUpdate = false;
+  batch.castShadow = false;
+  batch.receiveShadow = false;
+  const m4 = new THREE.Matrix4();
+  for (let i = 0; i < parts.length; i++) {
+    const pt = parts[i];
+    const id = batch.addInstance(batch.addGeometry(pt.geo));
+    batch.setMatrixAt(id, m4.makeScale(SHELL_POS_SCALE, SHELL_POS_SCALE, SHELL_POS_SCALE).setPosition(pt.ox, 0, pt.oz));
+    farInst.set(pt.key, { batch, id });
+    if (shellU && shellU.maskData[pt.key] > 0) batch.setVisibleAt(id, false);
+    pt.geo.dispose();
+    parts[i] = null;
+    if ((i & 63) === 63) yield;
   }
-  if (parts.length) {
-    const batch = new THREE.BatchedMesh(parts.length, nv, ni, mats.shell);
-    batch.name = 'buildings:far';
-    batch.frustumCulled = false;
-    batch.perObjectFrustumCulled = true;
-    batch.sortObjects = false;
-    batch.matrixAutoUpdate = false;
-    batch.castShadow = false;
-    batch.receiveShadow = false;
-    const m4 = new THREE.Matrix4();
-    for (let i = 0; i < parts.length; i++) {
-      const pt = parts[i];
-      const id = batch.addInstance(batch.addGeometry(pt.geo));
-      batch.setMatrixAt(id, m4.makeScale(SHELL_POS_SCALE, SHELL_POS_SCALE, SHELL_POS_SCALE).setPosition(pt.ox, 0, pt.oz));
-      farInst.set(pt.key, id);
-      if (shellU && shellU.maskData[pt.key] > 0) batch.setVisibleAt(id, false);
-      pt.geo.dispose();
-      parts[i] = null;
-      if ((i & 63) === 63) yield;
-    }
-    // the batch is complete and never edited (chunks are shown / hidden per instance)
-    releaseOnUpload(batch.geometry, null, false);
-    farGroup.add(batch);
-    farMeshes.push(batch);
-    farBatch = batch;
-  }
-  buildLights(lightPos);
+  // the batch is complete and never edited (chunks are shown / hidden per instance)
+  releaseOnUpload(batch.geometry, null, false);
+  farGroup.add(batch);
+  farMeshes.push(batch);
+}
+
+function finishFar() {
+  buildLights(farLightPos);
+  farLightPos = [];
   farReady = true;
 }
 
+/**
+ * the far skyline of the whole city. In the real game it is built in two parts: the chunks
+ * around the start position (what the first view can show above the near buildings) behind the
+ * loading screen, the rest of the city by a second job ('buildings:far2') once the game is
+ * ready — one more draw call, and the loading screen no longer waits for 12 k distant shells.
+ * Tests (and rebuilds after boot) build one part.
+ */
+function* buildFar() {
+  const W = G.world;
+  if (!W || typeof W.lotsInChunk !== 'function') return;
+  // (a rebuild replaces the old batches)
+  for (const m of farMeshes) {
+    if (m.parent) m.parent.remove(m);
+    m.dispose();
+  }
+  farMeshes = [];
+  farInst.clear();
+  farLightPos = [];
+  const near = [];
+  const rest = [];
+  const split = !G.flags.test && !G.ready && G.chunks && G.chunks.focus && G.chunks.radii;
+  const fx = split ? G.chunks.focus.x : 0;
+  const fz = split ? G.chunks.focus.z : 0;
+  const r = split ? G.chunks.radii.lod1 + FAR_START_MARGIN : Infinity;
+  for (let cx = 0; cx < NCH; cx++) {
+    for (let cz = 0; cz < NCH; cz++) {
+      const x0 = cx * CHUNK - HALF;
+      const z0 = cz * CHUNK - HALF;
+      const dx = fx < x0 ? x0 - fx : fx > x0 + CHUNK ? fx - x0 - CHUNK : 0;
+      const dz = fz < z0 ? z0 - fz : fz > z0 + CHUNK ? fz - z0 - CHUNK : 0;
+      (dx * dx + dz * dz <= r * r ? near : rest).push([cx, cz]);
+    }
+  }
+  yield* buildFarPart(near);
+  if (!rest.length) {
+    finishFar();
+    return;
+  }
+  buildLights(farLightPos);
+  const second = function* () {
+    yield* buildFarPart(rest);
+    finishFar();
+  };
+  const queue = () => G.jobs.add(second(), { priority: 8, key: 'buildings:far2' });
+  if (G.ready) queue();
+  else G.events.once ? G.events.once('game:ready', queue) : G.events.on('game:ready', queue);
+}
+
 function buildLights(arr) {
+  if (lights) {
+    // (the second far part rebuilds the points with the lights of the whole city)
+    if (lights.parent) lights.parent.remove(lights);
+    lights.geometry.dispose();
+    lights.material.dispose();
+    lights = null;
+  }
   if (!arr.length) return;
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(arr);

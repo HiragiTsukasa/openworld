@@ -279,6 +279,18 @@ G.chunks.unregisterProvider(name), refresh(), providers
   transform, matrixAutoUpdate false: place meshes in world space), data:{}, key, wantLod}`.
 * Providers must dispose what they create and keep draw calls low (merge / instance).
 
+### Loading screens and release order
+
+* `G.chunks.setDeferFar(distance)` / `deferFar` — while > 0, chunks that would be loaded fresh at
+  LOD 2 farther than `distance` from the focus are not started, except chunks a provider flags
+  with `farLandmark(chunk)` (landmarks: chunks holding a great far landmark).
+  `G.chunks.blockingCount` = `pendingCount` without those waiting chunks. `setDeferFar(0)` lets
+  them stream in. `ensureLoadedAround` ignores the mode. Used by the boot (foundation.md).
+* Release first: an LOD 0 chunk farther than `lod0 + 2 chunks` from the focus (teleport, fast
+  travel) is released before any new content is generated (score 72), so the old and the new
+  neighbourhood never coexist — geometry pools, colliders and the heap no longer peak at twice a
+  ring after a teleport.
+
 ## Roads (`G.roads`, ARCHITECTURE §8.3)
 
 ≈ 585 km: ring + cross-island expressways (divided, 3 lanes in the city; 8 diamond
@@ -398,6 +410,17 @@ profile (smoke 12: 0 ramp profile samples off the ground).
   debug timers `profileEdge(segId, k, reps)` / `profileNodes(lod, top)`, `dispose()`.
 * Rebuilds every loaded chunk on `world:heights`.
 
+### Road mesh memory
+
+* `MeshBuf.build()` welds bit-identical vertices (the terrain-lattice clipping duplicates most
+  of them: asphalt 166.7k → 46.6k in downtown) and emits a compact layout, 33 B / vertex:
+  position f32 x3, normal Int8 normalized x3, uv f32 x2, colour and morph as half floats.
+* `VarBatch` pools start at the welded peak of a tour of every built-up district (x 1.1 x 1.15;
+  617,550 vertex slots at the phone rings, was 1,099,400 and growing), compact before they grow
+  and shrink back to the start size once less than 40 % of a grown pool is live
+  (`stats().batches[*].shrinks`). BatchedMesh re-creates attributes without the half-float flag:
+  VarBatch re-flags them after the first add and after every resize.
+
 ## Writing a chunk provider
 
 A provider adds content per 256 m chunk and follows the streaming rings. Complete example
@@ -481,6 +504,22 @@ per provider); keep each generator step short (the scheduler runs jobs within a 
 budget, a step over ~5 ms is a visible hitch); never read chunk data of other providers — query
 `G.world` / `G.roads` (global, always ready). `G.chunks.ensureLoadedAround(x, z)` runs
 everything synchronously (teleports, tests).
+
+### Geometry memory of chunk content
+
+* Static chunk meshes release their CPU arrays after the upload (`releaseOnUpload`, see
+  foundation.md `G.geomem`): building LOD 0 / LOD 1 meshes (glass keeps `position`: panes break),
+  the far skyline batches and the far terrain batch. A provider that edits or reads an
+  attribute later must list it in `keep`.
+* Building shells (LOD 1 and the far skyline) use `Bucket.toShellGeometry()`, 27 B / vertex
+  instead of 60: position Int16 normalized (metres / `SHELL_POS_SCALE` = 1024 → 3.1 cm steps; the
+  mesh / batch instance is scaled by 1024), normal Int8 normalized, colour Uint16 normalized
+  (/ `SHELL_COL_SCALE` = 2; the shader multiplies by 2), `aWin` f32 x2 (window u, v), `aWinC`
+  Int16 x2 (facade code, chunk key).
+* The far skyline is built in two BatchedMeshes in the real game: `buildings:far` (chunks within
+  `lod1 + 700 m` of the start position, behind the loading screen) and the rest of the city by
+  the job `buildings:far2` after `game:ready`; `G.buildings.farReady` turns true when both exist.
+  Tests and rebuilds make one batch.
 
 ## Performance notes
 

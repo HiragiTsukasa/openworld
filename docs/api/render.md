@@ -171,6 +171,26 @@ override resets the grade too.
 
 Quality changes resize the targets immediately (no one-frame canvas / pixel-ratio race).
 
+### Shader warm-up and context loss
+
+* `G.renderer.precompile(maxMs = 15000)` → `Promise<{programs, ms, parallel}>`: runs the
+  `beforeScene` hooks (the sky environment decides what the scene's materials compile against),
+  then `three.compileAsync(scene, camera)` with the HDR target bound and `three.compile` for the
+  post passes (linear targets; the final blit against the canvas). With
+  `KHR_parallel_shader_compile` the driver links on its own threads while the loading screen
+  animates. Call it after one simulation frame (`G.frame(0, false)`): lights, camera and pooled
+  meshes must be where the first drawn frame has them, or the program keys differ. The first
+  frame then only compiles the shadow depth variants and a few stragglers (11 of 87 programs at
+  medium-touch).
+* `three.debug.checkShaderErrors` is on in dev / test / `?debug=1` builds only (release: no
+  info-log round trip per program).
+* `webglcontextlost` → `G.renderer.contextLost = true`, `contextLosses++`, `G.suspend
+  ('contextlost')`, an entry in `G.debug.errors` (`renderer.contextlost`), event
+  `renderer:contextlost {count}`. `webglcontextrestored` → when GPU resources cannot be rebuilt
+  (`G.geomem.released > 0`, or `G.textures.regenerateAll().lost > 0`) the renderer stays
+  suspended, sets `contextNeedsReload` and emits `renderer:contextrestored {reload: true}`;
+  otherwise it rebuilds its targets / environment, resumes and emits `{reload: false}`.
+
 ## `atmosphere.js` exports
 
 `FOG_UNIFORMS`, `FOG_FUNC_GLSL`, `installChunkPatches()` (runs on import), `SKY_UNIFORMS`,

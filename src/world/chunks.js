@@ -79,6 +79,34 @@ let dirty = true;
 let started = false;
 let loaded = 0;
 let busy = 0;
+/**
+ * loading-screen mode (see setDeferFar): fresh far (LOD 2) loads farther than this many metres
+ * wait until the mode ends; 0 = off
+ */
+let deferFar = 0;
+
+/** true for a chunk a provider flags as visible from far away (`provider.farLandmark(chunk)`) */
+function farLandmark(chunk) {
+  if (chunk.farMark === undefined) {
+    let mark = false;
+    for (let i = 0; i < providers.length && !mark; i++) {
+      const p = providers[i];
+      if (typeof p.farLandmark !== 'function') continue;
+      try {
+        mark = !!p.farLandmark(chunk);
+      } catch (err) {
+        reportError(err, p.name, 'farLandmark');
+      }
+    }
+    chunk.farMark = mark;
+  }
+  return chunk.farMark;
+}
+
+/** a fresh far load the loading screen does not wait for */
+function deferred(chunk) {
+  return deferFar > 0 && chunk.wantLod === 2 && chunk.lod < 0 && !chunk.job && chunk.dist > deferFar && !farLandmark(chunk);
+}
 
 function clampIndex(i) {
   return i < 0 ? 0 : i >= SIDE ? SIDE - 1 : i;
@@ -297,6 +325,7 @@ function pump() {
         pending.delete(chunk);
         continue;
       }
+      if (deferFar > 0 && deferred(chunk)) continue;
       const sc = score(chunk);
       if (sc > bestScore) {
         bestScore = sc;
@@ -517,11 +546,14 @@ export const chunksSystem = registerSystem({
   ring,
 
   /**
-   * registerProvider({name, order, *setLOD(chunk, lod, prevLod), setPhysics(chunk, active)}) →
+   * registerProvider({name, order, *setLOD(chunk, lod, prevLod), setPhysics(chunk, active),
+   * farLandmark?(chunk)}) →
    * the provider. `setLOD` may be a generator function (time-sliced; `yield` often) or a plain
    * function; `lod` is 0 | 1 | 2 or -1 (unload: dispose everything). `setPhysics` creates /
    * removes static colliders and is only called for chunks at LOD 0. Registering a name twice
-   * replaces the earlier provider. Already loaded chunks are brought up to date.
+   * replaces the earlier provider. Already loaded chunks are brought up to date. The optional
+   * `farLandmark(chunk)` → true marks chunks whose far LOD shows from the start view (great
+   * landmarks): a loading screen waits for them (see setDeferFar).
    */
   registerProvider(provider) {
     if (!provider || typeof provider.name !== 'string') {
@@ -617,6 +649,38 @@ export const chunksSystem = registerSystem({
     return n;
   },
 
+  /**
+   * blockingCount → like pendingCount, without the far loads a loading screen does not wait for
+   * (see setDeferFar). Equal to pendingCount while the mode is off.
+   */
+  get blockingCount() {
+    let n = 0;
+    chunks.forEach((chunk) => {
+      if ((chunk.job || !settled(chunk)) && !(deferFar > 0 && deferred(chunk))) n++;
+    });
+    return n;
+  },
+
+  /**
+   * setDeferFar(distance) — loading-screen mode: while `distance` > 0, chunks that would be
+   * loaded fresh at LOD 2 farther than `distance` metres from the focus are not started (the far
+   * terrain and the far skyline cover that range at once; a far chunk only adds road ribbons, rail
+   * and far vegetation) — except chunks a provider flags through `farLandmark(chunk)` (the great
+   * landmarks of the skyline). `setDeferFar(0)` ends the mode: the waiting chunks stream in
+   * through the frame loop like any other far load. `ensureLoadedAround` ignores the mode.
+   * @param {number} distance metres, 0 = off
+   */
+  setDeferFar(distance) {
+    const d = Number(distance);
+    deferFar = Number.isFinite(d) && d > 0 ? d : 0;
+    if (deferFar === 0 && started) pump();
+  },
+
+  /** deferFar → the distance set by setDeferFar (0 = off) */
+  get deferFar() {
+    return deferFar;
+  },
+
   /** physicsCount → number of chunks with active colliders. */
   get physicsCount() {
     let n = 0;
@@ -637,11 +701,14 @@ export const chunksSystem = registerSystem({
     focus.x = x;
     focus.z = z;
     ahead.x = ahead.z = ahead.px = ahead.pz = 0;
+    const defer = deferFar;
+    deferFar = 0;
     for (let pass = 0; pass < 4; pass++) {
       retarget(x, z);
       G.jobs.flush();
       if (busy === 0 && this.pendingCount === 0) break;
     }
+    deferFar = defer;
   },
 
   /**

@@ -2,7 +2,9 @@
 //
 // loading screen → environment checks → await Rapier (WASM) → import manifest (all system
 // modules self-register) → init systems in order with progress → save load → start →
-// first-load job flush → ready → realtime loop (skipped in test mode: tests drive G.debug.advance).
+// start view (near + mid rings, sliced job flush) → ready → shader warm-up → first frame →
+// realtime loop (skipped in test mode: tests drive G.debug.advance); the far ring streams in
+// behind the first frames. Also: the notice for a lost WebGL context.
 
 import { G, reportError } from './core/game.js';
 import { CONFIG } from './core/config.js';
@@ -146,26 +148,161 @@ function watchOrientation() {
   }
 }
 
+/** flush slice of the loading loops (ms): the loading screen repaints between two slices */
+const LOAD_SLICE_MS = 30;
+/** far loads beyond the mid ring + this many metres stream in after the loading screen */
+const START_FAR_MARGIN = 400;
+/** per-frame job budget (ms) while that backlog drains: touch / desktop */
+const BACKLOG_BUDGET_TOUCH_MS = 6;
+const BACKLOG_BUDGET_MS = 8;
+const BACKLOG_BUDGET_TITLE_MS = 14;
+
+/**
+ * job keys held back until the first frame: the vehicle model warm-up (models are built on
+ * demand meanwhile), the ferry lanes (built before the first ferry) and the decal atlas (no decal
+ * exists at boot)
+ */
+const LATE_JOBS = ['vmodel:prewarm', 'transit:sea', 'fx.decalAtlas'];
+
+/** boot timeline in ms since navigation (G.bootStats; diagnostics and the measurement tools) */
+const bootStats = { init: 0, start: 0, startView: 0, warm: 0, firstFrame: 0, backlog: 0, programs: 0, deferred: 0, capped: false };
+
+function mark(key) {
+  bootStats[key] = Math.round(performance.now());
+}
+
 async function firstLoad() {
-  // let the streaming / generation jobs queued by start() finish behind the loading screen:
-  // the world around the start position (chunks + colliders) exists before the first frame
+  // the start view behind the loading screen: every chunk of the near and mid rings (terrain,
+  // roads, buildings, props, vegetation, colliders), the great landmarks of the far ring, the
+  // far skyline / far terrain jobs and the textures all of that draws. The far ring beyond
+  // (road ribbons, rail, far vegetation on top of the far terrain) streams in afterwards.
   const jobs = G.jobs;
   const chunks = G.chunks;
   if (!jobs) return;
+  const focus = chunks && chunks.focus ? chunks.focus : null;
+  const defer = !!(chunks && chunks.setDeferFar && chunks.radii && focus);
+  if (defer) chunks.setDeferFar(chunks.radii.lod1 + START_FAR_MARGIN);
   const pending = () => {
     let n = jobs.pending;
-    if (chunks && chunks.preload && chunks.focus) n = Math.max(n, chunks.preload(chunks.focus.x, chunks.focus.z));
+    if (chunks && chunks.preload && focus) {
+      const all = chunks.preload(focus.x, focus.z);
+      n = Math.max(n, defer ? chunks.blockingCount : all);
+    }
     return n;
   };
   const t0 = performance.now();
   let left = pending();
-  const initial = Math.max(1, left);
-  while (left > 0 && performance.now() - t0 < 25000) {
-    jobs.flush(40);
+  let initial = Math.max(1, left);
+  while (left > 0) {
+    if (performance.now() - t0 > 25000) {
+      bootStats.capped = true;
+      break;
+    }
+    jobs.flush(LOAD_SLICE_MS);
     left = pending();
-    setProgress(0.9 + 0.09 * (1 - left / initial), 'ワールドを読み込み中');
+    if (left > initial) initial = left;
+    setProgress(0.8 + 0.15 * (1 - left / initial), 'ワールドを読み込み中');
     await breathe();
   }
+  if (defer) bootStats.deferred = chunks.pendingCount;
+}
+
+/** the far ring left out by firstLoad streams in through the frame loop on a raised job budget */
+function drainBacklog() {
+  const jobs = G.jobs;
+  const chunks = G.chunks;
+  if (jobs && jobs.release) jobs.release();
+  if (!jobs || !chunks || !chunks.setDeferFar) return;
+  chunks.setDeferFar(0);
+  // (+ the distant part of the far skyline, see buildings.js)
+  const left = () => {
+    let n = chunks.pendingCount + (jobs.has('buildings:far2') ? 1 : 0);
+    for (let i = 0; i < LATE_JOBS.length; i++) if (jobs.has(LATE_JOBS[i])) n++;
+    return n;
+  };
+  if (!(left() > 0)) {
+    mark('backlog');
+    return;
+  }
+  const base = G.quality && G.quality.touch ? BACKLOG_BUDGET_TOUCH_MS : BACKLOG_BUDGET_MS;
+  // (nobody steers while the title screen is up: the backlog gets a larger share of the frame)
+  const budget = () => (G.menus && G.menus.titleShown ? BACKLOG_BUDGET_TITLE_MS : base);
+  jobs.boostMs = budget();
+  const t0 = performance.now();
+  const iv = setInterval(() => {
+    if (left() > 0 && performance.now() - t0 < 180000) {
+      jobs.boostMs = budget();
+      return;
+    }
+    clearInterval(iv);
+    jobs.boostMs = 0;
+    mark('backlog');
+  }, 250);
+}
+
+// ---- lost WebGL context -------------------------------------------------------------------------
+
+const CTX_RELOAD_KEY = 'mugen.ctxReload';
+
+function reloadPage() {
+  try {
+    if (G.save && G.save.now) G.save.now();
+  } catch (_) {
+    /* ignore */
+  }
+  try {
+    window.location.reload();
+  } catch (_) {
+    /* sandboxed frame: the button stays */
+  }
+}
+
+function showContextNotice(text) {
+  if (!dom.fatal) return;
+  if (dom.fatalTitle) dom.fatalTitle.textContent = '描画が停止しました';
+  if (dom.fatalText) dom.fatalText.textContent = text;
+  if (dom.fatalDetail) dom.fatalDetail.textContent = '';
+  if (dom.fatalReload) dom.fatalReload.onclick = reloadPage;
+  dom.fatal.style.display = 'flex';
+  dom.fatal.setAttribute('data-kind', 'context');
+}
+
+function hideContextNotice() {
+  if (!dom.fatal || dom.fatal.getAttribute('data-kind') !== 'context') return;
+  dom.fatal.style.display = 'none';
+  dom.fatal.removeAttribute('data-kind');
+}
+
+function watchContext() {
+  G.events.on('renderer:contextlost', () => {
+    // phones lose the context when the GPU process runs out of memory: the next automatic
+    // detection starts one level lower
+    try {
+      if (G.quality && G.quality.noteCrash) G.quality.noteCrash('contextlost');
+    } catch (_) {
+      /* ignore */
+    }
+    showContextNotice('メモリ不足などでグラフィックスが中断されました。しばらく待っても戻らない場合は再読み込みしてください(最後のセーブから再開できます)。');
+  });
+  G.events.on('renderer:contextrestored', (e) => {
+    if (!e || !e.reload) {
+      hideContextNotice();
+      return;
+    }
+    // the context is back but its geometry / textures are not: reload — automatically once,
+    // then only through the button (a device that loses the context again right after the
+    // reload must not loop)
+    let recent = false;
+    try {
+      const last = Number(window.sessionStorage.getItem(CTX_RELOAD_KEY)) || 0;
+      recent = Date.now() - last < 60000;
+      if (!recent) window.sessionStorage.setItem(CTX_RELOAD_KEY, String(Date.now()));
+    } catch (_) {
+      recent = true;
+    }
+    showContextNotice('グラフィックスを復元できませんでした。再読み込みすると最後のセーブから再開できます。');
+    if (!recent && !G.flags.test) setTimeout(reloadPage, 1200);
+  });
 }
 
 async function boot() {
@@ -201,18 +338,21 @@ async function boot() {
   await breathe();
   await import('./manifest.js');
 
+  G.bootStats = bootStats;
+  watchContext();
   G.jobs.loading = true;
   try {
     await G.initSystems(async (fraction, name) => {
-      setProgress(0.14 + fraction * 0.72, STATUS[name]);
+      setProgress(0.14 + fraction * 0.6, STATUS[name]);
       await breathe();
     });
   } catch (err) {
     fatal('起動に失敗しました', '描画または物理エンジンを初期化できませんでした。', err);
     return;
   }
+  mark('init');
 
-  setProgress(0.88, 'セーブデータを確認中');
+  setProgress(0.76, 'セーブデータを確認中');
   await breathe();
   let loaded = false;
   try {
@@ -222,21 +362,68 @@ async function boot() {
   }
   G.newGame = !loaded;
 
+  // warm-ups the start view does not need wait until the first frame is drawn
+  if (!G.flags.test && G.jobs.hold) G.jobs.hold(LATE_JOBS);
   G.startSystems();
-  setProgress(0.9, 'ワールドを読み込み中');
+  mark('start');
+  setProgress(0.8, 'ワールドを読み込み中');
   await breathe();
   if (!G.flags.test) await firstLoad();
-  G.jobs.loading = false;
+  mark('startView');
 
-  setProgress(1, '');
   G.finishBoot();
+  if (!G.flags.test && G.renderer && G.renderer.precompile) {
+    // shader programs of the start view: compiled by the driver while the bar keeps moving.
+    // One simulation frame without drawing first: the systems place camera, lights and pooled
+    // meshes, so the programs are compiled for the state the first drawn frame has.
+    setProgress(0.96, '描画を準備中');
+    await breathe();
+    G.frame(0, false);
+    try {
+      let r = null;
+      const warm = G.renderer.precompile().then((v) => {
+        r = v || {};
+      });
+      // the driver compiles on its own threads: the main thread streams the far ring meanwhile
+      if (G.chunks && G.chunks.setDeferFar) G.chunks.setDeferFar(0);
+      while (!r) {
+        G.jobs.flush(LOAD_SLICE_MS);
+        await breathe();
+      }
+      await warm;
+      bootStats.programs = r.programs || 0;
+    } catch (err) {
+      reportError(err, 'renderer', 'precompile');
+    }
+  }
+  mark('warm');
+  G.jobs.loading = false;
+  setProgress(1, '');
   // draw the first frame behind the loading screen, then reveal
   G.frame(0, true);
+  mark('firstFrame');
   if (dom.boot) {
     dom.boot.classList.add('done');
     setTimeout(() => {
       if (dom.boot) dom.boot.style.display = 'none';
     }, G.flags.test ? 0 : 650);
+  }
+  if (!G.flags.test) {
+    drainBacklog();
+    // the page loaded and ran: not a crash loop (see quality.js boot marker)
+    const survived = () => {
+      try {
+        if (G.quality && G.quality.bootSurvived) G.quality.bootSurvived();
+      } catch (_) {
+        /* ignore */
+      }
+    };
+    setTimeout(survived, 15000);
+    try {
+      window.addEventListener('pagehide', survived);
+    } catch (_) {
+      /* ignore */
+    }
   }
   if (!G.flags.test || G.flags.live) G.run();
 }

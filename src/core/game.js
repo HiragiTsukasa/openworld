@@ -131,6 +131,8 @@ function parseFlags() {
   return f;
 }
 
+/** performance.now() of the previous frame's job slice (see frame) */
+let lastJobsAt = 0;
 const flags = parseFlags();
 if (flags.seed !== null) CONFIG.WORLD_SEED = flags.seed >>> 0;
 
@@ -449,7 +451,13 @@ export const G = {
     const jobs = G.jobs;
     if (jobs) {
       try {
-        jobs.run(jobs.loading ? CONFIG.JOBS_BUDGET_LOADING_MS : jobs.budgetMs);
+        // a streaming backlog (boostMs) gets its raised budget, or a fifth of the frame on a device
+        // whose frames are much longer than that (per-frame milliseconds mean nothing at 5 fps)
+        const tj = performance.now();
+        const gap = lastJobsAt > 0 ? tj - lastJobsAt : 0;
+        lastJobsAt = tj;
+        const boost = jobs.boostMs > 0 ? Math.max(jobs.boostMs, Math.min(120, gap * 0.2)) : 0;
+        jobs.run(jobs.loading ? CONFIG.JOBS_BUDGET_LOADING_MS : Math.max(jobs.budgetMs, boost));
       } catch (err) {
         reportError(err, 'jobs', 'run');
       }

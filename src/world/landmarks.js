@@ -1615,6 +1615,13 @@ export const landmarks = registerSystem({
   provider: {
     name: 'landmarks',
     order: 56,
+    /** chunks whose far LOD shows a great landmark: loading screens wait for them (G.chunks.setDeferFar) */
+    farLandmark(chunk) {
+      ensureIndex();
+      const recs = byChunk.get(chunk.cx * PER_SIDE + chunk.cz);
+      return !!recs && recs.some((r) => GREAT_FAR.has(r.type));
+    },
+
     *setLOD(chunk, lod) {
       ensureIndex();
       disposeChunk(chunk);

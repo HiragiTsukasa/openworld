@@ -283,6 +283,15 @@ export default async (page, h) => {
     }
     return res;
   };
+  // the CPU copy of a chunk mesh is released once it is on the GPU (G.geomem): hold the copies for
+  // this check and regenerate downtown once, so that both signatures hash real vertex data
+  await h.evalG((G) => {
+    G.geomem.hold(true);
+    G.debug.teleport(2300, -2300);
+  });
+  await h.settle();
+  await h.evalG((G) => G.debug.teleport(0, 0));
+  await h.settle();
   const before = await h.evalG(sigSrc);
   await h.evalG((G) => G.debug.teleport(2300, -2300));
   await h.settle();
@@ -294,8 +303,10 @@ export default async (page, h) => {
   await h.evalG((G) => G.debug.teleport(0, 0));
   await h.settle();
   const after = await h.evalG(sigSrc);
+  await h.evalG((G) => G.geomem.hold(false));
   h.assert(away.meshes === 0 && away.bodies === 0, 'far away, the downtown chunk dropped its LOD0 meshes and colliders (' + JSON.stringify(away) + ')');
   h.assert(before.some((s) => s && s.lod === 0 && s.meshes > 0), 'downtown chunks were LOD0 before the trip');
+  h.assert(before.some((s) => s && s.verts > 1000 && s.hsh !== 0), 'the regeneration signature hashes real vertex data');
   h.assert(JSON.stringify(before) === JSON.stringify(after), 'downtown regenerates identically after unload / reload');
 
   // ---- breakable glass ----------------------------------------------------------------------------------------

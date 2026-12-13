@@ -190,6 +190,16 @@ frame:
   jobs.run(budgetMs)                (time-sliced generation; ~3 ms/frame, more while loading)
 ```
 
+Boot (`main.js`): loading screen → Rapier → manifest → `init` of every system → save load →
+`start` → **start view** (job slices of 30 ms until the near and mid rings, the great far
+landmarks, the far skyline around the start and every texture the scene draws exist; the far
+ring beyond `lod1 + 400 m` waits: `G.chunks.setDeferFar`) → `finishBoot` → one simulation
+frame → `G.renderer.precompile()` (shader programs, compiled by the driver in parallel) → first
+drawn frame → reveal. The far ring, the distant part of the far skyline and held warm-up jobs
+(`G.jobs.hold`) then stream in through the frame loop on `G.jobs.boostMs` (6 ms per frame on
+touch). `G.bootStats` records the timeline. A lost WebGL context suspends the loop and shows a
+notice with a reload button (docs/api/foundation.md, docs/api/render.md).
+
 `G.time = { now, game, dt, fixedDt: 1/60, scale, paused, hour (0..24 float), day, dayLengthSec,
 setHour(h), frame, pushScale(v) }`. Default `dayLengthSec = 1440` (1 game hour = 60 real seconds).
 Game starts 08:00; the clock is saved by core (save key `time`). Temporary slow motion uses
@@ -309,6 +319,11 @@ bloom, msaa, maxPixelRatio, lodBias, npcCap, trafficCap, particleCap, grassDensi
 reflections...). `auto` mode adapts render scale (0.55..1 × min(devicePixelRatio, cap)) to hold
 frame time (a display / browser frame cap such as 30 Hz power saving is detected and not
 "fixed" by lowering the resolution); emits `quality:change`.
+Automatic level: desktop `high`; touch devices `low` unless the phone is strong (flagship GPU
+and more than 4 GB where the browser reports memory, or an iOS device of the 6 GB+ screen
+classes) → `medium`. It only ever steps down: sustained slow frames (at once during the first
+minute), a lost WebGL context, or a boot that died while loading (boot marker) lower the
+ceiling of the next detection (`G.quality.noteCrash`, docs/api/foundation.md).
 
 Mobile budgets (busy downtown street, ambient traffic + pedestrians on): `high` ≤ 250 draw calls
 and ≤ 900k triangles, `low` ≤ 100 draw calls and ≤ 400k triangles; ≤ 160 active dynamic bodies,

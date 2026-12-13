@@ -20,11 +20,31 @@ const WINDOW_FRAMES = 30;
 const LEVEL_OVER_MS = 6000;
 /** sampled-frame time (ms) between two automatic level steps */
 const LEVEL_COOLDOWN_MS = 20000;
+/**
+ * the first minute of play: frames slower than EARLY_SLOW_MS on average over EARLY_WINDOWS
+ * consecutive evaluation windows step the automatic level down at once (the device is clearly
+ * below the detected class; walking the resolution to its floor first would take ~20 s of
+ * unplayable frames and keeps the memory of the higher level allocated)
+ */
+const EARLY_MS = 60000;
+const EARLY_SLOW_MS = 45;
+const EARLY_WINDOWS = 2;
+/** a level step regenerates content: frames right after it say nothing about the new level */
+const EARLY_COOLDOWN_MS = 8000;
 /** settings key of the remembered automatic ceiling ('low' | 'medium' | 'high' | 'ultra' | null) */
 const CEILING_KEY = 'qualityAutoCeiling';
 /** a learned frame cap slower than this (ms) is not a display cadence (30 Hz = 33.3 ms) */
 const MAX_DISPLAY_CAP_MS = 34.5;
 const LEVEL_NAMES = { low: '低', medium: '中', high: '高', ultra: '最高' };
+/**
+ * settings key of the boot marker {level, t}: written when a boot starts at an automatic level,
+ * removed once the game ran for a while (main.js → bootSurvived) or the page was left normally.
+ * A marker found at the next boot means the page died while loading / in its first seconds —
+ * on phones: the tab was killed for its memory — and the automatic level goes one step down.
+ */
+const BOOT_MARK_KEY = 'bootMark';
+/** a marker older than this (ms) is not a crash loop: the player just came back later */
+const BOOT_MARK_MAX_AGE = 5 * 60 * 1000;
 
 let winSum = 0;
 let winCpu = 0;
@@ -36,6 +56,10 @@ let overMs = 0;
 let lastLevelStepAt = -1e12;
 let overCount = 0;
 let underCount = 0;
+/** true while this boot's marker is stored (see BOOT_MARK_KEY) */
+let bootMarked = false;
+/** consecutive very slow windows inside the first minute (see EARLY_MS) */
+let earlySlow = 0;
 let raiseHoldoff = 6; // evaluation windows of good frames required before raising
 let sinceRaise = 1e9;
 /**
@@ -81,10 +105,43 @@ function isCoarsePointer() {
 }
 
 /**
- * recommended level of a touch device from its GPU string: flagship families → medium, everything
- * else → low; an unknown / masked GPU → medium on iOS or with ≥ 8 cores and ≥ 6 GB, else low
+ * iOS hides the device model, the memory size and the GPU generation ("Apple GPU"), so the screen
+ * class stands in for the hardware: 'medium' needs a phone of the 6 GB+ generations (logical
+ * short side ≥ 393 pt: 393x852, 402x874, 420x912, 428x926, 430x932, 440x956) or a large iPad
+ * (≥ 834 x 1194); the 4 GB classes (375 / 390 / 414 pt phones, 10-inch iPads) and anything on
+ * iOS < 16 run 'low' — a tab that outgrows its memory share is killed without a warning there.
+ * @returns {boolean}
  */
-function touchLevel(gpu, cores, mem, ios) {
+function strongIOS() {
+  try {
+    const ua = navigator.userAgent || '';
+    const v = /OS (\d+)[_.]/.exec(ua) || /Version\/(\d+)/.exec(ua);
+    if (v && +v[1] < 16) return false;
+    const sc = window.screen;
+    if (!sc || !(sc.width > 0) || !(sc.height > 0)) return false;
+    const lo = Math.min(sc.width, sc.height);
+    const hi = Math.max(sc.width, sc.height);
+    if (lo >= 700) return lo >= 834 && hi >= 1194; // iPad
+    return lo >= 393;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * recommended level of a touch device: 'medium' only for strong phones — a flagship GPU family
+ * (Apple on a strong iOS device, Adreno 7xx+, Mali-G7x / G6xx+, Immortalis, Xclipse) and, where
+ * the browser reports it, more than 4 GB of memory (`navigator.deviceMemory` is 8 from 8 GB up).
+ * Everything else → 'low'; an unknown / masked GPU → 'medium' with ≥ 8 cores and ≥ 8 GB reported.
+ * @param {string} gpu lower-case GPU string ('' = unknown)
+ * @param {number} cores
+ * @param {number} mem navigator.deviceMemory, 0 = not reported
+ * @param {boolean} ios
+ * @param {boolean} [iosStrong]
+ */
+function touchLevel(gpu, cores, mem, ios, iosStrong) {
+  if (mem > 0 && mem <= 4) return 'low';
+  if (ios) return iosStrong ? 'medium' : 'low';
   if (/apple (gpu|a\d|m\d)|xclipse|immortalis/.test(gpu)) return 'medium';
   let m = /adreno[^0-9]*(\d{3})/.exec(gpu);
   if (m) return +m[1] >= 700 ? 'medium' : 'low'; // Adreno 7xx / 8xx
@@ -94,8 +151,7 @@ function touchLevel(gpu, cores, mem, ios) {
     return (n.length >= 3 && n[0] >= '6') || (n.length === 2 && n[0] === '7') ? 'medium' : 'low'; // G6xx+ / G7x
   }
   if (/mali|powervr|rogue|sgx|adreno|vivante/.test(gpu)) return 'low';
-  if (ios) return 'medium';
-  return cores >= 8 && mem >= 6 ? 'medium' : 'low';
+  return cores >= 8 && mem >= 8 ? 'medium' : 'low';
 }
 
 export const quality = registerSystem({
@@ -183,6 +239,31 @@ export const quality = registerSystem({
     return typeof v === 'string' && QUALITY_PRESETS[v] ? v : null;
   },
 
+  /**
+   * noteCrash(reason) → the new ceiling or null. The session ended badly at the current level (the
+   * WebGL context was lost, or the previous page never finished loading — see main.js): when the
+   * level is automatic, the next detection stays one level below it. The running session keeps
+   * its level (a level change regenerates content, the opposite of what a device short of memory
+   * needs); an explicit level chosen by the player is never touched.
+   * @param {string} [reason]
+   * @param {string} [level] the level that failed (default: the current one)
+   * @returns {string|null}
+   */
+  noteCrash(reason, level) {
+    if (!this.autoLevel) return null;
+    const i = QUALITY_LEVELS.indexOf(level || this.level);
+    if (i <= 0) return null;
+    const next = QUALITY_LEVELS[i - 1];
+    const ceil = this.autoCeiling;
+    if (ceil && QUALITY_LEVELS.indexOf(ceil) <= i - 1) return null;
+    try {
+      if (G.settings) G.settings.set(CEILING_KEY, next);
+    } catch (_) {
+      return null;
+    }
+    return next;
+  },
+
   /** resetAutoCeiling() — forgets the remembered ceiling (the next detect() may return any level) */
   resetAutoCeiling() {
     try {
@@ -219,29 +300,37 @@ export const quality = registerSystem({
 
   /**
    * detect(gpuName?) → recommended level for this device. Touch devices never get more than
-   * 'medium': iOS / flagship GPUs (Apple, Adreno 7xx+, Mali-G7x / G6xx+, Immortalis, Xclipse) →
-   * 'medium', other GPUs → 'low', an unknown GPU → 'medium' on iOS or with ≥ 8 cores and ≥ 6 GB,
-   * else 'low'. Desktop: 'high' ('medium' with ≤ 2 cores). Software GL → 'low'. The result never
-   * exceeds the remembered automatic ceiling (`autoCeiling`).
+   * 'medium', and only strong ones get it: a flagship GPU (Adreno 7xx+, Mali-G7x / G6xx+,
+   * Immortalis, Xclipse) with more than 4 GB where `navigator.deviceMemory` is reported, an iOS
+   * device of the 6 GB+ screen classes on iOS 16+ (see strongIOS), an unknown GPU with ≥ 8 cores
+   * and ≥ 8 GB. Every other phone → 'low'. Desktop: 'high' ('medium' with ≤ 2 cores or ≤ 2 GB).
+   * Software GL → 'low'. The result never exceeds the remembered automatic ceiling
+   * (`autoCeiling`). `hints` replaces what the browser reports (tools and tests).
    * @param {string} [gpuName]
+   * @param {{mem?: number, cores?: number, touch?: boolean, ios?: boolean, iosStrong?: boolean}} [hints]
    * @returns {'low'|'medium'|'high'|'ultra'}
    */
-  detect(gpuName) {
+  detect(gpuName, hints) {
     const gpu = (typeof gpuName === 'string' ? gpuName : '').toLowerCase();
     let level;
     if (/swiftshader|llvmpipe|software|basic render/.test(gpu)) level = 'low';
     else {
       let cores = 4;
-      let mem = 4;
+      let mem = 0;
       try {
         cores = navigator.hardwareConcurrency || 4;
-        mem = navigator.deviceMemory || 4;
+        mem = navigator.deviceMemory || 0;
       } catch (_) {
         /* ignore */
       }
-      const touch = typeof this.touch === 'boolean' ? this.touch : isCoarsePointer();
-      if (touch) level = touchLevel(gpu, cores, mem, isIOS());
-      else level = cores <= 2 ? 'medium' : 'high';
+      const h = hints || {};
+      if (h.cores > 0) cores = h.cores;
+      if (h.mem >= 0) mem = h.mem;
+      const touch = typeof h.touch === 'boolean' ? h.touch : typeof this.touch === 'boolean' ? this.touch : isCoarsePointer();
+      const ios = typeof h.ios === 'boolean' ? h.ios : isIOS();
+      const strong = typeof h.iosStrong === 'boolean' ? h.iosStrong : ios && strongIOS();
+      if (touch) level = touchLevel(gpu, cores, mem, ios, strong);
+      else level = cores <= 2 || (mem > 0 && mem <= 2) ? 'medium' : 'high';
     }
     const ceil = this.autoCeiling;
     if (ceil && QUALITY_LEVELS.indexOf(level) > QUALITY_LEVELS.indexOf(ceil)) level = ceil;
@@ -272,7 +361,11 @@ export const quality = registerSystem({
    */
   sampleFrame(frameMs, cpuMs) {
     if (!this.auto || frameMs <= 0 || frameMs > 250) return;
-    if (G.time.paused || (G.jobs && G.jobs.loading)) return;
+    const jobs = G.jobs;
+    if (G.time.paused || (jobs && jobs.loading)) return;
+    // background streaming after the loading screen runs on a raised job budget: that share of
+    // the frame is not what the device needs to draw the game
+    if (jobs && jobs.boostMs > 0 && jobs.stats.ms > jobs.budgetMs) frameMs = Math.max(1, frameMs - (jobs.stats.ms - jobs.budgetMs));
     winSum += frameMs;
     winCpu += cpuMs > 0 ? cpuMs : 0;
     winCount++;
@@ -294,6 +387,9 @@ export const quality = registerSystem({
     const under = cap > 0 ? cap * 1.06 : 17.6;
     const severe = cap > 0 ? cap * 1.45 : 30;
     if (probe && avg < probe.avg * 0.92) probe = null; // the reductions helped
+    if (this.autoLevel && clockMs < EARLY_MS && avg > Math.max(EARLY_SLOW_MS, cap * 1.3)) {
+      if (++earlySlow >= EARLY_WINDOWS && clockMs - lastLevelStepAt >= EARLY_COOLDOWN_MS && this._stepLevelDown()) return;
+    } else earlySlow = 0;
     if (avg > over) {
       underCount = 0;
       overCount++;
@@ -359,6 +455,7 @@ export const quality = registerSystem({
     overMs = 0;
     overCount = 0;
     underCount = 0;
+    earlySlow = 0;
     probe = null;
     try {
       if (G.settings) G.settings.set(CEILING_KEY, next);
@@ -415,6 +512,36 @@ export const quality = registerSystem({
     G.events.emit('quality:change', changeEvent);
   },
 
+  /**
+   * bootSurvived() — the game loaded and ran: forgets the boot marker (see BOOT_MARK_KEY). Called
+   * by main.js some seconds after the first frame and when the page is left.
+   */
+  bootSurvived() {
+    if (!bootMarked) return;
+    bootMarked = false;
+    try {
+      if (G.settings) G.settings.set(BOOT_MARK_KEY, null);
+    } catch (_) {
+      /* ignore */
+    }
+  },
+
+  /** crashedLastBoot → the level of the previous boot when it died while loading, else null */
+  crashedLastBoot: null,
+
+  _bootMark() {
+    if (G.flags.test || !G.settings) return;
+    try {
+      const prev = G.settings.get(BOOT_MARK_KEY, null);
+      if (prev && typeof prev === 'object' && QUALITY_PRESETS[prev.level] && Math.abs(Date.now() - prev.t) < BOOT_MARK_MAX_AGE) {
+        this.crashedLastBoot = prev.level;
+        this.noteCrash('boot', prev.level);
+      }
+    } catch (_) {
+      /* ignore */
+    }
+  },
+
   init() {
     this.touch = isCoarsePointer();
     const flagLevel = G.flags.quality;
@@ -426,12 +553,21 @@ export const quality = registerSystem({
       this.level = stored;
       this.autoLevel = false;
     } else {
-      this.level = this.detect('');
       this.autoLevel = true;
+      this._bootMark();
+      this.level = this.detect('');
     }
     this.auto = !G.flags.test && (G.settings ? G.settings.get('dynamicResolution', true) !== false : true);
     this.renderScale = 1;
     this._recompute();
+    if (this.autoLevel && !G.flags.test && G.settings) {
+      try {
+        G.settings.set(BOOT_MARK_KEY, { level: this.level, t: Date.now() });
+        bootMarked = true;
+      } catch (_) {
+        /* ignore */
+      }
+    }
     try {
       // devicePixelRatio changes when the window moves between screens / browser zoom
       window.addEventListener('resize', () => {

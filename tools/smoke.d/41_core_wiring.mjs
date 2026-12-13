@@ -163,7 +163,16 @@ export default async (page, h) => {
     Q.resetAutoCeiling();
     // the smoke context is a touch phone (hasTouch + isMobile → pointer: coarse)
     out.detect = {};
-    for (const g of ['', 'Apple GPU', 'Adreno (TM) 740', 'Adreno (TM) 830', 'Mali-G78', 'Mali-G715', 'Immortalis-G720', 'Samsung Xclipse 940', 'Adreno (TM) 650', 'Adreno (TM) 619', 'Mali-G57', 'Mali-G52', 'Mali-T880', 'PowerVR Rogue GE8320', 'ANGLE (SwiftShader)']) out.detect[g || '(none)'] = Q.detect(g);
+    for (const g of ['', 'Apple GPU', 'Adreno (TM) 740', 'Adreno (TM) 830', 'Mali-G78', 'Mali-G715', 'Immortalis-G720', 'Samsung Xclipse 940', 'Adreno (TM) 650', 'Adreno (TM) 619', 'Mali-G57', 'Mali-G52', 'Mali-T880', 'PowerVR Rogue GE8320', 'ANGLE (SwiftShader)']) out.detect[g || '(none)'] = Q.detect(g, { mem: 8, cores: 8, ios: false });
+    // memory-poor phones and the weak iOS classes never get medium; strong ones do
+    out.poor = ['Adreno (TM) 740', 'Mali-G715', 'Immortalis-G720', 'Samsung Xclipse 940', ''].map((g) => Q.detect(g, { mem: 4, cores: 8, ios: false }));
+    out.memUnknown = Q.detect('Adreno (TM) 740', { mem: 0, cores: 8, ios: false });
+    out.ios = { weak: Q.detect('Apple GPU', { mem: 0, ios: true, iosStrong: false }), strong: Q.detect('Apple GPU', { mem: 0, ios: true, iosStrong: true }) };
+    // a session that died at an automatic level lowers the next detection by one level
+    G.debug.setQuality('medium');
+    Q.autoLevel = true;
+    out.crash = { ceiling: Q.noteCrash('test'), detect: Q.detect('Adreno (TM) 740', { mem: 8, cores: 8, ios: false }), again: Q.noteCrash('test', 'medium') };
+    Q.resetAutoCeiling();
     // touch caps at a manual high; desktop values unchanged
     const keys = ['maxPixelRatio', 'shadowMapSize', 'npcCap', 'trafficCap', 'parkedCap', 'viewDistance', 'lod0Radius', 'lod1Radius', 'lod2Radius'];
     const read = () => {
@@ -198,7 +207,7 @@ export default async (page, h) => {
     Q.autoLevel = true;
     Q.setRenderScale(1, 'manual');
     feed(1500); // 90 s
-    out.medium = { level: Q.level, steps: ev.filter((e) => e.reason === 'auto-level').map((e) => e.prev + '>' + e.level), ceiling: Q.autoCeiling, detect: Q.detect('Apple GPU'), scale: Q.renderScale };
+    out.medium = { level: Q.level, steps: ev.filter((e) => e.reason === 'auto-level').map((e) => e.prev + '>' + e.level), ceiling: Q.autoCeiling, detect: Q.detect('Adreno (TM) 740', { mem: 8, cores: 8, ios: false }), scale: Q.renderScale };
     // high → medium → low: one step per cooldown, never raised
     Q.resetAutoCeiling();
     ev.length = 0;
@@ -231,6 +240,9 @@ export default async (page, h) => {
   // the empty GPU string depends on the context's cores / memory: never above medium
   const bad = Object.keys(want).filter((g) => (g === '(none)' ? D[g] !== 'medium' && D[g] !== 'low' : D[g] !== want[g]));
   h.assert(pq.touch === true, 'the touch smoke context uses the touch profile');
+  h.assert(pq.poor.every((l) => l === 'low') && pq.memUnknown === 'medium', 'touch detect(): <= 4 GB reported → low whatever the GPU; unreported memory keeps the GPU tier (' + pq.poor.join() + ', ' + pq.memUnknown + ')');
+  h.assert(pq.ios.weak === 'low' && pq.ios.strong === 'medium', 'iOS detect(): the 4 GB screen classes / old iOS → low, the strong classes → medium (' + JSON.stringify(pq.ios) + ')');
+  h.assert(pq.crash.ceiling === 'low' && pq.crash.detect === 'low' && pq.crash.again === null, 'noteCrash() lowers the automatic ceiling one level, once (' + JSON.stringify(pq.crash) + ')');
   h.assert(bad.length === 0, 'touch detect(): flagship GPUs → medium, the rest → low, never high (' + bad.map((g) => g + '=' + D[g]).join(', ') + ')');
   const th = pq.touchHigh;
   const tm = pq.touchMed;
@@ -244,6 +256,38 @@ export default async (page, h) => {
   h.assert(pq.afterFast === 'low', 'fast frames never raise the level automatically (' + pq.afterFast + ')');
   h.assert(pq.manual.level === 'medium' && pq.manual.auto === false && pq.manual.steps === 0, 'a manual level choice disables the fallback (' + JSON.stringify(pq.manual) + ')');
   h.assert(pq.restored.ceiling === null, 'resetAutoCeiling() forgets the ceiling');
+
+  // ---- lost WebGL context: notice with a reload button, loop suspended, error recorded --------------
+  h.expectProblem(/WebGL context lost/);
+  const cl = await h.evalG((G) => {
+    const out = {};
+    const canvas = G.renderer.canvas;
+    const fatal = document.getElementById('fatal');
+    const before = G.debug.errors.length;
+    const ev = new Event('webglcontextlost', { cancelable: true });
+    canvas.dispatchEvent(ev);
+    out.prevented = ev.defaultPrevented;
+    out.lost = G.renderer.contextLost;
+    out.suspended = G.suspended.has('contextlost');
+    out.shown = !!fatal && fatal.style.display === 'flex';
+    out.title = fatal ? document.getElementById('fatal-title').textContent : '';
+    out.button = fatal ? document.getElementById('fatal-reload').textContent : '';
+    out.reported = G.debug.errors.slice(before).some((e) => /context lost/i.test(e.msg) && /renderer/.test(e.system));
+    // (a synthetic event: the real context is intact, so the restore resumes without a reload)
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+    out.resumed = !G.renderer.contextLost && !G.suspended.has('contextlost');
+    out.hidden = !!fatal && fatal.style.display === 'none';
+    out.needsReload = G.renderer.contextNeedsReload;
+    out.released = G.geomem.released;
+    G.debug.clearErrors(/context lost/i);
+    return out;
+  });
+  h.log('context loss ' + JSON.stringify(cl));
+  h.assert(cl.prevented && cl.lost && cl.suspended, 'a lost WebGL context is caught and suspends the loop (' + JSON.stringify(cl) + ')');
+  h.assert(cl.shown && /停止/.test(cl.title) && cl.button === '再読み込み', 'the context-lost notice is shown in Japanese with a 再読み込み button (' + cl.title + ' / ' + cl.button + ')');
+  h.assert(cl.reported, 'the context loss is recorded in G.debug.errors');
+  h.assert(cl.resumed && cl.hidden, 'a restored context that lost nothing resumes the game and hides the notice');
+  await h.advance(0.2);
 
   // ---- collectible naming ------------------------------------------------------------------------
   const nm = await h.evalG((G) => {

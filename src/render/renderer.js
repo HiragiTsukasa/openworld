@@ -621,6 +621,10 @@ export const renderer = registerSystem({
   pixelRatio: 1,
   /** true while the WebGL context is lost */
   contextLost: false,
+  /** number of context losses since boot */
+  contextLosses: 0,
+  /** true after a restore that cannot rebuild its GPU resources: the page has to be reloaded */
+  contextNeedsReload: false,
   /** GPU / driver string (may be empty) */
   gpu: '',
   /** the THREE namespace, for modules that want constants without importing */
@@ -720,6 +724,9 @@ export const renderer = registerSystem({
       preserveDrawingBuffer: G.flags.test === true,
       failIfMajorPerformanceCaveat: false,
     });
+    // release: no getProgramInfoLog / getShaderInfoLog / LINK_STATUS round trip after every link
+    // (each one blocks until the driver finished compiling); dev + test builds keep the checks
+    three.debug.checkShaderErrors = G.flags.dev === true || G.flags.test === true || G.flags.debug === true;
     const gl = three.getContext();
     hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     try {
@@ -836,14 +843,38 @@ export const renderer = registerSystem({
       }
     });
 
-    // context loss
+    // context loss (phones: the GPU process ran out of memory, or the tab sat in the background).
+    // The loop is suspended and main.js shows the notice (`renderer:contextlost`). A restored
+    // context is only usable when every GPU resource can be re-created: geometry whose CPU copy
+    // was released after its upload (G.geomem) and textures without a generator cannot, so the
+    // restore event then carries {reload: true} and the game stays suspended until the reload.
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this.contextLost = true;
+      this.contextLosses++;
       G.suspend('contextlost', true);
-      G.events.emit('renderer:contextlost', {});
+      reportError(new Error('WebGL context lost'), 'renderer', 'contextlost');
+      G.events.emit('renderer:contextlost', { count: this.contextLosses });
     });
     canvas.addEventListener('webglcontextrestored', () => {
+      let reload = !!(G.geomem && G.geomem.released > 0);
+      try {
+        const T = G.textures;
+        if (T && typeof T.regenerateAll === 'function' && !reload) {
+          const r = T.regenerateAll();
+          if (r && r.lost > 0) reload = true;
+        }
+      } catch (err) {
+        reportError(err, 'renderer', 'contextrestored');
+        reload = true;
+      }
+      // a synthetic event (tests) lost nothing
+      if (G.flags.test && !three.getContext().isContextLost()) reload = false;
+      this.contextNeedsReload = reload;
+      if (reload) {
+        G.events.emit('renderer:contextrestored', { reload: true });
+        return;
+      }
       this.contextLost = false;
       needsTargets = true;
       needsResize = true;
@@ -862,7 +893,7 @@ export const renderer = registerSystem({
         }
       }
       G.suspend('contextlost', false);
-      G.events.emit('renderer:contextrestored', {});
+      G.events.emit('renderer:contextrestored', { reload: false });
     });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   },
@@ -975,6 +1006,69 @@ export const renderer = registerSystem({
 
     lastInfo.postCalls = info.render.calls - lastInfo.drawCalls;
     lastInfo.frame = G.time.frame;
+  },
+
+  /**
+   * precompile(maxMs = 15000) → Promise<{programs, ms, parallel}>. Creates the shader programs
+   * the next frame needs before that frame is drawn: every material of the scene with the lights,
+   * shadows, fog and environment of the scene and the HDR target bound (the program keys of the
+   * real pass), plus the post passes. With KHR_parallel_shader_compile the driver compiles them
+   * on its own threads while the caller's loading screen keeps animating; the promise resolves
+   * when they are linked (or after `maxMs`). Without the extension this only front-loads the
+   * work. The first frame then compiles what is left (shadow depth variants, sky / water passes).
+   * @param {number} [maxMs]
+   * @returns {Promise<{programs: number, ms: number, parallel: boolean}>}
+   */
+  precompile(maxMs = 15000) {
+    const t0 = performance.now();
+    const out = { programs: 0, ms: 0, parallel: false };
+    if (!three || this.contextLost) return Promise.resolve(out);
+    const before = three.info.programs ? three.info.programs.length : 0;
+    let wait = null;
+    try {
+      if (needsResize || needsTargets) applySize(this);
+      out.parallel = !!three.extensions.get('KHR_parallel_shader_compile');
+      const activeScene = overrideScene || scene;
+      const activeCamera = overrideCamera || camera;
+      activeScene.updateMatrixWorld();
+      activeCamera.updateMatrixWorld();
+      // the passes that run before the scene (sky environment, reflections ...) change what the
+      // scene's materials compile against: run them as the frame would
+      runHooks('beforeScene', rtScene, 0);
+      const prev = three.getRenderTarget();
+      three.setRenderTarget(rtScene);
+      wait = three.compileAsync(activeScene, activeCamera);
+      // post passes: linear targets, then the final blit to the canvas (sRGB output key)
+      const passes = [matPrefilter, matDown, matUp, matRays];
+      three.setRenderTarget(bloomMips.length > 0 ? bloomMips[0] : rtScene);
+      for (let i = 0; i < passes.length; i++) {
+        if (!passes[i]) continue;
+        fsMesh.material = passes[i];
+        three.compile(fsMesh, fsCam);
+      }
+      three.setRenderTarget(null);
+      fsMesh.material = matComposite;
+      three.compile(fsMesh, fsCam);
+      three.setRenderTarget(prev);
+    } catch (err) {
+      reportError(err, 'renderer', 'precompile');
+    }
+    const done = () => {
+      out.programs = (three.info.programs ? three.info.programs.length : 0) - before;
+      out.ms = performance.now() - t0;
+      return out;
+    };
+    if (!wait) return Promise.resolve(done());
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve(done());
+      };
+      wait.then(finish, finish);
+      setTimeout(finish, Math.max(0, maxMs));
+    });
   },
 
   /** light-shaft pass parameters for this frame → true when the pass should run */
