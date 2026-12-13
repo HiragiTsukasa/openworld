@@ -98,6 +98,23 @@ export const geomem = {
   get held() {
     return state.held;
   },
+  /**
+   * releaseTexture(texture) — a DataTexture nobody reads again drops its pixel array once it
+   * is uploaded (counts like a released attribute: a lost context needs a reload).
+   * @param {{image: any, onUpdate: any}} tex
+   */
+  releaseTexture(tex) {
+    if (!tex || off()) return tex;
+    tex.onUpdate = () => {
+      tex.onUpdate = null;
+      const img = tex.image;
+      if (!img || !img.data) return;
+      state.released++;
+      state.bytes += img.data.byteLength;
+      tex.image = { data: null, width: img.width, height: img.height };
+    };
+    return tex;
+  },
   /** number of attribute arrays released so far (> 0: a lost WebGL context needs a reload) */
   get released() {
     return state.released;

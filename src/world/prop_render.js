@@ -544,13 +544,39 @@ export class PropRender {
       scene.add(bm);
       return bm;
     };
+    // (geometry space starts at an eighth of the limit and doubles on demand: the 160 k vertex
+    // pool held 7 MB on the CPU and the GPU for the few templates a session knocks over)
+    const lim = [[160000, 360000], [16000, 32000], [4000, 8000]];
     this.pool = {
-      meshes: [mk(M.paintB, 320, 160000, 360000, true), mk(M.signB, 160, 16000, 32000, true), mk(M.glassB, 32, 4000, 8000, false)],
+      meshes: [mk(M.paintB, 320, lim[0][0] >> 3, lim[0][1] >> 3, true), mk(M.signB, 160, lim[1][0] >> 3, lim[1][1] >> 3, true), mk(M.glassB, 32, lim[2][0] >> 2, lim[2][1] >> 2, false)],
+      caps: [[lim[0][0] >> 3, lim[0][1] >> 3], [lim[1][0] >> 3, lim[1][1] >> 3], [lim[2][0] >> 2, lim[2][1] >> 2]],
+      limits: lim,
       slots: [SLOT.PAINT, SLOT.SIGN, SLOT.GLASS],
       geos: new Map(),
       live: 0,
     };
     return this.pool;
+  }
+
+  /** grows the geometry space of a dynamic pool mesh (doubling, up to its limit) to fit `g` */
+  _dynRoom(pool, pi, g) {
+    const bm = pool.meshes[pi];
+    const cap = pool.caps && pool.caps[pi];
+    const lim = pool.limits && pool.limits[pi];
+    if (!cap || !lim || typeof bm.setGeometrySize !== 'function') return;
+    const nv = g.attributes.position.count;
+    const ni = g.index ? g.index.count : 0;
+    if (bm.unusedVertexCount >= nv && bm.unusedIndexCount >= ni) return;
+    let v = cap[0];
+    let i = cap[1];
+    const usedV = cap[0] - bm.unusedVertexCount;
+    const usedI = cap[1] - bm.unusedIndexCount;
+    while (v < lim[0] && v - usedV < nv) v = Math.min(lim[0], v * 2);
+    while (i < lim[1] && i - usedI < ni) i = Math.min(lim[1], i * 2);
+    if (v === cap[0] && i === cap[1]) return;
+    bm.setGeometrySize(v, i);
+    cap[0] = v;
+    cap[1] = i;
   }
 
   _dynGeoId(pool, pi, t, dark) {
@@ -566,6 +592,7 @@ export class PropRender {
     }
     const g = templateGeometry(src);
     try {
+      this._dynRoom(pool, pi, g);
       id = pool.meshes[pi].addGeometry(g);
     } catch (_) {
       id = -1;

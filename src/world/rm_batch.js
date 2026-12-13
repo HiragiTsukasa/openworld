@@ -34,6 +34,9 @@ export class VarBatch {
     this.maxVerts = opts.verts || 32768;
     this.maxIndices = opts.indices || this.maxVerts * 2;
     /** start capacity: a pool that had to grow shrinks back towards it (see remove) */
+    /** first growth target (0 = none): see roadmesh.js start capacities */
+    this.growVerts = opts.growVerts || 0;
+    this.growIndices = opts.growIndices || 0;
     this.baseVerts = this.maxVerts;
     this.baseIndices = this.maxIndices;
     this.shrinks = 0;
@@ -93,8 +96,9 @@ export class VarBatch {
       const needV = this.usedVerts + nv;
       const needI = this.usedIndices + ni;
       if (mesh.unusedVertexCount < nv || mesh.unusedIndexCount < ni || needV > this.maxVerts * COMPACT_FILL || needI > this.maxIndices * COMPACT_FILL) {
-        const v = Math.ceil(Math.max(this.maxVerts * GROW, needV * 1.15));
-        const i = Math.ceil(Math.max(this.maxIndices * GROW, needI * 1.15));
+        // (a pool that started below its measured peak goes there in one step)
+        const v = Math.ceil(Math.max(this.maxVerts * GROW, needV * 1.15, this.maxVerts < this.growVerts ? this.growVerts : 0));
+        const i = Math.ceil(Math.max(this.maxIndices * GROW, needI * 1.15, this.maxIndices < this.growIndices ? this.growIndices : 0));
         mesh.setGeometrySize(v, i);
         this._flagHalf();
         this.maxVerts = v;

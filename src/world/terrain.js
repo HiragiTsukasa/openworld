@@ -638,6 +638,8 @@ function* buildMacro(size) {
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
   tex.anisotropy = 4;
+  // nothing reads the pixels again: the copy (4 MB at 1024², 16 MB at 2048²) goes with the upload
+  if (G.geomem && G.geomem.releaseTexture) G.geomem.releaseTexture(tex);
   tex.needsUpdate = true;
   return tex;
 }

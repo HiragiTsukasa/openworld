@@ -691,7 +691,12 @@ function createBatches() {
   //   34.2k / 94k, metal 31.5k / 62k, far 10.0k / 26k
   const r0 = (G.chunks.radii && G.chunks.radii.lod0) || CONFIG.LOD0_RADIUS;
   const k = 1.15 * Math.min(2.6, Math.max(1, Math.pow(r0 / 180, 1.25)));
-  const cap = (v, ipv, extra) => Object.assign({ verts: Math.ceil(v * k), indices: Math.ceil(v * k * ipv) }, extra);
+  // Phones start at 40 % of that (a residential neighbourhood fills about a quarter: 23 MB of
+  // pool, CPU and GPU each, were 78 % empty at the spawn) and jump to the full size in one step
+  // when a dense district needs it; the pool shrinks back after leaving (VarBatch._shrink).
+  const lean = G.quality && G.quality.touch ? 0.4 : 1;
+  const cap = (v, ipv, extra) =>
+    Object.assign({ verts: Math.ceil(v * k * lean), indices: Math.ceil(v * k * ipv * lean), growVerts: Math.ceil(v * k), growIndices: Math.ceil(v * k * ipv) }, extra);
   opts[PART.ASPHALT] = cap(94000, 2.65);
   opts[PART.WORN] = cap(87000, 2.35);
   opts[PART.CONCRETE] = cap(12000, 2.8);

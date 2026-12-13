@@ -1273,7 +1273,22 @@ export const renderer = registerSystem({
     });
     envScene.add(new THREE.Mesh(geo, mat));
     const prevTarget = three.getRenderTarget();
-    defaultEnv = pmrem.fromScene(envScene, 0.02).texture;
+    // a smooth gradient: prefiltered from a 64² cube (PMREM target 0.7 MB) — fromScene always
+    // works at 256² (a 768 × 1024 half-float target, 6 MB, kept for the whole session)
+    let cube = null;
+    try {
+      cube = new THREE.WebGLCubeRenderTarget(64, { type: THREE.HalfFloatType, generateMipmaps: false });
+      const cubeCam = new THREE.CubeCamera(0.1, 100, cube);
+      const tm = three.toneMapping;
+      three.toneMapping = THREE.NoToneMapping;
+      cubeCam.update(three, envScene);
+      three.toneMapping = tm;
+      defaultEnv = pmrem.fromCubemap(cube.texture).texture;
+    } catch (err) {
+      reportError(err, 'renderer', 'defaultEnvironment');
+      defaultEnv = pmrem.fromScene(envScene, 0.02).texture;
+    }
+    if (cube) cube.dispose();
     three.setRenderTarget(prevTarget);
     three.autoClear = false;
     pmrem.dispose();
