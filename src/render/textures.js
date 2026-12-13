@@ -391,7 +391,12 @@ function startGeneration(set, sync) {
 /** a placeholder of the set went to the GPU: it is drawn (or its GPU copy was lost) → make the pixels */
 function onBind(set) {
   set.bound = true;
-  if (!set._gen && !hasPixels(set)) startGeneration(set, false);
+  if (set._gen || hasPixels(set)) return;
+  startGeneration(set, false);
+  // a placeholder is on screen (an object that appeared without a cold jump: a walk-in interior,
+  // a spawned vehicle): the other sets of the scene are queued before they are drawn and the job
+  // budget goes up until all of them are in
+  if (lazyMode && G.ready && set._gen && !rushState.on) textures.rush(RUSH_BIND_S);
 }
 
 /**
@@ -590,6 +595,8 @@ const RUSH_LOOK_MS = 200;
  */
 const RUSH_MIN_MS = 1500;
 const RUSH_MIN_FRAMES = 30;
+/** length (s) of the rush that a drawn placeholder starts by itself */
+const RUSH_BIND_S = 3;
 /**
  * the rush (see textures.rush): t0 / until / next = performance.now() of its start, its end and
  * its next look at the scene; frames = looks so far; (x, z, radius, syncMs) = sets drawn within

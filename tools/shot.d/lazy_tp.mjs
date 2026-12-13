@@ -1,7 +1,7 @@
 // MUGEN CITY — cold jumps in the REAL game (no ?test: lazy texture sets, fades, job budgets).
 //
 //   node tools/shot.d/lazy_tp.mjs [--q medium] [--throttle 4] [--dpr 3] [--out /abs/dir]
-//                                 [--file /abs/index.html] [--only neon,beach]
+//                                 [--file /abs/index.html] [--only neon,beach] [--early]
 //
 // Standalone (not a tools/shot.mjs --script: that one always loads ?test=1, where textures are
 // eager and fades are instant). Loads the release build as a phone (390x844, touch), dismisses
@@ -78,8 +78,9 @@ try {
   });
   log('boot ' + JSON.stringify(boot));
   check(boot.lazy === true && !boot.test, 'real game: lazy texture sets');
-  // the far ring and the late jobs drain first (a teleport would flush them and distort the numbers)
-  for (let i = 0; i < 240; i++) {
+  // the far ring and the late jobs drain first (a teleport would flush them and distort the
+  // numbers); --early jumps at once: ground layers of the terrain are still being generated
+  for (let i = 0; i < 240 && !flags.early; i++) {
     const left = await page.evaluate(() => window.__game.jobs.pending + window.__game.chunks.pendingCount);
     if (left === 0) break;
     await sleep(500);

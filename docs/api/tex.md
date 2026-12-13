@@ -124,6 +124,10 @@ fast travel — therefore ends with the arrival sequence (lazy mode only, budget
 | `settled(maxSeconds = 2.5)` | `Promise<number>`: resolved when `visiblePending() === 0` and no key is generating (checked after two frames at the earliest), or after `maxSeconds`, with the number of sets still missing. Keeps a rush going. Resolves at once with 0 outside lazy mode, so callers need no mode check |
 | `invalidate(keys?)` | puts generated sets back to their placeholder (CPU pixels and GPU copy dropped) — tests and diagnostics; returns how many |
 
+A placeholder that is drawn without a jump (an object that appears in an already loaded scene)
+starts a 3 s rush by itself, so the rest of the scene's sets are queued before they are drawn and
+the raised budget applies.
+
 Callers of `ensureLoadedAround` get steps 1 and 2 for free. A caller that fades the screen
 around the jump should add step 3 (`G.player.teleport(x, y, z, yaw, {fade: true})`, the hospital /
 arrest flow and the map's fast travel do). `G.jobs.boost(source, ms, seconds?)` keeps one request
