@@ -274,7 +274,8 @@ export function createCharacter(opts) {
   const o = opts || {};
   let app = resolveAppearance(o);
   const isPlayer = o.preset === 'player';
-  const texSize = o.texSize > 0 ? o.texSize : isPlayer ? 1024 : G.quality && G.quality.level === 'low' ? 256 : 512;
+  // NPC atlases: 256² on low and wherever the big atlases are half size (quality key `atlasSize`: phones)
+  const texSize = o.texSize > 0 ? o.texSize : isPlayer ? 1024 : G.quality && (G.quality.level === 'low' || G.quality.get('atlasSize') < 0.99) ? 256 : 512;
 
   const group = new THREE.Group();
   group.name = 'character';

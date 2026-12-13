@@ -80,7 +80,7 @@ function texScale() {
   return G.quality ? G.quality.get('textureSize') || 1 : 1;
 }
 
-/** baked averages of a key at the current texture scale: [albedo hex, ORM hex, albedo alpha 0..1] or null */
+/** baked averages of a key at the current texture scale: [albedo hex, ORM hex | -1, albedo alpha 0..1, emissive hex | -1] or null */
 function averageOf(key) {
   const t = TEX_AVG[texScale() >= 0.99 ? 1 : 0.5];
   return (t && t[key]) || null;
@@ -200,10 +200,11 @@ function createSet(key, def, fallback) {
   if (maps.indexOf('r') >= 0) {
     const r = Math.round((def.rough === undefined ? 0.8 : def.rough) * 255);
     const m = Math.round((def.metal || 0) * 255);
-    set.roughnessMap = make(key + ':orm', avg && avg[1] !== undefined ? avg[1] : (255 << 16) | (r << 8) | m, 1, false, false);
+    set.roughnessMap = make(key + ':orm', avg && avg[1] >= 0 ? avg[1] : (255 << 16) | (r << 8) | m, 1, false, false);
   }
-  if (maps.indexOf('E') >= 0) set.emissiveMap = make(key + ':emissive', 0x000000, 1, true, true);
-  else if (maps.indexOf('e') >= 0) set.emissiveMap = make(key + ':emissive', 0x000000, 1, false, true);
+  const glow = avg && avg[3] >= 0 ? avg[3] : 0x000000;
+  if (maps.indexOf('E') >= 0) set.emissiveMap = make(key + ':emissive', glow, 1, true, true);
+  else if (maps.indexOf('e') >= 0) set.emissiveMap = make(key + ':emissive', glow, 1, false, true);
   else if (maps.indexOf('m') >= 0) set.emissiveMap = set.map;
   return set;
 }
@@ -254,6 +255,14 @@ function finish(set, raw) {
       canvasScope(prev);
     }
     if (raw.meta) Object.assign(set.meta, raw.meta);
+    if (!averageOf(set.key)) {
+      // no baked average (a key added without re-running tools/tex_avg.mjs): the stand-in left
+      // after the release is a 4 × 4 reduction of the real image instead of the definition colour
+      for (const t of mapsOf(set)) {
+        const st = textureState(t);
+        if (st) st.placeholder = null;
+      }
+    }
     set.bytes = bytes;
     set.generated = true;
     set.liveAt = performance.now();
@@ -504,6 +513,40 @@ export const textures = registerSystem({
     if (!s._gen) return Promise.resolve(s);
     if (!s._promise) s._promise = new Promise((res) => (s._resolve = res));
     return s._promise;
+  },
+
+  /**
+   * average(key) → [albedo sRGB hex, ORM hex | -1, albedo alpha 0..1, emissive hex | -1] or null:
+   * the baked average colours of a key at the current texture scale (src/render/tex_avg.js,
+   * written by tools/tex_avg.mjs). Available at once, without generating the set — use it instead
+   * of averaging `set.map.image` yourself.
+   * @param {string} key
+   */
+  average(key) {
+    return averageOf(canonical(key));
+  },
+
+  /**
+   * manage(texture, opts?) → texture. For textures created outside this module whose pixels never
+   * change after the upload (atlases, baked data textures): the CPU copy is dropped right after
+   * three.js uploaded it (see tex_core.js manageTexture for opts: regen, onRelease, keep, ...).
+   * Give the texture a `name` first — it is listed in inventory(). `opts.upload: true` uploads the
+   * texture now (renderer.initTexture) instead of with the first draw that uses it, so the CPU
+   * copy goes away at once and the first use does not hitch.
+   * @param {THREE.Texture} texture
+   * @param {object} [opts]
+   */
+  manage(texture, opts) {
+    manageTexture(texture, opts);
+    if (opts && opts.upload) {
+      try {
+        const three = G.renderer && G.renderer.three;
+        if (three && three.initTexture && texture.image) three.initTexture(texture);
+      } catch (_) {
+        /* uploaded with the first draw instead */
+      }
+    }
+    return texture;
   },
 
   /**

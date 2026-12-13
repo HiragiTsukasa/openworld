@@ -746,7 +746,8 @@ async function buildSdf() {
   if (!G.terrain || !G.terrain.setRoads) return;
   const t0 = performance.now();
   const lvl = G.quality ? G.quality.level : 'high';
-  const size = lvl === 'low' ? 2048 : 4096;
+  // 4096² only where the big atlases are full size (quality key `atlasSize`: 0.5 on low and on phones)
+  const size = lvl === 'low' || (G.quality && G.quality.get && G.quality.get('atlasSize') < 0.99) ? 2048 : 4096;
   const heightAt = G.world.heightAt.bind(G.world);
   const it = buildRoadSdf(G.roads, HALF, size, heightAt);
   let t = performance.now();

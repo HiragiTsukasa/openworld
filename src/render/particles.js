@@ -762,13 +762,15 @@ function buildParams() {
   tex.minFilter = THREE.NearestFilter;
   tex.magFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
+  tex.name = 'fx:particles:params';
   tex.needsUpdate = true;
   return tex;
 }
 
 function atlasSize() {
   const lvl = G.quality && G.quality.level;
-  return lvl === 'low' ? 512 : 1024;
+  // 512² on low and wherever the big atlases are half size (quality key `atlasSize`: phones)
+  return lvl === 'low' || (G.quality && G.quality.get('atlasSize') < 0.99) ? 512 : 1024;
 }
 
 function makeAtlasTexture(res) {
@@ -779,7 +781,10 @@ function makeAtlasTexture(res) {
   tex.generateMipmaps = true;
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = 1;
+  tex.name = 'fx:particles';
+  // generated once: the pixel array is only needed for the upload
   tex.needsUpdate = true;
+  if (G.textures && G.textures.manage) G.textures.manage(tex, { upload: true });
   return tex;
 }
 

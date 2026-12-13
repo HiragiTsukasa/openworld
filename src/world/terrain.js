@@ -765,7 +765,7 @@ export const terrain = registerSystem({
       }
     }
     const t0 = performance.now();
-    const mit = buildMacro(tier === 0 ? 1024 : 2048);
+    const mit = buildMacro(mats.macroSize || (tier === 0 ? 1024 : 2048));
     for (let n = 0; n < 1e6; n++) {
       const r = mit.next();
       if (r.done) {

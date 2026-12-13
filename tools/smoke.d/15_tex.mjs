@@ -131,6 +131,85 @@ export default async (page, h) => {
   h.assert(tex.aliasBad.length === 0, 'texture aliases resolve (' + tex.aliasBad.join(' ') + ')');
   h.assert(tex.gpuMB > 0 && tex.gpuMB < 512, 'GPU texture memory estimate within budget (' + tex.gpuMB + ' MB)');
   h.log(tex.count + ' keys in ' + tex.totalMs + ' ms, ' + tex.gpuMB + ' MB GPU est., worst slice ' + tex.maxStep.join(' ') + ' ms');
+
+  // ---- baked averages (src/render/tex_avg.js) match what the generators draw ------------------
+  // (placeholders and released textures show these colours; same averaging as tools/tex_avg.mjs)
+  const avg = await h.evalG((G) => {
+    const T = G.textures;
+    const mean = (img, plain) => {
+      let d;
+      const n = img.width * img.height;
+      if (img.data) d = img.data;
+      else d = img.getContext('2d').getImageData(0, 0, img.width, img.height).data;
+      let r = 0, g = 0, b = 0, a = 0;
+      for (let i = 0; i < n * 4; i += 4) {
+        const al = plain ? 1 : d[i + 3];
+        r += d[i] * al;
+        g += d[i + 1] * al;
+        b += d[i + 2] * al;
+        a += d[i + 3];
+      }
+      const w = plain ? n : a;
+      return w > 0 ? [r / w, g / w, b / w, a / n / 255] : [128, 128, 128, 0];
+    };
+    const missing = [];
+    const stale = [];
+    let worst = 0;
+    T.complete(T.keys);
+    for (const key of T.keys) {
+      const s = T.getSet(key);
+      const a = T.average(key);
+      if (!a) {
+        missing.push(key);
+        continue;
+      }
+      const m = mean(s.map.image, s.map.colorSpace !== 'srgb');
+      const d = Math.max(Math.abs(m[0] - ((a[0] >> 16) & 255)), Math.abs(m[1] - ((a[0] >> 8) & 255)), Math.abs(m[2] - (a[0] & 255)), Math.abs(m[3] - a[2]) * 255);
+      if (d > worst) worst = d;
+      if (d > 10) stale.push(key + ' Δ' + d.toFixed(0));
+      if ((a[1] >= 0) !== !!s.roughnessMap) stale.push(key + ':orm');
+    }
+    return { missing, stale, worst: Math.round(worst * 10) / 10, scale: G.quality.get('textureSize') };
+  });
+  h.assert(avg.missing.length === 0 && avg.stale.length === 0, 'baked averages match the generators at scale ' + avg.scale + ' — after changing a generator run `npm run build && node tools/tex_avg.mjs` (missing: ' + avg.missing.slice(0, 8).join(' ') + '; stale: ' + avg.stale.slice(0, 8).join(', ') + ')');
+
+  // ---- lifecycle: pixels are dropped after use and come back on request ------------------------
+  const life = await h.evalG((G) => {
+    const T = G.textures;
+    T.complete(['asphalt', 'facade_office_1', 'leaves_1']);
+    const s = T.getSet('asphalt');
+    const real = s.map.image.width;
+    const before = T.stats().cpuMB;
+    const released = T.trim(true);
+    const ph = s.map.image;
+    const a = T.average('asphalt');
+    // the stand-in: tiny, tagged, in the baked average colour
+    const c = ph.getContext('2d').getImageData(0, 0, 1, 1).data;
+    const phOk = ph.__ph === true && ph.width <= 4 && Math.abs(c[0] - ((a[0] >> 16) & 255)) <= 2 && Math.abs(c[1] - ((a[0] >> 8) & 255)) <= 2 && Math.abs(c[2] - (a[0] & 255)) <= 2;
+    const after = T.stats().cpuMB;
+    const inv = T.inventory();
+    const held = inv.filter((r) => r.cpuBytes > 65536 && (T.has(r.name.split(':')[0]) || /^(sign|plate):/.test(r.name))).map((r) => r.name);
+    // pixels on request
+    const gens = T.stats().generations;
+    const again = T.pixels('asphalt') || (T.complete('asphalt'), T.pixels('asphalt'));
+    const back = !!again && s.map.image.width === real && !s.map.image.__ph;
+    const regen = T.stats().generations - gens;
+    // a sign texture redraws itself when its image is read after the release
+    const sign = T.makeSign('スモーク試験', 'shop');
+    const sw = sign.image.width;
+    T.trim(true);
+    const signPh = !!sign.source.data.__ph;
+    const signBack = sign.image.width === sw && !sign.image.__ph;
+    T.trim(true);
+    return { real, before, after, released, phOk, held, back, regen, lost: T.lost, signPh, signBack, unnamed: inv.filter((r) => !r.name).length, lazy: T.lazy, visiblePending: T.visiblePending() };
+  });
+  h.assert(life.released > 0 && life.after < life.before && life.after < 4, 'trim(true) drops the CPU pixels of every generated set (' + life.before + ' → ' + life.after + ' MB, ' + life.released + ' images)');
+  h.assert(life.phOk, 'a released texture keeps a 4 × 4 stand-in in the baked average colour');
+  h.assert(life.held.length === 0, 'no generated set, sign or plate keeps a large CPU copy after trim (' + life.held.slice(0, 8).join(' ') + ')');
+  h.assert(life.back && life.regen === 1, 'pixels(key) / complete(key) regenerate released pixels on request (' + life.real + ' px, ' + life.regen + ' generation)');
+  h.assert(life.signPh && life.signBack, 'sign textures release their canvas and redraw when `image` is read');
+  h.assert(life.lost === 0 && life.unnamed === 0, 'no lost and no unnamed managed texture (' + life.lost + ', ' + life.unnamed + ')');
+  h.assert(life.lazy === false && life.visiblePending === 0, 'test mode generates eagerly; nothing visible is pending');
   h.log('slowest keys (ms): ' + tex.top.join(', '));
   h.log('by family (ms): ' + tex.fam.join(', '));
 

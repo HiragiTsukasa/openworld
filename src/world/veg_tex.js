@@ -15,10 +15,29 @@
 import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { RNG } from '../core/rng.js';
+import { manageTexture } from '../render/tex_core.js';
 
+/** layout size: every rect below is given on a 2048² grid */
 export const ATLAS = 2048;
+/** pixel size of the atlas (ATLAS × the quality key `atlasSize`: 1024² on low and on phones) */
+let AT = 0;
+/** pixels per layout unit (1 or 0.5) */
+let K = 1;
+/** pixel rects (R scaled by K), filled by atlasSize() */
+const P = {};
 
-/** pixel rects [x, y (from the bottom), w, h] */
+/** atlasSize() → pixel size of the atlas; fixed at the first call */
+export function atlasSize() {
+  if (!AT) {
+    const q = G.quality && G.quality.get ? G.quality.get('atlasSize') : 1;
+    K = q > 0 && q < 0.99 ? 0.5 : 1;
+    AT = ATLAS * K;
+    for (const k in R) P[k] = [R[k][0] * K, R[k][1] * K, R[k][2] * K, R[k][3] * K];
+  }
+  return AT;
+}
+
+/** layout rects [x, y (from the bottom), w, h] */
 const R = {};
 ['broad', 'pine', 'sakura', 'maple'].forEach((k, i) => (R[k] = [i * 512, 1536, 512, 512]));
 ['palm', 'bamboo', 'fern', 'willow'].forEach((k, i) => (R[k] = [i * 512, 1024, 512, 512]));
@@ -30,7 +49,7 @@ STRIPS.forEach((k, i) => (R['s_' + k] = [i * 256, 512, 256, 512]));
 /** cell(name) → [u0, v0, u1, v1] atlas UV rect (inset by half a texel) */
 export function cell(name) {
   const r = R[name] || R.white;
-  const e = 0.5 / ATLAS;
+  const e = 0.5 / atlasSize();
   return [r[0] / ATLAS + e, r[1] / ATLAS + e, (r[0] + r[2]) / ATLAS - e, (r[1] + r[3]) / ATLAS - e];
 }
 
@@ -52,13 +71,16 @@ const SRC = {
 let data = null;
 let tex = null;
 let ready = false;
+/** cell name → average colour, kept when the pixel copy is released after the upload */
+let averages = null;
 
 /** the shared atlas texture (placeholder pixels until build() finished) */
 export function atlasTexture() {
   if (tex) return tex;
-  data = new Uint8Array(ATLAS * ATLAS * 4);
+  atlasSize();
+  data = new Uint8Array(AT * AT * 4);
   // placeholder: everything transparent except the strips / white / tiles (neutral greens)
-  tex = new THREE.DataTexture(data, ATLAS, ATLAS, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex = new THREE.DataTexture(data, AT, AT, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.flipY = false;
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -67,7 +89,7 @@ export function atlasTexture() {
   tex.generateMipmaps = true;
   tex.anisotropy = Math.min(4, (G.quality && G.quality.get && G.quality.get('anisotropy')) || 1);
   tex.name = 'veg_atlas';
-  fillRect(R.white, 255, 255, 255, 255);
+  fillRect(P.white, 255, 255, 255, 255);
   return tex;
 }
 
@@ -77,7 +99,7 @@ export function atlasReady() {
 
 function fillRect(r, cr, cg, cb, ca) {
   for (let y = r[1]; y < r[1] + r[3]; y++) {
-    let o = (y * ATLAS + r[0]) * 4;
+    let o = (y * AT + r[0]) * 4;
     for (let x = 0; x < r[2]; x++, o += 4) {
       data[o] = cr;
       data[o + 1] = cg;
@@ -97,7 +119,9 @@ function sourceOf(img) {
     c.height = img.height;
     const ctx = c.getContext('2d');
     ctx.drawImage(img, 0, 0);
-    return canvasSource(c);
+    const out = canvasSource(c);
+    c.width = c.height = 0;
+    return out;
   }
   return null;
 }
@@ -124,7 +148,7 @@ function blit(src, r, tilesY = 1) {
   for (let y = 0; y < r[3]; y++) {
     const sy0 = ((y + 0.5) * fy - 0.5 + sh * 8) % sh;
     const y0 = Math.floor(sy0), ty = sy0 - y0, y1 = (y0 + 1) % sh;
-    let o = ((r[1] + y) * ATLAS + r[0]) * 4;
+    let o = ((r[1] + y) * AT + r[0]) * 4;
     for (let x = 0; x < r[2]; x++, o += 4) {
       let a0 = 0, a1 = 0, a2 = 0, a3 = 0;
       if (magnify) {
@@ -197,7 +221,7 @@ function finishCard(r, anchor, seed) {
     const at = Math.round((anchor === 'b' ? H : W) * 0.02);
     let best = 1e9, run = -1;
     for (let i = 0; i <= len; i++) {
-      const o = anchor === 'b' ? ((r[1] + at) * ATLAS + r[0] + i) * 4 : ((r[1] + i) * ATLAS + r[0] + at) * 4;
+      const o = anchor === 'b' ? ((r[1] + at) * AT + r[0] + i) * 4 : ((r[1] + i) * AT + r[0] + at) * 4;
       const on = i < len && data[o + 3] > 128;
       if (on && run < 0) run = i;
       else if (!on && run >= 0) {
@@ -216,7 +240,7 @@ function finishCard(r, anchor, seed) {
   };
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
-      const o = ((r[1] + y) * ATLAS + r[0] + x) * 4;
+      const o = ((r[1] + y) * AT + r[0] + x) * 4;
       let a = data[o + 3];
       if (a > 0) {
         // distance to the border; the anchor edge does not count around the stem
@@ -241,7 +265,7 @@ function finishCard(r, anchor, seed) {
         scratch[ym * W + xm] + 2 * scratch[ym * W + x] + scratch[ym * W + xp] +
         2 * scratch[y * W + xm] + 4 * scratch[y * W + x] + 2 * scratch[y * W + xp] +
         scratch[yp * W + xm] + 2 * scratch[yp * W + x] + scratch[yp * W + xp];
-      data[((r[1] + y) * ATLAS + r[0] + x) * 4 + 3] = v / 16;
+      data[((r[1] + y) * AT + r[0] + x) * 4 + 3] = v / 16;
     }
   }
 }
@@ -251,7 +275,7 @@ function dilate(r) {
   let sr = 0, sg = 0, sb = 0, n = 0;
   for (let y = r[1]; y < r[1] + r[3]; y += 2) {
     for (let x = r[0]; x < r[0] + r[2]; x += 2) {
-      const o = (y * ATLAS + x) * 4;
+      const o = (y * AT + x) * 4;
       if (data[o + 3] > 160) {
         sr += data[o];
         sg += data[o + 1];
@@ -266,7 +290,7 @@ function dilate(r) {
   sb /= n;
   for (let y = r[1]; y < r[1] + r[3]; y++) {
     for (let x = r[0]; x < r[0] + r[2]; x++) {
-      const o = (y * ATLAS + x) * 4;
+      const o = (y * AT + x) * 4;
       const a = data[o + 3] / 255;
       if (a < 0.6) {
         const k = a / 0.6;
@@ -280,14 +304,16 @@ function dilate(r) {
 
 /** maple: the broadleaf card hue-shifted to autumn reds / oranges (per-pixel, keeps shading) */
 function recolourMaple() {
-  const s = R.broad, d = R.maple;
+  const s = P.broad, d = P.maple;
   const rng = new RNG(4401);
   const blot = [];
-  for (let i = 0; i < 40; i++) blot.push([rng.next() * 512, rng.next() * 512, 40 + rng.next() * 80, rng.next()]);
-  for (let y = 0; y < 512; y++) {
-    for (let x = 0; x < 512; x++) {
-      const so = ((s[1] + y) * ATLAS + s[0] + x) * 4;
-      const o = ((d[1] + y) * ATLAS + d[0] + x) * 4;
+  // blots are laid out on the 512² layout cell
+  for (let i = 0; i < 40; i++) blot.push([rng.next() * 512 * K, rng.next() * 512 * K, (40 + rng.next() * 80) * K, rng.next()]);
+  const CW = s[2], CH = s[3];
+  for (let y = 0; y < CH; y++) {
+    for (let x = 0; x < CW; x++) {
+      const so = ((s[1] + y) * AT + s[0] + x) * 4;
+      const o = ((d[1] + y) * AT + d[0] + x) * 4;
       const r = data[so], g = data[so + 1], b = data[so + 2], a = data[so + 3];
       const lum = (r * 0.3 + g * 0.59 + b * 0.11) / 255;
       // woody parts (low saturation, brownish) stay
@@ -695,28 +721,35 @@ export function* build() {
   const T = G.textures;
   // painted cards first (no dependency)
   const rng = new RNG(9137);
+  // painters draw on the layout grid; the context is scaled to the atlas resolution
   for (const name of Object.keys(PAINT)) {
-    const r = R[name];
+    const r = P[name];
     const c = canvas(r[2], r[3]);
     try {
-      PAINT[name](c.getContext('2d'), r[2], r[3], rng);
+      const ctx = c.getContext('2d');
+      if (K !== 1) ctx.scale(K, K);
+      PAINT[name](ctx, R[name][2], R[name][3], rng);
     } catch (_) {
       /* canvas unavailable: the cell stays transparent */
     }
     blit(canvasSource(c), r);
+    c.width = c.height = 0;
     if (ANCHOR[name]) finishCard(r, ANCHOR[name], 11 + name.length);
     dilate(r);
     yield;
   }
   for (const name of Object.keys(PAINT_STRIP)) {
-    const r = R['s_' + name];
+    const r = P['s_' + name];
     const c = canvas(r[2], r[3]);
     try {
-      PAINT_STRIP[name](c.getContext('2d'), r[2], r[3], rng);
+      const ctx = c.getContext('2d');
+      if (K !== 1) ctx.scale(K, K);
+      PAINT_STRIP[name](ctx, R['s_' + name][2], R['s_' + name][3], rng);
     } catch (_) {
       /* ignore */
     }
     const s = canvasSource(c);
+    c.width = c.height = 0;
     s.opaque = true;
     blit(s, r);
     yield;
@@ -739,7 +772,7 @@ export function* build() {
     } catch (_) {
       src = null;
     }
-    const r = R[cellName];
+    const r = P[cellName];
     if (src) {
       const isStrip = cellName.indexOf('s_') === 0;
       if (isStrip || cellName === 'hedge' || cellName === 'flowerbed') src = { data: src.data, width: src.width, height: src.height, opaque: true };
@@ -753,21 +786,36 @@ export function* build() {
     yield;
   }
   recolourMaple();
-  dilate(R.maple);
+  dilate(P.maple);
   yield;
   scratch = null;
+  // the pixels are only needed for the upload: keep the cell averages, drop the copy afterwards
+  averages = new Map();
+  for (const name in R) averages.set(name, average(name));
+  manageTexture(tex, {
+    onRelease: () => {
+      data = null;
+    },
+  });
   tex.needsUpdate = true;
   ready = true;
 }
 
 /** average sRGB colour (0..1) of a cell's opaque texels — impostor / canopy tints */
 export function cellAverage(name) {
-  const r = R[name] || R.white;
+  const key = R[name] ? name : 'white';
+  if (averages) return averages.get(key);
+  return average(key);
+}
+
+function average(name) {
+  const r = P[name] || P.white;
   let sr = 0, sg = 0, sb = 0, n = 0;
-  if (!data) return [0.3, 0.45, 0.2];
-  for (let y = r[1]; y < r[1] + r[3]; y += 4) {
-    for (let x = r[0]; x < r[0] + r[2]; x += 4) {
-      const o = (y * ATLAS + x) * 4;
+  if (!data || !r) return [0.3, 0.45, 0.2];
+  const st = K === 1 ? 4 : 2;
+  for (let y = r[1]; y < r[1] + r[3]; y += st) {
+    for (let x = r[0]; x < r[0] + r[2]; x += st) {
+      const o = (y * AT + x) * 4;
       if (data[o + 3] > 128) {
         sr += data[o];
         sg += data[o + 1];
@@ -783,5 +831,6 @@ export function disposeAtlas() {
   if (tex) tex.dispose();
   tex = null;
   data = null;
+  averages = null;
   ready = false;
 }

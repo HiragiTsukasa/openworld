@@ -226,7 +226,7 @@ export const props = registerSystem({
 
   init() {
     try {
-      this.atlas = new PropAtlas(2048);
+      this.atlas = new PropAtlas(); // size from the quality key `atlasSize`
       this.render = new PropRender(this.atlas);
     } catch (err) {
       warn('init', err);

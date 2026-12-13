@@ -1,6 +1,6 @@
 // MUGEN CITY — props: procedural sign / print atlas (pure helper, no system).
 //
-// One canvas (2048² at texture size 1, 1024² on low) holds every printed face the props use:
+// One canvas (2048², 1024² with the quality key `atlasSize` 0.5: low and phones) holds every printed face the props use:
 // road signs, street-name plates, vending fronts, billboards, nobori banners, A-boards,
 // container sides, ATM / phone / post / hydrant labels... A second canvas of the same layout is
 // the emissive map (lit screens, vending displays, backlit signs). `uv(name)` returns
@@ -9,6 +9,8 @@
 // All names / brands are fictional.
 
 import * as THREE from 'three';
+import { G } from '../core/game.js';
+import { manageTexture } from '../render/tex_core.js';
 
 const FONT = '"Hiragino Sans","Noto Sans JP","Yu Gothic","Meiryo",system-ui,sans-serif';
 const BASE = 2048;
@@ -62,8 +64,14 @@ function hash(s) {
   return h >>> 0;
 }
 
+/** default pixel size: the layout size × the quality key `atlasSize` (1024² on low and on phones) */
+function defaultSize() {
+  const q = G.quality && G.quality.get ? G.quality.get('atlasSize') : 1;
+  return q > 0 && q < 0.99 ? BASE / 2 : BASE;
+}
+
 export class PropAtlas {
-  constructor(size = BASE) {
+  constructor(size = defaultSize()) {
     this.size = size;
     this.k = size / BASE;
     this.cells = new Map();
@@ -86,6 +94,8 @@ export class PropAtlas {
     this.map.colorSpace = THREE.SRGBColorSpace;
     this.emissive = new THREE.CanvasTexture(this.emCanvas);
     this.emissive.colorSpace = THREE.SRGBColorSpace;
+    this.map.name = 'props:atlas';
+    this.emissive.name = 'props:atlas:emissive';
     for (const t of [this.map, this.emissive]) {
       t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
       t.anisotropy = 4;
@@ -176,6 +186,9 @@ export class PropAtlas {
       e.restore();
       yield;
     }
+    // drawn once: the two canvases are only needed for the upload
+    manageTexture(this.map, { onRelease: () => (this.canvas = null) });
+    manageTexture(this.emissive, { onRelease: () => (this.emCanvas = null) });
     this.map.needsUpdate = true;
     this.emissive.needsUpdate = true;
     this.ready = true;

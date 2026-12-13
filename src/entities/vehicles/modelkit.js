@@ -19,6 +19,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { G } from '../../core/game.js';
 import { valueNoise2p, valueNoise3 } from '../../core/rng.js';
+import { manageTexture, restoreTexture } from '../../render/tex_core.js';
 
 // =================================================================================================
 // 1. Constants
@@ -798,10 +799,58 @@ export function atlas() {
   if (ATLAS) return ATLAS;
   const S = 1024;
   const SH = 2048;
-  const cv = makeCanvas(S, SH);
-  const ov = makeCanvas(S, SH);
+  // the layout is 1024 × 2048; the canvases are half that with the quality key `atlasSize` 0.5
+  // (low and phones)
+  const q = G.quality && G.quality.get ? G.quality.get('atlasSize') : 1;
+  const k = q > 0 && q < 0.99 ? 0.5 : 1;
+  const first = drawAtlas(S, SH, k);
+  const rects = first.rects;
+  const sws = first.sws;
+  const map = new THREE.CanvasTexture(first.cv);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = (G.quality && G.quality.get && G.quality.get('anisotropy')) || 4;
+  map.name = 'vehicle_atlas';
+  const orm = new THREE.CanvasTexture(first.ov);
+  orm.colorSpace = THREE.NoColorSpace;
+  orm.name = 'vehicle_atlas_orm';
+  // drawn once: both canvases are dropped after the upload (`image` is then a 4 × 4 stand-in) and
+  // redrawn when a GPU copy is lost
+  const regen = () => {
+    const lostMap = !!map.source.data.__ph;
+    const lostOrm = !!orm.source.data.__ph;
+    if (!lostMap && !lostOrm) return;
+    const d = drawAtlas(S, SH, k, lostMap && lostOrm ? '' : lostMap ? 'map' : 'orm');
+    if (lostMap) restoreTexture(map, d.cv);
+    if (lostOrm) restoreTexture(orm, d.ov);
+  };
+  manageTexture(map, { regen });
+  manageTexture(orm, { regen });
+  ATLAS = {
+    map,
+    orm,
+    size: S,
+    rects,
+    sws,
+    rect(name) {
+      return rects[name] || rects.crack;
+    },
+    sw(name) {
+      return sws[name] || sws.black;
+    },
+  };
+  return ATLAS;
+}
+
+/** draws the atlas canvases (layout S × SH at k pixels per unit) → {cv, ov, rects, sws}; `only`: free the other canvas */
+function drawAtlas(S, SH, k, only) {
+  const cv = makeCanvas(S * k, SH * k);
+  const ov = makeCanvas(S * k, SH * k);
   const c = cv.getContext('2d');
   const o = ov.getContext('2d');
+  if (k !== 1) {
+    c.scale(k, k);
+    o.scale(k, k);
+  }
   o.fillStyle = ormStyle(0.6, 0);
   o.fillRect(0, 0, S, SH);
   const rects = {};
@@ -848,27 +897,9 @@ export function atlas() {
     x += W;
     rowH = Math.max(rowH, H);
   }
-  const map = new THREE.CanvasTexture(cv);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = (G.quality && G.quality.get && G.quality.get('anisotropy')) || 4;
-  map.name = 'vehicle_atlas';
-  const orm = new THREE.CanvasTexture(ov);
-  orm.colorSpace = THREE.NoColorSpace;
-  orm.name = 'vehicle_atlas_orm';
-  ATLAS = {
-    map,
-    orm,
-    size: S,
-    rects,
-    sws,
-    rect(name) {
-      return rects[name] || rects.crack;
-    },
-    sw(name) {
-      return sws[name] || sws.black;
-    },
-  };
-  return ATLAS;
+  if (only === 'map') ov.width = ov.height = 0;
+  else if (only === 'orm') cv.width = cv.height = 0;
+  return { cv, ov, rects, sws };
 }
 
 // =================================================================================================

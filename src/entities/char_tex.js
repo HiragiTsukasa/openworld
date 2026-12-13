@@ -11,6 +11,7 @@ import { REGION, SW, wrapU, torsoV, limbV, headU, headV, armS, legS, FACE, HL_KN
 import { TOPS, BOTTOMS, SHOES, HAIR_STYLES, paintKey } from './char_data.js';
 import { profile } from './char_rig.js';
 import { RNG } from '../core/rng.js';
+import { manageTexture, restoreTexture } from '../render/tex_core.js';
 
 const PI = Math.PI;
 const TAU = PI * 2;
@@ -2194,7 +2195,27 @@ export function acquireAtlas(app, size) {
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = 4;
     texture.name = 'character-atlas';
-    e = { key, texture, canvas, refs: 0, material: null, size };
+    // painted once: the canvas is dropped after the upload (`texture.image` is then a 4 × 4
+    // stand-in) and repainted from the appearance when the GPU copy is lost or `entry.canvas` is read
+    let snap = app;
+    try {
+      snap = JSON.parse(JSON.stringify(app));
+    } catch (_) {
+      snap = app;
+    }
+    manageTexture(texture, { regen: (t) => restoreTexture(t, paintAtlas(snap, size)) });
+    e = {
+      key,
+      texture,
+      /** the painted atlas (a fresh, detached repaint once the texture's own canvas was released) */
+      get canvas() {
+        const img = texture.source.data;
+        return img && !img.__ph ? img : paintAtlas(snap, size);
+      },
+      refs: 0,
+      material: null,
+      size,
+    };
     cache.set(key, e);
   }
   if (e.refs === 0) idle = idle.filter((k) => k !== key);
@@ -2214,7 +2235,9 @@ export function releaseAtlas(e) {
     if (old && old.refs === 0) {
       old.texture.dispose();
       if (old.material) old.material.dispose();
-      old.canvas.width = old.canvas.height = 1;
+      // (not through `old.canvas`: that getter would repaint a released atlas)
+      const img = old.texture.source && old.texture.source.data;
+      if (img && !img.__ph && typeof img.getContext === 'function') img.width = img.height = 1;
       cache.delete(k);
     }
   }

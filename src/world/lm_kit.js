@@ -34,6 +34,7 @@ export class SignAtlas {
     ctx.fillRect(0, 0, this.w, this.h);
     this.ctx = ctx;
     this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.name = 'landmarks:signs';
     this.texture.colorSpace = THREE.SRGBColorSpace;
     this.texture.anisotropy = 4;
     this.texture.generateMipmaps = true;

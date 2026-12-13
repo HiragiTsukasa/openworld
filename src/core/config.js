@@ -90,6 +90,7 @@ export const QUALITY_PRESETS = {
     fxaa: false,
     anisotropy: 1,
     textureSize: 0.5,
+    atlasSize: 0.5,
     lodBias: 0.7,
     viewDistance: 2400,
     lod0Radius: 160,
@@ -124,6 +125,7 @@ export const QUALITY_PRESETS = {
     fxaa: true,
     anisotropy: 2,
     textureSize: 1,
+    atlasSize: 1,
     lodBias: 0.85,
     viewDistance: 3800,
     lod0Radius: 240,
@@ -158,6 +160,7 @@ export const QUALITY_PRESETS = {
     fxaa: false,
     anisotropy: 4,
     textureSize: 1,
+    atlasSize: 1,
     lodBias: 1,
     viewDistance: 5200,
     lod0Radius: 280,
@@ -192,6 +195,7 @@ export const QUALITY_PRESETS = {
     fxaa: false,
     anisotropy: 8,
     textureSize: 1,
+    atlasSize: 1,
     lodBias: 1.3,
     viewDistance: 8000,
     lod0Radius: 400,
@@ -237,6 +241,10 @@ export const TOUCH_CAPS = {
   lod1Radius: 600,
   lod2Radius: 3000,
   propDensity: 0.65,
+  // phones: every generated texture and every big shared atlas at half resolution (the look of the
+  // low preset; a quarter of the generation time and of the texture memory)
+  textureSize: 0.5,
+  atlasSize: 0.5,
 };
 
 const touchPresets = {};

@@ -13,6 +13,7 @@
 
 import * as THREE from 'three';
 import { RNG } from '../core/rng.js';
+import { manageTexture } from '../render/tex_core.js';
 
 const SANS = '"Hiragino Sans","Noto Sans CJK JP","Noto Sans JP","Yu Gothic",system-ui,sans-serif';
 const SERIF = '"Hiragino Mincho ProN","Noto Serif CJK JP","Noto Serif JP","Yu Mincho",serif';
@@ -254,6 +255,21 @@ export class SignAtlas {
       drawU(ctx, rectU(i), i, rng);
       if ((i & 3) === 3) yield;
     }
+    // drawn once: the big canvas is only needed for the upload. A 128² copy stays as `canvas`
+    // (the neon spill colours of buildings.js sample it)
+    manageTexture(this.texture, {
+      onRelease: (tex, img) => {
+        let small = null;
+        try {
+          small = document.createElement('canvas');
+          small.width = small.height = 128;
+          small.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, 128, 128);
+        } catch (_) {
+          small = null;
+        }
+        this.canvas = small;
+      },
+    });
     this.texture.needsUpdate = true;
     this.ready = true;
   }

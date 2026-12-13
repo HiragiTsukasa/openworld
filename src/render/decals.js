@@ -426,7 +426,8 @@ function makeTex(data, size, srgb) {
 }
 
 function buildAtlas() {
-  const size = G.quality && G.quality.level === 'low' ? 512 : 1024;
+  // 512² on low and wherever the big atlases are half size (quality key `atlasSize`: phones)
+  const size = G.quality && (G.quality.level === 'low' || G.quality.get('atlasSize') < 0.99) ? 512 : 1024;
   // placeholders (fully transparent) until the generated atlas is ready
   atlasMap = makeTex(new Uint8Array([255, 255, 255, 0]), 1, true);
   atlasNormal = makeTex(new Uint8Array([128, 128, 255, 255]), 1, false);
@@ -434,6 +435,13 @@ function buildAtlas() {
     if (!res || !mat) return;
     const m = makeTex(res.map, res.size, true);
     const n = makeTex(res.normal, res.size >> 1, false);
+    m.name = 'fx:decals';
+    n.name = 'fx:decals:normal';
+    // generated once: the pixel arrays are only needed for the upload
+    if (G.textures && G.textures.manage) {
+      G.textures.manage(m, { upload: true });
+      G.textures.manage(n, { upload: true });
+    }
     atlasMap.dispose();
     atlasNormal.dispose();
     atlasMap = m;

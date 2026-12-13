@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { G } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
 import { LAYERS, LAYER_COLOR } from './surface.js';
+import { texSize, manageTexture, restoreTexture } from '../render/tex_core.js';
 
 const NL = LAYERS.length;
 const HALF = CONFIG.WORLD_HALF;
@@ -312,26 +313,45 @@ function srgbToLinear(v) {
  */
 export function createTerrainMaterials(opts) {
   const tier = opts.tier;
-  const size = opts.size;
-  const albedo = new Uint8Array(size * size * 4 * NL);
-  const normal = new Uint8Array(size * size * 4 * NL);
-  for (let l = 0; l < NL; l++) {
-    const c = LAYER_COLOR[l];
-    const o = l * size * size * 4;
-    for (let i = 0; i < size * size; i++) {
-      albedo[o + i * 4] = c[0] * 255;
-      albedo[o + i * 4 + 1] = c[1] * 255;
-      albedo[o + i * 4 + 2] = c[2] * 255;
-      albedo[o + i * 4 + 3] = 255;
-      normal[o + i * 4] = 128;
-      normal[o + i * 4 + 1] = 128;
-      normal[o + i * 4 + 2] = 255;
-      normal[o + i * 4 + 3] = 235;
+  // never larger than the generated ground textures (quality key `textureSize`: 256² on phones)
+  const size = Math.min(opts.size, texSize(512));
+  // the two layer arrays are only needed until every layer is on the GPU (see release below)
+  let albedo = null;
+  let normal = null;
+  const phA = { data: new Uint8Array(4 * NL), width: 1, height: 1, depth: NL, __ph: true };
+  const phN = { data: new Uint8Array(4 * NL), width: 1, height: 1, depth: NL, __ph: true };
+  // tier 0 never samples the normal / roughness array: it stays a 1 × 1 stand-in
+  const useNormal = tier > 0;
+  const alloc = () => {
+    albedo = new Uint8Array(size * size * 4 * NL);
+    normal = useNormal ? new Uint8Array(size * size * 4 * NL) : null;
+    for (let l = 0; l < NL; l++) {
+      const c = LAYER_COLOR[l];
+      const o = l * size * size * 4;
+      for (let i = 0; i < size * size; i++) {
+        albedo[o + i * 4] = c[0] * 255;
+        albedo[o + i * 4 + 1] = c[1] * 255;
+        albedo[o + i * 4 + 2] = c[2] * 255;
+        albedo[o + i * 4 + 3] = 255;
+      }
+      if (normal) {
+        for (let i = 0; i < size * size; i++) {
+          normal[o + i * 4] = 128;
+          normal[o + i * 4 + 1] = 128;
+          normal[o + i * 4 + 2] = 255;
+          normal[o + i * 4 + 3] = 235;
+        }
+      }
+      phA.data.set([c[0] * 255, c[1] * 255, c[2] * 255, 255], l * 4);
+      phN.data.set([128, 128, 255, 235], l * 4);
     }
-  }
+  };
+  alloc();
   const tA = new THREE.DataArrayTexture(albedo, size, size, NL);
   tA.colorSpace = THREE.SRGBColorSpace;
-  const tN = new THREE.DataArrayTexture(normal, size, size, NL);
+  tA.name = 'terrain:layers';
+  const tN = useNormal ? new THREE.DataArrayTexture(normal, size, size, NL) : new THREE.DataArrayTexture(phN.data, 1, 1, NL);
+  tN.name = 'terrain:layers:normal';
   for (const t of [tA, tN]) {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.magFilter = THREE.LinearFilter;
@@ -344,8 +364,14 @@ export function createTerrainMaterials(opts) {
       t.userData.uploaded = true;
     };
   }
+  // managed: kept while layers are still arriving, released after the upload of the last one; a
+  // lost GPU copy (restored WebGL context) refills both arrays
+  let refill = null;
+  manageTexture(tA, { keep: true, placeholder: phA, regen: () => refill && refill(), onRelease: () => (albedo = null) });
+  if (useNormal) manageTexture(tN, { keep: true, placeholder: phN, regen: () => refill && refill(), onRelease: () => (normal = null) });
   const maskData = new Uint8Array(SIDE * SIDE);
   const mask = new THREE.DataTexture(maskData, SIDE, SIDE, THREE.RedFormat, THREE.UnsignedByteType);
+  mask.name = 'terrain:mask';
   mask.magFilter = mask.minFilter = THREE.NearestFilter;
   mask.generateMipmaps = false;
   mask.needsUpdate = true;
@@ -355,6 +381,7 @@ export function createTerrainMaterials(opts) {
   shared.tMtNoise.value = G.textures ? G.textures.get('noise') : null;
   if (!shared.tMtRoad.value) {
     const t = new THREE.DataTexture(new Uint8Array([255, 255]), 1, 1, THREE.RGFormat, THREE.UnsignedByteType);
+    t.name = 'terrain:roads:none';
     t.needsUpdate = true;
     shared.tMtRoad.value = t;
   }
@@ -371,7 +398,7 @@ export function createTerrainMaterials(opts) {
   const asked = new Array(NL).fill(false);
 
   function fillLayer(l) {
-    if (disposed || filled[l]) return;
+    if (disposed || filled[l] || !albedo || (useNormal && !normal)) return;
     const T = G.textures;
     const set = T.getSet(LAYERS[l]);
     if (!set || !set.map) return;
@@ -397,25 +424,52 @@ export function createTerrainMaterials(opts) {
     if (pn) {
       let rs = 0;
       for (let i = 0; i < size * size; i++) {
-        normal[o + i * 4] = pn[i * 4];
-        normal[o + i * 4 + 1] = pn[i * 4 + 1];
-        normal[o + i * 4 + 2] = pn[i * 4 + 2];
         const rv = po ? po[i * 4 + 1] : 235;
-        normal[o + i * 4 + 3] = rv;
+        if (normal) {
+          normal[o + i * 4] = pn[i * 4];
+          normal[o + i * 4 + 1] = pn[i * 4 + 1];
+          normal[o + i * 4 + 2] = pn[i * 4 + 2];
+          normal[o + i * 4 + 3] = rv;
+        }
         rs += rv;
       }
       shared.uMtRough.value[l] = rs / (size * size * 255);
     }
     if (tA.userData.uploaded) tA.addLayerUpdate(l);
-    if (tN.userData.uploaded) tN.addLayerUpdate(l);
+    if (useNormal && tN.userData.uploaded) tN.addLayerUpdate(l);
+    if (filled.every(Boolean)) {
+      // the last layer: after this upload the GPU holds everything, the arrays can go
+      manageTexture(tA, { keep: false });
+      if (useNormal) manageTexture(tN, { keep: false });
+    }
     tA.needsUpdate = true;
-    tN.needsUpdate = true;
+    if (useNormal) tN.needsUpdate = true;
   }
 
-  return {
+  let api = null;
+  refill = () => {
+    if (disposed || albedo) return;
+    alloc();
+    filled.fill(false);
+    asked.fill(false);
+    for (const t of useNormal ? [tA, tN] : [tA]) {
+      t.userData.uploaded = false;
+      t.clearLayerUpdates();
+      manageTexture(t, { keep: true });
+    }
+    restoreTexture(tA, { data: albedo, width: size, height: size, depth: NL });
+    if (useNormal) restoreTexture(tN, { data: normal, width: size, height: size, depth: NL });
+    if (api) api.fill();
+  };
+
+  api = {
     near,
     far,
     mask,
+    /** layer array size actually used (≤ opts.size) */
+    size,
+    /** size of the whole-world macro texture the terrain should build (quality key `atlasSize`) */
+    macroSize: tier === 0 || (G.quality && G.quality.get && G.quality.get('atlasSize') < 0.99) ? 1024 : 2048,
     /** the shared geomorph uniforms {uMtRingPos, uMtRingR} (other providers' draped meshes follow the same morph) */
     morphUniforms: { uMtRingPos: shared.uMtRingPos, uMtRingR: shared.uMtRingR },
     /**
@@ -431,6 +485,7 @@ export function createTerrainMaterials(opts) {
      * (see rm_sdf.js) painted as asphalt / paving; null switches it off
      */
     setRoads(tex, road, walk, dmax) {
+      if (tex && !tex.name) tex.name = 'roads:sdf';
       if (tex) shared.tMtRoad.value = tex;
       if (road) shared.uMtRoadCol.value.copy(road);
       if (walk) shared.uMtWalkCol.value.copy(walk);
@@ -438,6 +493,11 @@ export function createTerrainMaterials(opts) {
     },
     /** setMacro(texture) — the whole-world macro normal / cavity texture (see header) */
     setMacro(tex) {
+      if (tex && tex.isTexture) {
+        if (!tex.name) tex.name = 'terrain:macro';
+        // built once from the height grid: the CPU copy is only needed for the upload
+        manageTexture(tex);
+      }
       shared.tMtMacro.value = tex;
     },
     /** set the coverage bit of a chunk (true: a near mesh is drawn there) */
@@ -482,4 +542,5 @@ export function createTerrainMaterials(opts) {
       far.dispose();
     },
   };
+  return api;
 }
