@@ -462,11 +462,12 @@ function snapLane(S, id) {
 function* buildLanes() {
   lanes = [];
   const segments = net.segments;
+  const st = net.store;
   const b = new PolyBuilder();
   for (let si = 0; si < segments.length; si++) {
     const seg = segments[si];
-    const strip = seg.strip;
-    const m = strip.length;
+    const so = st.sOff[si];
+    const m = st.sOff[si + 1] - so;
     for (let d = 0; d < 2; d++) {
       const dir = d === 0 ? 1 : -1;
       if (dir < 0 && seg.oneWay) continue;
@@ -475,9 +476,9 @@ function* buildLanes() {
         // two-way: lanes left of the centre line (+ half the median); one-way: centred
         const off = seg.oneWay ? (index + 0.5 - seg.lanes / 2) * seg.laneWidth : (seg.median || 0) * 0.5 + (index + 0.5) * seg.laneWidth;
         for (let q = 0; q < m; q++) {
-          const p = strip[dir > 0 ? q : m - 1 - q];
+          const p = so + (dir > 0 ? q : m - 1 - q);
           // left of the driving direction: −n for a → b, +n for b → a
-          b.add(p.x - p.nx * off * dir, p.y, p.z - p.nz * off * dir);
+          b.add(st.SX[p] - st.SNX[p] * off * dir, st.SY[p], st.SZ[p] - st.SNZ[p] * off * dir);
         }
         b.end();
         const lane = new Lane(lanes.length, seg, dir, index);
@@ -698,6 +699,7 @@ function hasBridge(n) {
 function* buildSidewalks(graph) {
   const swNodes = graph.nodes;
   const swEdges = graph.edges;
+  const st = net.store;
   const b = new PolyBuilder();
   const mkNode = (x, y, z) => {
     const n = new SwNode(swNodes.length, x, y, z);
@@ -737,8 +739,8 @@ function* buildSidewalks(graph) {
     if ((si & 255) === 255) yield;
     const seg = segments[si];
     if (!seg.sidewalk) continue;
-    const strip = seg.strip;
-    const m = strip.length;
+    const so = st.sOff[si];
+    const m = st.sOff[si + 1] - so;
     const off = seg.half + seg.sidewalkWidth * 0.5;
     for (let side = -1; side <= 1; side += 2) {
       // side +1 = right of a → b: the "+" corner at node a, the "−" corner at node b
@@ -749,14 +751,14 @@ function* buildSidewalks(graph) {
       let y = 0;
       let z = 0;
       for (let q = 0; q < m; q++) {
-        const p = strip[q];
+        const p = so + q;
         // mitred normals: unit length at the strip ends, at most 1.12 inside (the walking line
         // stays in the middle of the sidewalk)
-        const l = Math.hypot(p.nx, p.nz) || 1;
+        const l = Math.hypot(st.SNX[p], st.SNZ[p]) || 1;
         const k = (q === 0 || q === m - 1 ? 1 / l : Math.min(1, 1.12 / l)) * off * side;
-        x = p.x + p.nx * k;
-        y = p.y + CURB_H;
-        z = p.z + p.nz * k;
+        x = st.SX[p] + st.SNX[p] * k;
+        y = st.SY[p] + CURB_H;
+        z = st.SZ[p] + st.SNZ[p] * k;
         b.add(x, y, z);
         if (q === 0 && !na) na = mkNode(x, y, z);
       }
@@ -1009,12 +1011,25 @@ function* build(self) {
   yield* buildLanes();
   yield;
   connectLanes();
+  // (the little arrays were grown by push: exact-size copies take a third of the memory)
+  for (let i = 0; i < lanes.length; i++) {
+    const l = lanes[i];
+    l.next = l.next.slice();
+    l.turns = l.turns.slice();
+    l.prev = l.prev.slice();
+  }
+  for (let i = 0; i < net.segments.length; i++) {
+    const seg = net.segments[i];
+    seg.lanesFwd = seg.lanesFwd.slice();
+    seg.lanesBack = seg.lanesBack.slice();
+  }
   self.lanes = lanes;
   yield;
   yield* buildHash(LS);
   self.intersections = net.intersections;
   yield;
   yield* buildSidewalks(self.sidewalkGraph);
+  for (const v of self.sidewalkGraph.nodes) v.edges = v.edges.slice();
   yield* buildHash(ES);
   yield;
   yield* buildParking();
@@ -1184,37 +1199,49 @@ export const roads = registerSystem({
    */
   nearestSegment(x, z, maxDist) {
     let best = maxDist === undefined || maxDist === null || maxDist === Infinity ? Infinity : maxDist * maxDist;
-    let seg = null;
-    let bk = 0;
+    const st = net.store;
+    const PX = st.PX;
+    const PZ = st.PZ;
+    let bq = -1;
     let bt = 0;
-    const test = (sg, k) => {
-      const a = sg.points[k];
-      const b = sg.points[k + 1];
-      closestOnSeg(x, z, a.x, a.z, b.x, b.z, _c);
-      if (_c.d2 < best) {
-        best = _c.d2;
-        seg = sg;
-        bk = k;
-        bt = _c.t;
-      }
-    };
     if (best === Infinity || maxDist > 320) {
       for (let i = 0; i < net.segments.length; i++) {
-        const sg = net.segments[i];
-        for (let k = 0; k < sg.points.length - 1; k++) test(sg, k);
+        for (let q = st.pOff[i], e = st.pOff[i + 1] - 1; q < e; q++) {
+          closestOnSeg(x, z, PX[q], PZ[q], PX[q + 1], PZ[q + 1], _c);
+          if (_c.d2 < best) {
+            best = _c.d2;
+            bq = q;
+            bt = _c.t;
+          }
+        }
       }
     } else {
-      net.edgeHash.forBox(x - maxDist, z - maxDist, x + maxDist, z + maxDist, (bucket) => {
-        for (let i = 0; i < bucket.length; i++) test(bucket[i].seg, bucket[i].k);
-      });
+      const g = net.edges;
+      const x0 = Math.max(g.cx0, Math.floor((x - maxDist) * g.inv));
+      const x1 = Math.min(g.cx1, Math.floor((x + maxDist) * g.inv));
+      const z0 = Math.max(g.cz0, Math.floor((z - maxDist) * g.inv));
+      const z1 = Math.min(g.cz1, Math.floor((z + maxDist) * g.inv));
+      for (let ix = x0; ix <= x1; ix++) {
+        for (let iz = z0; iz <= z1; iz++) {
+          const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+          for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+            const q = g.items[i];
+            closestOnSeg(x, z, PX[q], PZ[q], PX[q + 1], PZ[q + 1], _c);
+            if (_c.d2 < best) {
+              best = _c.d2;
+              bq = q;
+              bt = _c.t;
+            }
+          }
+        }
+      }
     }
-    if (!seg) return null;
-    const a = seg.points[bk];
-    const b = seg.points[bk + 1];
-    const s = seg.cum[bk] + (seg.cum[bk + 1] - seg.cum[bk]) * bt;
+    if (bq < 0) return null;
+    const seg = net.segments[st.pSeg[bq]];
+    const s = st.PC[bq] + (st.PC[bq + 1] - st.PC[bq]) * bt;
     return {
       segment: seg, t: seg.length > 0 ? s / seg.length : 0, s, dist: Math.sqrt(best),
-      x: a.x + (b.x - a.x) * bt, y: a.y + (b.y - a.y) * bt, z: a.z + (b.z - a.z) * bt,
+      x: PX[bq] + (PX[bq + 1] - PX[bq]) * bt, y: st.PY[bq] + (st.PY[bq + 1] - st.PY[bq]) * bt, z: PZ[bq] + (PZ[bq + 1] - PZ[bq]) * bt,
     };
   },
 

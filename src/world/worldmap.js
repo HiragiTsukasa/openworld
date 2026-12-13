@@ -21,7 +21,7 @@ import * as S from './surface.js';
 import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, roadFlattenTile, flatTail, CURB_H, KERB_RAMP } from './roadnet.js';
 import { buildLots, LotPads, padTail, LOT_SETBACK } from './lots.js';
 import { buildPois } from './pois.js';
-import { GridHash } from './geo2d.js';
+import { buildCsrGrid, csrCell } from './segstore.js';
 import { createMap } from './mapimage.js';
 import { createPool } from './hf_pool.js';
 
@@ -341,7 +341,6 @@ function lotWorld(lot, lx, lz, out) {
 
 function indexLots() {
   lotsByChunk.clear();
-  lotHash = new GridHash(64);
   for (let i = 0; i < lots.length; i++) {
     const lot = lots[i];
     const key = Math.floor((lot.cx + HALF) / CHUNK) * 64 + Math.floor((lot.cz + HALF) / CHUNK);
@@ -351,9 +350,15 @@ function indexLots() {
       lotsByChunk.set(key, list);
     }
     list.push(lot);
-    const r = Math.hypot(lot.w, lot.d) * 0.5;
-    lotHash.insert(lot.cx - r, lot.cz - r, lot.cx + r, lot.cz + r, lot);
   }
+  // 64 m grid of lot indices (lot order inside a cell)
+  lotHash = buildCsrGrid(64, (emit) => {
+    for (let i = 0; i < lots.length; i++) {
+      const lot = lots[i];
+      const r = Math.hypot(lot.w, lot.d) * 0.5;
+      emit(lot.cx - r, lot.cz - r, lot.cx + r, lot.cz + r, i);
+    }
+  });
 }
 
 function buildParkingBays(lot) {
@@ -376,10 +381,10 @@ const _local = { x: 0, z: 0 };
 
 function lotAtPoint(x, z) {
   if (!lotHash) return null;
-  const bucket = lotHash.at(x, z);
-  if (!bucket) return null;
-  for (let i = 0; i < bucket.length; i++) {
-    const lot = bucket[i];
+  const cell = csrCell(lotHash, x, z);
+  if (cell < 0) return null;
+  for (let i = lotHash.start[cell], e = lotHash.start[cell + 1]; i < e; i++) {
+    const lot = lots[lotHash.items[i]];
     lotLocal(lot, x, z, _local);
     if (Math.abs(_local.x) <= lot.w * 0.5 && Math.abs(_local.z) <= lot.d * 0.5) return lot;
   }
@@ -550,6 +555,14 @@ export const world = registerSystem({
     // ---- 1. the island height pipeline, time-sliced through the job scheduler
     let progress = 0;
     const seed = CONFIG.WORLD_SEED >>> 0;
+    // wall time of every phase (ms) → G.world.genInfo.ms
+    const ms = (HF.state.gen.ms = {});
+    let tMark = performance.now();
+    const mark = (name) => {
+      const t = performance.now();
+      ms[name] = Math.round(t - tMark);
+      tMark = t;
+    };
     // (bands of grid rows are also computed by a few workers where blob workers are available;
     // the main thread takes part and covers for them, so the result never depends on them)
     const gen = (function* run() {
@@ -572,6 +585,7 @@ export const world = registerSystem({
         /* drain */
       }
     }
+    mark('heights');
     buildDistricts();
     this.districts = districts;
     buildWater();
@@ -591,6 +605,7 @@ export const world = registerSystem({
         yield;
       }
       setRoadNet(net);
+      mark('roadnet');
       const lt = buildLots(net, { seed, water });
       for (;;) {
         const r = lt.next();
@@ -617,6 +632,7 @@ export const world = registerSystem({
         /* drain */
       }
     }
+    mark('lots');
     indexLots();
     pads = new LotPads(lots);
     HF.setFlattener(finalFlatten);
@@ -641,6 +657,7 @@ export const world = registerSystem({
     this.spawnPoint = { x: p.x, y: 0, z: p.z, yaw: home.lot.frontYaw + Math.PI / 2 - 0.35 };
     this.spawnPoint.y = this.groundAt(p.x, p.z);
 
+    mark('pois');
     // ---- 3. the map image (base layer rendered during loading, overlays recomposed on demand)
     map = createMap({ lots: () => lots, net: () => net, water: waterQuery });
     const it = map.build();
@@ -652,6 +669,7 @@ export const world = registerSystem({
         t0 = performance.now();
       }
     }
+    mark('map');
   },
 
   start() {

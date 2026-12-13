@@ -22,6 +22,7 @@ import { RNG } from '../core/rng.js';
 import * as HF from './heightfield.js';
 import { planRoads } from './roadplan.js';
 import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, GridHash } from './geo2d.js';
+import { SegStore, buildCsrGrid, csrCell } from './segstore.js';
 import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
@@ -166,6 +167,87 @@ function relaxCurves(pts, rmin) {
   return p;
 }
 
+/**
+ * A road segment. `points` / `cum` / `strip` are plain arrays while the network is being built;
+ * once it is finished they move into the typed arrays of the SegStore (`net.store`) and these
+ * accessors hand out read-only snapshots built on demand (see segstore.js).
+ */
+class Seg {
+  constructor() {
+    this._pts = null;
+    this._cum = null;
+    this._strip = null;
+    this._store = null;
+    // every field of mkSeg, in its order: the objects keep one compact shape (properties added
+    // one by one through Object.assign would turn each segment into a hash table)
+    this.id = 0;
+    this.a = null;
+    this.b = null;
+    this.type = '';
+    this.cls = '';
+    this.lanes = 0;
+    this.laneWidth = 0;
+    this.median = 0;
+    this.shoulder = 0;
+    this.width = 0;
+    this.half = 0;
+    this.speedLimit = 0;
+    this.sidewalk = false;
+    this.sidewalkWidth = 0;
+    this.oneWay = false;
+    this.parking = false;
+    this.divided = false;
+    this.name = '';
+    this.district = null;
+    this.ramp = false;
+    this.cul = false;
+    this.gradeSep = false;
+    this.exclusive = false;
+    this.traffic = true;
+    this.maxGrade = 0;
+    this.bridge = false;
+    this.bridgeKind = null;
+    this.bridgeName = '';
+    this.length = 0;
+    this.cutA = 0;
+    this.cutB = 0;
+    this.flatten = true;
+    this.lanesFwd = null;
+    this.lanesBack = null;
+    this.attrs = null;
+  }
+
+  /** [{x, y, z}] centre polyline a → b (node to node) with heights */
+  get points() {
+    const v = this._pts;
+    return v !== null ? v : this._store !== null ? this._store.points(this.id) : null;
+  }
+
+  set points(v) {
+    this._pts = v;
+  }
+
+  /** Float32Array: station (arc length) of every centre-line point */
+  get cum() {
+    const v = this._cum;
+    return v !== null ? v : this._store !== null ? this._store.cum(this.id) : null;
+  }
+
+  set cum(v) {
+    this._cum = v;
+  }
+
+  /** [{x, y, z, s, tx, tz, nx, nz}] between the intersections; (nx, nz) = mitred right normal */
+  get strip() {
+    const v = this._strip;
+    return v !== null ? v : this._store !== null ? this._store.strip(this.id) : null;
+  }
+
+  set strip(v) {
+    this._strip = v;
+  }
+}
+
 function mkSeg(net, a, b, at, pts2d) {
   let src = pts2d;
   if (!isStraight(pts2d)) {
@@ -184,7 +266,7 @@ function mkSeg(net, a, b, at, pts2d) {
     if (l > 7.9) k--;
   }
   const width = at.width;
-  const s = {
+  const s = Object.assign(new Seg(), {
     id: net.segments.length, a, b,
     type: at.type,
     /** finer class: expressway / ramp / arterial / street / narrow / alley / rural / mountain / dirt / runway / taxiway */
@@ -224,7 +306,7 @@ function mkSeg(net, a, b, at, pts2d) {
     flatten: true,
     lanesFwd: [], lanesBack: [],
     attrs: at,
-  };
+  });
   net.segments.push(s);
   a.segments.push(s);
   b.segments.push(s);
@@ -771,7 +853,7 @@ function splitSegment(net, seg, cuts) {
 }
 
 function mkSegRaw(net, a, b, proto, pts) {
-  const s = Object.assign({}, proto);
+  const s = Object.assign(new Seg(), proto);
   s.id = net.segments.length;
   s.a = a;
   s.b = b;
@@ -1036,43 +1118,95 @@ function flatHalf(seg) {
 }
 
 function buildIndices(net) {
-  const corridor = new GridHash(32);
-  const edges = new GridHash(64);
-  for (const seg of net.segments) {
-    const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
-    const strip = seg.strip;
-    for (let k = 0; k < strip.length - 1; k++) {
-      const a = strip[k];
-      const b = strip[k + 1];
-      corridor.insert(Math.min(a.x, b.x) - reach, Math.min(a.z, b.z) - reach, Math.max(a.x, b.x) + reach, Math.max(a.z, b.z) + reach, { seg, k, node: null });
-    }
-    const pts = seg.points;
-    for (let k = 0; k < pts.length - 1; k++) {
-      const a = pts[k];
-      const b = pts[k + 1];
-      edges.insert(Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z), { seg, k });
-    }
+  // ---- the geometry is final: move it into typed arrays (seg.points / cum / strip become views)
+  const segs = net.segments;
+  const st = new SegStore(segs);
+  net.store = st;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    seg._store = st;
+    seg._pts = null;
+    seg._cum = null;
+    seg._strip = null;
   }
-  for (const n of net.nodes) {
-    let minX = Infinity;
-    let minZ = Infinity;
-    let maxX = -Infinity;
-    let maxZ = -Infinity;
-    const grow = (poly) => {
-      polyBounds(poly, _b);
-      if (_b.minX < minX) minX = _b.minX;
-      if (_b.minZ < minZ) minZ = _b.minZ;
-      if (_b.maxX > maxX) maxX = _b.maxX;
-      if (_b.maxZ > maxZ) maxZ = _b.maxZ;
-    };
-    if (n.poly) grow(n.poly);
-    for (let k = 0; k < n.corners.length; k++) if (n.corners[k].poly) grow(n.corners[k].poly);
-    if (minX <= maxX) corridor.insert(minX, minZ, maxX, maxZ, { seg: null, k: 0, node: n });
-  }
-  net.corridorHash = corridor;
-  net.edgeHash = edges;
+  // ---- corridor grid (32 m cells): strip pieces (item = index of the piece's first strip
+  // point) and junction areas (item = −1 − node index), strips first
+  net.corridor = buildCsrGrid(32, (emit) => {
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
+      for (let q = st.sOff[i], e = st.sOff[i + 1] - 1; q < e; q++) {
+        const ax = st.SX[q];
+        const az = st.SZ[q];
+        const bx = st.SX[q + 1];
+        const bz = st.SZ[q + 1];
+        emit(Math.min(ax, bx) - reach, Math.min(az, bz) - reach, Math.max(ax, bx) + reach, Math.max(az, bz) + reach, q);
+      }
+    }
+    for (let ni = 0; ni < net.nodes.length; ni++) {
+      const n = net.nodes[ni];
+      let minX = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxZ = -Infinity;
+      const grow = (poly) => {
+        polyBounds(poly, _b);
+        if (_b.minX < minX) minX = _b.minX;
+        if (_b.minZ < minZ) minZ = _b.minZ;
+        if (_b.maxX > maxX) maxX = _b.maxX;
+        if (_b.maxZ > maxZ) maxZ = _b.maxZ;
+      };
+      if (n.poly) grow(n.poly);
+      for (let k = 0; k < n.corners.length; k++) if (n.corners[k].poly) grow(n.corners[k].poly);
+      if (minX <= maxX) emit(minX, minZ, maxX, maxZ, -1 - ni);
+    }
+  });
+  // ---- centre-line grid (64 m cells): item = index of the piece's first centre-line point
+  net.edges = buildCsrGrid(64, (emit) => {
+    for (let i = 0; i < segs.length; i++) {
+      for (let q = st.pOff[i], e = st.pOff[i + 1] - 1; q < e; q++) {
+        const ax = st.PX[q];
+        const az = st.PZ[q];
+        const bx = st.PX[q + 1];
+        const bz = st.PZ[q + 1];
+        emit(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), q);
+      }
+    }
+  });
   net.flat = buildFlatIndex(net);
   trimCorners(net);
+  compactArrays(net);
+}
+
+/**
+ * The junction arrays were grown by push() and carry up to twice their length as spare
+ * capacity: replace each by an exact-size copy (same values; arrays referenced from two places
+ * stay shared).
+ */
+function compactArrays(net) {
+  const done = new Map();
+  const fit = (a) => {
+    if (!Array.isArray(a)) return a;
+    let c = done.get(a);
+    if (!c) {
+      c = a.slice();
+      done.set(a, c);
+      done.set(c, c);
+    }
+    return c;
+  };
+  for (const n of net.nodes) {
+    n.segments = fit(n.segments);
+    n.arms = fit(n.arms);
+    n.corners = fit(n.corners);
+    if (n.poly) n.poly = fit(n.poly);
+    if (n.crosswalks) n.crosswalks = fit(n.crosswalks);
+    for (const c of n.corners) {
+      if (c.poly) c.poly = fit(c.poly);
+      if (c.kerb) c.kerb = fit(c.kerb);
+      if (c.arc) c.arc = fit(c.arc);
+    }
+  }
 }
 
 // ---- terrain flattening index ---------------------------------------------------------------
@@ -1098,11 +1232,12 @@ function buildFlatIndex(net) {
   const CHUNK = CONFIG.CHUNK;
   const HALF = CONFIG.WORLD_HALF;
   const NC = Math.round(CONFIG.WORLD_SIZE / CHUNK);
+  const st = net.store;
   let np = 0;
   let ns = 0;
   for (const seg of net.segments) {
     if (!seg.flatten) continue;
-    np += seg.points.length;
+    np += st.pOff[seg.id + 1] - st.pOff[seg.id];
     ns++;
   }
   const px = new Float64Array(np + 1);
@@ -1117,11 +1252,10 @@ function buildFlatIndex(net) {
     if (!seg.flatten) continue;
     sHalf[si] = seg.half;
     sFh[si] = flatHalf(seg);
-    const pts = seg.points;
-    for (let k = 0; k < pts.length; k++) {
-      px[o] = pts[k].x;
-      pz[o] = pts[k].z;
-      py[o] = pts[k].y;
+    for (let q = st.pOff[seg.id], e = st.pOff[seg.id + 1]; q < e; q++) {
+      px[o] = st.PX[q];
+      pz[o] = st.PZ[q];
+      py[o] = st.PY[q];
       segOf[o] = si;
       o++;
     }
@@ -1380,12 +1514,15 @@ export function corridorAt(net, x, z, out, refY) {
   out.lateral = 0;
   out.y = 0;
   out.bridge = false;
-  const bucket = net.corridorHash.at(x, z);
-  if (!bucket) return out;
+  const grid = net.corridor;
+  const cell = csrCell(grid, x, z);
+  if (cell < 0) return out;
+  const st = net.store;
+  const items = grid.items;
   const useRef = refY !== undefined && refY === refY;
   let bestScore = -Infinity;
-  for (let i = 0; i < bucket.length; i++) {
-    const item = bucket[i];
+  for (let i = grid.start[cell], end = grid.start[cell + 1]; i < end; i++) {
+    const item = items[i];
     let kind = 0;
     let y = 0;
     let seg = null;
@@ -1393,8 +1530,8 @@ export function corridorAt(net, x, z, out, refY) {
     let lat = 0;
     let bridge = false;
     let over = 0;
-    if (item.node) {
-      const n = item.node;
+    if (item < 0) {
+      const n = net.nodes[-1 - item];
       if (n.poly && pointInPoly(x, z, n.poly)) {
         kind = 1;
       } else {
@@ -1411,16 +1548,17 @@ export function corridorAt(net, x, z, out, refY) {
       seg = n.mainSegment;
       y = n.y;
     } else {
-      const sg = item.seg;
-      const strip = sg.strip;
-      const k = item.k;
-      const a = strip[k];
-      const b = strip[k + 1];
-      const ex = b.x - a.x;
-      const ez = b.z - a.z;
+      const sid = st.sSeg[item];
+      const sg = net.segments[sid];
+      const k = item - st.sOff[sid];
+      const lastK = st.sOff[sid + 1] - st.sOff[sid] - 2;
+      const ax = st.SX[item];
+      const az = st.SZ[item];
+      const ex = st.SX[item + 1] - ax;
+      const ez = st.SZ[item + 1] - az;
       const len2 = ex * ex + ez * ez;
       if (len2 < 1e-9) continue;
-      let t = ((x - a.x) * ex + (z - a.z) * ez) / len2;
+      let t = ((x - ax) * ex + (z - az) * ez) / len2;
       const tu = t;
       // the strip ends meet the junction polygons: a 0.5 m tolerance closes seams; inside the
       // strip the pieces overlap at the joints (outside of bends) by up to 3 m, where the height
@@ -1429,22 +1567,22 @@ export function corridorAt(net, x, z, out, refY) {
         if (t * t * len2 > (k === 0 ? 0.25 : 9)) continue;
         t = 0;
       } else if (t > 1) {
-        if ((t - 1) * (t - 1) * len2 > (k === strip.length - 2 ? 0.25 : 9)) continue;
+        if ((t - 1) * (t - 1) * len2 > (k === lastK ? 0.25 : 9)) continue;
         t = 1;
       }
-      const qx = a.x + ex * t;
-      const qz = a.z + ez * t;
+      const qx = ax + ex * t;
+      const qz = az + ez * t;
       const d2 = (x - qx) * (x - qx) + (z - qz) * (z - qz);
       const reach = sg.half + (sg.sidewalk ? sg.sidewalkWidth : 0);
       if (d2 > reach * reach) continue;
       const d = Math.sqrt(d2);
-      const side = ex * (z - a.z) - ez * (x - a.x) >= 0 ? 1 : -1;
+      const side = ex * (z - az) - ez * (x - ax) >= 0 ? 1 : -1;
       kind = d <= sg.half ? 1 : 2;
       seg = sg;
       lat = d * side;
-      y = a.y + (b.y - a.y) * (len2 > 4 ? tu : t);
+      y = st.SY[item] + (st.SY[item + 1] - st.SY[item]) * (len2 > 4 ? tu : t);
       // (interior joints only; the 0.5 m end tolerance towards a junction is not penalised)
-      if ((tu < 0 && k > 0) || (tu > 1 && k < strip.length - 2)) over = (tu - t) * (tu - t) * len2;
+      if ((tu < 0 && k > 0) || (tu > 1 && k < lastK)) over = (tu - t) * (tu - t) * len2;
       bridge = sg.bridge;
     }
     const top = kind === 2 ? y + CURB_H : y;
@@ -1649,19 +1787,30 @@ export function rectClearance(net, cx, cz, hw, hd, yaw) {
   // world → rect frame (inverse of lotWorld: x = cx + lx·c + lz·s, z = cz − lx·s + lz·c)
   const lx = (x, z) => (x - cx) * c - (z - cz) * s;
   const lz = (x, z) => (x - cx) * s + (z - cz) * c;
-  const seen = new Set();
-  net.edgeHash.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
-    for (let i = 0; i < bucket.length; i++) {
-      const item = bucket[i];
-      if (seen.has(item)) continue;
-      seen.add(item);
-      const seg = item.seg;
-      const a = seg.points[item.k];
-      const b = seg.points[item.k + 1];
-      const d = rectSegDistance(0, 0, hw, hd, lx(a.x, a.z), lz(a.x, a.z), lx(b.x, b.z), lz(b.x, b.z)) - seg.half - (seg.sidewalk ? seg.sidewalkWidth : 0);
-      if (d < best) best = d;
+  const st = net.store;
+  const g = net.edges;
+  const stamp = st.nextStamp();
+  const x0 = Math.max(g.cx0, Math.floor((cx - R) * g.inv));
+  const x1 = Math.min(g.cx1, Math.floor((cx + R) * g.inv));
+  const z0 = Math.max(g.cz0, Math.floor((cz - R) * g.inv));
+  const z1 = Math.min(g.cz1, Math.floor((cz + R) * g.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+      for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+        const q = g.items[i];
+        if (st.pStamp[q] === stamp) continue;
+        st.pStamp[q] = stamp;
+        const seg = net.segments[st.pSeg[q]];
+        const ax = st.PX[q];
+        const az = st.PZ[q];
+        const bx = st.PX[q + 1];
+        const bz = st.PZ[q + 1];
+        const d = rectSegDistance(0, 0, hw, hd, lx(ax, az), lz(ax, az), lx(bx, bz), lz(bx, bz)) - seg.half - (seg.sidewalk ? seg.sidewalkWidth : 0);
+        if (d < best) best = d;
+      }
     }
-  });
+  }
   const nodes = net.nodeHash;
   if (nodes) {
     nodes.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
@@ -1684,8 +1833,9 @@ export function rectClearance(net, cx, cz, hw, hd, yaw) {
 
 /**
  * buildRoadNet({seed, water}) → generator (yields progress 0..1) returning the network:
- * {nodes, segments, intersections, bridges, interchanges, crossings, corridorHash, edgeHash,
- * flatHash, nodeHash, seed, stats}
+ * {nodes, segments, intersections, bridges, interchanges, crossings, store (SegStore: typed
+ * centre lines / strips), corridor / edges (CSR grids over the strip pieces + junctions / the
+ * centre-line pieces, see buildIndices), flat (terrain flattening index), nodeHash, seed, stats}
  */
 export function* buildRoadNet(opts) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : 0;

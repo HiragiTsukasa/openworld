@@ -16,6 +16,7 @@ import { RNG, hash2 } from '../core/rng.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import { GridHash, rectSegDistance } from './geo2d.js';
+import { buildCsrGrid, csrCell } from './segstore.js';
 import { RESERVED } from './roadplan.js';
 import { CURB_H, pointAtStation } from './roadnet.js';
 
@@ -102,37 +103,41 @@ function rectsOverlap(a, b, gap) {
   return true;
 }
 
-let stamp = 1;
 /** true if the rectangle keeps `need` metres from every road corridor and intersection */
 function roadClear(net, cx, cz, hw, hd, yaw, need) {
-  stamp++;
   const c = Math.cos(yaw);
   const s = Math.sin(yaw);
   const R = Math.hypot(hw, hd) + 34;
   let ok = true;
-  net.edgeHash.forBox(cx - R, cz - R, cx + R, cz + R, (bucket) => {
-    if (!ok) return;
-    for (let i = 0; i < bucket.length; i++) {
-      const item = bucket[i];
-      if (item._st === stamp) continue;
-      item._st = stamp;
-      const seg = item.seg;
-      const a = seg.points[item.k];
-      const b = seg.points[item.k + 1];
-      const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + need;
-      // quick reject by distance to the centre
-      const ax = a.x - cx;
-      const az = a.z - cz;
-      const bx = b.x - cx;
-      const bz = b.z - cz;
-      const d = rectSegDistance(0, 0, hw, hd, ax * c - az * s, ax * s + az * c, bx * c - bz * s, bx * s + bz * c);
-      if (d < reach) {
-        ok = false;
-        return;
+  // centre-line pieces near the rectangle (each tested once: they are listed in every cell they touch)
+  const st = net.store;
+  const g = net.edges;
+  const stamp = st.nextStamp();
+  const marks = st.pStamp;
+  const PX = st.PX;
+  const PZ = st.PZ;
+  const x0 = Math.max(g.cx0, Math.floor((cx - R) * g.inv));
+  const x1 = Math.min(g.cx1, Math.floor((cx + R) * g.inv));
+  const z0 = Math.max(g.cz0, Math.floor((cz - R) * g.inv));
+  const z1 = Math.min(g.cz1, Math.floor((cz + R) * g.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+      for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+        const q = g.items[i];
+        if (marks[q] === stamp) continue;
+        marks[q] = stamp;
+        const seg = net.segments[st.pSeg[q]];
+        const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + need;
+        const ax = PX[q] - cx;
+        const az = PZ[q] - cz;
+        const bx = PX[q + 1] - cx;
+        const bz = PZ[q + 1] - cz;
+        const d = rectSegDistance(0, 0, hw, hd, ax * c - az * s, ax * s + az * c, bx * c - bz * s, bx * s + bz * c);
+        if (d < reach) return false;
       }
     }
-  });
-  if (!ok) return false;
+  }
   net.nodeHash.forBox(cx - R - 20, cz - R - 20, cx + R + 20, cz + R + 20, (bucket) => {
     if (!ok) return;
     for (let i = 0; i < bucket.length; i++) {
@@ -435,28 +440,37 @@ export function* buildLots(net, env) {
 export function nearestRoadPoint(net, x, z, r, filter) {
   let best = null;
   let bd = r * r;
-  net.edgeHash.forBox(x - r, z - r, x + r, z + r, (bucket) => {
-    for (let i = 0; i < bucket.length; i++) {
-      const it = bucket[i];
-      const seg = it.seg;
-      if (filter && !filter(seg)) continue;
-      if (!filter && (seg.gradeSep || seg.exclusive || seg.bridge)) continue;
-      const a = seg.points[it.k];
-      const b = seg.points[it.k + 1];
-      const ex = b.x - a.x;
-      const ez = b.z - a.z;
-      const l2 = ex * ex + ez * ez;
-      let t = l2 > 0 ? ((x - a.x) * ex + (z - a.z) * ez) / l2 : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const px = a.x + ex * t;
-      const pz = a.z + ez * t;
-      const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
-      if (d2 < bd) {
-        bd = d2;
-        best = { seg, k: it.k, t, x: px, y: a.y + (b.y - a.y) * t, z: pz, d: 0 };
+  const st = net.store;
+  const g = net.edges;
+  const x0 = Math.max(g.cx0, Math.floor((x - r) * g.inv));
+  const x1 = Math.min(g.cx1, Math.floor((x + r) * g.inv));
+  const z0 = Math.max(g.cz0, Math.floor((z - r) * g.inv));
+  const z1 = Math.min(g.cz1, Math.floor((z + r) * g.inv));
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const cell = (ix - g.cx0) * g.nz + (iz - g.cz0);
+      for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+        const q = g.items[i];
+        const seg = net.segments[st.pSeg[q]];
+        if (filter && !filter(seg)) continue;
+        if (!filter && (seg.gradeSep || seg.exclusive || seg.bridge)) continue;
+        const ax = st.PX[q];
+        const az = st.PZ[q];
+        const ex = st.PX[q + 1] - ax;
+        const ez = st.PZ[q + 1] - az;
+        const l2 = ex * ex + ez * ez;
+        let t = l2 > 0 ? ((x - ax) * ex + (z - az) * ez) / l2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = ax + ex * t;
+        const pz = az + ez * t;
+        const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+        if (d2 < bd) {
+          bd = d2;
+          best = { seg, k: q - st.pOff[seg.id], t, x: px, y: st.PY[q] + (st.PY[q + 1] - st.PY[q]) * t, z: pz, d: 0 };
+        }
       }
     }
-  });
+  }
   if (best) best.d = Math.sqrt(bd);
   return best;
 }
@@ -474,7 +488,7 @@ export const PAD_APRON = 4.5;
 
 export class LotPads {
   constructor(lots) {
-    this.hash = new GridHash(32);
+    this.lots = lots;
     const n = lots.length;
     // struct-of-arrays copy for applyTile (lot order = tie-break order of apply)
     const A = (this.soa = {
@@ -496,7 +510,6 @@ export class LotPads {
       const r = Math.hypot(l.w, l.d) / 2 + PAD_APRON + 11;
       l._c = Math.cos(l.yaw);
       l._s = Math.sin(l.yaw);
-      this.hash.insert(l.cx - r, l.cz - r, l.cx + r, l.cz + r, l);
       A.cx[i] = l.cx;
       A.cz[i] = l.cz;
       A.c[i] = l._c;
@@ -523,6 +536,10 @@ export class LotPads {
     this.NC = NC;
     this.cStart = start;
     this.cItems = items;
+    // point queries: 32 m grid of lot indices (lot order inside a cell = tie-break order of apply)
+    this.grid = buildCsrGrid(32, (emit) => {
+      for (let i = 0; i < n; i++) emit(A.cx[i] - A.r[i], A.cz[i] - A.r[i], A.cx[i] + A.r[i], A.cz[i] + A.r[i], i);
+    });
   }
 
   /**
@@ -596,25 +613,27 @@ export class LotPads {
   apply(x, z, h, out) {
     out.y = h;
     out.inside = null;
-    const bucket = this.hash.at(x, z);
-    if (!bucket) return out;
+    const g = this.grid;
+    const cell = csrCell(g, x, z);
+    if (cell < 0) return out;
+    const A = this.soa;
     let bd = Infinity;
     let by = h;
-    for (let i = 0; i < bucket.length; i++) {
-      const l = bucket[i];
-      const dx = x - l.cx;
-      const dz = z - l.cz;
-      const lx = Math.abs(dx * l._c - dz * l._s) - l.w * 0.5;
-      const lz = Math.abs(dx * l._s + dz * l._c) - l.d * 0.5;
+    for (let i = g.start[cell], e = g.start[cell + 1]; i < e; i++) {
+      const l = g.items[i];
+      const dx = x - A.cx[l];
+      const dz = z - A.cz[l];
+      const lx = Math.abs(dx * A.c[l] - dz * A.s[l]) - A.hw[l];
+      const lz = Math.abs(dx * A.s[l] + dz * A.c[l]) - A.hd[l];
       if (lx <= 0 && lz <= 0) {
-        out.y = l.y;
-        out.inside = l;
+        out.y = A.y[l];
+        out.inside = this.lots[l];
         return out;
       }
       const d = Math.hypot(lx > 0 ? lx : 0, lz > 0 ? lz : 0);
       if (d < bd) {
         bd = d;
-        by = l.y;
+        by = A.y[l];
       }
     }
     if (bd === Infinity) return out;

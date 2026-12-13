@@ -1011,9 +1011,19 @@ export function* build(seed, makePool) {
   } catch (err) {
     pool = null;
   }
+  const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  // (time spent in prepare() itself, without the pauses between its steps)
+  let prepMs = 0;
   if (pool) {
     try {
-      yield* prepare(seed);
+      const it = prepare(seed);
+      for (;;) {
+        const t = clock();
+        const r = it.next();
+        prepMs += clock() - t;
+        if (r.done) break;
+        yield r.value;
+      }
     } catch (err) {
       pool.dispose();
       throw err;
@@ -1026,20 +1036,29 @@ export function* build(seed, makePool) {
     try {
       const nb = Math.ceil(GN / BAND_ROWS);
       const part = { land: 0, maxH: -Infinity };
+      // how long a whole band takes on this thread (measured on the rows it computed)
+      let bandMs = 0;
+      let waited = 0;
       while (pool.pending > 0) {
-        const i = pool.take();
+        const i = pool.take(bandMs, prepMs);
         if (i < 0) {
+          const t = clock();
           yield WAIT;
+          waited += clock() - t;
           continue;
         }
         const r = pool.band(i);
         part.land = 0;
         part.maxH = -Infinity;
         let iz = r.a;
+        let spent = 0;
         for (; iz < r.b && !pool.isDone(i); iz += 8) {
+          const t = clock();
           synthRows(H, iz * GN, iz, Math.min(r.b, iz + 8), part);
+          spent += clock() - t;
           yield 0.1 + 0.72 * (1 - pool.pending / nb);
         }
+        if (iz > r.a) bandMs = (spent * BAND_ROWS) / (iz - r.a);
         // (a worker may have delivered the band meanwhile: identical rows, counted once)
         if (iz >= r.b) pool.commit(i, part.land, part.maxH);
       }
@@ -1049,6 +1068,9 @@ export function* build(seed, makePool) {
       state.gen.ready = pool.ready;
       state.gen.bands = nb;
       state.gen.workerBands = pool.workerBands;
+      // prepare() / one band: this thread vs the workers (ms), time this thread spent waiting
+      state.gen.main = { prep: Math.round(prepMs), band: Math.round(bandMs), waited: Math.round(waited) };
+      state.gen.worker = pool.timing();
     } finally {
       pool.dispose();
     }
