@@ -21,6 +21,7 @@ import { G } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
 import { LAYERS, LAYER_COLOR, splatAt } from './surface.js';
 import { texSize, manageTexture, restoreTexture } from '../render/tex_core.js';
+import { TEX_AVG } from '../render/tex_avg.js';
 
 const NL = LAYERS.length;
 const HALF = CONFIG.WORLD_HALF;
@@ -371,6 +372,70 @@ function nearLayers(x, z, radius) {
   return near;
 }
 
+// Half-size ground sets (quality key `textureSize` 0.5) on a preset that would use full-size ones
+// (medium / high on phones). The generators draw a quarter of the blades / leaves into a half-size
+// tile (same size per tile, so the ground between them shows: darker, duller, emptier), and gravel
+// with stones twice as large per tile. The copy into the layer array makes up for both:
+//   DENSE[key]   [copies, wR, wG, wB, margin]: the layer is overlaid with shifted copies of
+//                itself; a copy's texel replaces the one below when its score (R·wR + G·wG +
+//                B·wB) / 256 is higher by more than the margin, i.e. where it shows a blade or a
+//                leaf (with its normal and roughness) over bare soil: the coverage of the
+//                full-size set. The forest floor scores red against green so that its moss
+//                patches are not multiplied.
+//   RETILE[key]  the layer repeats this many times per `meta.tile` metres
+// and the copied pixels of every layer are scaled to the mean colour of the full-size set
+// (src/render/tex_avg.js), which is also the colour the ground fades to in the distance.
+const DENSE = { grass: [3, 77, 141, 38, 12], grass_dry: [3, 77, 141, 38, 12], forest_floor: [4, 256, -128, 0, 30] };
+const RETILE = { gravel: 2 };
+// texel shifts of the overlaid copies (fractions of the tile; any shift keeps it seamless)
+const DENSE_SHIFT = [0, 0, 0.51, 0.26, 0.23, 0.68, 0.77, 0.44];
+
+/** pick[i] = the source texel of texel i after overlaying the shifted copies (px: RGBA, size²) */
+function densePick(px, size, def, pick) {
+  const n = size * size;
+  const score = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    pick[i] = i;
+    score[i] = (px[i * 4] * def[1] + px[i * 4 + 1] * def[2] + px[i * 4 + 2] * def[3]) >> 8;
+  }
+  const best = score.slice();
+  const margin = def[4];
+  for (let c = 1; c < def[0] && c * 2 + 1 < DENSE_SHIFT.length; c++) {
+    const sx = Math.round(DENSE_SHIFT[c * 2] * size);
+    const sy = Math.round(DENSE_SHIFT[c * 2 + 1] * size);
+    for (let y = 0; y < size; y++) {
+      const yy = (y + sy) % size;
+      for (let x = 0; x < size; x++) {
+        const i = y * size + x;
+        const j = yy * size + ((x + sx) % size);
+        if (score[j] > best[i] + margin) {
+          best[i] = score[j];
+          pick[i] = j;
+        }
+      }
+    }
+  }
+  return pick;
+}
+
+/** scales the n RGBA texels at data[o…] so that their mean colour becomes rgb (sRGB bytes) */
+function matchMean(data, o, n, rgb) {
+  for (let pass = 0; pass < 2; pass++) {
+    for (let c = 0; c < 3; c++) {
+      let sum = 0;
+      for (let i = 0; i < n; i++) sum += data[o + i * 4 + c];
+      const mean = sum / n;
+      if (mean < 1) continue;
+      const g = Math.min(1.6, Math.max(0.6, rgb[c] / mean));
+      if (Math.abs(g - 1) < 0.002) continue;
+      for (let i = 0; i < n; i++) {
+        const v = data[o + i * 4 + c] * g + 0.5;
+        data[o + i * 4 + c] = v > 255 ? 255 : v | 0;
+      }
+    }
+  }
+}
+
 function srgbToLinear(v) {
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
@@ -382,6 +447,13 @@ export function createTerrainMaterials(opts) {
   const tier = opts.tier;
   // never larger than the generated ground textures (quality key `textureSize`: 256² on phones)
   const size = Math.min(opts.size, texSize(512));
+  // half-size sets where the preset asks for full-size ones: see DENSE / RETILE above (low keeps
+  // its look: its sets were always half size)
+  const half = tier >= 1 && size < opts.size;
+  const fullAvg = (l) => {
+    const a = half ? TEX_AVG[1] && TEX_AVG[1][LAYERS[l]] : null;
+    return a && a[0] >= 0 ? [(a[0] >> 16) & 255, (a[0] >> 8) & 255, a[0] & 255] : null;
+  };
   // the two layer arrays are only needed until every layer is on the GPU (see release below)
   let albedo = null;
   let normal = null;
@@ -394,7 +466,7 @@ export function createTerrainMaterials(opts) {
   const flat = [];
   for (let l = 0; l < NL; l++) {
     const a = G.textures && G.textures.average ? G.textures.average(LAYERS[l]) : null;
-    flat.push(a ? [(a[0] >> 16) & 255, (a[0] >> 8) & 255, a[0] & 255] : [LAYER_COLOR[l][0] * 255, LAYER_COLOR[l][1] * 255, LAYER_COLOR[l][2] * 255]);
+    flat.push(fullAvg(l) || (a ? [(a[0] >> 16) & 255, (a[0] >> 8) & 255, a[0] & 255] : [LAYER_COLOR[l][0] * 255, LAYER_COLOR[l][1] * 255, LAYER_COLOR[l][2] * 255]));
     if (a) shared.uMtAvg.value[l].setRGB(flat[l][0] / 255, flat[l][1] / 255, flat[l][2] / 255, THREE.SRGBColorSpace);
     if (a && a[1] >= 0) shared.uMtRough.value[l] = ((a[1] >> 8) & 255) / 255;
   }
@@ -482,37 +554,51 @@ export function createTerrainMaterials(opts) {
     const set = T.getSet(LAYERS[l]);
     if (!set || !set.map) return;
     const meta = set.meta || (T.meta ? T.meta(LAYERS[l]) : null);
-    if (meta && meta.tile > 0) shared.uMtInvTile.value[l] = 1 / meta.tile;
+    if (meta && meta.tile > 0) shared.uMtInvTile.value[l] = ((half && RETILE[LAYERS[l]]) || 1) / meta.tile;
     const px = pixelsOf(set.map, size);
     if (!px) return;
     filled[l] = true;
-    const o = l * size * size * 4;
-    albedo.set(px, o);
+    const n = size * size;
+    const o = l * n * 4;
+    // (px may be a view of the set's own pixels: never written to)
+    const dense = half ? DENSE[LAYERS[l]] : null;
+    const pick = dense ? densePick(px, size, dense, new Uint32Array(n)) : null;
+    if (pick) {
+      for (let i = 0; i < n; i++) {
+        const j = pick[i] * 4;
+        albedo[o + i * 4] = px[j];
+        albedo[o + i * 4 + 1] = px[j + 1];
+        albedo[o + i * 4 + 2] = px[j + 2];
+        albedo[o + i * 4 + 3] = px[j + 3];
+      }
+    } else albedo.set(px, o);
+    const target = fullAvg(l);
+    if (target) matchMean(albedo, o, n, target);
     let r = 0;
     let g = 0;
     let b = 0;
-    for (let i = 0; i < size * size * 4; i += 16) {
-      r += srgbToLinear(px[i] / 255);
-      g += srgbToLinear(px[i + 1] / 255);
-      b += srgbToLinear(px[i + 2] / 255);
+    for (let i = 0; i < n * 4; i += 16) {
+      r += srgbToLinear(albedo[o + i] / 255);
+      g += srgbToLinear(albedo[o + i + 1] / 255);
+      b += srgbToLinear(albedo[o + i + 2] / 255);
     }
-    const n = (size * size) / 4;
-    shared.uMtAvg.value[l].setRGB(r / n, g / n, b / n, THREE.LinearSRGBColorSpace);
+    shared.uMtAvg.value[l].setRGB((r * 4) / n, (g * 4) / n, (b * 4) / n, THREE.LinearSRGBColorSpace);
     const pn = set.normalMap ? pixelsOf(set.normalMap, size) : null;
     const po = set.roughnessMap ? pixelsOf(set.roughnessMap, size) : null;
     if (pn) {
       let rs = 0;
-      for (let i = 0; i < size * size; i++) {
-        const rv = po ? po[i * 4 + 1] : 235;
+      for (let i = 0; i < n; i++) {
+        const j = (pick ? pick[i] : i) * 4;
+        const rv = po ? po[j + 1] : 235;
         if (normal) {
-          normal[o + i * 4] = pn[i * 4];
-          normal[o + i * 4 + 1] = pn[i * 4 + 1];
-          normal[o + i * 4 + 2] = pn[i * 4 + 2];
+          normal[o + i * 4] = pn[j];
+          normal[o + i * 4 + 1] = pn[j + 1];
+          normal[o + i * 4 + 2] = pn[j + 2];
           normal[o + i * 4 + 3] = rv;
         }
         rs += rv;
       }
-      shared.uMtRough.value[l] = rs / (size * size * 255);
+      shared.uMtRough.value[l] = rs / (n * 255);
     }
     if (tA.userData.uploaded) tA.addLayerUpdate(l);
     if (useNormal && tN.userData.uploaded) tN.addLayerUpdate(l);
