@@ -22,8 +22,46 @@ function kb(bytes) {
   return (bytes / 1024).toFixed(1).padStart(9) + ' kB';
 }
 
-async function bundle(dev) {
+/**
+ * The height-synthesis worker (src/world/hf_worker.js) as one self-contained script. It is
+ * embedded as a string (see workerSourcePlugin) and started from a Blob, so the page still
+ * loads nothing.
+ */
+async function bundleWorker(dev) {
   const result = await build({
+    entryPoints: [path.join(SRC, 'world', 'hf_worker.js')],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2020'],
+    charset: 'utf8',
+    legalComments: 'none',
+    minify: !dev,
+    treeShaking: true,
+    define: { __DEV__: dev ? 'true' : 'false' },
+    logLevel: 'warning',
+  });
+  return result.outputFiles[0].text;
+}
+
+/** replaces src/world/hf_worker_src.js (a null stub in the repository) with the worker bundle */
+function workerSourcePlugin(code) {
+  return {
+    name: 'hf-worker-source',
+    setup(b) {
+      b.onLoad({ filter: /[\\/]world[\\/]hf_worker_src\.js$/ }, () => ({
+        contents: 'export const HF_WORKER_SRC = ' + JSON.stringify(code) + ';',
+        loader: 'js',
+      }));
+    },
+  };
+}
+
+async function bundle(dev) {
+  const worker = await bundleWorker(dev);
+  const result = await build({
+    plugins: [workerSourcePlugin(worker)],
     entryPoints: [path.join(SRC, 'main.js')],
     bundle: true,
     write: false,

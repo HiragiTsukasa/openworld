@@ -23,6 +23,7 @@ import { buildLots, LotPads, padTail, LOT_SETBACK } from './lots.js';
 import { buildPois } from './pois.js';
 import { GridHash } from './geo2d.js';
 import { createMap } from './mapimage.js';
+import { createPool } from './hf_pool.js';
 
 const SIZE = CONFIG.WORLD_SIZE;
 const HALF = CONFIG.WORLD_HALF;
@@ -540,6 +541,8 @@ export const world = registerSystem({
   mapScale: 2048 / SIZE,
   /** generation statistics {ms, land (m²), maxH, peak} */
   stats: HF.state.stats,
+  /** how the island was generated on this device: {workers (started), ready (answered), bands, workerBands} */
+  genInfo: HF.state.gen,
   /** main island bounding box {x0, z0, x1, z1} */
   islandBox: MAIN_BOX,
 
@@ -547,10 +550,12 @@ export const world = registerSystem({
     // ---- 1. the island height pipeline, time-sliced through the job scheduler
     let progress = 0;
     const seed = CONFIG.WORLD_SEED >>> 0;
+    // (bands of grid rows are also computed by a few workers where blob workers are available;
+    // the main thread takes part and covers for them, so the result never depends on them)
     const gen = (function* run() {
-      for (const p of HF.build(seed)) {
+      for (const p of HF.build(seed, createPool)) {
         if (typeof p === 'number') progress = p;
-        yield;
+        yield p === HF.WAIT ? G.jobs.NEXT_FRAME : undefined;
       }
     })();
     const job = G.jobs.add(gen, { priority: 1000, key: 'world:build' });

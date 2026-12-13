@@ -70,6 +70,8 @@ export const state = {
   /** main coast outline flat (smoothed) + islet outlines */
   outlines: [],
   stats: { ms: 0, land: 0, maxH: 0, peak: 0 },
+  /** how the synthesis ran: workers started / ready, bands in total / delivered by workers */
+  gen: { workers: 0, ready: 0, bands: 0, workerBands: 0 },
   /** bumps on every change of the final height function (flattener) */
   version: 0,
 };
@@ -945,11 +947,17 @@ function* buildDistricts() {
 // build
 // ------------------------------------------------------------------------------------------------
 
+/** token yielded by build() while it waits for worker results (the driver must not spin on it) */
+export const WAIT = { wait: true };
+/** rows per work band of the synthesis pass */
+export const BAND_ROWS = 64;
+
 /**
- * build(seed) → generator; yields progress fractions (0..1). After completion `state.ready`.
+ * prepare(seed) → generator: the noise set and the macro grids (coast / lake distances, region
+ * channels, canyon) — everything the synthesis of a grid row needs. Used by build() and by the
+ * synthesis workers (hf_worker.js).
  */
-export function* build(seed) {
-  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+export function* prepare(seed) {
   state.ready = false;
   state.seed = seed >>> 0;
   N = { a: createNoise(seed ^ 0x51a7), b: createNoise(seed ^ 0x7e11) };
@@ -960,14 +968,18 @@ export function* build(seed) {
   yield* buildRegions();
   yield 0.1;
   buildCanyon();
-  const H = new Float32Array(GN * GN);
-  state.H = H;
-  // main synthesis pass (rows; yields every 8 rows)
+}
+
+/**
+ * synthRows(out, o0, iz0, iz1, acc) — natural heights (canyon carved) of the grid rows
+ * [iz0, iz1) into out, row iz0 at offset o0; acc.land / acc.maxH accumulate the statistics.
+ */
+export function synthRows(out, o0, iz0, iz1, acc) {
   let land = 0;
-  let maxH = -Infinity;
-  for (let iz = 0; iz < GN; iz++) {
+  let maxH = acc.maxH;
+  for (let iz = iz0; iz < iz1; iz++) {
     const z = iz * GS - HALF;
-    const row = iz * GN;
+    const row = o0 + (iz - iz0) * GN;
     for (let ix = 0; ix < GN; ix++) {
       const x = ix * GS - HALF;
       let h = natural(x, z);
@@ -976,10 +988,78 @@ export function* build(seed) {
         land++;
         if (h > maxH) maxH = h;
       }
-      H[row + ix] = h;
+      out[row + ix] = h;
     }
-    if ((iz & 7) === 7) yield 0.1 + 0.72 * (iz / GN);
   }
+  acc.land += land;
+  acc.maxH = maxH;
+}
+
+/**
+ * build(seed, makePool?) → generator; yields progress fractions (0..1) or WAIT (parked until
+ * worker results arrive). After completion `state.ready`. `makePool(seed, rows, bandRows, H,
+ * rowLen)` may return a worker pool (hf_pool.js) that computes bands of rows in parallel; the
+ * result is the same with or without it.
+ */
+export function* build(seed, makePool) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const H = new Float32Array(GN * GN);
+  // (the workers start first: they build their own macro grids while this thread builds its)
+  let pool = null;
+  try {
+    pool = makePool ? makePool(seed >>> 0, GN, BAND_ROWS, H, GN) : null;
+  } catch (err) {
+    pool = null;
+  }
+  if (pool) {
+    try {
+      yield* prepare(seed);
+    } catch (err) {
+      pool.dispose();
+      throw err;
+    }
+  } else yield* prepare(seed);
+  state.H = H;
+  // main synthesis pass (rows; yields every 8 rows)
+  const acc = { land: 0, maxH: -Infinity };
+  if (pool) {
+    try {
+      const nb = Math.ceil(GN / BAND_ROWS);
+      const part = { land: 0, maxH: -Infinity };
+      while (pool.pending > 0) {
+        const i = pool.take();
+        if (i < 0) {
+          yield WAIT;
+          continue;
+        }
+        const r = pool.band(i);
+        part.land = 0;
+        part.maxH = -Infinity;
+        let iz = r.a;
+        for (; iz < r.b && !pool.isDone(i); iz += 8) {
+          synthRows(H, iz * GN, iz, Math.min(r.b, iz + 8), part);
+          yield 0.1 + 0.72 * (1 - pool.pending / nb);
+        }
+        // (a worker may have delivered the band meanwhile: identical rows, counted once)
+        if (iz >= r.b) pool.commit(i, part.land, part.maxH);
+      }
+      acc.land = pool.land;
+      acc.maxH = pool.maxH;
+      state.gen.workers = pool.workers;
+      state.gen.ready = pool.ready;
+      state.gen.bands = nb;
+      state.gen.workerBands = pool.workerBands;
+    } finally {
+      pool.dispose();
+    }
+  } else {
+    for (let iz = 0; iz < GN; iz += 8) {
+      synthRows(H, iz * GN, iz, Math.min(GN, iz + 8), acc);
+      yield 0.1 + 0.72 * (iz / GN);
+    }
+  }
+  const land = acc.land;
+  const maxH = acc.maxH;
   buildRiverProfiles();
   yield 0.84;
   yield* carveLake();

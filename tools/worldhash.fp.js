@@ -502,6 +502,9 @@ export function fingerprint(G, opts) {
         } catch (err) {
           r = 'ERR ' + (err && err.message);
         }
+        // (findSeaSpot.minDepth comes from approxHeightAt, which depends on the tiles cached at
+        // the time — not a property of the world)
+        if (r && typeof r === 'object' && nm === 'findSeaSpot') r = { x: r.x, z: r.z, depth: r.depth };
         val(h, r, 1);
       }
       sec[nm] = h.hex();
