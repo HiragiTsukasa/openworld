@@ -621,6 +621,33 @@ function warmDepthMaterial(sig) {
   return m;
 }
 
+/**
+ * three's compileAsync, tolerant of materials that go away while it waits: a teleport between
+ * G.ready and the first frame unloads chunks whose programs are still being polled, and three's
+ * own polling then throws on `undefined.isReady()` inside a timer. A material without a program
+ * counts as done; polling stops at `deadline` (performance.now() ms).
+ */
+function compileWait(renderer, root, cam, target, deadline) {
+  const materials = renderer.compile(root, cam, target);
+  const parallel = renderer.extensions.get('KHR_parallel_shader_compile') !== null;
+  return new Promise((resolve) => {
+    const check = () => {
+      try {
+        materials.forEach((m) => {
+          const program = renderer.properties.get(m).currentProgram;
+          if (!program || program.isReady()) materials.delete(m);
+        });
+      } catch (_) {
+        materials.clear();
+      }
+      if (materials.size === 0 || performance.now() > deadline) resolve();
+      else setTimeout(check, 10);
+    };
+    if (parallel) check();
+    else setTimeout(check, 10);
+  });
+}
+
 function shadowWarmScene(root, cam) {
   const list = [];
   const seen = new Set();
@@ -1116,7 +1143,7 @@ export const renderer = registerSystem({
       runHooks('beforeScene', rtScene, 0);
       const prev = three.getRenderTarget();
       three.setRenderTarget(rtScene);
-      wait = three.compileAsync(activeScene, activeCamera);
+      wait = compileWait(three, activeScene, activeCamera, null, t0 + maxMs);
       // post passes: linear targets, then the final blit to the canvas (sRGB output key)
       const passes = [matPrefilter, matDown, matUp, matRays];
       three.setRenderTarget(bloomMips.length > 0 ? bloomMips[0] : rtScene);
@@ -1138,7 +1165,7 @@ export const renderer = registerSystem({
           const fog = activeScene.fog;
           activeScene.fog = null;
           try {
-            waitShadow = three.compileAsync(proxies, activeCamera, activeScene);
+            waitShadow = compileWait(three, proxies, activeCamera, activeScene, t0 + maxMs);
           } finally {
             activeScene.fog = fog;
           }

@@ -175,8 +175,12 @@ Quality changes resize the targets immediately (no one-frame canvas / pixel-rati
 
 * `G.renderer.precompile(maxMs = 15000)` → `Promise<{programs, ms, parallel}>`: runs the
   `beforeScene` hooks (the sky environment decides what the scene's materials compile against),
-  then `three.compileAsync(scene, camera)` with the HDR target bound and `three.compile` for the
-  post passes (linear targets; the final blit against the canvas). With
+  then `three.compile(scene, camera)` with the HDR target bound and waits for the programs
+  (`compileWait`: three's `compileAsync` polling, except that a material disposed while it waits
+  counts as done — a teleport between `G.ready` and the first frame unloads chunks whose programs
+  are still being polled, and three's own polling threw on `undefined.isReady()`; polling ends
+  at `maxMs`), and `three.compile` for the post passes (linear targets; the final blit against
+  the canvas). With
   `KHR_parallel_shader_compile` the driver links on its own threads while the loading screen
   animates. Call it after one simulation frame (`G.frame(0, false)`): lights, camera and pooled
   meshes must be where the first drawn frame has them, or the program keys differ. The depth

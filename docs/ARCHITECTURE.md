@@ -43,6 +43,16 @@ Fiction: left-hand traffic (Japan style), right-hand-drive vehicles, yen currenc
 * `npm run build` → `dist/index.html` (minified, release) **and** `dist/dev.html` (unminified,
   readable stack traces) **and** `dist/artifact.html` (fragment variant: no doctype/html/head/body
   tags, starts with `<title>` + `<style>`, for iframe hosting).
+* **World bake**: `npm run bake` (`tools/worldbake.mjs`, ≈ 15 s, needs Playwright Chromium)
+  records the planned road network, the lots and the district grid of the generated island in
+  `src/world/worldbake_data.js` (≈ 2.4 MB base64 deflate); the boot restores them instead of
+  generating them (`?bake=0` forces the generator; same world either way). `build.mjs` embeds the
+  bake only when it matches the hash of the generator sources (`tools/worldbake.hash.mjs`),
+  otherwise it prints `WARNING: the world bake is STALE` and builds without it (correct, ≈ +9 s
+  boot on a phone). **After changing a world generator file run `npm run bake` and commit the
+  data file**; `node tools/worldbake.mjs --check` reports whether it is current. `node
+  tools/worldhash.mjs` fingerprints the generated world (`--out` / `--compare`, `--browser`,
+  `--nobake`) to prove a change left it identical (docs/api/world.md).
 * `npm run smoke` → builds dev, runs `tools/smoke.mjs` (headless Chromium via Playwright, portrait
   390x844, software WebGL). Fails on any console error / uncaught exception / failed assertion.
 * `node tools/shot.mjs ...` → scripted screenshots for visual verification (see §19).
@@ -321,7 +331,9 @@ when storage is blocked (`save:unavailable` event). Core saves `time`; the playe
 fixed tick for any other dynamic body that can travel far).
 `G.quality.level` ∈ `low|medium|high|ultra`, `G.quality.get(key)` (shadowMapSize, shadowDistance,
 bloom, msaa, maxPixelRatio, lodBias, npcCap, trafficCap, particleCap, grassDensity, viewDistance,
-reflections...). `auto` mode adapts render scale (0.55..1 × min(devicePixelRatio, cap)) to hold
+reflections, textureSize, atlasSize, nearTextureSize...). On touch devices `TOUCH_CAPS`
+(`config.js`) caps the preset values (pixel ratio, shadows, rings, populations, `textureSize` /
+`atlasSize` 0.5), never below the `low` preset. `auto` mode adapts render scale (0.55..1 × min(devicePixelRatio, cap)) to hold
 frame time (a display / browser frame cap such as 30 Hz power saving is detected and not
 "fixed" by lowering the resolution); emits `quality:change`.
 Automatic level: desktop `high`; touch devices `low` unless the phone is strong (flagship GPU
@@ -401,6 +413,13 @@ braking = stoppie; 25 % dead zone), keyboard Ctrl / C = lean back. Cars never ge
   view (texel-snapped). Objects opt in with `castShadow/receiveShadow`.
 * Emissive conventions for bloom: emissive intensity > 1 blooms (neon, headlights, fire).
 * Layers: `0` default, `1` no-shadow/transparent fx, `2` UI-3D markers.
+* `G.renderer.precompile(maxMs)` → Promise: creates the shader programs of the next frame (scene,
+  post passes, shadow depth variants) ahead of it; the boot calls it behind the loading screen.
+  Materials disposed while it waits (a jump before the first frame) count as done.
+* Lost WebGL context: the loop is suspended and `renderer:contextlost` emitted; on restore the
+  textures regenerate when nothing was released, otherwise `renderer:contextrestored {reload:
+  true}` and the page reloads (geometry and the macro texture drop their CPU copies after the
+  upload) — docs/api/render.md, docs/api/foundation.md.
 * Night lights: real `PointLight/SpotLight` count must stay tiny (≤ 6 active: player
   flashlight, player vehicle headlights, nearest explosions). All other lights are faked with
   emissive materials, light-cone meshes, ground glow sprites and bloom.
@@ -474,8 +493,21 @@ fx:      noise, particle_atlas, water_normal, cloud, flare, smoke, fire, caustic
 
 Facade textures come as tiling sets with **emissive night-window maps** (random lit windows).
 Signage generators create fictional Japanese shop names / neon signs / billboards.
-`G.textures.makeSign(text, style)` → texture. All generation is lazy + cached; generating a
-texture must take < 30 ms (or be chunked via jobs) and use ≤ 1024² (most 256–512²).
+`G.textures.makeSign(text, style)` → texture. Generating a texture must take < 30 ms (or be
+chunked via jobs) and use ≤ 1024² (most 256–512²). Lifecycle (docs/api/tex.md):
+
+* **Lazy in the real game** (`G.textures.lazy`; eager in test mode): a set is bound first as a
+  placeholder of its final average colour (baked in `src/render/tex_avg.js` by
+  `tools/tex_avg.mjs`); its images are made by `tex:<key>` jobs once something draws it. The
+  loading screen waits for the sets the start view draws; the rest follows in the background.
+* **Cold jumps**: `G.chunks.ensureLoadedAround` finishes the sets drawn around the arrival point
+  (`completeNear`, nearest first, capped by `G.chunks.arrival`) and starts `G.textures.rush()`;
+  `G.ui.fade(false)` waits for `G.textures.settled()` (≤ 2.5 s) before the screen opens.
+* **CPU copies are released after the upload**: `set.map.image` may be a 4 × 4 stand-in — read
+  pixels with `whenReady(key)` / `pixels(key)`; atlases of other modules register with
+  `manage()`.
+* **Scale keys** (presets, §3.8): `textureSize` (sets), `atlasSize` (shared atlases),
+  `nearTextureSize` (`asphalt`, `asphalt_worn`, `tiles`); touch caps the first two at 0.5.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -591,12 +623,18 @@ G.chunks.registerProvider({
 G.chunks.get(cx, cz), G.chunks.at(x, z), G.chunks.forEachLoaded(fn), G.chunks.loadedCount
 G.chunks.ensureLoadedAround(x, z)     // sync (uses jobs.flush) — teleports, spawn, tests. Real game (lazy texture
                                       // sets): also generates the sets drawn near (x, z) within the G.chunks.arrival
-                                      // budget and starts G.textures.rush(); fades wait for G.textures.settled()
+                                      // budget and starts G.textures.rush(); G.ui.fade(false) waits for G.textures.settled()
 G.chunks.isReady(x, z)                // near chunk fully generated + physics active
 ```
 
 Providers must dispose geometries/textures they created when a chunk unloads, must be
 deterministic for a given chunk seed, and must keep per-chunk draw calls low (merge / instance).
+Static meshes nobody reads again drop their CPU arrays once uploaded (`G.geomem.releaseOnUpload`
+/ `releaseBatch`, docs/api/foundation.md: building LOD 0 / 1, far skyline, far terrain): never
+raycast against or edit such a geometry. Road and dynamic prop geometry live in growable
+BatchedMesh pools sized from measured peaks (touch starts smaller, grows once, shrinks back
+later; docs/api/world.md). Chunks far outside the rings are released before new content is
+generated.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -874,7 +912,7 @@ G.ui.registerPhoneApp({id, name, icon, order, render(container), onOpen, onClose
 G.ui.minimap.addBlip({id, pos|entity, icon, color, label, edge:true}) / removeBlip(id) / setWaypoint(x, z | null) / setSearchArea(...)
 G.ui.marker.add({id, pos|entity, icon, color, label, beam, radius}) / remove(id)
 G.ui.hud.setVisible(b), G.ui.setHudMode('foot'|'vehicle'|'aircraft'|...)
-G.ui.fade(toBlack, seconds) → Promise
+G.ui.fade(toBlack, seconds) → Promise   // real game: a fade-in first waits (≤ 2.5 s) for G.textures.settled()
 ```
 
 Screens: title (new game / continue / settings), loading with progress, pause, settings

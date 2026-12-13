@@ -7,15 +7,18 @@ Everything in the contract is implemented as written unless listed under **Devia
 ## Boot, systems, loop (`core/game.js`, `main.js`)
 
 * Boot pipeline (`main.js`): init systems → save load → `G.jobs.hold(['vmodel:prewarm',
-  'transit:sea', 'fx.decalAtlas'])` → start systems → **start view**: `G.chunks.setDeferFar(lod1
+  'transit:sea', 'fx.decalAtlas', 'world:map'])` (the map image is painted after the first
+  frame, see docs/api/world.md) → start systems → **start view**: `G.chunks.setDeferFar(lod1
   + 400)` and `jobs.flush(30)` slices until `G.jobs.pending === 0` and `G.chunks.blockingCount
   === 0` (near + mid rings with colliders, great far landmarks, far terrain, the far skyline
   around the start, atlases, every texture the scene draws; 25 s cap) → `G.finishBoot()` → one
   simulation frame without drawing → `G.renderer.precompile()` (the far ring streams meanwhile),
   then a second `precompile()` round for what those jobs added to the scene
   → first drawn frame → loading screen fades → `G.jobs.release()`, `setDeferFar(0)` and the
-  backlog (far ring, `buildings:far2`, held warm-ups) drains through the frame loop on
-  `G.jobs.boostMs` = 6 ms (touch) / 8 ms (desktop) / 14 ms while the title screen is up.
+  backlog (far ring, `buildings:far2`, held warm-ups) drains through the frame loop on the
+  boost source `'backlog'` = 6 ms (touch) / 8 ms (desktop) / 14 ms while the title screen is up.
+  A teleport before the first frame (save restore, mission resume) is safe: the shader warm-up
+  treats materials that disappear while it waits as done.
   `G.bootStats` = `{init, start, startView, warm, firstFrame, backlog, programs, deferred,
   capped}` (ms since navigation; `backlog` is set when the background streaming finished).
   Test mode (`?test=1`) streams everything synchronously as before and skips the warm-up.
@@ -90,8 +93,12 @@ Everything in the contract is implemented as written unless listed under **Devia
 * Loading helpers: `G.jobs.list()` → `[{key, priority, parked}]` (diagnostics),
   `G.jobs.pendingAbove(priority)`, `G.jobs.hold(keys)` / `release()` (jobs with these keys are
   neither run nor counted by `pending` until the release: warm-ups a loading screen must not
-  wait for), `G.jobs.boostMs` (per-frame budget while a streaming backlog drains after the
-  loading screen; the frame uses `max(budgetMs, boostMs, 20 % of a long frame up to 120 ms)`).
+  wait for), `G.jobs.boost(source, ms, seconds = Infinity)` (raises the per-frame budget on
+  behalf of `source` until `boost(source, 0)` or for `seconds`; sources do not overwrite each
+  other: `'backlog'` = the streaming backlog after the loading screen, `'tex'` = the texture rush
+  after a jump), `G.jobs.boosted(source)`, `G.jobs.boostMs` (the largest live request; assigning
+  it sets the source `'default'`). While a boost is live the frame uses `max(budgetMs, boostMs,
+  20 % of a long frame up to 120 ms)`.
 * `G.geomem` (`core/geomem.js`): `releaseOnUpload(geometry, keep?, bounds = true)` drops the CPU
   array of every attribute / the index once three uploaded it (an empty array of the same type
   stays; `count` is kept; a missing bounding sphere is computed first unless `bounds` is false);

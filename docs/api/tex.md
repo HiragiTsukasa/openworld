@@ -114,7 +114,9 @@ fast travel — therefore ends with the arrival sequence (lazy mode only, budget
    once, also when their object is behind the camera.
 2. `rush(seconds, at)`: the frame loop takes over what is left and what appears in the next
    frames.
-3. Fades wait: `teleport(); await G.textures.settled(); G.ui.fade(false)`.
+3. Fades wait: `G.ui.fade(false)` (the fade-in from black) waits for `G.textures.settled()`
+   first in the real game (≤ 2.5 s; instant in test mode), so every faded jump opens on the
+   final textures.
 
 | Call | Result |
 |---|---|
@@ -122,7 +124,7 @@ fast travel — therefore ends with the arrival sequence (lazy mode only, budget
 | `wanted(x = 0, z = 0)` | `[{key, dist}]`: what `completeNear(x, z)` would make, in its order (diagnostics) |
 | `rush(seconds = 5, at?)` | for up to `seconds`: every set the scene draws is queued whether its placeholder was drawn or not (and uploaded when done if it is used within 120 m); while sets are missing the job budget is raised with `G.jobs.boost('tex', 10 ms on touch / 12 ms)`. The scene is looked at after the updates of each of the first three frames (`lateUpdate`), then five times per second. `at = {x, z, radius, ms}`: near sets that turn up in those first three frames are finished before the frame is drawn (at most `ms` in total). Ends when nothing is left, not before 1.5 s |
 | `rushing` | `true` while a rush is on |
-| `settled(maxSeconds = 2.5)` | `Promise<number>`: resolved when `visiblePending() === 0` and no key is generating (checked after two frames at the earliest), or after `maxSeconds`, with the number of sets still missing. Keeps a rush going. Resolves at once with 0 outside lazy mode, so callers need no mode check |
+| `settled(maxSeconds = 2.5)` | `Promise<number>`: resolved when `visiblePending() === 0` and no key is generating (checked after two frames at the earliest), or after `maxSeconds`, with the number of sets still missing. Keeps a rush going. Resolves at once with 0 outside lazy mode, so callers need no mode check; a second call within one frame and 250 ms of the last result (no `rush()` in between) returns that result at once, so a caller's own wait and the fade's wait do not add up |
 | `invalidate(keys?)` | puts generated sets back to their placeholder (CPU pixels and GPU copy dropped) — tests and diagnostics; returns how many |
 
 A placeholder that is drawn without a jump (an object that appears in an already loaded scene)
@@ -138,9 +140,10 @@ GPU with its first draw, as before: the sets of objects hundreds of metres behin
 cost 5–10 MB of texture memory per place. `G.textures.lastArrival` = `{ms, walkMs, uploadMs,
 uploads, wanted, near, made, cut}` describes the last `completeNear()` (diagnostics).
 
-Callers of `ensureLoadedAround` get steps 1 and 2 for free. A caller that fades the screen
-around the jump should add step 3 (`G.player.teleport(x, y, z, yaw, {fade: true})`, the hospital /
-arrest flow and the map's fast travel do). `G.jobs.boost(source, ms, seconds?)` keeps one request
+Callers of `ensureLoadedAround` get steps 1 and 2 for free, and every fade around the jump gets
+step 3 from `G.ui.fade(false)` (`src/ui/hud.js`; a newer `fade()` call during the wait wins).
+`G.player.teleport(x, y, z, yaw, {fade: true})`, the hospital / arrest flow and the map's fast
+travel also await `settled()` themselves (the player's input stays blocked meanwhile). `G.jobs.boost(source, ms, seconds?)` keeps one request
 per source — the texture rush (`'tex'`) and the streaming backlog (`'backlog'`) do not overwrite
 each other; `G.jobs.boostMs` is the largest live request.
 

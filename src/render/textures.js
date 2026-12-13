@@ -616,6 +616,8 @@ const RUSH_BIND_S = 3;
  * `radius` of (x, z) are finished inside the look of the first frames while syncMs lasts
  */
 const rushState = { on: false, t0: 0, until: 0, maxFrames: 0, next: 0, frames: 0, x: 0, z: 0, radius: 0, syncMs: 0, left: 0 };
+/** the last settled() result: a second call right after it (a fade-in behind its caller's wait) answers at once */
+const lastSettled = { at: -1e9, frame: -10, left: 0 };
 /** sets the rush queued → the textures to upload when they are done */
 const rushSets = new Map();
 const rushUploads = [];
@@ -1019,6 +1021,7 @@ export const textures = registerSystem({
     const t = performance.now();
     const s = seconds > 0 ? seconds : 5;
     const R = rushState;
+    lastSettled.at = -1e9;
     R.on = true;
     R.t0 = t;
     R.until = t + s * 1000;
@@ -1047,8 +1050,9 @@ export const textures = registerSystem({
    * earliest: the systems build their objects in the frames after a jump) or after `maxSeconds`
    * of real time, with the number of sets still missing. Keeps a rush() going meanwhile. A fade
    * around a teleport waits for it before it opens:
-   * `teleport(); await G.textures.settled(); G.ui.fade(false)`. Resolves at once (0) outside
-   * lazy mode.
+   * `teleport(); await G.textures.settled(); G.ui.fade(false)` (G.ui.fade(false) does it by
+   * itself). Resolves at once (0) outside lazy mode, and with the previous result when called
+   * again within a frame and 250 ms of the last one with no rush() started in between.
    * @param {number} [maxSeconds]
    * @returns {Promise<number>}
    */
@@ -1058,6 +1062,7 @@ export const textures = registerSystem({
     const t0 = performance.now();
     const frame = () => (G.time ? G.time.frame : 0);
     const f0 = frame();
+    if (f0 - lastSettled.frame <= 1 && t0 - lastSettled.at < 250) return Promise.resolve(lastSettled.left);
     if (!rushState.on) this.rush(limit / 1000 + 0.5);
     else rushState.until = Math.max(rushState.until, t0 + limit + 500);
     return new Promise((resolve) => {
@@ -1073,8 +1078,12 @@ export const textures = registerSystem({
         } catch (_) {
           n = 0;
         }
-        if (n === 0 || el >= limit) resolve(n);
-        else setTimeout(check, 100);
+        if (n === 0 || el >= limit) {
+          lastSettled.at = performance.now();
+          lastSettled.frame = frame();
+          lastSettled.left = n;
+          resolve(n);
+        } else setTimeout(check, 100);
       };
       check();
     });

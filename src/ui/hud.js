@@ -321,6 +321,7 @@ let subtitleExpire = 0;
 let radioExpire = 0;
 let pauseNode = null;
 let fadeNode = null;
+let fadeToken = 0;
 let loadingNode = null;
 let loadingTimer = null;
 let keysTimer = 0;
@@ -1329,6 +1330,18 @@ function keyHints(ctx) {
 // G.ui API (§18 + addenda)
 // ------------------------------------------------------------------------------------------------
 
+/** the fade transition itself (G.ui.fade) */
+function fadeNow(toBlack, seconds) {
+  const secs = G.flags.test ? 0 : Math.max(0, seconds);
+  fadeNode.style.transitionDuration = secs + 's';
+  fadeNode.classList.toggle('on', !!toBlack);
+  void fadeNode.offsetWidth;
+  fadeNode.style.opacity = toBlack ? '1' : '0';
+  ui.faded = !!toBlack;
+  if (secs === 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, secs * 1000 + 30));
+}
+
 const api = {
   /**
    * notify(text, {icon, type='info', duration=3.5, sub}) — toast in the notification feed under the
@@ -1629,17 +1642,21 @@ const api = {
 
   /**
    * fade(toBlack, seconds=0.5) → Promise resolved when the fade finished. Instant in test mode.
+   * A fade-in from black waits first (≤ 2.5 s) for G.textures.settled() in the real game, so a
+   * jump behind the fade opens on the final textures, not on their placeholders; a newer fade()
+   * call meanwhile wins.
    */
   fade(toBlack, seconds = 0.5) {
     if (!fadeNode) return Promise.resolve();
-    const secs = G.flags.test ? 0 : Math.max(0, seconds);
-    fadeNode.style.transitionDuration = secs + 's';
-    fadeNode.classList.toggle('on', !!toBlack);
-    void fadeNode.offsetWidth;
-    fadeNode.style.opacity = toBlack ? '1' : '0';
-    ui.faded = !!toBlack;
-    if (secs === 0) return Promise.resolve();
-    return new Promise((resolve) => setTimeout(resolve, secs * 1000 + 30));
+    const token = ++fadeToken;
+    const tex = G.textures;
+    if (!toBlack && ui.faded && !G.flags.test && tex && tex.lazy && typeof tex.settled === 'function') {
+      return tex
+        .settled(2.5)
+        .catch(() => 0)
+        .then(() => (token === fadeToken ? fadeNow(false, seconds) : undefined));
+    }
+    return fadeNow(toBlack, seconds);
   },
 
   /** true while the screen is (fading to) black */

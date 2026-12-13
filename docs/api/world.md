@@ -159,13 +159,20 @@ level per vertex and clamps its depth tint (meshes in `G.water.bodies`, `mesh.us
 
 ### Map image
 
-`G.world.mapImage` — 2048² canvas (8 m / px), built while loading: depth-shaded sea, hill-shaded
+`G.world.mapImage` — 2048² canvas (8 m / px): depth-shaded sea, hill-shaded
 land coloured with the terrain's splat rules, district tints, rivers / lake, labels. Overlays are
 named layers painted in `order` on every `redrawMap()`: `lots` 20, `roads` 30 (drawn by class:
 expressways teal with lighter ramps, arterials amber, rural cream, streets white, alleys grey,
 dirt brown, runways grey; bridge decks pale), `labels` 90.
 `addMapLayer(name, draw(ctx, m), order)` with `m = {size, scale, px(x), py(z)}` (world → pixel);
 call `redrawMap()` after late changes.
+Build: test mode paints it while loading. In the real game the job `world:map` paints it after
+the first frame (held with the other late jobs, `src/main.js`; 12 ms per frame behind the
+title, 4 ms in play, 8 % of a long frame up to 48 ms).
+Until then `mapImage.mgReady === false`: per-frame readers must not draw it (`mapExtent().pending`
+in `src/ui/mapcore.js`; the radar shows roads and lots on plain glass meanwhile), and
+`mapImage.mgFinish()` completes it synchronously (≤ 0.6 s at 1×; the full map calls it through
+`finishMapImage()` before it draws).
 
 ### Lots / POIs
 
@@ -262,7 +269,8 @@ their district centre.
 ```js
 G.chunks.registerProvider({ name, order, *setLOD(chunk, lod, prevLod) {}, setPhysics(chunk, active) {} });
 G.chunks.get(cx, cz), at(x, z), index(v), forEachLoaded(fn), loadedCount, pendingCount, physicsCount
-G.chunks.ensureLoadedAround(x, z)   // sync (jobs.flush) — teleports, spawn, tests
+G.chunks.ensureLoadedAround(x, z)   // sync (jobs.flush) — teleports, spawn, tests; also ({x, z})
+G.chunks.arrival                    // {radius: 80, ms: 700, nearMs: 1300, frameMs: 350, rush: 5} (writable)
 G.chunks.preload(x, z) → pending, readyAround(x, z, radius), isReady(x, z)
 G.chunks.follow(source | null)      // stream around source.pos (+ look ahead along source.velocity) instead of the player
 G.chunks.stats() → {alive, loaded, pending, inflight, physics, lod:[n0,n1,n2], capacity, ahead, jobs, loads, unloads, promotedUnloads}
@@ -289,6 +297,12 @@ G.chunks.unregisterProvider(name), refresh(), providers
 * `chunk = {cx, cz, x0, z0, x1, z1, centerX, centerZ, seed, lod, physics, group (identity
   transform, matrixAutoUpdate false: place meshes in world space), data:{}, key, wantLod}`.
 * Providers must dispose what they create and keep draw calls low (merge / instance).
+* **Arrival** (real game, lazy texture sets): after the chunk flush `ensureLoadedAround` finishes
+  the texture sets drawn around the arrival point (`G.textures.completeNear`, nearest first:
+  sets within `arrival.radius` get `nearMs` of wall-clock time, the others only while less than
+  `ms` has passed) and starts `G.textures.rush(arrival.rush, …)` (near sets that turn up in the
+  first frames are finished before those frames, at most `frameMs`). `G.ui.fade(false)` waits for
+  `G.textures.settled()`, so faded jumps open on the final textures (docs/api/tex.md).
 
 ### Loading screens and release order
 

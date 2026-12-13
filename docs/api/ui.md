@@ -279,7 +279,7 @@ context to `'menu'`; the `phone` button toggles it (not during title / loading /
 | `hint(id, text, opts)` → bool | one-time tutorial hint card (see screens.js above: `context`, `while`, `place`); `clearHints(id?)` |
 | `loading({title, text, progress} \| false)` → `{set(p, text), hide()}` | full-screen loader with rotating `G.ui.tips` |
 | `setHudMode(mode)` / `hudMode` | `foot vehicle aircraft boat cinematic photo hidden`; emits `ui:hudmode {mode}` (hud also switches automatically from the input context) |
-| `fade(toBlack, s = 0.5)` → Promise / `faded` | instant in test mode. After a teleport fade in with `await G.textures.settled(); G.ui.fade(false)` (docs/api/tex.md, cold jumps): `G.player.teleport(…, {fade: true})`, the hospital / arrest flow and the map's fast travel do |
+| `fade(toBlack, s = 0.5)` → Promise / `faded` | instant in test mode. In the real game a fade-in from black (`fade(false)` while `faded`) first waits for `G.textures.settled()` (≤ 2.5 s), so a jump behind the fade opens on the final textures (docs/api/tex.md, cold jumps); the Promise resolves when the fade-in finished. A newer `fade()` call during that wait wins (the stale fade-in is dropped and its Promise resolves) |
 | `fx.hitMarker(kill)`, `fx.damageArc(dir)` (direction the damage travelled), `fx.moneyDelta(n)` | normally event driven |
 
 `G.hud`: `root`, `radarSlot` (minimap mounts its canvas here), `minimapCanvas`, `visible`,
