@@ -14,6 +14,11 @@
 //   node tools/worldhash.mjs --browser [--file dist/dev.html]
 //                                                  the same through a real boot of a built page
 //                                                  (adds the map image and G.debug test spots)
+//   --nobake        browser run with `?bake=0`: the world is generated at run time instead of
+//                   restored from the world bake (src/world/worldbake_data.js). Both ways must
+//                   give the same fingerprint.
+//   --bake          Node run that uses the world bake (default: off — the bake holds Chromium's
+//                   floats, a Node run fingerprints Node's own generator)
 //   --src <dir>     Node run of another source tree (e.g. a worktree of the base commit)
 //   --time          print init timings / heap of the Node run
 //
@@ -41,9 +46,11 @@ function parse(argv) {
   return f;
 }
 
-async function runNode(src, keys, timing) {
+async function runNode(src, keys, timing, useBake) {
   const u = (p) => pathToFileURL(path.join(src, p)).href;
   const t0 = performance.now();
+  // (the bake holds what Chromium generates; Node's own generator is what a Node run fingerprints)
+  if (!useBake) globalThis.__WORLD_BAKE_OFF = true;
   const { G } = await import(u('src/core/game.js'));
   await import(u('src/core/jobs.js'));
   await import(u('src/world/worldmap.js'));
@@ -68,10 +75,12 @@ async function runNode(src, keys, timing) {
   return fp;
 }
 
-async function runBrowser(file, keys) {
+async function runBrowser(file, keys, nobake) {
   const lib = await import('./lib.mjs');
-  const game = await lib.openGame({ file, params: { test: 1, q: 'low' }, readyTimeout: 600000 });
+  const game = await lib.openGame({ file, params: { test: 1, q: 'low', bake: nobake ? 0 : undefined }, readyTimeout: 600000 });
   try {
+    const bake = await game.page.evaluate(() => (window.__game.world.genInfo && window.__game.world.genInfo.bake) || null);
+    console.error('world bake: ' + (bake ? (bake.used && bake.net && bake.lots ? 'used' : 'NOT used (' + (bake.reason || 'partly') + ')') : 'n/a'));
     const src = fingerprint.toString();
     const fp = await game.page.evaluate('(' + src + ')(window.__game, ' + JSON.stringify({ keys, map: true, spots: true }) + ')');
     const errs = await game.page.evaluate(() => (window.__game.debug && window.__game.debug.errors ? window.__game.debug.errors.length : 0));
@@ -129,8 +138,8 @@ async function main() {
   }
   const keys = base ? base.keys : undefined;
   const fp = flags.browser
-    ? await runBrowser(typeof flags.file === 'string' ? path.resolve(flags.file) : 'dev.html', keys)
-    : await runNode(typeof flags.src === 'string' ? path.resolve(flags.src) : ROOT, keys, !!flags.time);
+    ? await runBrowser(typeof flags.file === 'string' ? path.resolve(flags.file) : 'dev.html', keys, !!flags.nobake)
+    : await runNode(typeof flags.src === 'string' ? path.resolve(flags.src) : ROOT, keys, !!flags.time, !!flags.bake);
   const heights = fp.heights;
   delete fp.heights;
   fp.mode = flags.browser ? 'browser' : 'node';

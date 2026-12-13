@@ -25,6 +25,7 @@ import { buildCsrGrid, csrCell } from './segstore.js';
 import { sliceStart, nextTask } from './slice.js';
 import { createMap } from './mapimage.js';
 import { createPool } from './hf_pool.js';
+import { loadBake, section, bakeInfo, dumpBake } from './bake.js';
 
 const SIZE = CONFIG.WORLD_SIZE;
 const HALF = CONFIG.WORLD_HALF;
@@ -604,8 +605,12 @@ export const world = registerSystem({
 
     // ---- 2. the road network, lots and terrain flattening (time-sliced)
     const water = waterQuery;
+    // (roads + lots recorded at build time are restored instead of generated: see bake.js)
+    let bake = await loadBake(seed);
+    HF.state.gen.bake = bakeInfo;
+    mark('bake');
     const steps = (function* run() {
-      const it = buildRoadNet({ seed, water });
+      const it = buildRoadNet({ seed, water, bake: section(bake, 'net') });
       for (;;) {
         const r = next(it, 'roadnet');
         if (r.done) {
@@ -617,7 +622,8 @@ export const world = registerSystem({
       }
       setRoadNet(net);
       mark('roadnet');
-      const lt = buildLots(net, { seed, water });
+      const lt = buildLots(net, { seed, water, bake: bakeInfo.net ? section(bake, 'lots') : null });
+      bake = null;
       for (;;) {
         const r = next(lt, 'lots');
         if (r.done) {
@@ -691,6 +697,11 @@ export const world = registerSystem({
     map = createMap({ lots: () => lots, net: () => net, water: waterQuery });
     await drain(map.build(), 'map');
     mark('map');
+  },
+
+  /** bakeDump() → the world bake recorded in a capture run (tools/worldbake.mjs), else null */
+  bakeDump() {
+    return dumpBake(CONFIG.WORLD_SEED >>> 0);
   },
 
   start() {

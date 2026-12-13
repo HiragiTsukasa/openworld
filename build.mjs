@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { bakeState } from './tools/worldbake.hash.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(ROOT, 'src');
@@ -58,10 +59,28 @@ function workerSourcePlugin(code) {
   };
 }
 
-async function bundle(dev) {
+/**
+ * The world bake (src/world/worldbake_data.js, recorded by `npm run bake`) is only embedded when
+ * it was recorded from the current generator sources; a stale one is replaced by `null` and the
+ * game generates the world at run time (slower boot, same world).
+ */
+function worldBakePlugin(fresh) {
+  return {
+    name: 'world-bake',
+    setup(b) {
+      if (fresh) return;
+      b.onLoad({ filter: /[\\/]world[\\/]worldbake_data\.js$/ }, () => ({
+        contents: 'export const WORLD_BAKE = null;',
+        loader: 'js',
+      }));
+    },
+  };
+}
+
+async function bundle(dev, bakeFresh) {
   const worker = await bundleWorker(dev);
   const result = await build({
-    plugins: [workerSourcePlugin(worker)],
+    plugins: [workerSourcePlugin(worker), worldBakePlugin(bakeFresh)],
     entryPoints: [path.join(SRC, 'main.js')],
     bundle: true,
     write: false,
@@ -117,7 +136,11 @@ async function main() {
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
   fs.mkdirSync(DIST, { recursive: true });
 
-  const [devCode, relCode] = await Promise.all([bundle(true), bundle(false)]);
+  const bake = bakeState(ROOT);
+  if (!bake.fresh) {
+    console.warn('  WARNING: the world bake is ' + (bake.have ? 'STALE (recorded from ' + bake.have + ', sources are ' + bake.hash + ')' : 'missing') + ': built WITHOUT it — the island is generated at boot (≈ +9 s on a phone). Run `npm run bake`.');
+  }
+  const [devCode, relCode] = await Promise.all([bundle(true, bake.fresh), bundle(false, bake.fresh)]);
   const dev = escapeInlineScript(devCode);
   const rel = escapeInlineScript(relCode);
 

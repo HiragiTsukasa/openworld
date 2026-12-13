@@ -24,6 +24,7 @@ import { planRoads } from './roadplan.js';
 import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, GridHash } from './geo2d.js';
 import { SegStore, buildCsrGridSliced, csrCell } from './segstore.js';
 import { due } from './slice.js';
+import { BakeWriter, BakeReader, packObjects, unpackObjects, encI32, decI32, encLines, decLines, assertJson, firstDifference, capturing, record, bakeInfo } from './bake.js';
 import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
@@ -1871,16 +1872,201 @@ export function rectClearance(net, cx, cz, hw, hd, yaw) {
 // build
 // ------------------------------------------------------------------------------------------------
 
+// ------------------------------------------------------------------------------------------------
+// world bake: record / restore stage 1 (see bake.js)
+// ------------------------------------------------------------------------------------------------
+
+/** node fields that hold objects (rebuilt on restore or computed by the final geometry) */
+const BAKE_NODE_SKIP = ['id', 'segments', 'arms', 'corners', 'crosswalks', 'poly', 'mainSegment'];
+/** segment fields that hold objects, are recomputed from the points on restore (stations: length) or by the final geometry (cuts) */
+const BAKE_SEG_SKIP = ['_pts', '_cum', '_strip', '_store', 'a', 'b', 'attrs', 'lanesFwd', 'lanesBack', 'length', 'cutA', 'cutB'];
+/** computed again by the final geometry (computeNodeArms) before anything reads them */
+const BAKE_RECOMPUTED = new Set(['arms', 'corners', 'mainSegment', 'cutA', 'cutB']);
+
+/** captureProfiles(net) → Uint8Array: the network after stage 1 (verified by restoring it) */
+function captureProfiles(net) {
+  const w = new BakeWriter();
+  const nodes = net.nodes;
+  const live = net.segments.length;
+  for (let i = 0; i < nodes.length; i++) if (nodes[i].id !== i) throw new Error('bake: node ids');
+  // the segments + the split-up originals the crossing list still refers to ("ghosts")
+  const segs = net.segments.slice();
+  const index = new Map();
+  for (let i = 0; i < live; i++) {
+    if (segs[i].id !== i) throw new Error('bake: segment ids');
+    index.set(segs[i], i);
+  }
+  for (const c of net.crossings) {
+    if (Object.keys(c).join() !== 'x,z,upper,yLow') throw new Error('bake: crossing fields');
+    if (!index.has(c.upper)) {
+      index.set(c.upper, segs.length);
+      segs.push(c.upper);
+    }
+  }
+  const ns = segs.length;
+  // attribute sets (shared between the segments of a road)
+  const attrs = [];
+  const attrIdx = new Map();
+  const sa = new Int32Array(ns);
+  const sb = new Int32Array(ns);
+  const sat = new Int32Array(ns);
+  const off = new Uint32Array(ns + 1);
+  for (let i = 0; i < ns; i++) {
+    const s = segs[i];
+    let k = attrIdx.get(s.attrs);
+    if (k === undefined) {
+      k = attrs.length;
+      attrIdx.set(s.attrs, k);
+      attrs.push(s.attrs);
+    }
+    sat[i] = k;
+    sa[i] = s.a.id;
+    sb[i] = s.b.id;
+    off[i + 1] = off[i] + s.points.length;
+    if (s.lanesFwd.length || s.lanesBack.length || s.strip) throw new Error('bake: segment ' + i + ' is past stage 1');
+  }
+  if (net.intersections.length || net.bridges.length) throw new Error('bake: net is past stage 1');
+  if (net.interchanges !== net.meta.interchanges) throw new Error('bake: interchanges');
+  assertJson(net.meta, 'meta');
+  w.json.seed = net.seed;
+  w.json.live = live;
+  // (every set keeps its own keys in its own order; [key] alone stands for an undefined value)
+  w.json.attrs = attrs.map((a) => Object.keys(a).map((k) => (a[k] === undefined ? [k] : [k, a[k]])));
+  assertJson(w.json.attrs, 'attrs');
+  w.json.meta = net.meta;
+  w.json.crossings = net.crossings.map((c) => ({ x: c.x, z: c.z, upper: index.get(c.upper), yLow: c.yLow }));
+  assertJson(w.json.crossings, 'crossings');
+  packObjects(w, 'node', nodes, BAKE_NODE_SKIP);
+  packObjects(w, 'seg', segs, BAKE_SEG_SKIP);
+  w.bytes('seg.a', encI32(sa));
+  w.bytes('seg.b', encI32(sb));
+  w.bytes('seg.attrs', encI32(sat));
+  // segments around every node, in their order
+  const cnt = new Int32Array(nodes.length);
+  const flat = [];
+  for (let i = 0; i < nodes.length; i++) {
+    cnt[i] = nodes[i].segments.length;
+    for (const s of nodes[i].segments) flat.push(s.id);
+  }
+  w.json.nodeSegs = flat.length;
+  w.bytes('node.nseg', encI32(cnt));
+  w.bytes('node.segs', encI32(Int32Array.from(flat)));
+  // centre lines: the ends are predicted by the end nodes
+  const np = off[ns];
+  const X = new Float64Array(np);
+  const Y = new Float64Array(np);
+  const Z = new Float64Array(np);
+  const cn = new Int32Array(ns);
+  const f = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  const l = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  for (let i = 0; i < ns; i++) {
+    const s = segs[i];
+    const pts = s.points;
+    cn[i] = pts.length;
+    for (let k = 0, q = off[i]; k < pts.length; k++, q++) {
+      if (Object.keys(pts[k]).join() !== 'x,y,z') throw new Error('bake: point fields');
+      X[q] = pts[k].x;
+      Y[q] = pts[k].y;
+      Z[q] = pts[k].z;
+    }
+    f.x[i] = s.a.x;
+    f.y[i] = s.a.y;
+    f.z[i] = s.a.z;
+    l.x[i] = s.b.x;
+    l.y[i] = s.b.y;
+    l.z[i] = s.b.z;
+  }
+  w.bytes('pt.n', encI32(cn));
+  w.bytes('pt.x', encLines(X, off, f.x, l.x));
+  w.bytes('pt.y', encLines(Y, off, f.y, l.y));
+  w.bytes('pt.z', encLines(Z, off, f.z, l.z));
+  const u8 = w.finish();
+  // prove that restoring gives this very network back
+  const diff = firstDifference(net, restoreProfiles(u8, net.seed), BAKE_RECOMPUTED);
+  if (diff) throw new Error('bake: restored network differs at ' + diff);
+  return u8;
+}
+
+/** restoreProfiles(bytes, seed) → the network after stage 1 (throws on any inconsistency) */
+function restoreProfiles(u8, seed) {
+  const r = new BakeReader(u8);
+  const J = r.json;
+  if (J.seed !== seed) throw new Error('seed');
+  const meta = J.meta;
+  const net = { nodes: [], segments: [], intersections: [], bridges: [], interchanges: meta.interchanges, crossings: [], seed, meta, stats: {} };
+  const attrs = J.attrs.map((pairs) => {
+    const a = {};
+    for (const e of pairs) a[e[0]] = e.length > 1 ? e[1] : undefined;
+    return a;
+  });
+  const nodes = unpackObjects(r, 'node', () => mkNode(net, 0, 0));
+  const segs = unpackObjects(r, 'seg', () => new Seg());
+  const nn = nodes.length;
+  const ns = segs.length;
+  const live = J.live;
+  const sa = decI32(r.bytes('seg.a'), ns);
+  const sb = decI32(r.bytes('seg.b'), ns);
+  const sat = decI32(r.bytes('seg.attrs'), ns);
+  const cn = decI32(r.bytes('pt.n'), ns);
+  const off = new Uint32Array(ns + 1);
+  const f = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  const l = { x: new Float64Array(ns), y: new Float64Array(ns), z: new Float64Array(ns) };
+  for (let i = 0; i < ns; i++) {
+    const a = nodes[sa[i]];
+    const b = nodes[sb[i]];
+    if (!a || !b || !attrs[sat[i]] || !(cn[i] >= 2)) throw new Error('segment ' + i);
+    off[i + 1] = off[i] + cn[i];
+    f.x[i] = a.x;
+    f.y[i] = a.y;
+    f.z[i] = a.z;
+    l.x[i] = b.x;
+    l.y[i] = b.y;
+    l.z[i] = b.z;
+  }
+  const X = decLines(r.bytes('pt.x'), off, f.x, l.x);
+  const Y = decLines(r.bytes('pt.y'), off, f.y, l.y);
+  const Z = decLines(r.bytes('pt.z'), off, f.z, l.z);
+  for (let i = 0; i < ns; i++) {
+    const s = segs[i];
+    s.a = nodes[sa[i]];
+    s.b = nodes[sb[i]];
+    s.attrs = attrs[sat[i]];
+    const pts = new Array(cn[i]);
+    for (let k = 0, q = off[i]; k < pts.length; k++, q++) pts[k] = { x: X[q], y: Y[q], z: Z[q] };
+    s.points = pts;
+    s.lanesFwd = [];
+    s.lanesBack = [];
+    stations(s);
+    if (i < live) {
+      if (s.id !== i) throw new Error('segment id ' + i);
+      net.segments.push(s);
+    }
+  }
+  const cnt = decI32(r.bytes('node.nseg'), nn);
+  const flat = decI32(r.bytes('node.segs'), J.nodeSegs);
+  let q = 0;
+  for (let i = 0; i < nn; i++) {
+    const list = nodes[i].segments;
+    for (let k = 0; k < cnt[i]; k++) {
+      const s = net.segments[flat[q++]];
+      if (!s || (s.a !== nodes[i] && s.b !== nodes[i])) throw new Error('node ' + i);
+      list.push(s);
+    }
+  }
+  if (q !== flat.length) throw new Error('node segments');
+  for (const c of J.crossings) {
+    if (!segs[c.upper]) throw new Error('crossing');
+    net.crossings.push({ x: c.x, z: c.z, upper: segs[c.upper], yLow: c.yLow });
+  }
+  return net;
+}
+
 /**
- * buildRoadNet({seed, water}) → generator (yields progress 0..1) returning the network:
- * {nodes, segments, intersections, bridges, interchanges, crossings, store (SegStore: typed
- * centre lines / strips), corridor / edges (CSR grids over the strip pieces + junctions / the
- * centre-line pieces, see buildIndices), flat (terrain flattening index), nodeHash, seed, stats}
+ * Stage 1 of the network: the planned graph as nodes / segments with their vertical profiles,
+ * bridge spans split off and overlapping roads lifted. This is the state the world bake records
+ * (captureProfiles) and restores (restoreProfiles); everything after it is derived from it.
  */
-export function* buildRoadNet(opts) {
-  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
-  const seed = (opts && opts.seed !== undefined ? opts.seed : CONFIG.WORLD_SEED) >>> 0;
-  const water = (opts && opts.water) || null;
+function* buildProfiles(seed, water, opts) {
   const plan = planRoads({ seed, water, onPhase: opts && opts.onPhase });
   let res;
   for (;;) {
@@ -1894,7 +2080,6 @@ export function* buildRoadNet(opts) {
   const G = res.graph;
   const meta = res.meta;
   const net = { nodes: [], segments: [], intersections: [], bridges: [], interchanges: meta.interchanges, crossings: [], seed, meta, stats: {} };
-  const rng = new RNG((seed ^ 0x51ed270b) >>> 0);
   // ---- compact the graph
   const map = new Map();
   const nodeOf = (gn) => {
@@ -2081,6 +2266,37 @@ export function* buildRoadNet(opts) {
   yield;
   yield* liftOverlaps(net);
   yield;
+  return net;
+}
+
+/**
+ * buildRoadNet({seed, water}) → generator (yields progress 0..1) returning the network:
+ * {nodes, segments, intersections, bridges, interchanges, crossings, store (SegStore: typed
+ * centre lines / strips), corridor / edges (CSR grids over the strip pieces + junctions / the
+ * centre-line pieces, see buildIndices), flat (terrain flattening index), nodeHash, seed, stats}
+ */
+export function* buildRoadNet(opts) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+  const seed = (opts && opts.seed !== undefined ? opts.seed : CONFIG.WORLD_SEED) >>> 0;
+  const water = (opts && opts.water) || null;
+  let net = null;
+  if (opts && opts.bake) {
+    // the recorded stage 1 (see bake.js); any problem with it → generate
+    try {
+      net = restoreProfiles(opts.bake, seed);
+      bakeInfo.net = true;
+    } catch (e) {
+      net = null;
+      bakeInfo.reason = 'net: ' + (e && e.message ? e.message : e);
+    }
+    yield 0.79;
+  }
+  if (!net) {
+    net = yield* buildProfiles(seed, water, opts);
+    if (capturing()) record('net', captureProfiles(net));
+  }
+  const rng = new RNG((seed ^ 0x51ed270b) >>> 0);
+  const forced = net.meta.forcedBridges || [];
   // bridge names + list
   for (const s of net.segments) {
     if (!s.bridge) continue;

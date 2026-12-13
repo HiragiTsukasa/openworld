@@ -20,6 +20,7 @@ import { buildCsrGrid, csrCell } from './segstore.js';
 import { due } from './slice.js';
 import { RESERVED } from './roadplan.js';
 import { CURB_H, pointAtStation } from './roadnet.js';
+import { BakeWriter, BakeReader, packObjects, unpackObjects, firstDifference, capturing, record, bakeInfo } from './bake.js';
 
 /** distance between the sidewalk (or road edge) and the lot front */
 export const LOT_SETBACK = 0.75;
@@ -249,6 +250,63 @@ export function approachCap(zones, cx, cz, w, d, yaw, y) {
  */
 export function* buildLots(net, env) {
   const seed = ((env && env.seed) || CONFIG.WORLD_SEED) >>> 0;
+  if (env && env.bake) {
+    // the recorded lot list (see bake.js); any problem with it → generate
+    try {
+      const lots = restoreLots(env.bake, seed, net);
+      bakeInfo.lots = true;
+      yield 1;
+      return { lots, byDistrict: countByDistrict(lots), hash: null };
+    } catch (e) {
+      bakeInfo.reason = 'lots: ' + (e && e.message ? e.message : e);
+    }
+  }
+  const res = yield* generateLots(net, env, seed);
+  if (capturing()) record('lots', captureLots(res.lots, seed, net));
+  return res;
+}
+
+function countByDistrict(lots) {
+  const byDistrict = {};
+  for (const l of lots) byDistrict[l.district] = (byDistrict[l.district] || 0) + 1;
+  return byDistrict;
+}
+
+/** lot fields that are a function of the others (set again on restore) */
+const BAKE_LOT_SKIP = ['id', 'frontYaw', 'seed'];
+
+/** the object of one lot, fields in the order the generator creates them */
+function blankLot(id) {
+  return { id, cx: 0, cz: 0, y: 0, w: 0, d: 0, yaw: 0, frontYaw: 0, district: '', zone: '', kind: '', poi: null, seed: 0, spots: null, street: -1, side: 0, site: null };
+}
+
+/** captureLots(lots, seed, net) → Uint8Array (verified by restoring it) */
+function captureLots(lots, seed, net) {
+  const w = new BakeWriter();
+  w.json.seed = seed;
+  w.json.segments = net.segments.length;
+  packObjects(w, 'lot', lots, BAKE_LOT_SKIP);
+  const u8 = w.finish();
+  const diff = firstDifference(lots, restoreLots(u8, seed, net), new Set());
+  if (diff) throw new Error('bake: restored lots differ at ' + diff);
+  return u8;
+}
+
+/** restoreLots(bytes, seed, net) → lots (throws on any inconsistency) */
+function restoreLots(u8, seed, net) {
+  const r = new BakeReader(u8);
+  if (r.json.seed !== seed || r.json.segments !== net.segments.length) throw new Error('seed / network');
+  const lots = unpackObjects(r, 'lot', blankLot);
+  for (const lot of lots) {
+    lot.frontYaw = lot.yaw;
+    lot.seed = hash2(Math.round(lot.cx * 4), Math.round(lot.cz * 4), seed | 0);
+    if (!(lot.street >= -1 && lot.street < net.segments.length)) throw new Error('lot ' + lot.id);
+  }
+  if (!lots.length) throw new Error('empty');
+  return lots;
+}
+
+function* generateLots(net, env, seed) {
   const water = env && env.water;
   const rng = new RNG((seed ^ 0x10751075) >>> 0);
   const lots = [];
@@ -441,9 +499,7 @@ export function* buildLots(net, env) {
       }
     }
   }
-  const byDistrict = {};
-  for (const l of lots) byDistrict[l.district] = (byDistrict[l.district] || 0) + 1;
-  return { lots, byDistrict, hash };
+  return { lots, byDistrict: countByDistrict(lots), hash };
 }
 
 /** nearest road centre point within r → {seg, x, y, z, d} or null */
