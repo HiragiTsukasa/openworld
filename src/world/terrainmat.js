@@ -73,6 +73,9 @@ uniform float uMtInvTile[${NL}];
 uniform float uMtRough[${NL}];
 uniform vec2 uMtFade;
 uniform sampler2D tMtRoad;
+#ifdef TERRAIN_ROAD2
+uniform sampler2D tMtWalk;
+#endif
 uniform vec3 uMtRoadCol;
 uniform vec3 uMtWalkCol;
 uniform vec4 uMtRoadK;
@@ -196,7 +199,15 @@ mtCol = mix(mtCol, vec3(0.012, 0.05, 0.08), 1.0 - exp(-max(0.0, -vMtPos.y) * 0.0
 // paved roads beyond the near ring: painted from the road distance field (roadmesh)
 float mtRoadA = 0.0;
 if (uMtRoadK.y > 0.5) {
+#ifdef TERRAIN_ROAD2
+  // two single-channel fields of their own sizes: the carriageway distance, and the sidewalk as
+  // the difference to it (0 .. -uMtRoadK.z metres; constant along a street, so half the size holds it)
+  vec2 mtRuv = (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)};
+  vec2 mtRd = vec2((texture2D(tMtRoad, mtRuv).r * 255.0 - 128.0) * (uMtRoadK.x / 127.0));
+  mtRd.y += (texture2D(tMtWalk, mtRuv).r - 1.0) * uMtRoadK.z;
+#else
   vec2 mtRd = (texture2D(tMtRoad, (vMtPos.xz + ${HALF.toFixed(1)}) * ${(1 / (2 * HALF)).toFixed(10)}).rg * 255.0 - 128.0) * (uMtRoadK.x / 127.0);
+#endif
   vec2 mtFw = max(fwidth(mtRd), vec2(0.04));
   float mtAr = 1.0 - smoothstep(-mtFw.x, mtFw.x, mtRd.x);
   float mtAw = (1.0 - smoothstep(-mtFw.y, mtFw.y, mtRd.y)) * (1.0 - mtAr);
@@ -240,12 +251,16 @@ const shared = {
   uMtRough: { value: LAYERS.map((k) => (k === 'snow' ? 0.6 : k === 'sand' ? 0.85 : 0.93)) },
   uMtFade: { value: new THREE.Vector2(70, 420) },
   tMtRoad: { value: null },
+  tMtWalk: { value: null },
   uMtRoadCol: { value: new THREE.Color(0.05, 0.05, 0.055) },
   uMtWalkCol: { value: new THREE.Color(0.3, 0.29, 0.27) },
   uMtRoadK: { value: new THREE.Vector4(10, 0, 0, 0) },
   uMtRingPos: { value: new THREE.Vector4(0, 0, 0, 0) },
   uMtRingR: { value: new THREE.Vector4(200, 320, 800, 1100) },
 };
+
+// true: the road field comes as two single-channel textures (define TERRAIN_ROAD2, one more sampler)
+let roadSplit = false;
 
 function patch(mat, far, tier) {
   if (G.materials && G.materials.applyWetness) {
@@ -264,6 +279,7 @@ function patch(mat, far, tier) {
     if (far) shader.defines.TERRAIN_FAR = '';
     if (tier >= 1) shader.defines.TERRAIN_NORMALS = '';
     if (tier >= 2) shader.defines.TERRAIN_HQ = '';
+    if (roadSplit) shader.defines.TERRAIN_ROAD2 = '';
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\n' + V_HEAD)
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + V_BEGIN);
@@ -273,7 +289,7 @@ function patch(mat, far, tier) {
       .replace('#include <roughnessmap_fragment>', F_ROUGH)
       .replace('#include <normal_fragment_maps>', F_NORMAL);
   };
-  mat.customProgramCacheKey = () => (typeof prevKey === 'function' ? prevKey.call(mat) : '') + '|mgTerrain:' + (far ? 'far' : 'near') + tier;
+  mat.customProgramCacheKey = () => (typeof prevKey === 'function' ? prevKey.call(mat) : '') + '|mgTerrain:' + (far ? 'far' : 'near') + tier + (roadSplit ? 'r2' : '');
   mat.needsUpdate = true;
   return mat;
 }
@@ -423,6 +439,9 @@ export function createTerrainMaterials(opts) {
     t.needsUpdate = true;
     shared.tMtRoad.value = t;
   }
+  if (!shared.tMtWalk.value) shared.tMtWalk.value = shared.tMtRoad.value;
+  // the layout roadmesh will hand over (see roadmesh.js sdfPlan): compiled once, in the boot warm-up
+  roadSplit = tier > 0 && !!(G.quality && G.quality.get && G.quality.get('atlasSize') < 0.99);
   const fade = tier >= 2 ? [110, 650] : tier === 1 ? [80, 460] : [50, 260];
   shared.uMtFade.value.set(fade[0], fade[1]);
 
@@ -522,15 +541,29 @@ export function createTerrainMaterials(opts) {
       shared.uMtRingR.value.set(s0, Math.max(s0 + 1, e0), s1, Math.max(s1 + 1, e1));
     },
     /**
-     * setRoads(texture | null, roadColor, walkColor, dmax) — whole-world RG road distance field
-     * (see rm_sdf.js) painted as asphalt / paving; null switches it off
+     * setRoads(texture | null, roadColor, walkColor, dmax, walkTexture?, walkRange?) — whole-world
+     * road distance field (see rm_sdf.js) painted as asphalt / paving; null switches it off.
+     * Without walkTexture `texture` is RG (R carriageway, G sidewalk). With it `texture` is the
+     * single-channel carriageway field and walkTexture the single-channel difference sidewalk −
+     * carriageway (255 = 0 m .. 0 = −walkRange m), each of its own size.
      */
-    setRoads(tex, road, walk, dmax) {
+    setRoads(tex, road, walk, dmax, walkTex, walkDmax) {
       if (tex && !tex.name) tex.name = 'roads:sdf';
-      if (tex) shared.tMtRoad.value = tex;
+      if (walkTex && !walkTex.name) walkTex.name = 'roads:sdf:walk';
+      if (tex) {
+        shared.tMtRoad.value = tex;
+        shared.tMtWalk.value = walkTex || tex;
+        const split = !!walkTex;
+        if (split !== roadSplit) {
+          // not the predicted layout: the two programs are rebuilt with / without the second sampler
+          roadSplit = split;
+          near.needsUpdate = true;
+          far.needsUpdate = true;
+        }
+      }
       if (road) shared.uMtRoadCol.value.copy(road);
       if (walk) shared.uMtWalkCol.value.copy(walk);
-      shared.uMtRoadK.value.set(dmax || 10, tex ? 1 : 0, 0, 0);
+      shared.uMtRoadK.value.set(dmax || 10, tex ? 1 : 0, walkDmax || 0, 0);
     },
     /** setMacro(texture) — the whole-world macro normal / cavity texture (see header) */
     setMacro(tex) {

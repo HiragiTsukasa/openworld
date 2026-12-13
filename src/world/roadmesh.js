@@ -51,8 +51,9 @@ const pieces = new Map();
 const FAR_COL = [];
 let batches = [];
 let root = null;
-let sdfTex = null;
-const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0, slices: 0, slicesLong: 0 };
+/** the road field texture(s): [RG] or [carriageway R, sidewalk R] */
+let sdfTex = [];
+const stats = { builds: [0, 0, 0], maxMs: 0, lastMs: 0, sliceMax: 0, colliders: 0, colliderMs: 0, itemMax: 0, itemWhat: '', addMs: 0, geoMs: 0, sdfMs: 0, sdfSize: 0, sdfWalkSize: 0, sdfMinHalf: 0, slices: 0, slicesLong: 0 };
 
 function chunkKeyOf(x, z) {
   return Math.floor((x + HALF) / CHUNK) * 64 + Math.floor((z + HALF) / CHUNK);
@@ -751,28 +752,27 @@ function splitCollision(c, maxTris) {
   return out;
 }
 
-/** builds the whole-world road distance field (sliced while loading) and hands it to the terrain */
-async function buildSdf() {
-  if (!G.terrain || !G.terrain.setRoads) return;
-  const t0 = performance.now();
-  const lvl = G.quality ? G.quality.level : 'high';
-  // 4096² only where the big atlases are full size (quality key `atlasSize`: 0.5 on low and on phones)
-  const size = lvl === 'low' || (G.quality && G.quality.get && G.quality.get('atlasSize') < 0.99) ? 2048 : 4096;
-  const heightAt = G.world.heightAt.bind(G.world);
-  const it = buildRoadSdf(G.roads, HALF, size, heightAt);
-  let t = performance.now();
-  let r;
-  for (;;) {
-    r = it.next();
-    if (r.done) break;
-    if (performance.now() - t > 40) {
-      await new Promise((res) => setTimeout(res, 0));
-      t = performance.now();
-    }
-  }
-  const { data, dmax } = r.value;
-  if (sdfTex) sdfTex.dispose();
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGFormat, THREE.UnsignedByteType);
+/**
+ * Sizes of the road distance field per quality (world 16384 m: 4096² = 4 m texels, 2048² = 8 m):
+ *   desktop medium / high / ultra   one RG8 4096² texture (carriageway + sidewalk)
+ *   medium on phones                two R8 textures: carriageway 4096² (an 8 m texel cannot hold a
+ *                                   6 m carriageway, see rm_sdf.js) and the sidewalk as the
+ *                                   difference to it at 2048² (28 MB instead of 45 MB)
+ *   low                             one RG8 2048² texture; streets narrower than the texel are
+ *                                   painted LOW_MIN_HALF wide so they stay continuous strips
+ */
+const LOW_MIN_HALF = 4.4;
+function sdfPlan() {
+  const Q = G.quality;
+  const lvl = Q ? Q.level : 'high';
+  if (lvl === 'low') return { size: 2048, walkSize: 0, minHalf: LOW_MIN_HALF };
+  if (Q && Q.get && Q.get('atlasSize') < 0.99) return { size: 4096, walkSize: 2048, minHalf: 0 };
+  return { size: 4096, walkSize: 0, minHalf: 0 };
+}
+
+function sdfTexture(data, size, format, name) {
+  const tex = new THREE.DataTexture(data, size, size, format, THREE.UnsignedByteType);
+  tex.name = name;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
@@ -783,10 +783,51 @@ async function buildSdf() {
   tex.onUpdate = () => {
     tex.image = { data: null, width: size, height: size };
   };
-  sdfTex = tex;
-  G.terrain.setRoads(tex, new THREE.Color(FAR_COL[PART.ASPHALT][0], FAR_COL[PART.ASPHALT][1], FAR_COL[PART.ASPHALT][2]), new THREE.Color(FAR_COL[PART.SIDEWALK][0], FAR_COL[PART.SIDEWALK][1], FAR_COL[PART.SIDEWALK][2]), dmax);
+  return tex;
+}
+
+/** builds the whole-world road distance field (sliced while loading) and hands it to the terrain */
+async function buildSdf() {
+  if (!G.terrain || !G.terrain.setRoads) return;
+  const t0 = performance.now();
+  const plan = sdfPlan();
+  const heightAt = G.world.heightAt.bind(G.world);
+  let t = performance.now();
+  const run = async (size, opts) => {
+    const it = buildRoadSdf(G.roads, HALF, size, heightAt, opts);
+    for (;;) {
+      const r = it.next();
+      if (r.done) return r.value;
+      if (performance.now() - t > 40) {
+        await new Promise((res) => setTimeout(res, 0));
+        t = performance.now();
+      }
+    }
+  };
+  let tex;
+  let walk = null;
+  let dmax;
+  let walkDmax = 0;
+  if (plan.walkSize > 0) {
+    // two passes: the carriageway at full size, the sidewalk as a difference to it at half size
+    const a = await run(plan.size, { channel: 0 });
+    const b = await run(plan.walkSize, { delta: true });
+    tex = sdfTexture(a.data, plan.size, THREE.RedFormat, 'roads:sdf');
+    walk = sdfTexture(b.data, plan.walkSize, THREE.RedFormat, 'roads:sdf:walk');
+    dmax = a.dmax;
+    walkDmax = b.dmax;
+  } else {
+    const a = await run(plan.size, plan.minHalf > 0 ? { minHalf: plan.minHalf } : undefined);
+    tex = sdfTexture(a.data, plan.size, THREE.RGFormat, 'roads:sdf');
+    dmax = a.dmax;
+  }
+  for (const old of sdfTex) old.dispose();
+  sdfTex = walk ? [tex, walk] : [tex];
+  G.terrain.setRoads(tex, new THREE.Color(FAR_COL[PART.ASPHALT][0], FAR_COL[PART.ASPHALT][1], FAR_COL[PART.ASPHALT][2]), new THREE.Color(FAR_COL[PART.SIDEWALK][0], FAR_COL[PART.SIDEWALK][1], FAR_COL[PART.SIDEWALK][2]), dmax, walk, walkDmax);
   stats.sdfMs = Math.round(performance.now() - t0);
-  stats.sdfSize = size;
+  stats.sdfSize = plan.size;
+  stats.sdfWalkSize = plan.walkSize || plan.size;
+  stats.sdfMinHalf = plan.minHalf;
 }
 
 const provider = {
@@ -987,7 +1028,7 @@ export const roadmesh = registerSystem({
 
   /** stats() → {batches: {name: {live, verts, ...}}, builds [lod0, lod1, lod2], maxMs, sliceMax, colliders, colliderMs, drawCalls} */
   stats() {
-    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, slices: stats.slices, slicesLong: stats.slicesLong, drawCalls: 0 };
+    const out = { batches: {}, builds: stats.builds.slice(), maxMs: +stats.maxMs.toFixed(2), lastMs: +stats.lastMs.toFixed(2), sliceMax: +stats.sliceMax.toFixed(2), colliders: stats.colliders, colliderMs: +stats.colliderMs.toFixed(2), itemMax: +stats.itemMax.toFixed(2), itemWhat: stats.itemWhat, addMs: +stats.addMs.toFixed(2), geoMs: +stats.geoMs.toFixed(2), sdfMs: stats.sdfMs, sdfSize: stats.sdfSize, sdfWalkSize: stats.sdfWalkSize, sdfMinHalf: stats.sdfMinHalf, slices: stats.slices, slicesLong: stats.slicesLong, drawCalls: 0 };
     for (const b of batches) {
       out.batches[b.name] = b.stats();
       if (b.live > 0) out.drawCalls++;
@@ -1008,10 +1049,10 @@ export const roadmesh = registerSystem({
     }
     for (const b of batches) b.dispose();
     batches = [];
-    if (sdfTex) {
+    if (sdfTex.length) {
       if (G.terrain && G.terrain.setRoads) G.terrain.setRoads(null);
-      sdfTex.dispose();
-      sdfTex = null;
+      for (const t of sdfTex) t.dispose();
+      sdfTex = [];
     }
     if (root && root.parent) root.parent.remove(root);
   },

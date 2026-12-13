@@ -847,9 +847,13 @@ export const terrain = registerSystem({
    * coarser LOD − height of its own LOD at the vertex, own LOD 0 | 1); (0, 0) = no morph. Draped
    * geometry built on a LOD's lattice then follows the terrain exactly while it geomorphs.
    */
-  /** setRoads(texture, roadColor, walkColor, dmax) — road distance field painted by the ground shader (roadmesh) */
-  setRoads(tex, road, walk, dmax) {
-    if (mats) mats.setRoads(tex, road, walk, dmax);
+  /**
+   * setRoads(texture, roadColor, walkColor, dmax, walkTexture?, walkRange?) — road distance field
+   * painted by the ground shader (roadmesh): one RG texture, or two R textures of their own sizes
+   * (carriageway distance; sidewalk as the difference to it, see terrainmat.js)
+   */
+  setRoads(tex, road, walk, dmax, walkTex, walkDmax) {
+    if (mats) mats.setRoads(tex, road, walk, dmax, walkTex, walkDmax);
   },
 
   morphShader(shader) {

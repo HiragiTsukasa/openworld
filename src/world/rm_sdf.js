@@ -4,8 +4,14 @@
 // metres, encoded 128 ± d / DMAX · 127). Bilinear filtering of a distance field reconstructs
 // straight edges exactly as long as the painted strip is wider than about one texel (the distance
 // has a kink at the centre line): a 4 m texel draws crisp 6 m streets and 3 m sidewalks and never
-// z-fights or pokes through. An 8 m texel cannot hold a 6 m carriageway (it breaks into blobs),
-// which is why the two channels can be built at different sizes (see roadmesh.js buildSdf).
+// z-fights or pokes through. An 8 m texel cannot hold a 6 m carriageway (it breaks into blobs) and
+// bends the outer edge of a 10 m strip by a metre or two. Where memory only allows one 4 m field,
+// the sidewalk is therefore stored relative to it (opts.delta): channel 1 − channel 0 is constant
+// along a street (minus the sidewalk width), so even 8 m texels reproduce it exactly and the
+// shader gets the outer edge as carriageway distance + delta (see roadmesh.js buildSdf).
+
+/** metres of the delta field's byte range: 255 = 0 m (no sidewalk), 0 = −DELTA_RANGE */
+export const DELTA_RANGE = 8;
 
 /** which segments the field paints (bridges, dirt tracks and airfield pavements stay geometry) */
 export function sdfSegment(seg) {
@@ -35,6 +41,10 @@ export function sdfNode(n, heightAt) {
  * → {data, size, dmax, channels}
  *   opts.channel   undefined: both channels interleaved (RG8, data = Uint8Array(size² · 2));
  *                  0 | 1: only that channel (R8, data = Uint8Array(size²))
+ *   opts.delta     true: one channel (R8) holding channel 1 − channel 0 in metres, encoded
+ *                  255 + delta / DELTA_RANGE · 255 (dmax = DELTA_RANGE); never wider than the
+ *                  widest sidewalk nearby, so a point sample of a deep junction corner cannot
+ *                  bulge the pavement around it
  *   opts.minHalf   minimal painted carriageway half width in metres (0: the real width). A field
  *                  whose texel is wider than the street paints it at this width, so it stays one
  *                  continuous strip; where the segment has a sidewalk its outer edge keeps at
@@ -42,7 +52,8 @@ export function sdfNode(n, heightAt) {
  * The values of a channel do not depend on which other channel is built in the same pass.
  */
 export function* buildRoadSdf(roads, half, size, heightAt, opts) {
-  const only = opts && (opts.channel === 0 || opts.channel === 1) ? opts.channel : -1;
+  const delta = !!(opts && opts.delta);
+  const only = !delta && opts && (opts.channel === 0 || opts.channel === 1) ? opts.channel : -1;
   const minHalf = (opts && opts.minHalf) || 0;
   const T = (half * 2) / size;
   const dmax = T * 2 + 2;
@@ -51,13 +62,22 @@ export function* buildRoadSdf(roads, half, size, heightAt, opts) {
   // byte offset of each channel inside a texel (-1: not built)
   const o0 = only === 1 ? -1 : 0;
   const o1 = only === 0 ? -1 : only === 1 ? 0 : 1;
-  const data = new Uint8Array(size * size * stride).fill(255);
+  // delta: both distances at 1 / 64 m in an Int16 scratch grid, plus the widest sidewalk (1 / 16 m)
+  // of the segments within the band of each texel
+  const FARQ = 32767;
+  const data = delta ? new Int16Array(size * size * 2).fill(FARQ) : new Uint8Array(size * size * stride).fill(255);
+  const wide = delta ? new Uint8Array(size * size) : null;
   const scale = 127 / dmax;
-  const put = (o, d) => {
-    let b = 128 + d * scale;
-    b = b < 0 ? 0 : b > 255 ? 255 : b | 0;
-    if (b < data[o]) data[o] = b;
-  };
+  const put = delta
+    ? (o, d) => {
+        const v = Math.round(d * 64);
+        if (v < data[o]) data[o] = v;
+      }
+    : (o, d) => {
+        let b = 128 + d * scale;
+        b = b < 0 ? 0 : b > 255 ? 255 : b | 0;
+        if (b < data[o]) data[o] = b;
+      };
   const toI = (x) => (x + half) / T - 0.5;
   // capsule / flat-capped box around one centre-line edge: h0 / h1 = half widths of the two
   // channels (h0 <= h1; a channel that is not built is skipped). One pass computes the geometry
@@ -93,6 +113,7 @@ export function* buildRoadSdf(roads, half, size, heightAt, opts) {
       b0 = Math.max(0, Math.floor(toI(minZ - r0)));
       b1 = Math.min(size - 1, Math.ceil(toI(maxZ + r0)));
     }
+    const wq = Math.min(255, Math.round((h1 - h0) * 16));
     // round ends: nothing is written at or beyond r (a hair of slack: the exact test follows)
     const rr = r * r * 1.000001;
     for (let j = j0; j <= j1; j++) {
@@ -135,7 +156,10 @@ export function* buildRoadSdf(roads, half, size, heightAt, opts) {
         }
         if (o1 >= 0) {
           const d = Math.max(m, s - h1);
-          if (d < band) put(o + o1, d);
+          if (d < band) {
+            put(o + o1, d);
+            if (wide !== null && wide[o >> 1] < wq) wide[o >> 1] = wq;
+          }
         }
       }
     }
@@ -274,6 +298,22 @@ export function* buildRoadSdf(roads, half, size, heightAt, opts) {
       work = 0;
       yield;
     }
+  }
+  if (delta) {
+    const out = new Uint8Array(size * size);
+    const k = 255 / (DELTA_RANGE * 64);
+    for (let i = 0, n = size * size; i < n; i++) {
+      const v1 = data[i * 2 + 1];
+      let b = 255;
+      if (v1 !== FARQ) {
+        // (beyond the band of the carriageway the difference only matters far outside the kerb)
+        const v0 = Math.min(data[i * 2], Math.round(band * 64));
+        const dq = Math.max(v1 - v0, -wide[i] * 4);
+        b = dq >= 0 ? 255 : Math.max(0, Math.round(255 + dq * k));
+      }
+      out[i] = b;
+    }
+    return { data: out, size, dmax: DELTA_RANGE, channels: 1, delta: true };
   }
   return { data, size, dmax, channels: stride };
 }
