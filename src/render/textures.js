@@ -21,7 +21,7 @@ import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { RNG, hashString } from '../core/rng.js';
 import {
-  makeCanvas, canvasScope, freeCanvas, manageTexture, releaseTexture, restoreTexture, redrawable, textureState, placeholderCanvas, placeholderData,
+  makeCanvas, canvasScope, texScaleOverride, freeCanvas, manageTexture, releaseTexture, restoreTexture, redrawable, textureState, placeholderCanvas, placeholderData,
   managedTextures, lostTextures, flushReleases,
 } from './tex_core.js';
 import { GROUND } from './tex_ground.js';
@@ -70,6 +70,30 @@ const JOB_PRIORITY = 65;
 let lazyMode = false;
 /** generated pixels that nothing uploaded stay readable for at least this long (ms) */
 const KEEP_MS = 3000;
+/**
+ * ... and pixels that still wait for their first upload also for this many renderer.render()
+ * calls (a few frames with every post pass): a long synchronous stretch between the generation
+ * and the next drawn frame (the end of the boot, a hidden tab, a stepped test) must not turn a
+ * finished set back into its placeholder just before it would have been uploaded.
+ */
+const KEEP_RENDERS = 60;
+
+function renderCalls() {
+  const r = G.renderer && G.renderer.three;
+  return r && r.info && r.info.render ? r.info.render.frame || 0 : 0;
+}
+
+/** true while a generated image of the set has not reached the GPU yet */
+function awaitsUpload(set) {
+  const maps = mapsOf(set);
+  for (let i = 0; i < maps.length; i++) {
+    const img = maps[i].source.data;
+    if (!img || img.__ph) continue;
+    const st = textureState(maps[i]);
+    if (st && !st.gpu) return true;
+  }
+  return false;
+}
 
 function canonical(key) {
   key = String(key);
@@ -80,9 +104,24 @@ function texScale() {
   return G.quality ? G.quality.get('textureSize') || 1 : 1;
 }
 
-/** baked averages of a key at the current texture scale: [albedo hex, ORM hex | -1, albedo alpha 0..1, emissive hex | -1] or null */
+/**
+ * keys the camera sees from a metre away over most of the screen (the road surface, the tiled
+ * floor of shop interiors): generated at the quality key `nearTextureSize` (full size on every
+ * preset but low), not at `textureSize` (half size on phones) — at half size the asphalt grain is
+ * visibly twice as coarse and the tile joints twice as wide.
+ */
+const NEAR_KEYS = new Set(['asphalt', 'asphalt_worn', 'tiles']);
+
+/** generation scale of one key */
+function scaleOf(key) {
+  const k = texScale();
+  if (!NEAR_KEYS.has(key) || !G.quality) return k;
+  return Math.max(k, G.quality.get('nearTextureSize') || k);
+}
+
+/** baked averages of a key at its texture scale: [albedo hex, ORM hex | -1, albedo alpha 0..1, emissive hex | -1] or null */
 function averageOf(key) {
-  const t = TEX_AVG[texScale() >= 0.99 ? 1 : 0.5];
+  const t = TEX_AVG[scaleOf(key) >= 0.99 ? 1 : 0.5];
   return (t && t[key]) || null;
 }
 
@@ -167,6 +206,7 @@ function createSet(key, def, fallback) {
     bytes: 0,
     variants: [],
     liveAt: 0,
+    liveRender: 0,
     _resolve: null,
     _promise: null,
     _gen: null,
@@ -266,6 +306,7 @@ function finish(set, raw) {
     set.bytes = bytes;
     set.generated = true;
     set.liveAt = performance.now();
+    set.liveRender = renderCalls();
   }
   // scratch canvases of the generator: free their pixels now instead of waiting for the GC
   if (set._scope) {
@@ -286,17 +327,20 @@ function finish(set, raw) {
 function stepSet(set) {
   if (!set._gen) return true;
   const prev = canvasScope(set._scope);
+  const prevScale = texScaleOverride(scaleOf(set.key));
   const t0 = performance.now();
   let r;
   try {
     r = set._gen.next();
   } catch (err) {
+    texScaleOverride(prevScale);
     canvasScope(prev);
     reportError(err, 'textures', set.key);
     set.error = err;
     finish(set, null);
     return true;
   }
+  texScaleOverride(prevScale);
   canvasScope(prev);
   const dt = performance.now() - t0;
   generationMs[set.key] = Math.round(((generationMs[set.key] || 0) + dt) * 100) / 100;
@@ -689,7 +733,12 @@ export const textures = registerSystem({
     let n = 0;
     sets.forEach((s) => {
       if (!s.generated || s._gen || s._resolve) return;
-      if (!force && now - s.liveAt < KEEP_MS) return;
+      if (!force) {
+        if (now - s.liveAt < KEEP_MS) return;
+        // not uploaded yet: kept until frames were drawn (lazy sets: something asked for them and
+        // then left the view) — eager sets (tests) keep their pixels until the first upload
+        if (awaitsUpload(s) && (!lazyMode || renderCalls() - s.liveRender < KEEP_RENDERS)) return;
+      }
       for (const t of mapsOf(s)) if (releaseTexture(t)) n++;
     });
     const sweep = (t) => {

@@ -91,6 +91,7 @@ export const QUALITY_PRESETS = {
     anisotropy: 1,
     textureSize: 0.5,
     atlasSize: 0.5,
+    nearTextureSize: 0.5,
     lodBias: 0.7,
     viewDistance: 2400,
     lod0Radius: 160,
@@ -126,6 +127,7 @@ export const QUALITY_PRESETS = {
     anisotropy: 2,
     textureSize: 1,
     atlasSize: 1,
+    nearTextureSize: 1,
     lodBias: 0.85,
     viewDistance: 3800,
     lod0Radius: 240,
@@ -161,6 +163,7 @@ export const QUALITY_PRESETS = {
     anisotropy: 4,
     textureSize: 1,
     atlasSize: 1,
+    nearTextureSize: 1,
     lodBias: 1,
     viewDistance: 5200,
     lod0Radius: 280,
@@ -196,6 +199,7 @@ export const QUALITY_PRESETS = {
     anisotropy: 8,
     textureSize: 1,
     atlasSize: 1,
+    nearTextureSize: 1,
     lodBias: 1.3,
     viewDistance: 8000,
     lod0Radius: 400,
@@ -241,8 +245,9 @@ export const TOUCH_CAPS = {
   lod1Radius: 600,
   lod2Radius: 3000,
   propDensity: 0.65,
-  // phones: every generated texture and every big shared atlas at half resolution (the look of the
-  // low preset; a quarter of the generation time and of the texture memory)
+  // phones: generated textures and every big shared atlas at half resolution (a quarter of the
+  // generation time and of the texture memory). The road surface is the exception: it fills the
+  // lower half of a phone screen from a metre away, so it follows `nearTextureSize` (not capped)
   textureSize: 0.5,
   atlasSize: 0.5,
 };

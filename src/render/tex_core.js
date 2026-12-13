@@ -47,9 +47,22 @@ export class Slicer {
 // Sizes, canvases, colours
 // ------------------------------------------------------------------------------------------------
 
+/** generator scale that replaces the quality key while a driver steps one key (0 = none) */
+let scaleOverride = 0;
+
+/**
+ * texScaleOverride(k | 0) → previous value. While k > 0, texSize() uses it instead of the quality
+ * key `textureSize` (G.textures steps a few keys at their own scale: `nearTextureSize`).
+ */
+export function texScaleOverride(k) {
+  const prev = scaleOverride;
+  scaleOverride = k > 0 ? k : 0;
+  return prev;
+}
+
 /** pow2 texture size from a base size and the quality `textureSize` factor (min 32). */
 export function texSize(base) {
-  const k = G.quality ? G.quality.get('textureSize') || 1 : 1;
+  const k = scaleOverride || (G.quality ? G.quality.get('textureSize') || 1 : 1);
   const s = Math.max(32, base * k);
   return 1 << Math.round(Math.log2(s));
 }
