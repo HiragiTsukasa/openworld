@@ -545,35 +545,71 @@ function uploadSet(set, uses) {
   }
 }
 
-/** per-frame job budget (ms) while a rush is on: touch / desktop */
+/** per-frame job budget (ms) while a rush has sets to make: touch / desktop */
 const RUSH_BUDGET_TOUCH_MS = 10;
 const RUSH_BUDGET_MS = 12;
-/** the rush looks at the scene this often (ms): the walk is not free */
-const RUSH_CHECK_MS = 200;
-/** performance.now() at which the rush ends (0 = none) / of its next look at the scene */
-let rushUntil = 0;
-let rushNext = 0;
+/** a rush looks at the scene in each of its first frames, then this often (ms): the walk is not free */
+const RUSH_EAGER_FRAMES = 3;
+const RUSH_LOOK_MS = 200;
+/**
+ * ... and stays on the lookout at least this long (ms and frames) with nothing to do: the systems
+ * build their objects (props, landmarks, vehicles) in the frames after a jump
+ */
+const RUSH_MIN_MS = 1500;
+const RUSH_MIN_FRAMES = 30;
+/**
+ * the rush (see textures.rush): t0 / until / next = performance.now() of its start, its end and
+ * its next look at the scene; frames = looks so far; (x, z, radius, syncMs) = sets drawn within
+ * `radius` of (x, z) are finished inside the look of the first frames while syncMs lasts
+ */
+const rushState = { on: false, t0: 0, until: 0, maxFrames: 0, next: 0, frames: 0, x: 0, z: 0, radius: 0, syncMs: 0, left: 0 };
 /** sets the rush queued → the textures to upload when they are done */
 const rushSets = new Map();
 
+function rushBudget() {
+  return G.quality && G.quality.touch ? RUSH_BUDGET_TOUCH_MS : RUSH_BUDGET_MS;
+}
+
 function endRush() {
-  rushUntil = 0;
+  rushState.on = false;
+  rushState.left = 0;
   rushSets.clear();
   if (G.jobs && G.jobs.boost) G.jobs.boost('tex', 0);
 }
 
-/** one look at the scene during a rush → number of sets / keys still without pixels */
+/** one look at the scene during a rush (after the frame's updates, before its draw) */
 function rushStep(t) {
-  rushNext = t + RUSH_CHECK_MS;
+  const R = rushState;
+  R.frames++;
+  R.next = R.frames < RUSH_EAGER_FRAMES ? 0 : t + RUSH_LOOK_MS;
   let left = 0;
   try {
-    const list = wantedNear(0, 0, false);
+    const eager = R.syncMs > 0 && R.frames <= RUSH_EAGER_FRAMES;
+    const list = wantedNear(R.x, R.z, eager);
     for (let i = 0; i < list.length; i++) {
-      const s = list[i].set;
+      const e = list[i];
+      const s = e.set;
       if (!s._gen) startGeneration(s, false);
-      if (!s.generated) rushSets.set(s, list[i].uses);
+      if (eager && s._gen && e.dist <= R.radius && R.syncMs > 0) {
+        // built since the jump, next to the player: no frame with its placeholder
+        const a = performance.now();
+        syncDepth++;
+        try {
+          runFor(s, R.syncMs);
+        } finally {
+          syncDepth--;
+        }
+        R.syncMs -= performance.now() - a;
+      }
+      if (s._gen || !s.generated) {
+        rushSets.set(s, e.uses);
+        left++;
+      } else {
+        if (G.jobs) G.jobs.cancel('tex:' + s.key);
+        rushSets.delete(s);
+        uploadSet(s, e.uses);
+      }
     }
-    left = list.length;
     // what the rush made goes to the GPU at once: a set that is not in view yet must not lose its
     // pixels (see trim) and be generated a second time when the camera turns to it
     rushSets.forEach((uses, s) => {
@@ -584,10 +620,15 @@ function rushStep(t) {
   } catch (err) {
     reportError(err, 'textures', 'rush');
   }
+  // (keys that pixel readers asked for — the terrain's ground layers — count as well)
   left = Math.max(left, pendingCount);
-  if (left === 0 || t >= rushUntil) endRush();
-  else if (G.jobs && G.jobs.boost) G.jobs.boost('tex', G.quality && G.quality.touch ? RUSH_BUDGET_TOUCH_MS : RUSH_BUDGET_MS, (rushUntil - t) / 1000);
-  return left;
+  R.left = left;
+  if (left === 0 ? t - R.t0 >= RUSH_MIN_MS && R.frames >= RUSH_MIN_FRAMES : t >= R.until && R.frames >= R.maxFrames) {
+    endRush();
+    return;
+  }
+  // (the boost expires by itself when the looks stop: a paused game)
+  if (G.jobs && G.jobs.boost) G.jobs.boost('tex', left > 0 ? rushBudget() : 0, 1.5);
 }
 
 /** the sets the next frames will draw and that have no pixels yet */
@@ -886,34 +927,54 @@ export const textures = registerSystem({
   },
 
   /**
-   * rush(seconds = 5) — after a cold jump (teleport, respawn, fast travel): for up to `seconds`
-   * of real time every set the scene draws is queued whether its placeholder was drawn yet or
-   * not, uploaded as soon as it is done, and the job budget is raised (G.jobs.boost('tex', 10 ms
-   * on touch / 12 ms), until nothing is left: visiblePending() === 0 and pending === 0). The scene
-   * is looked at five times per second. G.chunks.ensureLoadedAround starts one by itself.
+   * rush(seconds = 5, at?) — after a cold jump (teleport, respawn, fast travel): for up to
+   * `seconds` every set the scene draws is queued whether its placeholder was drawn yet or not,
+   * uploaded as soon as it is done, and the job budget is raised while sets are missing
+   * (G.jobs.boost('tex', 10 ms on touch / 12 ms)). The scene is looked at after the updates of
+   * each of the first three frames, then five times per second; the rush ends when nothing is
+   * left (not before 1.5 s: objects keep appearing after a jump) or after `seconds` (and at
+   * least 30 frames per second asked: a device that draws 3 fps gets its frames).
+   * `at` = {x, z, radius = 80, ms = 0}: sets drawn within `radius` of (x, z) that turn up in the
+   * first three frames are finished at once, before the frame is drawn, for at most `ms` of
+   * wall-clock time in total. G.chunks.ensureLoadedAround starts a rush by itself.
    * @param {number} [seconds]
+   * @param {{x: number, z: number, radius?: number, ms?: number}} [at]
    */
-  rush(seconds) {
+  rush(seconds, at) {
     if (!lazyMode || !G.jobs) return;
     const t = performance.now();
     const s = seconds > 0 ? seconds : 5;
-    rushUntil = Math.max(rushUntil, t + s * 1000);
-    // (the look at the scene happens in the next update(): the caller may still be building it)
-    rushNext = 0;
-    G.jobs.boost('tex', G.quality && G.quality.touch ? RUSH_BUDGET_TOUCH_MS : RUSH_BUDGET_MS, s);
+    const R = rushState;
+    R.on = true;
+    R.t0 = t;
+    R.until = t + s * 1000;
+    R.maxFrames = Math.ceil(s * 30);
+    R.frames = 0;
+    // (the first look happens after the updates of the next frame: the caller may still be
+    // building the scene)
+    R.next = 0;
+    R.left = 0;
+    if (at && Number.isFinite(at.x) && Number.isFinite(at.z)) {
+      R.x = at.x;
+      R.z = at.z;
+      R.radius = at.radius === undefined ? 80 : at.radius;
+      R.syncMs = at.ms > 0 ? at.ms : 0;
+    } else R.syncMs = 0;
   },
 
   /** rushing → true while a rush() is on */
   get rushing() {
-    return rushUntil > 0;
+    return rushState.on;
   },
 
   /**
    * settled(maxSeconds = 2.5) → Promise<number> resolved when the scene shows no placeholder any
-   * more (visiblePending() === 0 and no key is generating) or after `maxSeconds` of real time,
-   * with the number of sets still missing. Starts a rush(). Fades around a teleport wait for it
-   * before fading in: `teleport(); await G.textures.settled(); G.ui.fade(false)`. Resolves at
-   * once outside lazy mode.
+   * more (visiblePending() === 0 and no key is generating; checked after two frames at the
+   * earliest: the systems build their objects in the frames after a jump) or after `maxSeconds`
+   * of real time, with the number of sets still missing. Keeps a rush() going meanwhile. A fade
+   * around a teleport waits for it before it opens:
+   * `teleport(); await G.textures.settled(); G.ui.fade(false)`. Resolves at once (0) outside
+   * lazy mode.
    * @param {number} [maxSeconds]
    * @returns {Promise<number>}
    */
@@ -921,20 +982,55 @@ export const textures = registerSystem({
     if (!lazyMode || !G.jobs) return Promise.resolve(0);
     const limit = (maxSeconds > 0 ? maxSeconds : 2.5) * 1000;
     const t0 = performance.now();
-    this.rush(limit / 1000 + 0.5);
+    const frame = () => (G.time ? G.time.frame : 0);
+    const f0 = frame();
+    if (!rushState.on) this.rush(limit / 1000 + 0.5);
+    else rushState.until = Math.max(rushState.until, t0 + limit + 500);
     return new Promise((resolve) => {
       const check = () => {
+        const el = performance.now() - t0;
+        if (el < limit && frame() - f0 < 2 && el < 400) {
+          setTimeout(check, 40);
+          return;
+        }
         let n = 0;
         try {
           n = Math.max(wantedSets().length, pendingCount);
         } catch (_) {
           n = 0;
         }
-        if (n === 0 || performance.now() - t0 >= limit) resolve(n);
+        if (n === 0 || el >= limit) resolve(n);
         else setTimeout(check, 100);
       };
       check();
     });
+  },
+
+  /**
+   * invalidate(keyOrKeys?) → number of sets put back (diagnostics, tests): the generated sets
+   * (every one when omitted) return to their placeholder as if they had never been made — CPU
+   * pixels and GPU copy are dropped; they are generated again when something draws them (or by
+   * complete / completeNear / whenReady).
+   * @param {string|string[]} [keys]
+   */
+  invalidate(keys) {
+    const list = keys === undefined ? Array.from(sets.keys()) : Array.isArray(keys) ? keys : [keys];
+    let n = 0;
+    for (const k of list) {
+      const s = sets.get(canonical(k));
+      if (!s || s.fallback || s._gen || !s.generated) continue;
+      for (const t of mapsOf(s)) {
+        if (!textureState(t)) continue;
+        releaseTexture(t);
+        // (the stand-in image becomes the texture again; every user re-uploads it)
+        restoreTexture(t, t.source.data, true);
+      }
+      s.generated = false;
+      s.bound = false;
+      s.bytes = 0;
+      n++;
+    }
+    return n;
   },
 
   /**
@@ -1309,10 +1405,16 @@ export const textures = registerSystem({
 
   update() {
     const now = performance.now();
-    if (rushUntil > 0 && now >= rushNext) rushStep(now);
     if (now - lastTrim < 1000) return;
     lastTrim = now;
     this.trim(false);
+  },
+
+  /** the rush looks at the scene after every system's update(): what they built is in it */
+  lateUpdate() {
+    if (!rushState.on) return;
+    const now = performance.now();
+    if (now >= rushState.next) rushStep(now);
   },
 });
 

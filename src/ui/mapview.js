@@ -944,15 +944,15 @@ function fastTravel(poi) {
       const fx = Number.isFinite(poi.yaw) ? Math.sin(poi.yaw) * 3 : 0;
       const fz = Number.isFinite(poi.yaw) ? Math.cos(poi.yaw) * 3 : 0;
       p.teleport(poi.x + fx, NaN, poi.z + fz, Number.isFinite(poi.yaw) ? poi.yaw : yaw);
-      if (G.chunks && typeof G.chunks.ensureLoadedAround === 'function') {
-        try {
-          G.chunks.ensureLoadedAround(p.pos);
-        } catch (_) {
-          /* best effort */
-        }
-      }
       G.events.emit('fasttravel:done', { poi });
-      return ui.fade(false, 0.45);
+      // (teleport() loaded the surroundings; lazy texture sets that did not fit into its budget
+      // finish behind the fade: at most 2.5 s more)
+      const tex = G.textures;
+      if (!tex || !tex.lazy || typeof tex.settled !== 'function') return ui.fade(false, 0.45);
+      return tex
+        .settled(2.5)
+        .catch(() => 0)
+        .then(() => ui.fade(false, 0.45));
     })
     .then(() => ui.banner(poi.name || 'セーフハウス', districtName(poi.x, poi.z), { style: 'area', duration: 2.5 }))
     .catch(() => {});

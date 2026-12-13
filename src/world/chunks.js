@@ -48,12 +48,14 @@ const LOOKAHEAD_MAX = 700;
 const LOOKAHEAD_PHYS_MAX = 260;
 
 /**
- * textures on arrival (lazy texture sets, see G.textures.completeNear): the sets drawn within
- * `radius` metres of the arrival point are generated before ensureLoadedAround returns, for
- * at most `nearMs` of wall-clock time; farther ones only while less than `ms` has passed. The rest
- * follows through the frame loop on a raised job budget for `rush` seconds. (G.chunks.arrival)
+ * textures on arrival (lazy texture sets, see G.textures.completeNear / rush): the sets drawn
+ * within `radius` metres of the arrival point are generated before ensureLoadedAround returns,
+ * for at most `nearMs` of wall-clock time; farther ones only while less than `ms` has passed. The
+ * rest follows through the frame loop on a raised job budget for `rush` seconds; near sets of
+ * objects that appear in the first frames are finished before those frames are drawn (at most
+ * `frameMs` in total). (G.chunks.arrival)
  */
-const arrival = { radius: 80, ms: 700, nearMs: 1400, rush: 5 };
+const arrival = { radius: 80, ms: 700, nearMs: 1300, frameMs: 350, rush: 5 };
 
 /** @type {Map<number, any>} */
 const chunks = new Map();
@@ -324,7 +326,7 @@ function arriveTextures(x, z) {
   if (!G.ready || !T || !T.lazy || typeof T.completeNear !== 'function') return;
   try {
     if (arrival.ms > 0 || arrival.nearMs > 0) T.completeNear(x, z, arrival.radius, arrival.ms, arrival.nearMs);
-    if (arrival.rush > 0 && T.rush) T.rush(arrival.rush);
+    if (arrival.rush > 0 && T.rush) T.rush(arrival.rush, { x, z, radius: arrival.radius, ms: arrival.frameMs });
   } catch (err) {
     reportError(err, 'chunks', 'arriveTextures');
   }
@@ -711,11 +713,13 @@ export const chunksSystem = registerSystem({
   },
 
   /**
-   * arrival → {radius (m), ms, nearMs, rush (s)}: the texture budget of ensureLoadedAround in
-   * the real game (lazy texture sets): sets drawn within `radius` of the arrival point are
-   * generated before it returns (at most `nearMs` of wall-clock time), farther ones while less
-   * than `ms` has passed; the rest follows in the frame loop (G.textures.rush for `rush` s).
-   * Writable (tuning, tests); ms = nearMs = 0 turns the synchronous part off.
+   * arrival → {radius (m), ms, nearMs, frameMs, rush (s)}: the texture budget of
+   * ensureLoadedAround in the real game (lazy texture sets): sets drawn within `radius` of the
+   * arrival point are generated before it returns (at most `nearMs` of wall-clock time), farther
+   * ones while less than `ms` has passed; the rest follows in the frame loop (G.textures.rush for
+   * `rush` s; near sets of objects that appear in the first three frames: at most `frameMs`
+   * before those frames are drawn). Writable (tuning, tests); ms = nearMs = 0 turns the
+   * synchronous part off.
    */
   arrival,
 
@@ -728,6 +732,12 @@ export const chunksSystem = registerSystem({
    * placeholder surfaces near the player.
    */
   ensureLoadedAround(x, z) {
+    // (a position object is accepted: ensureLoadedAround(player.pos))
+    if (x && typeof x === 'object') {
+      z = x.z;
+      x = x.x;
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     readNatural();
     pin = { x, z, nx: natural.x, nz: natural.z };
     focus.x = x;

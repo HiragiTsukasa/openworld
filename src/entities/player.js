@@ -52,6 +52,27 @@ function jackRefused(p) {
   if (G.audio) G.audio.play('ui_error', { volume: 0.5 });
 }
 
+/**
+ * fades the screen in after a teleport / respawn — in the real game once the arrival scene shows no
+ * placeholder texture any more (G.textures.settled: lazy texture sets finish behind the fade, at
+ * most 2.5 s; the player stands still meanwhile) → Promise
+ * @param {number} seconds
+ */
+function fadeInSettled(seconds) {
+  const ui = G.ui;
+  if (!ui || !ui.fade) return Promise.resolve();
+  const tex = G.textures;
+  if (!tex || !tex.lazy || typeof tex.settled !== 'function') return Promise.resolve(ui.fade(false, seconds));
+  S.inputBlock = Math.max(S.inputBlock, 3);
+  return tex
+    .settled(2.5)
+    .catch(() => 0)
+    .then(() => {
+      S.inputBlock = Math.min(S.inputBlock, 0.3);
+      return ui.fade(false, seconds);
+    });
+}
+
 const EMOTES = [
   { id: 'wave', label: '手を振る', icon: 'hand' },
   { id: 'cheer', label: '喜ぶ', icon: 'star' },
@@ -423,7 +444,7 @@ export const player = registerSystem({
       S.inputBlock = Math.max(S.inputBlock, 0.8);
       return G.ui.fade(true, 0.25).then(() => {
         this.teleport(x, y, z, yaw);
-        return G.ui.fade(false, 0.45);
+        return fadeInSettled(0.45);
       });
     }
     if (!Number.isFinite(x) || !Number.isFinite(z)) {
@@ -961,7 +982,7 @@ export const player = registerSystem({
           const fee = chargeFlowPenalty('hospital', G.police ? G.police.level | 0 : 0);
           if (G.police && G.police.clear) G.police.clear();
           this.respawn();
-          if (ui && ui.fade) ui.fade(false, 0.7);
+          fadeInSettled(0.7);
           if (fee > 0 && ui && ui.notify) ui.notify('治療費 ¥' + fee.toLocaleString('ja-JP') + ' を支払った', { type: 'money', icon: 'medkit', sub: '保険適用後の実費' });
         }
         break;
@@ -985,7 +1006,7 @@ export const player = registerSystem({
           S.bustLevel = 0;
           if (G.police && G.police.clear) G.police.clear();
           this.respawn();
-          if (ui && ui.fade) ui.fade(false, 0.7);
+          fadeInSettled(0.7);
           if (fine > 0 && ui && ui.notify) ui.notify('罰金 ¥' + fine.toLocaleString('ja-JP') + ' を支払った', { type: 'money', icon: 'police' });
         }
         break;
