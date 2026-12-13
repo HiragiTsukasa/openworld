@@ -110,7 +110,8 @@ fast travel — therefore ends with the arrival sequence (lazy mode only, budget
 `G.chunks.arrival`):
 
 1. `completeNear(x, z, radius, maxMs, nearMs)`: the sets the loaded scene draws are generated
-   synchronously, nearest first, and uploaded at once.
+   synchronously, nearest first. Those used within 120 m of the arrival point are uploaded at
+   once, also when their object is behind the camera.
 2. `rush(seconds, at)`: the frame loop takes over what is left and what appears in the next
    frames.
 3. Fades wait: `teleport(); await G.textures.settled(); G.ui.fade(false)`.
@@ -119,7 +120,7 @@ fast travel — therefore ends with the arrival sequence (lazy mode only, budget
 |---|---|
 | `completeNear(x, z, radius = 80, maxMs = Infinity, nearMs = maxMs)` | number of sets finished. Distance of a set = horizontal distance from (x, z) to the bounds of the nearest visible scene object that uses it. Sets within `radius` get up to `nearMs` of wall-clock time in total, the others only run while less than `maxMs` has passed; whatever is cut off continues as a `tex:<key>` job. 0 outside lazy mode |
 | `wanted(x = 0, z = 0)` | `[{key, dist}]`: what `completeNear(x, z)` would make, in its order (diagnostics) |
-| `rush(seconds = 5, at?)` | for up to `seconds`: every set the scene draws is queued whether its placeholder was drawn or not and uploaded when done; while sets are missing the job budget is raised with `G.jobs.boost('tex', 10 ms on touch / 12 ms)`. The scene is looked at after the updates of each of the first three frames (`lateUpdate`), then five times per second. `at = {x, z, radius, ms}`: near sets that turn up in those first three frames are finished before the frame is drawn (at most `ms` in total). Ends when nothing is left, not before 1.5 s |
+| `rush(seconds = 5, at?)` | for up to `seconds`: every set the scene draws is queued whether its placeholder was drawn or not (and uploaded when done if it is used within 120 m); while sets are missing the job budget is raised with `G.jobs.boost('tex', 10 ms on touch / 12 ms)`. The scene is looked at after the updates of each of the first three frames (`lateUpdate`), then five times per second. `at = {x, z, radius, ms}`: near sets that turn up in those first three frames are finished before the frame is drawn (at most `ms` in total). Ends when nothing is left, not before 1.5 s |
 | `rushing` | `true` while a rush is on |
 | `settled(maxSeconds = 2.5)` | `Promise<number>`: resolved when `visiblePending() === 0` and no key is generating (checked after two frames at the earliest), or after `maxSeconds`, with the number of sets still missing. Keeps a rush going. Resolves at once with 0 outside lazy mode, so callers need no mode check |
 | `invalidate(keys?)` | puts generated sets back to their placeholder (CPU pixels and GPU copy dropped) — tests and diagnostics; returns how many |
@@ -127,6 +128,15 @@ fast travel — therefore ends with the arrival sequence (lazy mode only, budget
 A placeholder that is drawn without a jump (an object that appears in an already loaded scene)
 starts a 3 s rush by itself, so the rest of the scene's sets are queued before they are drawn and
 the raised budget applies.
+
+**The 120 m rule.** Pixels that no frame uploaded are dropped after about 3 s (`trim()`), and the
+set would be generated a second time, behind its placeholder, when the camera turns to it. Within
+120 m of the player a generated set is therefore uploaded ahead of its first draw (arrival, rush,
+start of the game), and a set that lost its pixels before any upload counts as missing again
+(`visiblePending()`, `wanted()`, `completeNear()`, `rush()`). Farther away a texture goes to the
+GPU with its first draw, as before: the sets of objects hundreds of metres behind the camera would
+cost 5–10 MB of texture memory per place. `G.textures.lastArrival` = `{ms, walkMs, uploadMs,
+uploads, wanted, near, made, cut}` describes the last `completeNear()` (diagnostics).
 
 Callers of `ensureLoadedAround` get steps 1 and 2 for free. A caller that fades the screen
 around the jump should add step 3 (`G.player.teleport(x, y, z, yaw, {fade: true})`, the hospital /
