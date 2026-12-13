@@ -9,6 +9,19 @@
 
 import * as THREE from 'three';
 
+/**
+ * Shell buckets (LOD1 shells, far skyline) are stored compactly, 27 instead of 60 bytes per vertex:
+ *   position  Int16 normalized, chunk-local metres / SHELL_POS_SCALE (3 cm steps; the mesh / batch
+ *             instance matrix carries the scale)
+ *   normal    Int8 normalized
+ *   color     Uint16 normalized, linear RGB / SHELL_COL_SCALE (lit bands exceed 1)
+ *   aWin      Float32 (u in bays, v in floors)
+ *   aWinC     Int16 (material code, chunk key | -1)
+ * (no uv: the shell material is not textured)
+ */
+export const SHELL_POS_SCALE = 1024;
+export const SHELL_COL_SCALE = 2;
+
 export class Bucket {
   /**
    * @param {string} key material slot name
@@ -81,16 +94,60 @@ export class Bucket {
   /** toGeometry() → BufferGeometry (exact-size copies) or null when empty */
   toGeometry() {
     if (this.inum === 0) return null;
+    if (this.hasWin) return this.toShellGeometry();
     const g = new THREE.BufferGeometry();
     const vn = this.vn;
     g.setAttribute('position', new THREE.BufferAttribute(this.pos.slice(0, vn * 3), 3));
     g.setAttribute('normal', new THREE.BufferAttribute(this.nrm.slice(0, vn * 3), 3));
     g.setAttribute('uv', new THREE.BufferAttribute(this.uv.slice(0, vn * 2), 2));
     g.setAttribute('color', new THREE.BufferAttribute(this.col.slice(0, vn * 3), 3));
-    if (this.hasWin) g.setAttribute('aWin', new THREE.BufferAttribute(this.win.slice(0, vn * 4), 4));
     const idx = vn < 65536 ? new Uint16Array(this.inum) : new Uint32Array(this.inum);
     idx.set(this.idx.subarray(0, this.inum));
     g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.computeBoundingSphere();
+    g.computeBoundingBox();
+    return g;
+  }
+
+  /** compact shell layout (see SHELL_POS_SCALE); positions are in units of SHELL_POS_SCALE metres */
+  toShellGeometry() {
+    const g = new THREE.BufferGeometry();
+    const vn = this.vn;
+    const n3 = vn * 3;
+    const pos = new Int16Array(n3);
+    const nrm = new Int8Array(n3);
+    const col = new Uint16Array(n3);
+    const P = this.pos;
+    const N = this.nrm;
+    const C = this.col;
+    const ps = 32767 / SHELL_POS_SCALE;
+    const cs = 65535 / SHELL_COL_SCALE;
+    for (let k = 0; k < n3; k++) {
+      let v = Math.round(P[k] * ps);
+      pos[k] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+      v = N[k];
+      nrm[k] = v >= 1 ? 127 : v <= -1 ? -127 : Math.round(v * 127);
+      v = C[k] * cs;
+      col[k] = v >= 65535 ? 65535 : v > 0 ? Math.round(v) : 0;
+    }
+    const uv = new Float32Array(vn * 2);
+    const code = new Int16Array(vn * 2);
+    const W = this.win;
+    for (let i = 0; i < vn; i++) {
+      uv[i * 2] = W[i * 4];
+      uv[i * 2 + 1] = W[i * 4 + 1];
+      code[i * 2] = W[i * 4 + 2];
+      code[i * 2 + 1] = W[i * 4 + 3];
+    }
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3, true));
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3, true));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3, true));
+    g.setAttribute('aWin', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('aWinC', new THREE.BufferAttribute(code, 2));
+    const idx = vn < 65536 ? new Uint16Array(this.inum) : new Uint32Array(this.inum);
+    idx.set(this.idx.subarray(0, this.inum));
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    // (normalized attributes: the bounds come out in units of SHELL_POS_SCALE, like the vertices)
     g.computeBoundingSphere();
     g.computeBoundingBox();
     return g;

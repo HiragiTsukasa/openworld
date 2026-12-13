@@ -100,6 +100,8 @@ function parseFlags() {
     time: null,
     /** ?weather=name */
     weather: null,
+    /** ?geokeep=1 — keep the CPU copies of static geometry (debugging; see core/geomem.js) */
+    geokeep: false,
   };
   try {
     const p = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
@@ -122,6 +124,7 @@ function parseFlags() {
       if (Number.isFinite(h)) f.time = h;
     }
     if (p.has('weather')) f.weather = String(p.get('weather'));
+    f.geokeep = p.get('geokeep') === '1';
   } catch (_) {
     /* sandboxed / no location: production never needs URL params */
   }

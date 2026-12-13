@@ -48,6 +48,12 @@ export class MeshBuf {
     this.b = 1;
     this.md = 0;
     this.ml = 0;
+    /** vertex count the buffer was last welded at (weld() is idempotent) */
+    this.welded = -1;
+    /** scratch of build(): packed normals / colours / morph */
+    this.qn = null;
+    this.qc = null;
+    this.qm = null;
   }
 
   color(r, g, b) {
@@ -129,28 +135,128 @@ export class MeshBuf {
     this.icount = 0;
     this.r = this.g = this.b = 1;
     this.md = this.ml = 0;
+    this.welded = -1;
   }
 
   /**
-   * → BufferGeometry (null when empty). `view`: the attributes are views into this buffer (no
-   * copies; valid until the next reset — for handing straight to a BatchedMesh, which copies)
+   * weld() — merges vertices whose attributes are all bit-identical (draped polygons are clipped
+   * per lattice triangle, so neighbouring pieces repeat their shared corners: ≈ 3.6× on asphalt,
+   * 2.2× on sidewalks) and remaps the indices. In place; the triangle order is untouched.
+   */
+  weld() {
+    const n = this.count;
+    if (n < 3 || this.welded === n) return;
+    const P = new Uint32Array(this.p.buffer, 0, n * 3);
+    const N = new Uint32Array(this.n.buffer, 0, n * 3);
+    const C = new Uint32Array(this.c.buffer, 0, n * 3);
+    const U = new Uint32Array(this.uv.buffer, 0, n * 2);
+    const M = new Uint32Array(this.m.buffer, 0, n * 2);
+    let size = 1024;
+    while (size < n * 2) size <<= 1;
+    if (!WELD.table || WELD.table.length < size) WELD.table = new Int32Array(size);
+    if (!WELD.remap || WELD.remap.length < n) WELD.remap = new Uint32Array(Math.max(n, 4096) * 2);
+    const table = WELD.table;
+    const remap = WELD.remap;
+    table.fill(-1, 0, size);
+    const mask = size - 1;
+    let m = 0;
+    for (let i = 0; i < n; i++) {
+      const a = i * 3;
+      const b = i * 2;
+      const p0 = P[a], p1 = P[a + 1], p2 = P[a + 2], u0 = U[b], u1 = U[b + 1];
+      let h = Math.imul(p0, 0x9e3779b1) ^ Math.imul(p1, 0x85ebca6b) ^ Math.imul(p2, 0xc2b2ae35) ^ Math.imul(u0, 0x27d4eb2f) ^ Math.imul(u1, 0x165667b1);
+      h ^= h >>> 15;
+      let slot = h & mask;
+      for (;;) {
+        const j = table[slot];
+        if (j < 0) {
+          table[slot] = m;
+          if (m !== i) {
+            const c = m * 3;
+            const d = m * 2;
+            P[c] = p0; P[c + 1] = p1; P[c + 2] = p2;
+            N[c] = N[a]; N[c + 1] = N[a + 1]; N[c + 2] = N[a + 2];
+            C[c] = C[a]; C[c + 1] = C[a + 1]; C[c + 2] = C[a + 2];
+            U[d] = u0; U[d + 1] = u1;
+            M[d] = M[b]; M[d + 1] = M[b + 1];
+          }
+          remap[i] = m++;
+          break;
+        }
+        const c = j * 3;
+        const d = j * 2;
+        if (P[c] === p0 && P[c + 1] === p1 && P[c + 2] === p2 && U[d] === u0 && U[d + 1] === u1 &&
+          N[c] === N[a] && N[c + 1] === N[a + 1] && N[c + 2] === N[a + 2] &&
+          C[c] === C[a] && C[c + 1] === C[a + 1] && C[c + 2] === C[a + 2] && M[d] === M[b] && M[d + 1] === M[b + 1]) {
+          remap[i] = j;
+          break;
+        }
+        slot = (slot + 1) & mask;
+      }
+    }
+    if (m < n) {
+      const I = this.i;
+      for (let k = 0, e = this.icount; k < e; k++) I[k] = remap[I[k]];
+      this.count = m;
+    }
+    this.welded = this.count;
+  }
+
+  /**
+   * → BufferGeometry (null when empty), welded, in the compact batch layout (33 instead of 44
+   * bytes per vertex): position Float32, normal Int8 normalized, uv Float32, color and morph
+   * half floats (Float16BufferAttribute). `view`: the attributes are views into scratch arrays of
+   * this buffer (no copies; valid until the next reset / build — for handing straight to a
+   * BatchedMesh, which copies).
    */
   build(view = false) {
     if (this.icount === 0) return null;
+    this.weld();
     const n = this.count;
+    const n3 = n * 3;
+    const n2 = n * 2;
+    if (!this.qn || this.qn.length < n3) {
+      const cap = Math.max(n, 256) * 2;
+      this.qn = new Int8Array(cap * 3);
+      this.qc = new Uint16Array(cap * 3);
+      this.qm = new Uint16Array(cap * 2);
+    }
+    const qn = this.qn;
+    const qc = this.qc;
+    const qm = this.qm;
+    const N = this.n;
+    const C = this.c;
+    const M = this.m;
+    const half = THREE.DataUtils.toHalfFloat;
+    for (let k = 0; k < n3; k++) {
+      const v = N[k];
+      qn[k] = v >= 1 ? 127 : v <= -1 ? -127 : Math.round(v * 127);
+      qc[k] = half(C[k]);
+    }
+    for (let k = 0; k < n2; k++) qm[k] = half(M[k]);
     const geo = new THREE.BufferGeometry();
     const cut = view ? (a, k) => a.subarray(0, k) : (a, k) => a.slice(0, k);
-    geo.setAttribute('position', new THREE.BufferAttribute(cut(this.p, n * 3), 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(cut(this.n, n * 3), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(cut(this.uv, n * 2), 2));
-    geo.setAttribute('color', new THREE.BufferAttribute(cut(this.c, n * 3), 3));
-    geo.setAttribute('morph', new THREE.BufferAttribute(cut(this.m, n * 2), 2));
+    geo.setAttribute('position', new THREE.BufferAttribute(cut(this.p, n3), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(cut(qn, n3), 3, true));
+    geo.setAttribute('uv', new THREE.BufferAttribute(cut(this.uv, n2), 2));
+    geo.setAttribute('color', halfAttribute(cut(qc, n3), 3));
+    geo.setAttribute('morph', halfAttribute(cut(qm, n2), 2));
     const idx = view ? this.i.subarray(0, this.icount) : n > 65535 ? this.i.slice(0, this.icount) : Uint16Array.from(this.i.subarray(0, this.icount));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
     return geo;
   }
+}
+
+/** shared scratch of MeshBuf.weld (hash table, index remap) */
+const WELD = { table: null, remap: null };
+
+/** half-float attribute over an existing Uint16Array of half bits (no copy, no conversion) */
+function halfAttribute(bits, itemSize) {
+  const a = new THREE.BufferAttribute(bits, itemSize);
+  a.isFloat16BufferAttribute = true;
+  return a;
 }
 
 /** collision triangle soup (positions relative to an origin, for one Rapier trimesh) */

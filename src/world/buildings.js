@@ -16,10 +16,11 @@ import * as THREE from 'three';
 import { G, registerSystem, reportError } from '../core/game.js';
 import { CONFIG } from '../core/config.js';
 import { RNG } from '../core/rng.js';
-import { Bucket, Builder, glowGeometry } from './bld_geom.js';
+import { Bucket, Builder, glowGeometry, SHELL_POS_SCALE } from './bld_geom.js';
 import { SignAtlas } from './bld_atlas.js';
 import { planLot } from './bld_plan.js';
 import { detailBuilding, detailOpen } from './bld_detail.js';
+import { releaseOnUpload } from '../core/geomem.js';
 import { shellBuilding, warningLights, createShellMaterial, createShellUniforms } from './bld_lod.js';
 import { LANDMARK_POI_TYPES, isLandmarkLot, districtStyle, FACADE_KEYS, FACADE_DEFAULTS, facadeKind } from './bld_shared.js';
 
@@ -67,6 +68,8 @@ let spill = null; // {mesh, geo, cap} global street light-spill mesh (night)
 let spillDirty = true;
 let spillT = 0;
 let spillLUT = null; // atlas colour lookup (SPILL_LUT² RGBA)
+
+const KEEP_POSITION = ['position'];
 
 function chunkKeyOf(x, z) {
   const cx = Math.floor((x + HALF) / CHUNK);
@@ -530,8 +533,10 @@ function setMask(key, on) {
   if (id !== undefined) farBatch.setVisibleAt(id, !on);
 }
 
-function addMesh(chunk, list, geo, mat, shadow) {
+function addMesh(chunk, list, geo, mat, shadow, keep) {
   if (!geo) return null;
+  // static merged geometry: the CPU copy goes once it is on the GPU (`keep`: attributes edited later)
+  releaseOnUpload(geo, keep);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(chunk.x0, 0, chunk.z0);
   mesh.matrixAutoUpdate = false;
@@ -666,7 +671,8 @@ function* buildLOD0(chunk, d) {
     addMesh(chunk, out.meshes, set.tile.toGeometry(), mats.tile, true);
     addMesh(chunk, out.meshes, set.metal.toGeometry(), mats.metal, true);
     // glass first: pane vertex indices (v0) stay valid inside the merged geometry
-    out.glassMesh = addMesh(chunk, out.meshes, glowGeometry([set.glass, set.sign, set.neon], [2, 0, 1]), mats.sign, false);
+    // (breaking a pane collapses its vertices: the positions stay on the CPU)
+    out.glassMesh = addMesh(chunk, out.meshes, glowGeometry([set.glass, set.sign, set.neon], [2, 0, 1]), mats.sign, false, KEEP_POSITION);
     for (const p of out.panes) p.mesh = out.glassMesh;
     try {
       out.spill = collectSpill(set, chunk);
@@ -703,7 +709,12 @@ function* buildLOD1(chunk, d) {
       }
     }
     const m = addMesh(chunk, out.meshes, set.shell.toGeometry(), mats.shell, false);
-    if (m) m.receiveShadow = false;
+    if (m) {
+      m.receiveShadow = false;
+      // compact shell vertices are in units of SHELL_POS_SCALE metres
+      m.scale.setScalar(SHELL_POS_SCALE);
+      m.updateMatrix();
+    }
   } finally {
     releaseSet(set);
   }
@@ -1286,13 +1297,15 @@ function* buildFar() {
     for (let i = 0; i < parts.length; i++) {
       const pt = parts[i];
       const id = batch.addInstance(batch.addGeometry(pt.geo));
-      batch.setMatrixAt(id, m4.makeTranslation(pt.ox, 0, pt.oz));
+      batch.setMatrixAt(id, m4.makeScale(SHELL_POS_SCALE, SHELL_POS_SCALE, SHELL_POS_SCALE).setPosition(pt.ox, 0, pt.oz));
       farInst.set(pt.key, id);
       if (shellU && shellU.maskData[pt.key] > 0) batch.setVisibleAt(id, false);
       pt.geo.dispose();
       parts[i] = null;
       if ((i & 63) === 63) yield;
     }
+    // the batch is complete and never edited (chunks are shown / hidden per instance)
+    releaseOnUpload(batch.geometry, null, false);
     farGroup.add(batch);
     farMeshes.push(batch);
     farBatch = batch;

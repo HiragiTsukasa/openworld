@@ -1,7 +1,8 @@
 // MUGEN CITY — buildings: LOD1 shells, far skyline and their shared procedural-window material
 // (pure helper, no system).
 //
-// Shell vertices carry aWin = (u, v, code, chunkKey):
+// Shell vertices carry aWin = (u, v) and aWinC = (code, chunkKey) (compact layout: bld_geom.js
+// Bucket.toShellGeometry; vertex colours are stored / SHELL_COL_SCALE):
 //   code 0..23  facade id: procedural windows (u in bays, v in floors), base colour from the
 //               uFacCol uniform table (texture averages) × vertex tint
 //   30 plain wall (vertex colour)   31 roof (vertex colour)   32 lit band (emissive at night)
@@ -11,6 +12,7 @@
 
 import * as THREE from 'three';
 import { FACADE_KEYS, FACADE_KINDS, FACADE_WINSTYLE, FACADE_AVG, facadeKind, tintOf, craneMastX } from './bld_shared.js';
+import { SHELL_COL_SCALE } from './bld_geom.js';
 
 export const CODE_PLAIN = 30;
 export const CODE_ROOF = 31;
@@ -162,21 +164,24 @@ export function createShellMaterial(U) {
     sh.uniforms.uWinCool = U.uWinCool;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
-attribute vec4 aWin;
+attribute vec2 aWin;
+attribute vec2 aWinC;
 uniform sampler2D uMask;
 uniform vec3 uFacCol[24];
 uniform float uFacWin[24];
 varying vec4 vWin;
 varying vec3 vBase;
 varying float vStyle;`)
+      .replace('#include <color_vertex>', `#include <color_vertex>
+vColor *= ${SHELL_COL_SCALE.toFixed(1)};`)
       .replace('#include <project_vertex>', `#include <project_vertex>
-vWin = aWin;
-int bCode = int(aWin.z + 0.5);
+vWin = vec4(aWin, aWinC);
+int bCode = int(aWinC.x + 0.5);
 vBase = vec3(1.0);
 vStyle = 0.0;
 if (bCode < 24) { vBase = uFacCol[bCode]; vStyle = uFacWin[bCode]; }
-if (aWin.w > -0.5) {
-  int ck = int(aWin.w + 0.5);
+if (aWinC.y > -0.5) {
+  int ck = int(aWinC.y + 0.5);
   float hidden = texelFetch(uMask, ivec2(ck - (ck / 64) * 64, ck / 64), 0).r;
   if (hidden > 0.5) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
 }`);
@@ -238,7 +243,7 @@ roughnessFactor = mix(roughnessFactor, 0.12, bWin);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += bLitCol * bLit;`);
   };
-  mat.customProgramCacheKey = () => 'buildings-shell-v1';
+  mat.customProgramCacheKey = () => 'buildings-shell-v2';
   return mat;
 }
 

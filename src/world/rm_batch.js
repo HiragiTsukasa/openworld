@@ -6,7 +6,8 @@
 // full re-upload, a hitch) when the live data would fill more than COMPACT_FILL of it. Start
 // sizes come from the owner (measured steady state per quality, roadmesh.js) so that a session
 // rarely grows at all; memory stays bounded by what is loaded. All geometries must share one
-// attribute set (see rm_geo.MeshBuf).
+// attribute set (see rm_geo.MeshBuf: normals arrive as normalized Int8, colours / morph as half
+// floats — BatchedMesh clones the array types but not the half-float flag, which is restored here).
 
 import * as THREE from 'three';
 
@@ -14,13 +15,17 @@ import * as THREE from 'three';
 const COMPACT_FILL = 0.88;
 /** growth factor when compaction cannot make enough room */
 const GROW = 1.25;
+/** a grown pool shrinks when the live data fills less than this share ... */
+const SHRINK_FILL = 0.4;
+/** ... to this multiple of the live data (never below its start size) */
+const SHRINK_ROOM = 1.6;
 
 export class VarBatch {
   /**
    * @param {string} name
    * @param {THREE.Material} material
    * @param {THREE.Object3D} parent
-   * @param {{verts?: number, indices?: number, instances?: number, castShadow?: boolean, receiveShadow?: boolean, renderOrder?: number, packNormals?: boolean}} opts
+   * @param {{verts?: number, indices?: number, instances?: number, castShadow?: boolean, receiveShadow?: boolean, renderOrder?: number}} opts
    */
   constructor(name, material, parent, opts = {}) {
     this.name = name;
@@ -28,13 +33,16 @@ export class VarBatch {
     this.parent = parent;
     this.maxVerts = opts.verts || 32768;
     this.maxIndices = opts.indices || this.maxVerts * 2;
+    /** start capacity: a pool that had to grow shrinks back towards it (see remove) */
+    this.baseVerts = this.maxVerts;
+    this.baseIndices = this.maxIndices;
+    this.shrinks = 0;
     this.maxInstances = opts.instances || 64;
     this.castShadow = !!opts.castShadow;
     this.receiveShadow = opts.receiveShadow !== false;
     this.renderOrder = opts.renderOrder || 0;
-    /** store normals as normalized Int8 (unit vectors; 9 bytes less per vertex) */
-    this.packNormals = opts.packNormals !== false;
-    this._nScratch = null;
+    /** names of the half-float attributes (from the first geometry) */
+    this._half = null;
     this.mesh = null;
     this.live = 0;
     this.usedVerts = 0;
@@ -88,6 +96,7 @@ export class VarBatch {
         const v = Math.ceil(Math.max(this.maxVerts * GROW, needV * 1.15));
         const i = Math.ceil(Math.max(this.maxIndices * GROW, needI * 1.15));
         mesh.setGeometrySize(v, i);
+        this._flagHalf();
         this.maxVerts = v;
         this.maxIndices = i;
         this.grows++;
@@ -97,14 +106,16 @@ export class VarBatch {
       this.maxInstances = Math.ceil(this.maxInstances * 1.5) + 8;
       mesh.setInstanceCount(this.maxInstances);
     }
-    const origNormal = this.packNormals ? this._packNormals(geo) : null;
     let gid;
     try {
       gid = mesh.addGeometry(geo, nv, ni);
     } catch (_) {
       return null;
-    } finally {
-      if (origNormal) geo.setAttribute('normal', origNormal);
+    }
+    if (!this._half) {
+      this._half = [];
+      for (const name in geo.attributes) if (geo.attributes[name].isFloat16BufferAttribute) this._half.push(name);
+      this._flagHalf();
     }
     const iid = mesh.addInstance(gid);
     this.live++;
@@ -113,23 +124,14 @@ export class VarBatch {
     return { gid, iid, verts: nv, indices: ni };
   }
 
-  /**
-   * swaps a Float32 normal attribute for a normalized Int8 copy (scratch, reused) so that the
-   * batch stores 3 instead of 12 bytes per vertex normal → the original attribute | null
-   */
-  _packNormals(geo) {
-    const na = geo.attributes.normal;
-    if (!na || na.normalized || !(na.array instanceof Float32Array) || na.itemSize !== 3) return null;
-    const n = na.count * 3;
-    let s = this._nScratch;
-    if (!s || s.length < n) s = this._nScratch = new Int8Array(Math.ceil(n * 1.25));
-    const src = na.array;
-    for (let k = 0; k < n; k++) {
-      const v = src[k];
-      s[k] = v >= 1 ? 127 : v <= -1 ? -127 : Math.round(v * 127);
+  /** BatchedMesh builds its buffers as plain attributes: mark the half-float ones again */
+  _flagHalf() {
+    const g = this.mesh && this.mesh.geometry;
+    if (!g || !this._half) return;
+    for (let i = 0; i < this._half.length; i++) {
+      const a = g.attributes[this._half[i]];
+      if (a) a.isFloat16BufferAttribute = true;
     }
-    geo.setAttribute('normal', new THREE.BufferAttribute(s.subarray(0, n), 3, true));
-    return na;
   }
 
   remove(h) {
@@ -138,10 +140,40 @@ export class VarBatch {
     this.live--;
     this.usedVerts -= h.verts;
     this.usedIndices -= h.indices;
+    this._shrink();
+  }
+
+  /**
+   * A pool that grew for a transient peak gives the memory back once the live data fills less
+   * than SHRINK_FILL of it: compacts and reallocates at max(start size, live × SHRINK_ROOM)
+   * (CPU + GPU; one re-upload, in the unload job that freed the space).
+   */
+  _shrink() {
+    const mesh = this.mesh;
+    if (!mesh || (this.maxVerts <= this.baseVerts && this.maxIndices <= this.baseIndices)) return;
+    if (this.usedVerts > this.maxVerts * SHRINK_FILL || this.usedIndices > this.maxIndices * SHRINK_FILL) return;
+    const v = Math.max(this.baseVerts, Math.ceil(this.usedVerts * SHRINK_ROOM));
+    const i = Math.max(this.baseIndices, Math.ceil(this.usedIndices * SHRINK_ROOM));
+    if (v > this.maxVerts * 0.8 && i > this.maxIndices * 0.8) return;
+    try {
+      if (this.live === 0) {
+        if (typeof mesh._nextVertexStart === 'number') {
+          mesh._nextVertexStart = 0;
+          mesh._nextIndexStart = 0;
+        }
+      } else mesh.optimize();
+      mesh.setGeometrySize(Math.min(v, this.maxVerts), Math.min(i, this.maxIndices));
+    } catch (_) {
+      return;
+    }
+    this._flagHalf();
+    this.maxVerts = Math.min(v, this.maxVerts);
+    this.maxIndices = Math.min(i, this.maxIndices);
+    this.shrinks++;
   }
 
   stats() {
-    return { live: this.live, verts: this.usedVerts, indices: this.usedIndices, maxVerts: this.maxVerts, maxIndices: this.maxIndices, grows: this.grows, compactions: this.compactions };
+    return { live: this.live, verts: this.usedVerts, indices: this.usedIndices, maxVerts: this.maxVerts, maxIndices: this.maxIndices, grows: this.grows, compactions: this.compactions, shrinks: this.shrinks };
   }
 
   dispose() {
@@ -153,6 +185,5 @@ export class VarBatch {
     this.live = 0;
     this.usedVerts = 0;
     this.usedIndices = 0;
-    this._nScratch = null;
   }
 }

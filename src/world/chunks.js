@@ -264,6 +264,10 @@ function score(chunk) {
     // they go first, farthest first, so memory stays bounded at any speed
     return alive > capacity() ? 75 + Math.min(9, d / 2000) : 5 - Math.min(4, d / 4000);
   }
+  // near content far outside the rings (teleport, fast travel): release it before anything new is
+  // generated, so the old and the new neighbourhood never coexist (geometry pools, colliders and
+  // the JS heap peaked at twice a ring after every teleport and the pools kept that size)
+  if (chunk.lod === 0 && d > radii.lod0 + 2 * CHUNK) return 72;
   let s = want === 0 ? (chunk.wantPhysics ? 70 : 60) : want === 1 ? 40 : 20;
   // refining an already visible chunk matters less than a missing one
   if (chunk.lod >= 0 && chunk.lod > want) s -= 2;
