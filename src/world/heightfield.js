@@ -13,6 +13,7 @@
 import { CONFIG } from '../core/config.js';
 import { createNoise } from './wnoise.js';
 import * as I from './island.js';
+import { due } from './slice.js';
 
 const HALF = CONFIG.WORLD_HALF;
 const SIZE = CONFIG.WORLD_SIZE;
@@ -236,7 +237,7 @@ function* buildCoast() {
   }
   I.rasterPolys(mask, MN, MS, polys, 1);
   yield;
-  const sd = I.signedDistance(mask, MN, MS);
+  const sd = yield* I.signedDistanceSliced(mask, MN, MS);
   yield;
   // light blur to remove raster steps
   const tmp = new Float32Array(sd.length);
@@ -256,7 +257,8 @@ function* buildCoast() {
   const lake = I.smoothClosed(I.LAKE.outline, 30);
   state.lakeOutline = lake;
   I.rasterPolys(lmask, MN, MS, [lake], 1);
-  state.lake = I.signedDistance(lmask, MN, MS);
+  yield;
+  state.lake = yield* I.signedDistanceSliced(lmask, MN, MS);
   yield;
 }
 
@@ -346,7 +348,7 @@ function* buildRegions() {
       ch[CH.WET][o] = blobMax(x, z, I.WETLANDS);
       ch[CH.CITY][o] = 0;
     }
-    if ((iz & 15) === 15) yield;
+    if (due()) yield;
   }
   // city weight: distance-blurred inside of CITY_BOUNDS
   const cityMask = new Uint8Array(RN * RN);
@@ -662,7 +664,7 @@ function* carveRivers() {
           }
         }
       }
-      if ((i & 31) === 31) yield;
+      if (due()) yield;
     }
     for (let iz = iz0; iz <= iz1; iz++) {
       for (let ix = ix0; ix <= ix1; ix++) {
@@ -691,7 +693,7 @@ function* carveRivers() {
         }
         H[g] = h;
       }
-      if ((iz & 63) === 63) yield;
+      if (due()) yield;
     }
   }
 }
@@ -745,7 +747,7 @@ function* carveLake() {
         H[g] = h;
       }
     }
-    if ((iz & 31) === 31) yield;
+    if (due()) yield;
   }
   // channel from the lake edge to the dam axis
   const dx = Math.sin(D.yaw);
@@ -938,7 +940,7 @@ function* buildDistricts() {
       if (id === 255) id = voronoi(nature, wx, wz);
       grid[o] = id;
     }
-    if ((iz & 31) === 31) yield;
+    if (due()) yield;
   }
   state.district = grid;
 }
@@ -968,6 +970,7 @@ export function* prepare(seed) {
   yield* buildRegions();
   yield 0.1;
   buildCanyon();
+  yield;
 }
 
 /**
@@ -1001,6 +1004,9 @@ export function synthRows(out, o0, iz0, iz1, acc) {
  * rowLen)` may return a worker pool (hf_pool.js) that computes bands of rows in parallel; the
  * result is the same with or without it.
  */
+/** grid rows per step of the main-thread synthesis (a row = 2049 points; canyon rows cost most) */
+const STEP_ROWS = 1;
+
 export function* build(seed, makePool) {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const H = new Float32Array(GN * GN);
@@ -1030,7 +1036,7 @@ export function* build(seed, makePool) {
     }
   } else yield* prepare(seed);
   state.H = H;
-  // main synthesis pass (rows; yields every 8 rows)
+  // main synthesis pass (rows; yields every STEP_ROWS rows)
   const acc = { land: 0, maxH: -Infinity };
   if (pool) {
     try {
@@ -1052,9 +1058,9 @@ export function* build(seed, makePool) {
         part.maxH = -Infinity;
         let iz = r.a;
         let spent = 0;
-        for (; iz < r.b && !pool.isDone(i); iz += 8) {
+        for (; iz < r.b && !pool.isDone(i); iz += STEP_ROWS) {
           const t = clock();
-          synthRows(H, iz * GN, iz, Math.min(r.b, iz + 8), part);
+          synthRows(H, iz * GN, iz, Math.min(r.b, iz + STEP_ROWS), part);
           spent += clock() - t;
           yield 0.1 + 0.72 * (1 - pool.pending / nb);
         }
@@ -1075,18 +1081,21 @@ export function* build(seed, makePool) {
       pool.dispose();
     }
   } else {
-    for (let iz = 0; iz < GN; iz += 8) {
-      synthRows(H, iz * GN, iz, Math.min(GN, iz + 8), acc);
+    for (let iz = 0; iz < GN; iz += STEP_ROWS) {
+      synthRows(H, iz * GN, iz, Math.min(GN, iz + STEP_ROWS), acc);
       yield 0.1 + 0.72 * (iz / GN);
     }
   }
   const land = acc.land;
   const maxH = acc.maxH;
+  yield 0.83;
   buildRiverProfiles();
   yield 0.84;
   yield* carveLake();
   yield* carveRivers();
+  yield;
   buildPonds();
+  yield;
   carvePonds();
   yield 0.92;
   yield* buildDistricts();

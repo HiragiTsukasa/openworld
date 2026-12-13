@@ -14,6 +14,7 @@ import { CONFIG } from '../core/config.js';
 import * as HF from './heightfield.js';
 import * as I from './island.js';
 import * as S from './surface.js';
+import { due } from './slice.js';
 
 const SIZE = CONFIG.WORLD_SIZE;
 const HALF = CONFIG.WORLD_HALF;
@@ -118,7 +119,7 @@ export function createMap(opts) {
         col[o + 1] = g;
         col[o + 2] = b;
       }
-      if ((cz & 15) === 15) yield;
+      if (due()) yield;
     }
     colGrid = col;
     // ---- 1024² shading pass
@@ -220,12 +221,15 @@ export function createMap(opts) {
         data[o + 2] = b > 255 ? 255 : b;
         data[o + 3] = 255;
       }
-      if ((py & 31) === 31) yield;
+      if (due()) yield;
     }
+    yield;
     bctx.putImageData(img, 0, 0);
     built = true;
     yield;
-    redraw();
+    // (the overlays in slices too: thousands of lots and road strokes)
+    pending = redrawSliced();
+    yield* pending;
   }
 
   /**
@@ -380,7 +384,29 @@ export function createMap(opts) {
     ctx.restore();
   }
 
+  /** the time-sliced redraw in progress (build), or null */
+  let pending = null;
+
   function redraw() {
+    // (a sliced redraw under way is finished first: its canvas state must not leak into this one)
+    if (pending) {
+      const it = pending;
+      pending = null;
+      while (!it.next().done) {
+        /* drain */
+      }
+    }
+    const it = redrawSliced();
+    while (!it.next().done) {
+      /* drain */
+    }
+  }
+
+  /**
+   * the redraw as a generator (yields between layers and inside the built-in ones). A layer
+   * painter may be a generator function: it is resumed until done, here and in redraw().
+   */
+  function* redrawSliced() {
     if (!hasDom) return;
     if (!canvas) makeCanvas();
     const ctx = canvas.getContext('2d');
@@ -390,20 +416,27 @@ export function createMap(opts) {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(base, 0, 0, MAP, MAP);
+      yield;
       drawWater(ctx);
     } else {
       ctx.fillStyle = '#1b4e7a';
       ctx.fillRect(0, 0, MAP, MAP);
     }
-    for (let i = 0; i < layers.length; i++) {
+    const list = layers.slice();
+    for (let i = 0; i < list.length; i++) {
+      yield;
       ctx.save();
       try {
-        layers[i].draw(ctx, m);
+        const r = list[i].draw(ctx, m);
+        if (r && typeof r.next === 'function') {
+          while (!r.next().done) yield;
+        }
       } catch (err) {
-        if (typeof console !== 'undefined') console.warn('map layer ' + layers[i].name + ' failed', err);
+        if (typeof console !== 'undefined') console.warn('map layer ' + list[i].name + ' failed', err);
       }
       ctx.restore();
     }
+    pending = null;
   }
 
   function addLayer(name, draw, order) {
@@ -420,9 +453,10 @@ export function createMap(opts) {
 
   // ---- built-in layers ---------------------------------------------------------------------------
 
-  addLayer('lots', (ctx) => {
+  addLayer('lots', function* (ctx) {
     const lots = opts.lots();
     for (let i = 0; i < lots.length; i++) {
+      if ((i & 63) === 0 && due()) yield;
       const lot = lots[i];
       ctx.save();
       ctx.translate(m.px(lot.cx), m.py(lot.cz));
@@ -449,14 +483,28 @@ export function createMap(opts) {
   };
   const ROAD_ORDER = ['dirt', 'runway', 'taxiway', 'alley', 'street', 'rural', 'arterial', 'ramp', 'expressway'];
 
-  addLayer('roads', (ctx) => {
+  addLayer('roads', function* (ctx) {
     const net = opts.net();
     if (!net) return;
+    // (centre lines straight from the typed store: no point objects)
+    const st = net.store;
     const path = (seg) => {
-      const pts = seg.points;
       ctx.beginPath();
+      if (st) {
+        let q = st.pOff[seg.id];
+        const e = st.pOff[seg.id + 1];
+        ctx.moveTo(m.px(st.PX[q]), m.py(st.PZ[q]));
+        for (q++; q < e; q++) ctx.lineTo(m.px(st.PX[q]), m.py(st.PZ[q]));
+        return;
+      }
+      const pts = seg.points;
       ctx.moveTo(m.px(pts[0].x), m.py(pts[0].z));
       for (let k = 1; k < pts.length; k++) ctx.lineTo(m.px(pts[k].x), m.py(pts[k].z));
+    };
+    // (line state is set again after every pause: another painter may have run meanwhile)
+    const round = () => {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
     };
     const styleOf = (seg) => (seg.ramp && seg.type === 'expressway' ? 'ramp' : seg.type in ROAD_STYLE ? seg.type : 'street');
     const widthOf = (seg, st) => Math.max(st[1], seg.width * m.scale);
@@ -470,6 +518,10 @@ export function createMap(opts) {
       const st = ROAD_STYLE[k];
       if (!st[2]) continue;
       for (const seg of groups[k]) {
+        if (due()) {
+          yield;
+          round();
+        }
         path(seg);
         ctx.lineWidth = widthOf(seg, st) + (seg.bridge ? 2.6 : 1.4);
         ctx.strokeStyle = seg.bridge ? 'rgba(236,240,248,0.95)' : st[2];
@@ -480,6 +532,10 @@ export function createMap(opts) {
     for (const k of ROAD_ORDER) {
       const st = ROAD_STYLE[k];
       for (const seg of groups[k]) {
+        if (due()) {
+          yield;
+          round();
+        }
         path(seg);
         ctx.lineWidth = widthOf(seg, st);
         ctx.strokeStyle = seg.bridge && k !== 'expressway' && k !== 'ramp' ? '#c9ccd4' : st[0];

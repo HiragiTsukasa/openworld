@@ -24,6 +24,7 @@ import { registerTestSpots } from './testspots.js';
 import { CONFIG } from '../core/config.js';
 import { getRoadNet, corridorAt, CURB_H, ROAD_TYPES } from './roadnet.js';
 import { closestOnSeg, MinHeap } from './geo2d.js';
+import { due, nextTask, sliceStart } from './slice.js';
 
 const SIGNAL_GREEN = 14;
 const SIGNAL_YELLOW = 3;
@@ -309,7 +310,7 @@ function* buildHash(S) {
           }
         }
       }
-      if ((id & 1023) === 1023) yield;
+      if ((id & 63) === 63 && due()) yield;
     }
     if (pass === 0) {
       for (let i = 0; i < nx * nz; i++) start[i + 1] += start[i];
@@ -490,7 +491,7 @@ function* buildLanes() {
         list[index].left = index < list.length - 1 ? list[index + 1].id : null;
       }
     }
-    if ((si & 255) === 255) yield;
+    if (due()) yield;
   }
   LS = new PolySet(b, snapLane);
   LS.list = lanes;
@@ -736,7 +737,7 @@ function* buildSidewalks(graph) {
   };
   const segments = net.segments;
   for (let si = 0; si < segments.length; si++) {
-    if ((si & 255) === 255) yield;
+    if (due()) yield;
     const seg = segments[si];
     if (!seg.sidewalk) continue;
     const so = st.sOff[si];
@@ -914,7 +915,7 @@ function* buildParking() {
   const segments = net.segments;
   const p = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
   for (let si = 0; si < segments.length; si++) {
-    if ((si & 511) === 511) yield;
+    if (due()) yield;
     const seg = segments[si];
     if (!seg.parking) continue;
     const strip = { points: seg.strip, cum: null, length: 0 };
@@ -990,29 +991,18 @@ function edgePt(e, s, out) {
   return e instanceof SwEdge ? setPoint(ES, e.id, e.length, s, out) : polyPoint(e, s, out);
 }
 
-function nextTask() {
-  return new Promise((resolve) => {
-    try {
-      if (typeof document !== 'undefined' && document.hidden && typeof MessageChannel !== 'undefined') {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = () => resolve();
-        ch.port2.postMessage(0);
-        return;
-      }
-    } catch (_) {
-      /* fall through */
-    }
-    setTimeout(resolve, 0);
-  });
-}
-
 /** the whole graph build in small steps (init runs it between frames of the loading screen) */
+/** steps of the last init() that ran for 12 ms or longer (ms each; diagnostics) */
+const slowSteps = [];
+
 function* build(self) {
   yield* buildLanes();
   yield;
   connectLanes();
+  yield;
   // (the little arrays were grown by push: exact-size copies take a third of the memory)
   for (let i = 0; i < lanes.length; i++) {
+    if ((i & 255) === 0 && due()) yield;
     const l = lanes[i];
     l.next = l.next.slice();
     l.turns = l.turns.slice();
@@ -1029,7 +1019,9 @@ function* build(self) {
   self.intersections = net.intersections;
   yield;
   yield* buildSidewalks(self.sidewalkGraph);
+  yield;
   for (const v of self.sidewalkGraph.nodes) v.edges = v.edges.slice();
+  yield;
   yield* buildHash(ES);
   yield;
   yield* buildParking();
@@ -1076,8 +1068,15 @@ export const roads = registerSystem({
     // time-sliced: never more than a few tens of milliseconds between two frames of the loader
     const it = build(this);
     let t0 = performance.now();
-    while (!it.next().done) {
-      if (performance.now() - t0 > 20) {
+    slowSteps.length = 0;
+    for (;;) {
+      const ts = performance.now();
+      sliceStart();
+      const r = it.next();
+      const te = performance.now();
+      if (te - ts >= 12) slowSteps.push(Math.round(te - ts));
+      if (r.done) break;
+      if (te - t0 > 30) {
         await nextTask();
         t0 = performance.now();
       }
@@ -1089,7 +1088,7 @@ export const roads = registerSystem({
 
   /** diagnostics: how many lanes / sidewalk edges were snapped to the terrain / materialised so far */
   lazyInfo() {
-    return { epoch, lanes: LS ? { count: LS.count, points: LS.X.length, ...LS.stats } : null, sidewalks: ES ? { count: ES.count, points: ES.X.length, ...ES.stats } : null };
+    return { epoch, lanes: LS ? { count: LS.count, points: LS.X.length, ...LS.stats } : null, sidewalks: ES ? { count: ES.count, points: ES.X.length, ...ES.stats } : null, slowSteps: slowSteps.slice() };
   },
 
   start() {

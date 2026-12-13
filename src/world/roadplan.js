@@ -21,6 +21,7 @@ import * as I from './island.js';
 import { createNoise } from './wnoise.js';
 import { RoadGraph, chaikin, simplify, resample, densify, polyLength } from './roadgraph.js';
 import { catmullRom } from './geo2d.js';
+import { due } from './slice.js';
 
 const HALF = 8192;
 
@@ -72,13 +73,14 @@ for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 
   DIRS.push({ dx, dz, len: Math.hypot(dx, dz) * CELL });
 }
 
-function buildCostGrid(water) {
+function* buildCostGrid(water) {
   gridH = new Float32Array(NCELL);
   gridW = new Uint8Array(NCELL);
   const H = HF.state.H;
   const GN = HF.GN;
   const wq = { level: 0, dist: 0, kind: 0, width: 0 };
   for (let iz = 0; iz < GNZ; iz++) {
+    if (due()) yield;
     for (let ix = 0; ix < GNX; ix++) {
       const x = GX0 + ix * CELL + 16;
       const z = GZ0 + iz * CELL + 16;
@@ -395,8 +397,18 @@ function untangle(p) {
 
 /** route through waypoints (legs may be {direct: true}) → smoothed polyline */
 function routeVia(wps, P, smooth) {
+  const it = routeViaSliced(wps, P, smooth);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** routeVia as a generator: may yield after every leg (time-sliced loading) */
+function* routeViaSliced(wps, P, smooth) {
   let all = [];
   for (let i = 0; i < wps.length - 1; i++) {
+    if (i > 0 && due()) yield;
     const a = wps[i];
     const b = wps[i + 1];
     let leg = null;
@@ -413,6 +425,7 @@ function routeVia(wps, P, smooth) {
     }
     all = all.concat(leg);
   }
+  if (due()) yield;
   // keep direct legs straight: simplify keeps their ends, chaikin rounds only the joints
   return smoothPath(all, smooth.tol, smooth.iters, smooth.step);
 }
@@ -777,6 +790,7 @@ function* districtStreets(G, di, def, P, rng, noise, water) {
     if (chain && chain.length > 1) list.push(chain);
   };
   for (let j = 0; j < nv; j++) {
+    if (due()) yield;
     let chain = null;
     for (let i = 0; i < nu - 1; i++) {
       const ok = rng.chance(keepAt(i, j, i + 1, j));
@@ -797,6 +811,7 @@ function* districtStreets(G, di, def, P, rng, noise, water) {
     flushChain(chainsU, chain);
   }
   for (let i = 0; i < nu; i++) {
+    if (due()) yield;
     let chain = null;
     for (let j = 0; j < nv - 1; j++) {
       const ok = rng.chance(keepAt(i, j, i, j + 1));
@@ -824,7 +839,7 @@ function* districtStreets(G, di, def, P, rng, noise, water) {
   for (let k = 0; k < n; k++) {
     if (k < chainsV.length) G.insert(chainsV[k], AP && rng.chance(def.parking) ? AP : A, opts);
     if (k < chainsU.length) G.insert(chainsU[k], AP && rng.chance(def.parking) ? AP : A, opts);
-    if (k % 12 === 11) yield;
+    if (due()) yield;
   }
   // a diagonal avenue through the district
   if (def.diag) {
@@ -844,11 +859,15 @@ function* districtStreets(G, di, def, P, rng, noise, water) {
     if (run.length > 6) runs.push(run);
     for (const r of runs) G.insert(r, A, { snap: 14, sep: 16, minAngle: 0.45, minRun: 40 });
   }
-  for (const c of culs) G.insert(c, AC, { snap: 10, sep: 18, minAngle: 0.5, minRun: 25 });
+  for (const c of culs) {
+    if (due()) yield;
+    G.insert(c, AC, { snap: 10, sep: 18, minAngle: 0.5, minRun: 25 });
+  }
   // mid-block alleys parallel to the longer block side
   if (def.alleys) {
     for (let j = 0; j < nv - 1; j++) {
       for (let i = 0; i < nu - 1; i++) {
+        if (due()) yield;
         if (!rng.chance(def.alleys)) continue;
         const du = us[i + 1] - us[i];
         const dv = vs[j + 1] - vs[j];
@@ -873,7 +892,6 @@ function* districtStreets(G, di, def, P, rng, noise, water) {
         if (one && rng.chance(0.5)) pts.reverse();
         G.insert(pts, one ? AL1 : AL, { snap: 9, sep: 10, minAngle: 0.6, minRun: 30 });
       }
-      if (j % 8 === 7) yield;
     }
   }
 }
@@ -991,7 +1009,7 @@ export function* planRoads(opts) {
   const noise = createNoise((seed ^ 0x51a7e5) >>> 0);
   const G = new RoadGraph();
   const meta = { interchanges: [], forcedBridges: [], name: '', airport: null };
-  buildCostGrid(water);
+  yield* buildCostGrid(water);
   yield 0.05;
 
   // ---- 1. expressways ----------------------------------------------------------------------
@@ -1000,14 +1018,19 @@ export function* planRoads(opts) {
   const EXN = attrs('expressway', { name: '北道' });
   const EXH = attrs('expressway', { name: '焔島線' });
   const smoothE = { tol: 45, iters: 5, step: 12 };
-  const ring = routeVia(RING, P_EXPRESS, smoothE);
+  const ring = yield* routeViaSliced(RING, P_EXPRESS, smoothE);
+  yield 'ring';
   insertLoop(G, ring, EX, { force: true, snap: 30 });
   if (opts.onPhase) opts.onPhase('ring', G, ring);
   yield 0.15;
-  const central = routeVia(anchorEnds(G, CENTRAL_EXPRESS), P_EXPRESS, smoothE);
+  const central = yield* routeViaSliced(anchorEnds(G, CENTRAL_EXPRESS), P_EXPRESS, smoothE);
+  yield 'central';
   G.insert(central, EX3, { force: true, snap: 60 });
-  const north = routeVia(anchorEnds(G, NORTH_EXPRESS), P_EXPRESS, smoothE);
+  yield;
+  const north = yield* routeViaSliced(anchorEnds(G, NORTH_EXPRESS), P_EXPRESS, smoothE);
+  yield 'north';
   G.insert(north, EXN, { force: true, snap: 60 });
+  yield;
   {
     // 焔島線: from the ring south of the city over the beach and the suspension bridge
     const hb = HOMURA_BRIDGE;
@@ -1024,6 +1047,7 @@ export function* planRoads(opts) {
 
   // ---- 2. arterials ------------------------------------------------------------------------
   for (const a of ARTERIALS) {
+    if (due()) yield;
     const A = attrs('arterial', { name: a.name });
     const pts = cityRoad(a.pts, a.loop);
     if (a.loop) insertLoop(G, pts, A, { snap: 24, sep: 14, minAngle: 0.45, minRun: 40 });
@@ -1055,15 +1079,18 @@ export function* planRoads(opts) {
   for (const r of RURAL) {
     const P = r.P || P_RURAL;
     const smooth = r.cls === 'mountain' || r.P === P_MOUNTAIN ? { tol: 16, iters: 3, step: 7 } : { tol: 38, iters: 4, step: 8 };
-    const pts = routeVia(r.via.map(([x, z, direct]) => wp(x, z, direct)), P, smooth);
+    const pts = yield* routeViaSliced(r.via.map(([x, z, direct]) => wp(x, z, direct)), P, smooth);
+    if (due()) yield;
     G.insert(pts, attrs(r.cls, { name: r.name, joinable: !!r.joinable }), { snap: 30, sep: 10, minAngle: 0.35, minRun: 30, endFree: 40 });
     if (r.ic) meta.icRoads = (meta.icRoads || []).concat([r.name]);
-    if (++ri % 3 === 0) yield 0.3 + (0.15 * ri) / RURAL.length;
+    ri++;
+    if (due()) yield 0.3 + (0.15 * ri) / RURAL.length;
   }
 
   // ---- 5. interchanges ---------------------------------------------------------------------
   {
     // extra link roads that only exist to reach an interchange
+    yield 'interchanges';
     for (const ic of INTERCHANGES) {
       if (!ic.link) continue;
       G.insert(cityRoad(ic.link, false), attrs('arterial', { name: ic.road }), { snap: 30, sep: 14, minAngle: 0.45, minRun: 40 });
@@ -1076,6 +1103,7 @@ export function* planRoads(opts) {
     }
     const made = [];
     for (const s of spots) {
+      if (due()) yield;
       if (made.some((m) => Math.hypot(m.x - s.x, m.z - s.z) < 900)) continue;
       // the actual crossing near the hint
       let best = null;
@@ -1112,7 +1140,8 @@ export function* planRoads(opts) {
 
   // ---- 7. dirt tracks ----------------------------------------------------------------------
   for (const d of DIRT) {
-    const pts = routeVia(d.via.map(([x, z]) => wp(x, z)), P_DIRT, { tol: 26, iters: 3, step: 8 });
+    if (due()) yield 'dirt';
+    const pts = yield* routeViaSliced(d.via.map(([x, z]) => wp(x, z)), P_DIRT, { tol: 26, iters: 3, step: 8 });
     G.insert(pts, attrs('dirt', { name: d.name }), { snap: 30, sep: 12, minAngle: 0.35, minRun: 30, endFree: 40 });
   }
   if (opts.onPhase) opts.onPhase('streets', G);
@@ -1121,7 +1150,9 @@ export function* planRoads(opts) {
   // ---- 8. clean-up -------------------------------------------------------------------------
   // extend dead ends of streets / alleys to the road ahead (T-junctions instead of gaps)
   for (let pass = 0; pass < 2; pass++) {
+    yield 'deadEnds';
     for (const n of G.deadEnds()) {
+      if (due()) yield;
       const d = G.endDir(n);
       const at = d.edge.attrs;
       if (at.cul || at.gradeSep || at.exclusive || at.type === 'rural' || at.type === 'dirt') continue;
@@ -1136,16 +1167,21 @@ export function* planRoads(opts) {
       G.insert([{ x: n.x, z: n.z }, { x: hit.x, z: hit.z }], at, { force: true, snap: 6 });
     }
   }
+  yield 'dropAcute';
   meta.acute = dropAcute(G, 0.94);
-  meta.overlaps = dropOverlaps(G);
+  yield 'dropOverlaps';
+  meta.overlaps = yield* dropOverlaps(G);
+  yield 'pruneStubs';
   G.pruneStubs(26, (e) => !!e.attrs.cul || e.attrs.type === 'rural' || e.attrs.type === 'dirt' || !!e.attrs.exclusive);
   // connected components: keep the main network; join or drop small islands of streets
+  yield 'components';
   {
     const comp = G.components();
     let main = 0;
     for (let i = 1; i < comp.sizes.length; i++) if (comp.sizes[i] > comp.sizes[main]) main = i;
     for (let ci = 0; ci < comp.sizes.length; ci++) {
       if (ci === main) continue;
+      if (due()) yield;
       const members = G.nodes.filter((n) => n.alive && n.edges.length && comp.label[n.id] === ci);
       const special = members.some((n) => n.edges.some((id) => G.edges[id].attrs.exclusive));
       if (special) continue;
@@ -1177,13 +1213,19 @@ export function* planRoads(opts) {
     }
   }
   const atGrade = (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp && e.attrs.traffic !== false;
+  yield 'collapseShort';
   meta.collapsed = G.collapseShort(14, atGrade);
+  yield 'repairOneWays';
   meta.twoWayed = repairOneWays(G);
+  yield 'mergeChains';
   G.mergeChains();
   // (merged chains are simplified: a cut corner may now cross a neighbour)
-  meta.crossings = splitCrossings(G, (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp);
+  yield 'splitCrossings';
+  meta.crossings = yield* splitCrossings(G, (e) => !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp);
+  yield 'trimUnderSep';
   meta.trimmed = trimUnderSep(G);
   meta.mergeSkipped = [];
+  yield 'mergeJunctions';
   meta.merged = mergeJunctions(G, JUNCTION_MERGE, meta.mergeSkipped);
   yield 0.95;
   return { graph: G, meta };
@@ -1406,11 +1448,12 @@ function trimUnderSep(G) {
  * (moved ends after collapseShort, corners cut by mergeChains) get a junction node at the
  * crossing point. Edges failing ok() (grade-separated, exclusive, ramps) are left alone.
  */
-function splitCrossings(G, ok) {
+function* splitCrossings(G, ok) {
   const C = 40;
   const cells = new Map();
   const live = G.edges.filter((e) => e.alive && ok(e));
   for (const e of live) {
+    if (due()) yield;
     const P = e.pts;
     for (let k = 0; k + 1 < P.length; k++) {
       const i0 = Math.floor(Math.min(P[k].x, P[k + 1].x) / C);
@@ -1429,7 +1472,9 @@ function splitCrossings(G, ok) {
   }
   const hits = [];
   const seen = new Set();
+  yield;
   for (const b of cells.values()) {
+    if (due()) yield;
     for (let u = 0; u < b.length; u++) {
       for (let v = u + 1; v < b.length; v++) {
         const E = b[u];
@@ -1465,11 +1510,34 @@ function splitCrossings(G, ok) {
     }
   }
   let count = 0;
+  // bounding box of an edge's polyline, grown by more than the 0.05 m tolerance below (an
+  // edge's points never change once it exists: splits replace it by new edges)
+  const boxes = new Map();
+  const boxOf = (e) => {
+    let b = boxes.get(e);
+    if (!b) {
+      let x0 = Infinity;
+      let z0 = Infinity;
+      let x1 = -Infinity;
+      let z1 = -Infinity;
+      for (const q of e.pts) {
+        if (q.x < x0) x0 = q.x;
+        if (q.x > x1) x1 = q.x;
+        if (q.z < z0) z0 = q.z;
+        if (q.z > z1) z1 = q.z;
+      }
+      boxes.set(e, (b = [x0 - 0.1, z0 - 0.1, x1 + 0.1, z1 + 0.1]));
+    }
+    return b;
+  };
   for (const h of hits) {
+    if (due()) yield;
     // the edges may have been split by an earlier hit: find them again at the point
     const at = [];
     for (const e of G.edges) {
       if (!e.alive || !ok(e) || at.length > 2) continue;
+      const bb = boxOf(e);
+      if (h.x < bb[0] || h.x > bb[2] || h.z < bb[1] || h.z > bb[3]) continue;
       const P = e.pts;
       for (let k = 0; k + 1 < P.length; k++) {
         const ex = P[k + 1].x - P[k].x;
@@ -1571,12 +1639,13 @@ function dropAcute(G, cosMax) {
  * than ~12 m (forced links laid along an existing street) is removed — the lower-ranked one,
  * else the shorter one.
  */
-function dropOverlaps(G) {
+function* dropOverlaps(G) {
   const flat = (e) => e.alive && !e.attrs.gradeSep && !e.attrs.exclusive && !e.attrs.ramp;
   let count = 0;
   // parallel edges between the same two junctions that share a corridor (or form a tiny loop):
   // the other edge keeps the junctions connected, so even rural / mountain roads may go
   for (let i = 0; i < G.edges.length; i++) {
+    if (due()) yield;
     const e = G.edges[i];
     if (!flat(e) || e.a === e.b) continue;
     for (const id of e.a.edges) {
@@ -1601,6 +1670,7 @@ function dropOverlaps(G) {
     }
   }
   for (let i = 0; i < G.edges.length; i++) {
+    if (due()) yield;
     const e = G.edges[i];
     if (!flat(e) || e.len < 30) continue;
     const pts = resample(e.pts, 6);

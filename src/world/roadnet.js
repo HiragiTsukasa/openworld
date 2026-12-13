@@ -22,7 +22,8 @@ import { RNG } from '../core/rng.js';
 import * as HF from './heightfield.js';
 import { planRoads } from './roadplan.js';
 import { closestOnSeg, pointInPoly, polyArea, polyBounds, rectSegDistance, GridHash } from './geo2d.js';
-import { SegStore, buildCsrGrid, csrCell } from './segstore.js';
+import { SegStore, buildCsrGridSliced, csrCell } from './segstore.js';
+import { due } from './slice.js';
 import { resample, densify, polyLength } from './roadgraph.js';
 
 /** sidewalk / curb height above the road surface */
@@ -148,21 +149,47 @@ function relaxCurves(pts, rmin) {
     } else k++;
   }
   const n2 = p.length;
-  for (let it = 0; it < 400 && n2 >= 3; it++) {
+  if (n2 < 3) return p;
+  // Gauss–Seidel sweeps (each vertex sees its already-moved predecessor). A vertex is only
+  // re-tested when one of its three inputs changed since its last test — vertex k − 1 in this
+  // sweep, k or k + 1 in the previous one; otherwise the verdict ("stays") is the same, so the
+  // sweeps give exactly the result of testing every vertex every time.
+  const X = new Float64Array(n2);
+  const Z = new Float64Array(n2);
+  for (let k = 0; k < n2; k++) {
+    X[k] = p[k].x;
+    Z[k] = p[k].z;
+  }
+  let prev = new Uint8Array(n2 + 1).fill(1);
+  let cur = new Uint8Array(n2 + 1);
+  for (let it = 0; it < 400; it++) {
     let moved = false;
     for (let k = 1; k < n2 - 1; k++) {
-      const a = p[k - 1];
-      const b = p[k];
-      const c = p[k + 1];
-      const area2 = Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+      if (!(cur[k - 1] | prev[k] | prev[k + 1])) continue;
+      const ax = X[k - 1];
+      const az = Z[k - 1];
+      const bx = X[k];
+      const bz = Z[k];
+      const cx = X[k + 1];
+      const cz = Z[k + 1];
+      const area2 = Math.abs((bx - ax) * (cz - az) - (bz - az) * (cx - ax));
       if (area2 < 1e-6) continue;
-      const R = (Math.hypot(b.x - a.x, b.z - a.z) * Math.hypot(c.x - b.x, c.z - b.z) * Math.hypot(a.x - c.x, a.z - c.z)) / (2 * area2);
+      const R = (Math.hypot(bx - ax, bz - az) * Math.hypot(cx - bx, cz - bz) * Math.hypot(ax - cx, az - cz)) / (2 * area2);
       if (R >= rmin) continue;
-      b.x += ((a.x + c.x) * 0.5 - b.x) * 0.5;
-      b.z += ((a.z + c.z) * 0.5 - b.z) * 0.5;
+      X[k] = bx + ((ax + cx) * 0.5 - bx) * 0.5;
+      Z[k] = bz + ((az + cz) * 0.5 - bz) * 0.5;
+      cur[k] = 1;
       moved = true;
     }
     if (!moved) break;
+    const t = prev;
+    prev = cur;
+    cur = t;
+    cur.fill(0);
+  }
+  for (let k = 1; k < n2 - 1; k++) {
+    p[k].x = X[k];
+    p[k].z = Z[k];
   }
   return p;
 }
@@ -387,10 +414,11 @@ function cornerPoint(n, A, B, ha, hb, out) {
   return out;
 }
 
-function computeNodeArms(net, list) {
+function* computeNodeArms(net, list) {
   const tmp = { x: 0, z: 0, straight: false };
   const nodes = list || net.nodes;
   for (let ni = 0; ni < nodes.length; ni++) {
+    if (due()) yield;
     const n = nodes[ni];
     const arms = [];
     for (let k = 0; k < n.segments.length; k++) {
@@ -606,8 +634,9 @@ function nodeMinFromLow(seg, low) {
  */
 const MAX_SHIFT = 9;
 const MAX_SHIFT_RURAL = 24;
-function relaxNodes(segments, iterations) {
+function* relaxNodes(segments, iterations) {
   for (let it = 0; it < iterations; it++) {
+    if (due()) yield;
     let worst = 0;
     for (const s of segments) {
       const L = Math.max(s.length - s.cutA - s.cutB - 3, s.length * 0.4, 1);
@@ -875,9 +904,10 @@ function mkSegRaw(net, a, b, proto, pts) {
 // strips, polygons, crosswalks, control
 // ------------------------------------------------------------------------------------------------
 
-function buildStrips(net) {
+function* buildStrips(net) {
   const p = { x: 0, y: 0, z: 0, dx: 0, dz: 0 };
   for (const seg of net.segments) {
+    if (due()) yield;
     const s0 = seg.cutA;
     const s1 = Math.max(s0 + 0.5, seg.length - seg.cutB);
     const raw = [];
@@ -945,8 +975,9 @@ function buildStrips(net) {
   }
 }
 
-function buildNodePolys(net, rng) {
+function* buildNodePolys(net, rng) {
   for (const n of net.nodes) {
+    if (due()) yield;
     const arms = n.arms;
     const m = arms.length;
     let radius = 0;
@@ -1032,9 +1063,10 @@ function buildNodePolys(net, rng) {
   }
 }
 
-function assignControl(net, rng) {
+function* assignControl(net, rng) {
   const intersections = [];
   for (const n of net.nodes) {
+    if (due()) yield;
     const arms = n.arms;
     const m = arms.length;
     n.signalOffset = Math.floor(rng.range(0, 38));
@@ -1117,9 +1149,10 @@ function flatHalf(seg) {
   return seg.half + seg.sidewalkWidth + (seg.sidewalk ? FLAT_MARGIN : 1.2);
 }
 
-function buildIndices(net) {
+function* buildIndices(net) {
   // ---- the geometry is final: move it into typed arrays (seg.points / cum / strip become views)
   const segs = net.segments;
+  yield;
   const st = new SegStore(segs);
   net.store = st;
   for (let i = 0; i < segs.length; i++) {
@@ -1129,9 +1162,10 @@ function buildIndices(net) {
     seg._cum = null;
     seg._strip = null;
   }
+  yield;
   // ---- corridor grid (32 m cells): strip pieces (item = index of the piece's first strip
   // point) and junction areas (item = −1 − node index), strips first
-  net.corridor = buildCsrGrid(32, (emit) => {
+  net.corridor = yield* buildCsrGridSliced(32, (emit) => {
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
       const reach = seg.half + (seg.sidewalk ? seg.sidewalkWidth : 0) + 0.5;
@@ -1162,7 +1196,7 @@ function buildIndices(net) {
     }
   });
   // ---- centre-line grid (64 m cells): item = index of the piece's first centre-line point
-  net.edges = buildCsrGrid(64, (emit) => {
+  net.edges = yield* buildCsrGridSliced(64, (emit) => {
     for (let i = 0; i < segs.length; i++) {
       for (let q = st.pOff[i], e = st.pOff[i + 1] - 1; q < e; q++) {
         const ax = st.PX[q];
@@ -1173,8 +1207,9 @@ function buildIndices(net) {
       }
     }
   });
-  net.flat = buildFlatIndex(net);
-  trimCorners(net);
+  net.flat = yield* buildFlatIndex(net);
+  yield* trimCorners(net);
+  yield;
   compactArrays(net);
 }
 
@@ -1228,7 +1263,7 @@ const FLAT_CELL = 16;
 const FLAT_CELLS = 16; // per chunk side (CHUNK / FLAT_CELL)
 const FLAT_EPS = 0.01;
 
-function buildFlatIndex(net) {
+function* buildFlatIndex(net) {
   const CHUNK = CONFIG.CHUNK;
   const HALF = CONFIG.WORLD_HALF;
   const NC = Math.round(CONFIG.WORLD_SIZE / CHUNK);
@@ -1262,6 +1297,7 @@ function buildFlatIndex(net) {
     si++;
   }
   segOf[np] = ns; // sentinel: the last point starts no piece
+  yield;
   // chunk lists (two passes: count, fill)
   const cStart = new Uint32Array(NC * NC + 1);
   const range = (p, out) => {
@@ -1283,6 +1319,7 @@ function buildFlatIndex(net) {
     for (let cx = r[0]; cx <= r[1]; cx++) for (let cz = r[2]; cz <= r[3]; cz++) cStart[cx * NC + cz + 1]++;
   }
   for (let i = 0; i < NC * NC; i++) cStart[i + 1] += cStart[i];
+  yield;
   const cItems = new Uint32Array(cStart[NC * NC]);
   const fill = new Uint32Array(NC * NC);
   for (let p = 0; p < np; p++) {
@@ -1313,6 +1350,7 @@ function buildFlatIndex(net) {
     for (let c = 0; c < NC * NC; c++) {
       const slot = chunkSlot[c];
       if (slot < 0) continue;
+      if (due()) yield;
       const cx = (c / NC) | 0;
       const x0 = cx * CHUNK - HALF;
       const z0 = (c - cx * NC) * CHUNK - HALF;
@@ -1365,7 +1403,7 @@ function buildFlatIndex(net) {
  * covers another road ≥ 4 m below without a registered crossing become viaduct decks, so the
  * ground keeps the lower road and both stay drivable.
  */
-function liftOverlaps(net) {
+function* liftOverlaps(net) {
   const box = (s) => {
     let x0 = Infinity;
     let z0 = Infinity;
@@ -1382,6 +1420,7 @@ function liftOverlaps(net) {
   const others = net.segments.filter((o) => !o.bridge && !o.gradeSep).map((o) => ({ o, b: box(o) }));
   for (const s of net.segments) {
     if (s.bridge || !s.gradeSep || s.length > 400) continue;
+    if (due()) yield;
     const b = box(s);
     const r = s.half + 1;
     let lift = false;
@@ -1450,8 +1489,9 @@ function cornerClear(net, n, cp, nOuter) {
  * / 0.25) until clear, or dropped. Runs once the corridor hash exists (the hash buckets cover
  * the original, larger polygon).
  */
-function trimCorners(net) {
+function* trimCorners(net) {
   for (const n of net.nodes) {
+    if (due()) yield;
     for (const c of n.corners) {
       if (!c.poly || !c.kerb) continue;
       if (cornerClear(net, n, c.poly, 3)) continue;
@@ -1849,7 +1889,7 @@ export function* buildRoadNet(opts) {
       res = r.value;
       break;
     }
-    if (typeof r.value === 'number') yield r.value * 0.6;
+    yield typeof r.value === 'number' ? r.value * 0.6 : r.value;
   }
   const G = res.graph;
   const meta = res.meta;
@@ -1868,13 +1908,16 @@ export function* buildRoadNet(opts) {
   };
   for (const e of G.edges) {
     if (!e.alive || e.a === e.b) continue;
+    if (due()) yield;
     mkSeg(net, nodeOf(e.a), nodeOf(e.b), e.attrs, e.pts);
   }
   for (const ic of net.interchanges) ic.nodes = ic.nodes.map((id) => map.get(G.nodes[id])).filter(Boolean).map((n) => n.id);
   yield 0.62;
-  computeNodeArms(net);
+  yield* computeNodeArms(net);
   // ---- heights
+  yield;
   initNodeHeights(net, water);
+  yield;
   const forced = meta.forcedBridges || [];
   const ctx = {
     water,
@@ -1902,17 +1945,20 @@ export function* buildRoadNet(opts) {
     const lb = lowBounds(s, ctx, null);
     lbOf.set(s, lb);
     nodeMinFromLow(s, lb.low);
-    if (++count % 600 === 0) yield 0.62 + (0.04 * count) / net.segments.length;
+    count++;
+    if (due()) yield 0.62 + (0.04 * count) / net.segments.length;
   }
   for (const n of net.nodes) if (n.y < n.minY) n.y = n.minY;
-  relaxNodes(lowerFirst, 80);
+  yield* relaxNodes(lowerFirst, 80);
   yield 0.68;
   count = 0;
   for (const s of lowerFirst) {
     spansOf.set(s, profile(s, lbOf.get(s)));
     if (DEBUG_PROFILES) s._lb = lbOf.get(s);
-    if (++count % 500 === 0) yield 0.68 + (0.06 * count) / net.segments.length;
+    count++;
+    if (due()) yield 0.68 + (0.06 * count) / net.segments.length;
   }
+  yield;
   for (const s of lowerFirst) {
     s.a.fixedY = s.a.y;
     s.b.fixedY = s.b.y;
@@ -1920,6 +1966,7 @@ export function* buildRoadNet(opts) {
   // crossings: the upper road clears the lower one by CLEARANCE
   const lowIdx = new GridHash(64);
   for (const s of lowerFirst) {
+    if (due()) yield;
     const pts = s.points;
     for (let k = 0; k < pts.length - 1; k++) lowIdx.insert(Math.min(pts[k].x, pts[k + 1].x), Math.min(pts[k].z, pts[k + 1].z), Math.max(pts[k].x, pts[k + 1].x), Math.max(pts[k].z, pts[k + 1].z), { s, k });
   }
@@ -1939,6 +1986,7 @@ export function* buildRoadNet(opts) {
     });
     return best;
   };
+  yield;
   const upIdx = new GridHash(64);
   for (const s of upper) {
     const pts = s.points;
@@ -1955,6 +2003,7 @@ export function* buildRoadNet(opts) {
     return false;
   };
   for (const c of G.crossings) {
+    if (due()) yield;
     const low = lowerAt(c.x, c.z);
     if (!low) continue;
     upIdx.forBox(c.x - 3, c.z - 3, c.x + 3, c.z + 3, (bk) => {
@@ -1981,21 +2030,24 @@ export function* buildRoadNet(opts) {
     });
   }
   for (const s of upper) {
+    if (due()) yield;
     const lb = lowBounds(s, ctx, extra.get(s) || null);
     lbOf.set(s, lb);
     nodeMinFromLow(s, lb.low);
   }
   for (const n of net.nodes) if (n.fixedY === null && n.y < n.minY) n.y = n.minY;
-  relaxNodes(upper, 120);
+  yield* relaxNodes(upper, 120);
   for (const s of upper) {
     spansOf.set(s, profile(s, lbOf.get(s)));
     if (DEBUG_PROFILES) s._lb = lbOf.get(s);
-    if (++count % 500 === 0) yield 0.74 + (0.04 * count) / net.segments.length;
+    count++;
+    if (due()) yield 0.74 + (0.04 * count) / net.segments.length;
   }
   yield 0.78;
   // ---- bridges: split the spans off into their own segments
   const all = net.segments.slice();
   for (const s of all) {
+    if (due()) yield;
     const flags = spansOf.get(s);
     if (!flags) continue;
     const spans = bridgeSpans(s, flags, ctx);
@@ -2026,7 +2078,9 @@ export function* buildRoadNet(opts) {
   }
   net.segments = net.segments.filter((s) => !s.dead);
   net.segments.forEach((s, i) => (s.id = i));
-  liftOverlaps(net);
+  yield;
+  yield* liftOverlaps(net);
+  yield;
   // bridge names + list
   for (const s of net.segments) {
     if (!s.bridge) continue;
@@ -2042,13 +2096,17 @@ export function* buildRoadNet(opts) {
   }
   yield 0.8;
   // ---- final geometry
-  computeNodeArms(net);
-  buildStrips(net);
-  buildNodePolys(net, rng);
-  assignControl(net, rng);
+  yield* computeNodeArms(net);
+  yield 0.82;
+  yield* buildStrips(net);
+  yield 0.84;
+  yield* buildNodePolys(net, rng);
+  yield 0.86;
+  yield* assignControl(net, rng);
   net.nodeHash = new GridHash(64);
   for (const n of net.nodes) net.nodeHash.insert(n.x, n.z, n.x, n.z, n);
-  buildIndices(net);
+  yield 0.88;
+  yield* buildIndices(net);
   yield 0.95;
   // roads not connected to the main network (isolated dirt tracks, islets) carry no ambient
   // traffic and are not routed through (still drivable)

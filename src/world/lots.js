@@ -17,6 +17,7 @@ import * as HF from './heightfield.js';
 import * as I from './island.js';
 import { GridHash, rectSegDistance } from './geo2d.js';
 import { buildCsrGrid, csrCell } from './segstore.js';
+import { due } from './slice.js';
 import { RESERVED } from './roadplan.js';
 import { CURB_H, pointAtStation } from './roadnet.js';
 
@@ -84,20 +85,19 @@ function rectsOverlap(a, b, gap) {
   const cb = Math.cos(b.yaw);
   const sb = Math.sin(b.yaw);
   // local axes (lot frame: +x → (cos, −sin), +z → (sin, cos))
-  const ax = [ca, -sa, sa, ca];
-  const bx = [cb, -sb, sb, cb];
   const dx = b.cx - a.cx;
   const dz = b.cz - a.cz;
-  const ha = [a.w / 2 + gap / 2, a.d / 2 + gap / 2];
-  const hb = [b.w / 2 + gap / 2, b.d / 2 + gap / 2];
+  const ha0 = a.w / 2 + gap / 2;
+  const ha1 = a.d / 2 + gap / 2;
+  const hb0 = b.w / 2 + gap / 2;
+  const hb1 = b.d / 2 + gap / 2;
   for (let k = 0; k < 4; k++) {
-    const src = k < 2 ? ax : bx;
-    const i = (k % 2) * 2;
-    const ux = src[i];
-    const uz = src[i + 1];
+    // separating axis: the two axes of a, then the two axes of b
+    const ux = k === 0 ? ca : k === 1 ? sa : k === 2 ? cb : sb;
+    const uz = k === 0 ? -sa : k === 1 ? ca : k === 2 ? -sb : cb;
     const dist = Math.abs(dx * ux + dz * uz);
-    const ra = ha[0] * Math.abs(ax[0] * ux + ax[1] * uz) + ha[1] * Math.abs(ax[2] * ux + ax[3] * uz);
-    const rb = hb[0] * Math.abs(bx[0] * ux + bx[1] * uz) + hb[1] * Math.abs(bx[2] * ux + bx[3] * uz);
+    const ra = ha0 * Math.abs(ca * ux + -sa * uz) + ha1 * Math.abs(sa * ux + ca * uz);
+    const rb = hb0 * Math.abs(cb * ux + -sb * uz) + hb1 * Math.abs(sb * ux + cb * uz);
     if (dist > ra + rb) return false;
   }
   return true;
@@ -336,6 +336,7 @@ export function* buildLots(net, env) {
   // ---- 1. reserved big sites ----------------------------------------------------------------
   const SITE_ZONE = { stadium: ['special', 'stadium'], station: ['special', 'train_station'], prison: ['special', 'prison'], ferris: ['park', 'ferris_wheel'], hospital: ['special', 'hospital'], terminal: ['special', 'airport_terminal'], base: ['special', 'military_base'] };
   for (const r of RESERVED) {
+    if (due()) yield 0;
     // face the nearest road: try the four sides of the reserved rectangle
     let best = null;
     for (let q = 0; q < 4; q++) {
@@ -359,7 +360,8 @@ export function* buildLots(net, env) {
   let done = 0;
   for (let si = 0; si < segs.length; si++) {
     const seg = segs[si];
-    if (++done % 250 === 0) yield done / segs.length;
+    done++;
+    if (due()) yield done / segs.length;
     if (seg.bridge || seg.ramp || seg.gradeSep || seg.exclusive) continue;
     const t = seg.type;
     const rural = t === 'rural' || t === 'dirt';

@@ -13,6 +13,7 @@ import * as HF from './heightfield.js';
 import * as I from './island.js';
 import { corridorAt, pointAtStation, CURB_H } from './roadnet.js';
 import { LOT_SETBACK } from './lots.js';
+import { due } from './slice.js';
 
 const BASIC_CITY = [
   ['convenience_store', 'コンビニ ミナト24 {d}店', ['commercial'], 150],
@@ -349,9 +350,9 @@ function pickHome(net, lots, lotWorld, lotAt, tmpC, groundAt) {
 /**
  * buildPois(ctx) — ctx: {net, lots, districts, addPoi(type, name, x, y, z, yaw, lot, data),
  * lotWorld(lot, lx, lz, out), groundAt(x, z), lotAt(x, z), water(x, z, out), parkingBays(lot),
- * seed}. Adds every POI through ctx.addPoi.
+ * seed}. Generator (time-sliced loading: drain it); adds every POI through ctx.addPoi.
  */
-export function buildPois(ctx) {
+export function* buildPois(ctx) {
   const { net, lots } = ctx;
   const seed = (ctx.seed || CONFIG.WORLD_SEED) >>> 0;
   const rng = new RNG((seed ^ 0x9015eed) >>> 0);
@@ -410,6 +411,7 @@ export function buildPois(ctx) {
     return best;
   };
 
+  yield;
   // ---- reserved sites ------------------------------------------------------------------------
   const SITE_POI = { stadium: ['stadium', 'ムゲンスタジアム'], station: ['train_station', 'ムゲン中央駅'], prison: ['prison', 'ムゲン刑務所'], ferris: ['ferris_wheel', '大観覧車 ムゲンアイ'], hospital: ['hospital', 'ムゲン総合病院'], terminal: ['airport_terminal', 'ムゲン空港 ターミナル'], base: ['military_base', '鉄島基地'] };
   const siteLots = {};
@@ -420,16 +422,19 @@ export function buildPois(ctx) {
     onLot(type, name, l, type === 'airport_terminal' ? { runway: I.SITES.runway } : null);
   }
 
+  yield;
   // ---- the new-game home: a house on a straight street (see HOME_HINT) ------------------------
   // (its district's programme goes first, so its safehouse is the first one = the spawn)
   const home = pickHome(net, lots, ctx.lotWorld, ctx.lotAt, tmpC, ctx.groundAt);
   const order = home ? [home.district, ...ORDER.filter((d) => d !== home.district)] : ORDER;
 
+  yield;
   // ---- district programmes + basic services ----------------------------------------------------
   let ri = 0;
   let bi = 0;
   let ci = 0;
   for (const did of order) {
+    if (due()) yield;
     const D = dists.get(did);
     if (!D) continue;
     let homeUsed = false;
@@ -483,6 +488,7 @@ export function buildPois(ctx) {
     }
   }
 
+  yield;
   // ---- harbours / piers / marinas ------------------------------------------------------------------
   const coastPoint = (x, z, dx, dz) => {
     // walk from (x, z) along (dx, dz) until the shore
@@ -513,9 +519,11 @@ export function buildPois(ctx) {
     lotless('pier', '北港 突堤', fp.x, fp.z, Math.PI, null);
   }
 
+  yield;
   // ---- site POIs ------------------------------------------------------------------------------
   for (const [type, name, x, z, yaw, data] of sitePois()) lotless(type, name, x, z, yaw, data);
 
+  yield;
   // ---- bus stops / taxi stands ------------------------------------------------------------------
   {
     const count = new Map();
@@ -563,6 +571,7 @@ export function buildPois(ctx) {
     if (casino && casino.lot) taxi(casino.lot, 'タクシー乗り場 ネオン街');
   }
 
+  yield;
   // ---- mission givers ---------------------------------------------------------------------------
   {
     const givers = [['safehouse', 0, '情報屋のケン', 'contact'], ['casino', 0, 'ネオン街の顔役 リュウ', 'boss'], ['safehouse', 3, '旧市街の古老 ハル', 'elder'], ['hangar', 0, '密輸屋 ジン', 'smuggler'], ['mod_garage', 0, 'メカニック ミサキ', 'racer'], ['police_station', 0, '刑事 サエキ', 'detective']];
@@ -574,6 +583,7 @@ export function buildPois(ctx) {
     }
   }
 
+  yield;
   // ---- race starts on the great roads --------------------------------------------------------------
   {
     const ROUTES = ['無限環状線', '中央道', '北道', '無限岳スカイライン', '温泉街道', '砂漠街道', '峡谷線', '北海岸線', '浜通り', '無限大通り', '焔島スカイライン', '湖畔線', '西浜トレイル', '港通り'];
@@ -590,6 +600,7 @@ export function buildPois(ctx) {
     }
   }
 
+  yield;
   // ---- stunt jumps: beyond dead ends, landing on even ground at most JUMP_DROP below the road ------
   {
     /** landing window ahead of a ramp base (x, z) at height h0 → {drop, rough} | null */
@@ -677,6 +688,7 @@ export function buildPois(ctx) {
     }
   }
 
+  yield;
   // ---- collectibles ---------------------------------------------------------------------------------
   {
     const box = { x0: -6200, z0: -6700, x1: 5400, z1: 2950 };
@@ -704,6 +716,7 @@ export function buildPois(ctx) {
     }
     // the rest scattered over the whole island (and the islets)
     for (let i = 0; i < 20000 && got.length < 110; i++) {
+      if ((i & 15) === 0 && due()) yield;
       const x = box.x0 + crng.next() * (box.x1 - box.x0);
       const z = box.z0 + crng.next() * (box.z1 - box.z0);
       tryAt(x, z, 260);

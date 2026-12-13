@@ -18,11 +18,20 @@ const VIEW_CAP = 256;
 
 /**
  * buildCsrGrid(cellSize, feed) → grid. `feed(emit)` must call emit(minX, minZ, maxX, maxZ, item)
- * for every item, in insertion order; it is run twice (count, fill) and must be deterministic.
+ * for every item, in insertion order; it is run three times (bounds, count, fill) and must be deterministic.
  * grid: {inv, cx0, cx1, cz0, cz1, nz, start: Uint32Array, items: Int32Array}; the items of the
  * cell (ix, iz) are items[start[c] .. start[c + 1]) with c = (ix − cx0) · nz + (iz − cz0).
  */
 export function buildCsrGrid(cellSize, feed) {
+  const it = buildCsrGridSliced(cellSize, feed);
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** buildCsrGridSliced(cellSize, feed) — the same as a generator that yields between its passes */
+export function* buildCsrGridSliced(cellSize, feed) {
   const inv = 1 / cellSize;
   let cx0 = Infinity;
   let cx1 = -Infinity;
@@ -41,6 +50,7 @@ export function buildCsrGrid(cellSize, feed) {
     if (x1 >= x0 && z1 >= z0) total += (x1 - x0 + 1) * (z1 - z0 + 1);
   });
   if (!(cx1 >= cx0) || !(cz1 >= cz0)) cx0 = cx1 = cz0 = cz1 = 0;
+  yield;
   const nx = cx1 - cx0 + 1;
   const nz = cz1 - cz0 + 1;
   const start = new Uint32Array(nx * nz + 1);
@@ -53,6 +63,7 @@ export function buildCsrGrid(cellSize, feed) {
     for (let ix = x0; ix <= x1; ix++) for (let iz = z0; iz <= z1; iz++) start[ix * nz + iz + 1]++;
   });
   for (let i = 0; i < nx * nz; i++) start[i + 1] += start[i];
+  yield;
   feed((minX, minZ, maxX, maxZ, item) => {
     const x0 = Math.floor(minX * inv) - cx0;
     const x1 = Math.floor(maxX * inv) - cx0;

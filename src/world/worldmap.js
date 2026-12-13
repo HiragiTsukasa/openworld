@@ -22,6 +22,7 @@ import { buildRoadNet, setRoadNet, corridorAt, roadFlatten, roadFlattenTile, fla
 import { buildLots, LotPads, padTail, LOT_SETBACK } from './lots.js';
 import { buildPois } from './pois.js';
 import { buildCsrGrid, csrCell } from './segstore.js';
+import { sliceStart, nextTask } from './slice.js';
 import { createMap } from './mapimage.js';
 import { createPool } from './hf_pool.js';
 
@@ -480,21 +481,8 @@ function biomeSamples() {
 // loading helpers
 // ------------------------------------------------------------------------------------------------
 
-function nextTask() {
-  return new Promise((resolve) => {
-    try {
-      if (typeof document !== 'undefined' && document.hidden && typeof MessageChannel !== 'undefined') {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = () => resolve();
-        ch.port2.postMessage(0);
-        return;
-      }
-    } catch (_) {
-      /* fall through */
-    }
-    setTimeout(resolve, 0);
-  });
-}
+/** how long the build keeps the main thread per task (ms; the steps themselves take ≤ ~8 ms) */
+const SLICE_MS = 34;
 
 function showLoading(fraction) {
   try {
@@ -563,10 +551,33 @@ export const world = registerSystem({
       ms[name] = Math.round(t - tMark);
       tMark = t;
     };
+    // the longest uninterrupted steps (ms) → G.world.genInfo.slow: [{step, at (progress), ms}]
+    const slow = (HF.state.gen.slow = []);
+    let stage = '';
+    const note = (label, t0) => {
+      const d = performance.now() - t0;
+      if (d < 12) return;
+      slow.push({ step: stage ? label + ':' + stage : label, at: Math.round(progress * 1000) / 1000, ms: Math.round(d) });
+      slow.sort((a, b) => b.ms - a.ms);
+      if (slow.length > 24) slow.length = 24;
+    };
+    const next = (it, label) => {
+      const t0 = performance.now();
+      sliceStart();
+      const r = it.next();
+      note(label, t0);
+      if (typeof r.value === 'string') stage = r.value;
+      else if (typeof r.value === 'number') stage = '';
+      return r;
+    };
     // (bands of grid rows are also computed by a few workers where blob workers are available;
     // the main thread takes part and covers for them, so the result never depends on them)
     const gen = (function* run() {
-      for (const p of HF.build(seed, createPool)) {
+      const it = HF.build(seed, createPool);
+      for (;;) {
+        const r = next(it, 'heights');
+        if (r.done) break;
+        const p = r.value;
         if (typeof p === 'number') progress = p;
         yield p === HF.WAIT ? G.jobs.NEXT_FRAME : undefined;
       }
@@ -574,7 +585,7 @@ export const world = registerSystem({
     const job = G.jobs.add(gen, { priority: 1000, key: 'world:build' });
     let guard = 0;
     while (!HF.state.ready && guard++ < 100000) {
-      G.jobs.flush(45);
+      G.jobs.flush(SLICE_MS);
       showLoading(progress);
       if (HF.state.ready || job.done) break;
       await nextTask();
@@ -596,7 +607,7 @@ export const world = registerSystem({
     const steps = (function* run() {
       const it = buildRoadNet({ seed, water });
       for (;;) {
-        const r = it.next();
+        const r = next(it, 'roadnet');
         if (r.done) {
           net = r.value;
           break;
@@ -608,7 +619,7 @@ export const world = registerSystem({
       mark('roadnet');
       const lt = buildLots(net, { seed, water });
       for (;;) {
-        const r = lt.next();
+        const r = next(lt, 'lots');
         if (r.done) {
           lots = r.value.lots;
           break;
@@ -621,7 +632,7 @@ export const world = registerSystem({
     const job2 = G.jobs.add(steps, { priority: 1000, key: 'world:roads' });
     guard = 0;
     while (!lots.length && guard++ < 100000) {
-      G.jobs.flush(45);
+      G.jobs.flush(SLICE_MS);
       showLoading(progress);
       if (lots.length || job2.done) break;
       await nextTask();
@@ -633,19 +644,37 @@ export const world = registerSystem({
       }
     }
     mark('lots');
-    indexLots();
-    pads = new LotPads(lots);
-    HF.setFlattener(finalFlatten);
-    pois = [];
-    poisByType.clear();
-    buildPois({
-      net, lots, districts, seed, water,
-      addPoi, lotWorld,
-      groundAt: (x, z) => this.groundAt(x, z),
-      lotAt: lotAtPoint,
-      parkingBays: buildParkingBays,
-      poisOf: (type) => poisByType.get(type) || null,
-    });
+    // (the rest runs in slices of its own: no job, nothing else may interleave with it)
+    const drain = async (it, label) => {
+      let t0 = performance.now();
+      while (!next(it, label).done) {
+        if (performance.now() - t0 > SLICE_MS) {
+          showLoading(progress);
+          await nextTask();
+          t0 = performance.now();
+        }
+      }
+    };
+    const self = this;
+    await drain((function* tail() {
+      indexLots();
+      yield;
+      pads = new LotPads(lots);
+      yield;
+      HF.setFlattener(finalFlatten);
+      yield;
+      pois = [];
+      poisByType.clear();
+      yield* buildPois({
+        net, lots, districts, seed, water,
+        addPoi, lotWorld,
+        groundAt: (x, z) => self.groundAt(x, z),
+        lotAt: lotAtPoint,
+        parkingBays: buildParkingBays,
+        poisOf: (type) => poisByType.get(type) || null,
+      });
+    })(), 'pois');
+    progress = 0.98;
     this.lots = lots;
     this.pois = pois;
 
@@ -660,15 +689,7 @@ export const world = registerSystem({
     mark('pois');
     // ---- 3. the map image (base layer rendered during loading, overlays recomposed on demand)
     map = createMap({ lots: () => lots, net: () => net, water: waterQuery });
-    const it = map.build();
-    let t0 = performance.now();
-    for (let n = 0; n < 100000; n++) {
-      if (it.next().done) break;
-      if (performance.now() - t0 > 40) {
-        await nextTask();
-        t0 = performance.now();
-      }
-    }
+    await drain(map.build(), 'map');
     mark('map');
   },
 
