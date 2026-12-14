@@ -364,6 +364,14 @@ async function boot() {
   setProgress(0.12, 'ゲームデータを読み込み中');
   await breathe();
   await import('./manifest.js');
+  // UI test room (tools/uitest/README.md): compiled in by `node build.mjs --uitest`, and in the
+  // dev build reachable as dist/dev.html#uitest. Both conditions are build-time constants, so the
+  // release bundle carries none of it.
+  if (__UITEST__ || (__DEV__ && typeof location !== 'undefined' && location.hash === '#uitest')) {
+    G.flags.uitest = true;
+    G.flags.notitle = true;
+    await import('./uitest/room.js');
+  }
 
   G.bootStats = bootStats;
   watchContext();

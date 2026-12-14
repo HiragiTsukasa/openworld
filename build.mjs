@@ -4,6 +4,10 @@
 //                               dist/dev.html    (unminified, keepNames, readable stack traces)
 //                               dist/artifact.html (fragment: <title> + <style> + markup + script,
 //                                                   no doctype/html/head/body — for iframe hosts)
+//   node build.mjs --uitest   → dist/uitest.html  (only this file: the UI test room, a minified
+//                               fragment like artifact.html titled UIテストルーム; see
+//                               tools/uitest/README.md). `--out <path>` writes it elsewhere,
+//                               `--debug` keeps it unminified with readable names.
 //
 // Everything is inlined (classic <script>, no modules, no fetch) so the files work from file://.
 
@@ -28,7 +32,7 @@ function kb(bytes) {
  * embedded as a string (see workerSourcePlugin) and started from a Blob, so the page still
  * loads nothing.
  */
-async function bundleWorker(dev) {
+async function bundleWorker(dev, uitest) {
   const result = await build({
     entryPoints: [path.join(SRC, 'world', 'hf_worker.js')],
     bundle: true,
@@ -40,7 +44,7 @@ async function bundleWorker(dev) {
     legalComments: 'none',
     minify: !dev,
     treeShaking: true,
-    define: { __DEV__: dev ? 'true' : 'false' },
+    define: defines(dev, uitest),
     logLevel: 'warning',
   });
   return result.outputFiles[0].text;
@@ -77,8 +81,13 @@ function worldBakePlugin(fresh) {
   };
 }
 
-async function bundle(dev, bakeFresh) {
-  const worker = await bundleWorker(dev);
+/** compile-time constants: __DEV__ (dist/dev.html), __UITEST__ (the UI test room build only) */
+function defines(dev, uitest) {
+  return { __DEV__: dev ? 'true' : 'false', __UITEST__: uitest ? 'true' : 'false' };
+}
+
+async function bundle(dev, bakeFresh, uitest = false, minify = !dev) {
+  const worker = await bundleWorker(dev, uitest);
   const result = await build({
     plugins: [workerSourcePlugin(worker), worldBakePlugin(bakeFresh)],
     entryPoints: [path.join(SRC, 'main.js')],
@@ -89,10 +98,10 @@ async function bundle(dev, bakeFresh) {
     target: ['es2020'],
     charset: 'utf8',
     legalComments: 'none',
-    minify: !dev,
-    keepNames: dev,
+    minify,
+    keepNames: !minify,
     treeShaking: true,
-    define: { __DEV__: dev ? 'true' : 'false' },
+    define: defines(dev, uitest),
     logLevel: 'warning',
   });
   let code = result.outputFiles[0].text;
@@ -120,8 +129,8 @@ function fullPage(template, code) {
   return template.replace(BUNDLE_MARK, () => code);
 }
 
-function fragmentPage(template, code) {
-  const title = extract(template, /<title>([\s\S]*?)<\/title>/i, '<title>');
+function fragmentPage(template, code, titleOverride) {
+  const title = titleOverride || extract(template, /<title>([\s\S]*?)<\/title>/i, '<title>');
   const style = extract(template, /<style>([\s\S]*?)<\/style>/i, '<style>');
   const body = extract(template, /<!--BODY-->([\s\S]*?)<!--\/BODY-->/, '<!--BODY--> markers').trim();
   const html = '<title>' + title + '</title>\n<style>' + style + '</style>\n' + body + '\n<script>' + code + '</script>\n';
@@ -131,8 +140,34 @@ function fragmentPage(template, code) {
   return html;
 }
 
+function parseCli(argv) {
+  const o = { uitest: false, debug: false, out: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--uitest') o.uitest = true;
+    else if (a === '--debug') o.debug = true;
+    else if (a === '--out' && i + 1 < argv.length) o.out = argv[++i];
+    else if (a.startsWith('--out=')) o.out = a.slice(6);
+    else throw new Error('unknown argument ' + a + ' (known: --uitest, --out <path>, --debug)');
+  }
+  if ((o.out || o.debug) && !o.uitest) throw new Error('--out / --debug only apply to --uitest');
+  return o;
+}
+
+/** the UI test room: one fragment page (like artifact.html) with the room compiled in */
+async function buildUitest(template, bake, cli, t0) {
+  const code = escapeInlineScript(await bundle(false, bake.fresh, true, !cli.debug));
+  const html = fragmentPage(template, code, 'UIテストルーム');
+  const out = cli.out ? path.resolve(cli.out) : path.join(DIST, 'uitest.html');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, html);
+  console.log('  ' + path.relative(ROOT, out).padEnd(19) + kb(Buffer.byteLength(html)));
+  console.log('build ok in ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s');
+}
+
 async function main() {
   const t0 = Date.now();
+  const cli = parseCli(process.argv.slice(2));
   const template = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
   fs.mkdirSync(DIST, { recursive: true });
 
@@ -140,6 +175,7 @@ async function main() {
   if (!bake.fresh) {
     console.warn('  WARNING: the world bake is ' + (bake.have ? 'STALE (recorded from ' + bake.have + ', sources are ' + bake.hash + ')' : 'missing') + ': built WITHOUT it — the island is generated at boot (≈ +9 s on a phone). Run `npm run bake`.');
   }
+  if (cli.uitest) return buildUitest(template, bake, cli, t0);
   const [devCode, relCode] = await Promise.all([bundle(true, bake.fresh), bundle(false, bake.fresh)]);
   const dev = escapeInlineScript(devCode);
   const rel = escapeInlineScript(relCode);
