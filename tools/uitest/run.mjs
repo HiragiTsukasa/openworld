@@ -174,11 +174,14 @@ export async function openRoom(opts = {}) {
       }
       if (!o.keep) await touch.end(id);
     },
-    /** stick(dx, dy, {x, y, id}) — puts a left thumb down (default at 100, 700) and pushes it; keeps it down */
+    /**
+     * stick(dx, dy, {x, y, id}) — puts a left thumb down (default at x 100, y 83 % of the viewport
+     * height: 700 at 390×844, 531 at 360×640) and pushes it; keeps it down
+     */
     async stick(dx, dy, o = {}) {
       const id = o.id !== undefined ? o.id : 1;
       const x = o.x !== undefined ? o.x : 100;
-      const y = o.y !== undefined ? o.y : 700;
+      const y = o.y !== undefined ? o.y : Math.round(page.viewportSize().height * 0.83);
       if (!fingers.has(id)) {
         await touch.start(id, x, y);
         fingers.get(id).ox = x;
@@ -213,11 +216,21 @@ export async function openRoom(opts = {}) {
     nowBtn(id) {
       return '.mg-tb[data-id="' + id + '"]';
     },
-    /** tapEl(selector, {ms}) — taps the centre of an element; throws when it is not shown */
+    /** tapEl(selector, {ms, id}) — taps the centre of an element; throws when it is not shown */
     async tapEl(selector, o = {}) {
       const b = await room.box(selector);
       if (!b) throw new Error('tapEl: ' + selector + ' not visible');
       await room.tap(b.cx, b.cy, o);
+      return b;
+    },
+    /**
+     * pressEl(selector, {id = 80}) — puts a finger on an element and KEEPS it down (a held
+     * button: throttle, aim, a hold gesture …); lift it with room.release(id). Returns the box.
+     */
+    async pressEl(selector, o = {}) {
+      const b = await room.box(selector);
+      if (!b) throw new Error('pressEl: ' + selector + ' not visible');
+      await touch.start(o.id !== undefined ? o.id : 80, b.cx, b.cy);
       return b;
     },
 
@@ -343,9 +356,10 @@ export async function openRoom(opts = {}) {
       return room.evalG((G) => ({ x: +G.player.pos.x.toFixed(2), y: +G.player.pos.y.toFixed(2), z: +G.player.pos.z.toFixed(2), yaw: +G.player.yaw.toFixed(3) }));
     },
     /**
-     * state() → a compact summary: {skin, context, playerState, inVehicle, vehicle {id, kmh, speed,
-     * stopped}, weapon {id, kind, clip, reserve}, near {enterExit, interact, kind}, money, health,
-     * night, gadget, held (buttons the skin holds), pos}
+     * state() → a compact summary: {skin, context, playerState, inVehicle, swimming, aiming,
+     * vehicle {id, kmh, speed, stopped, canBail, altitude, lights}, weapon {id, kind, clip, reserve,
+     * needsReload, usable}, near {enterExit, interact, kind, npc (m to the nearest person)}, lock,
+     * gadget, money, health, night, held (buttons the skin holds), touchShown, pos}
      */
     state() {
       return room.evalG((G) => {
@@ -359,8 +373,9 @@ export async function openRoom(opts = {}) {
           swimming: s.player.swimming,
           aiming: s.player.aiming,
           vehicle: s.vehicle ? { id: s.vehicle.id, kmh: s.vehicle.kmh, speed: +s.vehicle.speed.toFixed(2), stopped: s.vehicle.stopped, canBail: s.vehicle.canBail, altitude: +s.vehicle.altitude.toFixed(1), lights: s.vehicle.lights } : null,
-          weapon: { id: s.weapon.id, kind: s.weapon.kind, clip: s.weapon.clip, reserve: s.weapon.reserve, needsReload: s.weapon.needsReload },
-          near: { enterExit: s.near.enterExit.visible ? s.near.enterExit.label : '', interact: s.near.interact.visible ? s.near.interact.label : '', kind: s.near.kind },
+          weapon: { id: s.weapon.id, kind: s.weapon.kind, clip: s.weapon.clip, reserve: s.weapon.reserve, needsReload: s.weapon.needsReload, usable: s.weapon.usable },
+          near: { enterExit: s.near.enterExit.visible ? s.near.enterExit.label : '', interact: s.near.interact.visible ? s.near.interact.label : '', kind: s.near.kind, npc: s.near.npc ? +s.near.npcDist.toFixed(1) : null },
+          lock: s.combat.lock ? s.combat.lock.name || s.combat.lock.type || true : null,
           gadget: s.gadget.id,
           money: s.money,
           health: s.player.health,
@@ -374,6 +389,53 @@ export async function openRoom(opts = {}) {
     /** props() → what the stations hold (G.uitest.props()) */
     props() {
       return room.evalG((G) => G.uitest.props());
+    },
+    /** where(name) → {x, y, z} of a station piece (G.uitest.where: car bicycle boat heli pistol rifle bat vending stand pad npc0..2 target0..2 or a 場所 id) */
+    where(name) {
+      return room.evalG((G, n) => G.uitest.where(n), name);
+    },
+    /**
+     * walkTo(target, {stop = 1.5, max = 60, step = 0.2, r = 50, id = 1, until(info)}) — walks there
+     * with the CURRENT UI's stick (a left-thumb drag from room.stick's default spot, re-aimed every `step` s of
+     * game time relative to the camera). target = a where() name or {x, z}. Stops within `stop` m,
+     * or when until(info) is true; info = {d, enterExit, interact, context, swimming} (labels shown
+     * now, '' when none). Lifts the finger and returns the last info.
+     */
+    async walkTo(target, o = {}) {
+      const R = o.r || 50;
+      let last = null;
+      for (let i = 0; i < (o.max || 60); i++) {
+        last = await room.evalG((G, t) => {
+          const w = typeof t === 'string' ? G.uitest.where(t) : t;
+          const p = G.player.pos;
+          const m = G.camera.matrixWorld.elements;
+          const camB = Math.atan2(-m[8], -m[10]);
+          const dx = w.x - p.x;
+          const dz = w.z - p.z;
+          let a = Math.atan2(dx, dz) - camB;
+          while (a > Math.PI) a -= 2 * Math.PI;
+          while (a < -Math.PI) a += 2 * Math.PI;
+          const s = G.uitest.state();
+          return { d: +Math.hypot(dx, dz).toFixed(2), a, enterExit: s.near.enterExit.visible ? s.near.enterExit.label : '', interact: s.near.interact.visible ? s.near.interact.label : '', context: s.context, swimming: s.player.swimming };
+        }, target);
+        if (last.d < (o.stop || 1.5) || (o.until && o.until(last))) break;
+        await room.stick(-Math.sin(last.a) * R, -Math.cos(last.a) * R, { id: o.id });
+        await room.advance(o.step || 0.2);
+      }
+      await room.release(o.id !== undefined ? o.id : 1);
+      await room.advance(0.3);
+      delete last.a;
+      return last;
+    },
+    /** face(target) — turns the player (and the camera behind them) towards a where() name or {x, z} */
+    async face(target) {
+      await room.evalG((G, t) => {
+        const w = typeof t === 'string' ? G.uitest.where(t) : t;
+        const p = G.player;
+        p.teleport(p.pos.x, NaN, p.pos.z, Math.atan2(w.x - p.pos.x, w.z - p.pos.z));
+        if (G.cameraRig && G.cameraRig.snap) G.cameraRig.snap();
+      }, target);
+      await room.advance(0.2);
     },
     /** teleport(placeId) without the UI (G.uitest.goto) */
     async teleport(id) {

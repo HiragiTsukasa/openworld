@@ -7,15 +7,22 @@
 //                               'passenger' 'menu' 'photo'), the gameplay context under a menu
 //   player {state, onFoot, inVehicle, driver, swimming, falling, parachute, climbing,
 //           ragdoll, down, aiming, crouching, sprinting, carrying, grounded, health, maxHealth,
-//           armor, speed}
-//   near {enterExit, interact, vehicle, vehicleKind, target, targetKind, kind}
+//           armor, speed, pos (live, read-only), yaw}
+//   near {enterExit, interact, vehicle, vehicleKind, target, targetKind, kind, npc, npcDist}
 //        enterExit / interact = {label, icon, visible, enabled} (the game's own action labels);
 //        kind: 'car' 'bike' 'bicycle' 'boat' 'heli' 'plane' 'tank' 'shop' 'npc' 'pickup' 'prop' |
-//        null — what the nearest offer is about
+//        null — what the nearest offer is about; interactHold = seconds the interact button
+//        must be held for that offer (0 = a tap), holdProgress 0..1 while it is held;
+//        npc = the nearest standing person within 6 m (npcDist m);
+//        rideOffer = null | {vehicle, kind, via: 'enterExit' | 'interact', label, icon} — a vehicle
+//        the player can get into now and the G.input button that does it
 //   weapon {id, name, short, kind: 'fists'|'melee'|'ranged'|'thrown', type, clip, mag, reserve,
-//           total, needsReload, canReload, auto, owned: [ids]}
+//           total, needsReload, canReload, auto, usable (attack does something in this state),
+//           owned: [ids]}
+//   combat {lock (the locked target or null), sinceAttack, sinceHurt (s; Infinity = never)}
 //   vehicle null | {id, name, cls, ctx, speed (m/s, abs), signed, kmh, stopped, canBail, airborne,
-//           altitude, lights (headlights lit now), lightsMode ('auto'|'on'|'off'), boost, health 0..1}
+//           altitude, lights (headlights lit now), lightsMode ('auto'|'on'|'off'), boost, health 0..1,
+//           entity (the vehicle, read-only)}
 //   gadget {id, name, short, active, fuel, owned}
 //   night, hour, money, labels {name → {label, icon, visible, enabled}}, touchShown, t
 
@@ -62,11 +69,13 @@ function make() {
     context: 'foot',
     base: 'foot',
     menu: false,
-    player: { state: 'foot', onFoot: true, inVehicle: false, driver: false, swimming: false, falling: false, parachute: false, climbing: false, ragdoll: false, down: false, aiming: false, crouching: false, sprinting: false, carrying: false, grounded: true, health: 100, maxHealth: 100, armor: 0, speed: 0 },
-    near: { enterExit: { label: '', icon: '', visible: false, enabled: true }, interact: { label: '', icon: '', visible: false, enabled: true }, vehicle: null, vehicleKind: null, target: null, targetKind: null, kind: null },
-    weapon: { id: 'fist', name: '素手', short: '素手', kind: 'fists', type: 'melee', clip: null, mag: 0, reserve: 0, total: 0, needsReload: false, canReload: false, auto: false, owned: [] },
+    player: { state: 'foot', onFoot: true, inVehicle: false, driver: false, swimming: false, falling: false, parachute: false, climbing: false, ragdoll: false, down: false, aiming: false, crouching: false, sprinting: false, carrying: false, grounded: true, health: 100, maxHealth: 100, armor: 0, speed: 0, pos: null, yaw: 0 },
+    near: { enterExit: { label: '', icon: '', visible: false, enabled: true }, interact: { label: '', icon: '', visible: false, enabled: true }, vehicle: null, vehicleKind: null, target: null, targetKind: null, kind: null, interactHold: 0, holdProgress: 0, npc: null, npcDist: Infinity, rideOffer: null, ride: { vehicle: null, kind: null, via: 'enterExit', label: '', icon: '' } },
+    weapon: { id: 'fist', name: '素手', short: '素手', kind: 'fists', type: 'melee', clip: null, mag: 0, reserve: 0, total: 0, needsReload: false, canReload: false, auto: false, usable: true, owned: [] },
+    combat: { lock: null, sinceAttack: Infinity, sinceHurt: Infinity },
+    _attackT: -Infinity,
     vehicle: null,
-    _veh: { id: '', name: '', cls: '', ctx: '', speed: 0, signed: 0, kmh: 0, stopped: true, canBail: false, airborne: false, altitude: 0, lights: false, lightsMode: 'auto', boost: 0, health: 1 },
+    _veh: { id: '', name: '', cls: '', ctx: '', speed: 0, signed: 0, kmh: 0, stopped: true, canBail: false, airborne: false, altitude: 0, lights: false, lightsMode: 'auto', boost: 0, health: 1, entity: null },
     gadget: { id: null, name: '', short: '', active: false, fuel: 1, owned: [] },
     night: false,
     hour: 12,
@@ -112,6 +121,8 @@ export function snapshot(s) {
     P.maxHealth = p.maxHealth;
     P.armor = p.armor || 0;
     P.speed = p.velocity ? Math.hypot(p.velocity.x, p.velocity.z) : 0;
+    P.pos = p.pos;
+    P.yaw = p.yaw || 0;
   }
 
   // ---- what is near ----
@@ -130,6 +141,41 @@ export function snapshot(s) {
   N.target = it ? it.target : null;
   N.targetKind = kindOfEntity(N.target);
   N.kind = N.targetKind || N.vehicleKind;
+  // the ride offer: which button gets the player in — enterExit within its reach (≈ 3.6 m of the
+  // vehicle), else the interaction offer 乗る (reaches farther: the player walks to the door)
+  const R = N.ride;
+  if (veh) {
+    R.vehicle = veh;
+    R.kind = N.vehicleKind;
+    R.via = 'enterExit';
+    R.label = N.enterExit.visible ? N.enterExit.label : '乗る';
+    R.icon = N.enterExit.visible && N.enterExit.icon ? N.enterExit.icon : 'car_enter';
+    N.rideOffer = R;
+  } else if (N.target && N.interact.visible && N.target.type === 'vehicle' && N.target.def) {
+    R.vehicle = N.target;
+    R.kind = N.targetKind;
+    R.via = 'interact';
+    R.label = N.interact.label;
+    R.icon = N.interact.icon || 'car_enter';
+    N.rideOffer = R;
+  } else N.rideOffer = null;
+  const cur = it ? it.current : null;
+  N.interactHold = cur && cur.hold > 0 ? cur.hold : 0;
+  N.holdProgress = it && it.holdProgress > 0 ? it.holdProgress : 0;
+  N.npc = null;
+  N.npcDist = Infinity;
+  if (p && G.npcs && G.npcs.list) {
+    const L = G.npcs.list;
+    for (let i = 0; i < L.length; i++) {
+      const n = L[i];
+      if (!n || n.alive === false || n.vehicle || n.state === 'dead') continue;
+      const d = Math.hypot(n.pos.x - p.pos.x, n.pos.z - p.pos.z);
+      if (d < 6 && d < N.npcDist && Math.abs(n.pos.y - p.pos.y) < 3) {
+        N.npc = n;
+        N.npcDist = d;
+      }
+    }
+  }
 
   // ---- weapon ----
   const W = s.weapon;
@@ -151,6 +197,16 @@ export function snapshot(s) {
   W.needsReload = !!(inv && inv.needsReload(id));
   W.canReload = W.needsReload && (W.reserve > 0 || W.reserve === -1 || !!(G.sandbox && G.sandbox.cheats && G.sandbox.cheats.infiniteAmmo));
   W.owned = inv && inv.weapons ? inv.weapons : W.owned;
+  // attacking works on foot (player state 'foot'), and from a vehicle seat with a gun (drive-by)
+  W.usable = !!p && (p.vehicle ? W.kind === 'ranged' : p.state === 'foot');
+
+  // ---- combat ----
+  const C = s.combat;
+  C.lock = p && p.aimTarget && p.aimTarget.alive !== false ? p.aimTarget : null;
+  if (inp && inp.btn && inp.btn('attack').pressed) s._attackT = s.t;
+  C.sinceAttack = s.t - s._attackT;
+  const ld = p && p.lastDamage;
+  C.sinceHurt = ld && ld.time > -50 ? Math.max(0, s.t - ld.time) : Infinity;
 
   // ---- vehicle ----
   const v = p ? p.vehicle : null;
@@ -179,6 +235,7 @@ export function snapshot(s) {
     V.lightsMode = v.lightsMode || 'auto';
     V.boost = v.hud && Number.isFinite(v.hud.boost) ? v.hud.boost : 0;
     V.health = v.maxHealth > 0 ? v.health / v.maxHealth : 1;
+    V.entity = v;
     s.vehicle = V;
   } else s.vehicle = null;
 

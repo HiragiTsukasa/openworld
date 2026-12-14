@@ -24,12 +24,14 @@ registerSkin({
     ctx.label({ x: 195, y: 226, anchor: 'ct', text: 'D案は準備中：ジャンプ・乗り降り・攻撃だけ', tone: 'gold' });
     ctx.data.p = ctx.button({ id: 'attack', x: 330, y: 736, size: 80, icon: 'attack', label: '攻撃', btn: 'attack' });
     ctx.data.a = ctx.button({ id: 'jump', x: 234, y: 729, size: 62, icon: 'jump', label: 'ジャンプ', btn: 'jump' });
-    ctx.data.pill = ctx.pill({ id: 'pill', x: 376 - 52, y: 516, w: 104, h: 46, icon: 'car_enter', label: '乗る', tone: 'cyan', btn: 'enterExit', hidden: true });
+    ctx.data.pill = ctx.pill({ id: 'ride', x: 376 - 52, y: 516, w: 104, h: 46, icon: 'car_enter', label: '乗る', tone: 'cyan', btn: 'enterExit', hidden: true });
     ctx.controlsHeight(170);
   },
   update(s, dt, ctx) {
     const inVeh = s.player.inVehicle;
-    ctx.data.pill.show(inVeh || s.near.enterExit.visible || !!s.near.vehicle);
-    ctx.data.pill.set(inVeh ? { icon: 'exit', label: '降りる' } : { icon: 'car_enter', label: s.near.enterExit.label || '乗る' });
+    const ride = s.near.rideOffer;
+    ctx.data.pill.show(inVeh || !!ride);
+    if (inVeh) ctx.data.pill.set({ btn: 'enterExit', icon: 'exit', label: s.vehicle && s.vehicle.canBail ? '飛び降りる' : '降りる' });
+    else if (ride) ctx.data.pill.set({ btn: ride.via, icon: 'car_enter', label: ride.label });
   },
 });

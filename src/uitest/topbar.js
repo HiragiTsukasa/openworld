@@ -31,6 +31,7 @@ const CSS = `
 .ut-bar button .g{font-size:15px;font-weight:900;line-height:1;height:16px;display:flex;align-items:center}
 .ut-bar button .g svg{width:16px;height:16px}
 .ut-bar button .c{font-size:9px;font-weight:700;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:clip;max-width:100%;opacity:.85}
+@media (max-width:374px){.ut-bar button .c{font-size:8px;letter-spacing:-.2px}}
 .ut-bar .seg button.on{background:#ffb020;color:#1a1200}
 .ut-bar .seg button.on .c{opacity:1}
 .ut-bar button:active{background:rgba(255,176,32,.25)}

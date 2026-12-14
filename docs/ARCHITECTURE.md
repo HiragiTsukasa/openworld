@@ -43,6 +43,11 @@ Fiction: left-hand traffic (Japan style), right-hand-drive vehicles, yen currenc
 * `npm run build` → `dist/index.html` (minified, release) **and** `dist/dev.html` (unminified,
   readable stack traces) **and** `dist/artifact.html` (fragment variant: no doctype/html/head/body
   tags, starts with `<title>` + `<style>`, for iframe hosting).
+* `node build.mjs --uitest [--out <file>] [--debug]` → only `dist/uitest.html` (or `--out`): the
+  **UI test room** (UIテストルーム), a fragment like artifact.html that boots straight into a quiet
+  seaside test area with stations and a UI switcher (今 / concept skins A–D); also
+  `dist/dev.html#uitest`. Compiled in only behind `__UITEST__` / `__DEV__`, so the release files
+  are unchanged. Driver, helpers and the skin API: `tools/uitest/README.md`.
 * **World bake**: `npm run bake` (`tools/worldbake.mjs`, ≈ 15 s, needs Playwright Chromium)
   records the planned road network, the lots and the district grid of the generated island in
   `src/world/worldbake_data.js` (≈ 2.4 MB base64 deflate); the boot restores them instead of
@@ -149,6 +154,8 @@ src/ui/
   phone.js       ui     in-game phone (apps registry)
   menus.js       ui     title, pause, settings, dialogs, generic list/shop panels
   markers.js     ui     3D world markers, speech bubbles, floating text
+src/uitest/      uitest UI test room (only in `--uitest` / dev.html#uitest): room, stations, top
+                        bar, skin framework, concept skins skin_A..D (tools/uitest/README.md)
 src/audio/
   audio.js       audio  WebAudio engine, synthesized SFX, spatial, engine sounds, ambience
   radio.js       audio  procedural music radio stations

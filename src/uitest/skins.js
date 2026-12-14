@@ -18,7 +18,7 @@ import { CONFIG } from '../core/config.js';
 import { injectCSS } from '../ui/theme.js';
 import { snapshot } from './state.js';
 import { createSurface } from './gestures.js';
-import { installCSS, button, chip, label, panel, ring, wheel, sheet, createNotices, createGhost } from './components.js';
+import { installCSS, button, chip, label, panel, ring, wheel, sheet, createNotices, createGhost, createHoldRing } from './components.js';
 
 const STORE_KEY = 'mugen.uitest.skin';
 const UNSUPPORTED = 'このテストでは未対応';
@@ -146,6 +146,7 @@ function createInputProxy() {
     },
     /** lookPx(dx, dy) — camera turn from a finger drag in css px (touch sensitivity applied) */
     lookPx(dx, dy) {
+      if (!dx && !dy) return;
       const st = G.settings ? G.settings.get('touchSensitivity', 1) : 1;
       const s = CONFIG.TOUCH_SENSITIVITY * Math.max(0.3, Math.min(3, Number(st) || 1));
       G.input.feedLook(dx * s, dy * s);
@@ -153,6 +154,10 @@ function createInputProxy() {
     /** tap(x, y) — a tap on the world at frame css px (tap:world: lock-on, tapped interactions) */
     tap(x, y) {
       G.input.tap(x, y);
+    },
+    /** vibrate(ms | [ms…]) — haptic feedback (G.input.vibrate: no-op when unsupported or in tests) */
+    vibrate(ms) {
+      if (G.input.vibrate) G.input.vibrate(ms);
     },
     /** labels — G.input.actionLabels (read-only) */
     get labels() {
@@ -230,12 +235,26 @@ function createCtx(skin, layers) {
     enabled: true,
     /** design-px zone that starts the stick (x0..x1, y0..y1 of the 390 × 844 screen) */
     zone: { x0: 0, x1: 195, y0: 250, y1: 844 },
+    /** full deflection at this distance (design px, × S) */
     radius: 52,
+    /** dead zone (fraction of the radius) */
     dead: 0.12,
-    sprint: true,
+    /** the origin follows the finger beyond follow × radius (≥ 1) */
+    follow: 1,
+    /** sprint latch: 'forward' (= true, like 今: full forward for sprintHold s), 'any' (full in
+     *  any direction), false (none: a skin does its own with onChange + input.hold('sprint')) */
+    sprint: 'forward',
+    sprintHold: 0.6,
+    /** the latch lets go when the deflection drops below this */
+    sprintOff: 0.5,
+    /** ground vehicles: the stick's vertical travel beyond pedalDead feeds throttle / brake,
+     *  reaching 1 at pedalDead + pedalSpan */
     pedals: true,
+    pedalDead: 0.42,
+    pedalSpan: 0.5,
     ghost: skin.ghost || 'faint',
-    /** onChange(x, y, finger|null) — called whenever the stick vector changes */
+    /** onChange(x, y, info) — whenever the stick vector changes; info = {active, raw (finger
+     *  distance / radius, up to follow), px, py (finger), ox, oy (origin) css px} */
     onChange: null,
     // live
     id: -1,
@@ -243,17 +262,23 @@ function createCtx(skin, layers) {
     oy: 0,
     x: 0,
     y: 0,
+    raw: 0,
+    fx: 0,
+    fy: 0,
     sprintT: 0,
     sprinting: false,
     pedalOn: false,
     lastT: 0,
     lastB: 0,
   };
+  const stickInfo = { active: false, raw: 0, px: 0, py: 0, ox: 0, oy: 0 };
   const look = {
     enabled: true,
     /** ms a look drag is held back so a quick swipe can be an action instead (0 = immediate) */
     delay: 0,
-    /** onMove(dx, dy) → true to consume (else the camera turns) */
+    /** extra factor on the look speed (1 = the game's touch sensitivity) */
+    scale: 1,
+    /** onMove(dx, dy, e) → true to consume (else the camera turns); e = the finger's GestureEvent */
     onMove: null,
   };
   const zones = { left: {}, right: {}, pinch: null };
@@ -378,15 +403,22 @@ function createCtx(skin, layers) {
     },
 
     // ---- stick / look / zones ----
-    /** setStick({enabled, zone, radius, dead, sprint, pedals, ghost, onChange}) */
+    /**
+     * setStick({enabled, zone, radius, dead, follow, sprint, sprintHold, sprintOff, pedals,
+     * pedalDead, pedalSpan, ghost, onChange}) — see the defaults above / the README
+     */
     setStick(o) {
-      Object.assign(stick, o || {});
+      const opt = Object.assign({}, o || {});
+      if (opt.sprint === true) opt.sprint = 'forward';
+      if (opt.zone) opt.zone = Object.assign({}, stick.zone, opt.zone);
+      Object.assign(stick, opt);
       if (stick.enabled === false && stick.id !== -1) stickRelease();
+      if (stick.ghost === 'none') ghost.hide();
     },
     get stick() {
-      return { active: stick.id !== -1, x: stick.x, y: stick.y, sprinting: stick.sprinting };
+      return { active: stick.id !== -1, x: stick.x, y: stick.y, raw: stick.id !== -1 ? stick.raw : 0, sprinting: stick.sprinting };
     },
-    /** setLook({enabled, delay, onMove}) */
+    /** setLook({enabled, delay, scale, onMove}) */
     setLook(o) {
       Object.assign(look, o || {});
     },
@@ -433,6 +465,7 @@ function createCtx(skin, layers) {
   };
   const notices = createNotices(ctx, root);
   const ghost = createGhost(root);
+  const holdRing = createHoldRing(root);
 
   // ---- stick ----
   function stickApply(nx, ny) {
@@ -444,8 +477,10 @@ function createCtx(skin, layers) {
       // ground vehicles: the stick's vertical travel beyond a dead band is throttle / brake
       let t = 0;
       let b = 0;
-      if (ny > 0.42) t = Math.min(1, (ny - 0.42) / 0.5);
-      else if (ny < -0.42) b = Math.min(1, (-ny - 0.42) / 0.5);
+      const pd = stick.pedalDead;
+      const span = Math.max(0.05, stick.pedalSpan);
+      if (ny > pd) t = Math.min(1, (ny - pd) / span);
+      else if (ny < -pd) b = Math.min(1, (-ny - pd) / span);
       // written only when the stick's own value changes, so a skin's pedal buttons still work
       if (t !== stick.lastT) input.axis('throttle', (stick.lastT = t));
       if (b !== stick.lastB) input.axis('brake', (stick.lastB = b));
@@ -455,7 +490,15 @@ function createCtx(skin, layers) {
       if (stick.lastT) input.axis('throttle', (stick.lastT = 0));
       if (stick.lastB) input.axis('brake', (stick.lastB = 0));
     }
-    if (typeof stick.onChange === 'function') stick.onChange(nx, ny);
+    if (typeof stick.onChange === 'function') {
+      stickInfo.active = stick.id !== -1;
+      stickInfo.raw = stick.id !== -1 ? stick.raw : 0;
+      stickInfo.px = stick.fx;
+      stickInfo.py = stick.fy;
+      stickInfo.ox = stick.ox;
+      stickInfo.oy = stick.oy;
+      stick.onChange(nx, ny, stickInfo);
+    }
   }
   function stickRelease() {
     stick.id = -1;
@@ -480,6 +523,9 @@ function createCtx(skin, layers) {
       const R = stick.radius * geo.S;
       stick.ox = f.x;
       stick.oy = f.y;
+      stick.fx = f.x;
+      stick.fy = f.y;
+      stick.raw = 0;
       stick.R = R;
       stick.sprintT = 0;
       if (stick.ghost !== 'none') ghost.show(stick.ox, stick.oy, f.x, f.y, R);
@@ -487,19 +533,28 @@ function createCtx(skin, layers) {
     stickMove(f) {
       if (f.id !== stick.id) return;
       const R = stick.R;
+      const F = R * Math.max(1, stick.follow || 1);
       let dx = f.x - stick.ox;
       let dy = f.y - stick.oy;
       const d = Math.hypot(dx, dy);
-      if (d > R) {
-        const k = (d - R) / d;
+      if (d > F) {
+        const k = (d - F) / d;
         stick.ox += dx * k;
         stick.oy += dy * k;
         dx = f.x - stick.ox;
         dy = f.y - stick.oy;
       }
+      stick.fx = f.x;
+      stick.fy = f.y;
+      stick.raw = Math.hypot(dx, dy) / R;
       let nx = dx / R;
       let ny = -dy / R;
-      const len = Math.hypot(nx, ny);
+      let len = Math.hypot(nx, ny);
+      if (len > 1) {
+        nx /= len;
+        ny /= len;
+        len = 1;
+      }
       if (len < stick.dead) {
         nx = 0;
         ny = 0;
@@ -514,10 +569,20 @@ function createCtx(skin, layers) {
     stickUp(f) {
       if (f.id === stick.id) stickRelease();
     },
-    lookMove(dx, dy) {
-      if (!look.enabled) return;
-      if (typeof look.onMove === 'function' && look.onMove(dx, dy) === true) return;
-      input.lookPx(dx, dy);
+    lookMove(dx, dy, e) {
+      if (!look.enabled) return false;
+      if (typeof look.onMove === 'function' && look.onMove(dx, dy, e) === true) return false;
+      const k = Number.isFinite(look.scale) ? look.scale : 1;
+      input.lookPx(dx * k, dy * k);
+      return true;
+    },
+    lookRewind(dx, dy) {
+      const k = Number.isFinite(look.scale) ? look.scale : 1;
+      input.lookPx(dx * k, dy * k);
+    },
+    ring(x, y, p) {
+      if (p < 0) holdRing.hide();
+      else holdRing.show(x, y, p, geo.S);
     },
     lookDelay() {
       return look.delay || 0;
@@ -553,18 +618,20 @@ function createCtx(skin, layers) {
       }
     }
     if (!shown) return false;
-    // sprint latch: stick held fully forward on foot (as touch.js)
+    // sprint latch: stick held fully forward (今) or fully in any direction, on foot
     if (stick.sprint && stick.id !== -1 && state.context === 'foot') {
-      const full = stick.y > 0.9 && Math.abs(stick.x) < 0.45;
+      const any = stick.sprint === 'any';
+      const mag = Math.hypot(stick.x, stick.y);
+      const full = any ? mag > 0.9 : stick.y > 0.9 && Math.abs(stick.x) < 0.45;
       if (full) {
         stick.sprintT += dt;
-        if (stick.sprintT > 0.6 && !stick.sprinting) {
+        if (stick.sprintT > stick.sprintHold && !stick.sprinting) {
           stick.sprinting = true;
           input.hold('sprint', true);
         }
       } else {
         stick.sprintT = 0;
-        if (stick.sprinting && stick.y < 0.5) {
+        if (stick.sprinting && (any ? mag : stick.y) < stick.sprintOff) {
           stick.sprinting = false;
           input.hold('sprint', false);
         }

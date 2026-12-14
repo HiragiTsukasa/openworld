@@ -147,7 +147,6 @@ function mats() {
   if (MAT.pole) return MAT;
   MAT.pole = new THREE.MeshStandardMaterial({ color: 0x9aa3b5, roughness: 0.5, metalness: 0.6 });
   MAT.dark = new THREE.MeshStandardMaterial({ color: 0x20242e, roughness: 0.8 });
-  MAT.pad = new THREE.MeshStandardMaterial({ color: 0x3a3f4a, roughness: 0.9 });
   MAT.stand = new THREE.MeshStandardMaterial({ color: 0x2b3040, roughness: 0.6, metalness: 0.3 });
   MAT.glow = new THREE.MeshStandardMaterial({ color: 0x2de2e6, emissive: 0x2de2e6, emissiveIntensity: 1.2, roughness: 0.4 });
   return MAT;
@@ -177,12 +176,17 @@ function makeSign(text) {
   return g;
 }
 
+/**
+ * the helipad: a square decal that follows the ground (the room is on a gentle slope, so a raised
+ * disc would leave a ledge nobody can step onto); the ground's own collider carries the heli
+ */
 function makePad() {
-  const m = mats();
-  const g = new THREE.Group();
   const tex = canvasTexture(512, 512, (c, w, h) => {
+    c.clearRect(0, 0, w, h);
     c.fillStyle = '#3a3f4a';
-    c.fillRect(0, 0, w, h);
+    c.beginPath();
+    c.arc(w / 2, h / 2, w / 2 - 4, 0, Math.PI * 2);
+    c.fill();
     c.strokeStyle = '#ffd23f';
     c.lineWidth = 18;
     c.beginPath();
@@ -194,11 +198,25 @@ function makePad() {
     c.textBaseline = 'middle';
     c.fillText('H', w / 2, h / 2 + 12);
   });
-  const top = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 });
-  // [side, top, bottom]
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(PAD.r, PAD.r, 1, 40), [m.pad, top, m.pad]);
-  g.add(disc);
-  return { group: g, disc };
+  const N = 24;
+  const geo = new THREE.PlaneGeometry(PAD.r * 2, PAD.r * 2, N, N);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  let top = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const x = PAD.x + pos.getX(i);
+    const z = PAD.z + pos.getZ(i);
+    const y = ground(x, z) + 0.05;
+    pos.setY(i, y);
+    if (Math.hypot(pos.getX(i), pos.getZ(i)) <= PAD.r) top = Math.max(top, y);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(PAD.x, 0, PAD.z);
+  mesh.receiveShadow = true;
+  return { mesh, top };
 }
 
 /** a round target board on a post; `ent` is a static-collider entity that flashes when hit */
@@ -255,6 +273,36 @@ function makeStand() {
   return { group: g, pack };
 }
 
+/**
+ * A sparring partner takes every hit for real (damage, knock-down, ragdoll) but never holds a
+ * grudge: no attacker is remembered, so after getting up it does not flee or call anyone; it
+ * walks back to its spot and faces the player. Scripted NPCs skip the game's hit reaction, so a
+ * hit that does not knock it down plays the game's own flinch.
+ */
+const SPAR_BUSY = { ragdoll: 1, getup: 1, injured: 1, dead: 1 };
+function keepSparring(n, home, p) {
+  n.lastAttacker = null;
+  n.afterGetUp = null;
+  if (n.mem) {
+    n.mem.fear = 0;
+    n.mem.anger = 0;
+  }
+  if (n.maxHealth > 0 && n.health < n.maxHealth * 0.5) n.health = n.maxHealth;
+  if (n.uitestHp !== undefined && n.health < n.uitestHp - 0.5 && !SPAR_BUSY[n.state] && n.character && n.character.playOneShot) {
+    n.character.playOneShot('hit');
+  }
+  n.uitestHp = n.health;
+  if (SPAR_BUSY[n.state] || n.rag || n.vehicle) return;
+  const far = dist2(n.pos, home.x, home.z) > 1.5 * 1.5;
+  if (n.act === 'goto') return;
+  if (far) {
+    n.goTo({ x: home.x, z: home.z }, { stopDist: 0.4, path: false, onArrive: (m) => m.setBehavior('scripted') });
+    return;
+  }
+  if (n.act !== 'scripted' || n.base !== 'scripted') n.setBehavior('scripted');
+  if (p && !p.vehicle && dist2(n.pos, p.pos.x, p.pos.z) < 12 * 12 && !(n.lookT > 0.3)) n.lookAt(p, 2);
+}
+
 // ------------------------------------------------------------------------------------------------
 // stations
 // ------------------------------------------------------------------------------------------------
@@ -294,23 +342,11 @@ export function createStations() {
       root.add(g);
       st.signs.push(g);
     }
-    // helipad: a thick disc sunk into the slope, its top a little above the highest ground under it
+    // helipad: a decal on the ground (walk on, land on)
     const pad = makePad();
-    let top = -Infinity;
-    for (let a = 0; a < 12; a++) {
-      const r = a === 0 ? 0 : PAD.r;
-      const x = PAD.x + Math.cos(a * 0.6) * r;
-      const z = PAD.z + Math.sin(a * 0.6) * r;
-      top = Math.max(top, ground(x, z));
-    }
-    top += 0.08;
-    pad.group.position.set(PAD.x, top - 0.5, PAD.z);
-    root.add(pad.group);
-    st.pad = { group: pad.group, top };
+    root.add(pad.mesh);
+    st.pad = { mesh: pad.mesh, top: pad.top };
     const R = G.physics && G.physics.RAPIER;
-    if (R) {
-      st.colliders.push(G.physics.addStatic(R.ColliderDesc.cylinder(0.5, PAD.r), { pos: { x: PAD.x, y: top - 0.5, z: PAD.z } }));
-    }
     for (const t of TARGETS) {
       const parts = makeTarget();
       const y = ground(t.x, t.z);
@@ -457,7 +493,7 @@ export function createStations() {
     buildDecor();
     placeVehicle('car', CAR);
     placeVehicle('bicycle', BICYCLE, { engineOn: false });
-    placeVehicle('heli', HELI, { pos: { x: HELI.x, y: (st.pad ? st.pad.top : ground(HELI.x, HELI.z)) + 0.05, z: HELI.z }, engineOn: false });
+    placeVehicle('heli', HELI, { engineOn: false });
     placeVehicle('boat', BOAT, { pos: { x: BOAT.x, y: seaLevel(), z: BOAT.z }, engineOn: false });
     for (const w of WEAPONS) spawnPickup(w);
     for (let i = 0; i < SPARRING.length; i++) spawnNpc(i);
@@ -488,7 +524,7 @@ export function createStations() {
         continue;
       }
       n.uitestDownAt = 0;
-      if (n.maxHealth > 0 && n.health < n.maxHealth * 0.5) n.health = n.maxHealth;
+      guard('npc:spar', () => keepSparring(n, SPARRING[i], p));
     }
     // target boards: flash + swing back
     for (const t of st.targets) {
@@ -503,6 +539,34 @@ export function createStations() {
       } else parts.hinge.rotation.x = 0;
     }
     if (st.stand && st.stand.parts) st.stand.parts.pack.rotation.y += dt * 0.8;
+  };
+
+  /**
+   * where(name) → {x, y, z} of a station piece now, or null: car bicycle boat heli (the live
+   * vehicle), pistol rifle bat (the pickup spot), vending, stand (jetpack), pad, npc0..2,
+   * target0..2, or a 場所 id (start car gun fight … the teleport spot).
+   */
+  st.where = function where(name) {
+    const at = (x, y, z) => ({ x: +x.toFixed(2), y: +(Number.isFinite(y) ? y : ground(x, z)).toFixed(2), z: +z.toFixed(2) });
+    const veh = { car: 1, bicycle: 1, boat: 1, heli: 1 };
+    if (veh[name] && alive(st[name])) return at(st[name].pos.x, st[name].pos.y, st[name].pos.z);
+    const w = WEAPONS.find((d) => d.weapon === name);
+    if (w) return at(w.x, NaN, w.z);
+    if (name === 'vending') return st.vending && st.vending.pos ? at(st.vending.pos.x, st.vending.pos.y, st.vending.pos.z) : at(VENDING.x, NaN, VENDING.z);
+    if (name === 'stand') return at(STAND.x, NaN, STAND.z);
+    if (name === 'pad') return at(PAD.x, NaN, PAD.z);
+    let m = /^npc(\d)$/.exec(name);
+    if (m) {
+      const n = st.npcs[+m[1]];
+      return n ? at(n.pos.x, n.pos.y, n.pos.z) : null;
+    }
+    m = /^target(\d)$/.exec(name);
+    if (m) {
+      const t = st.targets[+m[1]];
+      return t ? at(t.pos.x, t.pos.y, t.pos.z) : null;
+    }
+    const pl = PLACES.find((q) => q.id === name);
+    return pl ? at(pl.x, NaN, pl.z) : null;
   };
 
   st.count = function count() {

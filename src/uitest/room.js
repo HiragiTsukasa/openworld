@@ -19,6 +19,8 @@
 //   G.uitest.setSkin(id), skin    'now' | 'A' | 'B' | 'C' | 'D'
 //   G.uitest.state()              the skin state snapshot (state.js)
 //   G.uitest.props()              what the stations hold right now (stations.count())
+//   G.uitest.where(name)          {x, y, z} of a station piece (car bicycle boat heli pistol rifle bat
+//                                 vending stand pad npc0..2 target0..2, or a 場所 id)
 //   G.uitest.places               [{id, n, label, name, x, z, yaw}]
 
 import { G, registerSystem, reportError } from '../core/game.js';
@@ -257,6 +259,10 @@ const room = registerSystem({
   /** state() → the skin state snapshot (see state.js) */
   state() {
     return this.skins ? this.skins.state() : null;
+  },
+  /** where(name) → {x, y, z} of a station piece (see stations.where) */
+  where(name) {
+    return this.stations ? this.stations.where(name) : null;
   },
   /** props() → what the stations hold right now */
   props() {

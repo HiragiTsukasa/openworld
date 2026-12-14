@@ -31,11 +31,20 @@ registerSkin({
         if (ctx.state && ctx.state.player.inVehicle) ctx.input.tapFor('enterExit', 120);
       },
     });
-    ctx.data.ride = ctx.chip({ id: 'ride', icon: 'car_enter', label: '乗る', hidden: true, tap: () => ctx.input.tapFor('enterExit', 120) });
+    ctx.data.ride = ctx.chip({
+      id: 'ride',
+      icon: 'car_enter',
+      label: '乗る',
+      hidden: true,
+      tap: () => {
+        const ride = ctx.state && ctx.state.near.rideOffer;
+        if (ride) ctx.input.tapFor(ride.via, 120);
+      },
+    });
   },
   update(s, dt, ctx) {
-    const v = !s.player.inVehicle ? s.near.vehicle : null;
-    ctx.data.ride.set({ at: v || null, label: s.near.enterExit.label || '乗る' });
-    ctx.data.ride.show(!!v);
+    const ride = !s.player.inVehicle ? s.near.rideOffer : null;
+    ctx.data.ride.set({ at: ride ? ride.vehicle : null, label: ride ? ride.label : '乗る' });
+    ctx.data.ride.show(!!ride);
   },
 });

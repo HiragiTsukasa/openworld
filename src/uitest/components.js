@@ -68,6 +68,9 @@ const CSS = `
 .ut-toast.warn{border-color:rgba(255,181,71,.85);color:#FFE2B0}
 .ut-banner{position:absolute;left:50%;transform:translateX(-50%);padding:7px 14px;border-radius:16px;background:rgba(4,26,32,.82);border:1.5px solid #2DE2E6;
   color:#fff;font-family:var(--mg-font);font-size:12px;font-weight:900;white-space:nowrap;pointer-events:none}
+.ut-hring{position:absolute;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;pointer-events:none;display:none;
+  background:conic-gradient(#FFD23F calc(var(--p,0) * 360deg),rgba(255,255,255,.16) 0);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px))}
 .ut-ghost-ring{position:absolute;border-radius:50%;border:2px solid rgba(255,255,255,.28);background:rgba(255,255,255,.04);pointer-events:none;transform:translate(-50%,-50%)}
 .ut-ghost-dot{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;background:rgba(255,255,255,.32);pointer-events:none}
 .ut-pop{position:absolute;inset:0;pointer-events:auto;background:rgba(5,7,14,.55);touch-action:none}
@@ -95,6 +98,8 @@ function el(tag, cls, html) {
 }
 
 const TONES = ['coral', 'cyan', 'gold', 'ghost'];
+/** gesture options a component passes from its spec to the recogniser (gestures.js) */
+const PASS = ['holdMs', 'waitDouble', 'ring', 'swipeEarly', 'tapMs', 'slop', 'doubleMs', 'doubleDist', 'swipeMin', 'swipeMs', 'swipeRatio'];
 
 /**
  * Base for positioned, gesture-driven elements. `layout` = {box(spec) → {x, y, w, h} css px of the
@@ -212,9 +217,7 @@ export function button(ctx, spec) {
   const spec2 = {};
   const live = () => {
     const s = c.spec;
-    spec2.holdMs = s.holdMs;
-    spec2.waitDouble = s.waitDouble;
-    spec2.ring = s.ring;
+    for (const k of PASS) spec2[k] = s[k];
     spec2.tap = s.tap;
     spec2.double = s.double;
     spec2.hold = s.hold;
@@ -283,8 +286,9 @@ export function chip(ctx, spec) {
   };
   const live = () => {
     const s = c.spec;
-    return {
-      holdMs: s.holdMs,
+    const out = {};
+    for (const k of PASS) out[k] = s[k];
+    return Object.assign(out, {
       tap: s.tap,
       double: s.double,
       hold: s.hold,
@@ -301,7 +305,7 @@ export function chip(ctx, spec) {
         node.classList.remove('dn');
         if (typeof s.up === 'function') s.up(e);
       },
-    };
+    });
   };
   c._detach = attachGestures(node, live, {
     onRing: (p) => {
@@ -577,3 +581,23 @@ export function createGhost(root) {
 }
 
 export { GESTURE };
+
+/** the ring that fills under a finger held on the bare screen (zone holds; see gestures.js) */
+export function createHoldRing(root) {
+  const node = el('div', 'ut-hring');
+  root.appendChild(node);
+  return {
+    show(x, y, p, S) {
+      const d = Math.round(76 * (S || 1));
+      node.style.display = 'block';
+      node.style.width = node.style.height = d + 'px';
+      node.style.margin = -d / 2 + 'px 0 0 ' + -d / 2 + 'px';
+      node.style.left = x + 'px';
+      node.style.top = y + 'px';
+      node.style.setProperty('--p', Math.max(0, Math.min(1, p)).toFixed(3));
+    },
+    hide() {
+      node.style.display = 'none';
+    },
+  };
+}
