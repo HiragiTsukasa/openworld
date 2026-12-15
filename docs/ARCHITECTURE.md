@@ -1001,6 +1001,7 @@ until it looks good — not just "no errors".
 | `economy` | economy, shops, stats |
 | `missions` | missions, activities, worldevents, news |
 | `sandbox` | sandbox, gadgets, photomode |
+| `uitest` | UI test room (`--uitest` build only): room, stations, top bar, skin framework, concept skins A–D (docs/api/uitest.md) |
 
 ## 21. Coding rules
 

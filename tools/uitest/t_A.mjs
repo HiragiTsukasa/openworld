@@ -370,7 +370,9 @@ export default async function (room) {
     await mv(81, b.cx, b.cy - 42);
     await room.advance(0.2);
     f = await fed();
-    check('car: slide ↑ → nitro (sprint held)', f.held.includes('sprint'), f.held);
+    u = await ui();
+    // the room's sedan has no nitro (car.js boosts only with nitro): ↑ is not offered and does nothing
+    check('car: no nitro on this car: no ↑ hint and slide ↑ holds nothing', !f.held.includes('sprint') && !u.up, { held: f.held, up: u.up });
     await room.touch.end(81);
     await room.release(1);
     await room.advance(0.2);
@@ -789,7 +791,9 @@ export default async function (room) {
     await ringPick(91, '脱出', 520);
     r = await until((u2, s2) => s2.context === 'foot', 3);
     check('heli: hold 脱出 → out of the heli in the air', r.ok && r.s.pos.y > 15, { ctx: r.s.context, y: r.s.pos.y });
-    r = await until((u2, s2) => u2.sb && u2.sb.label === 'パラシュート', 2);
+    u = await ui();
+    check('heli: right after the bail SB is not 乗る (the heli just left is not offered)', !(u.sb && u.sb.label === '乗る'), u.sb);
+    r = await until((u2, s2) => u2.sb && u2.sb.label === 'パラシュート' && s2.jumpLabel === 'パラシュート', 3);
     check('heli: falling → SB = パラシュート (gold, blinking)', r.ok && /a-yel/.test(r.u.sb.cls) && /a-blink/.test(r.u.sb.cls) && r.s.jumpLabel === 'パラシュート', { u: r.u.sb, jl: r.s.jumpLabel });
     await shot('bail_falling');
     await room.presses();

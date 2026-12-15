@@ -138,21 +138,47 @@ export default async function (room) {
       const pid = (k) => (probe[k] !== undefined ? probe[k] : k === 'exit' ? probe.ride || 'ride' : k);
       // a probe value is an element id, or a CSS selector (starts with '.', '[' or '#': the first
       // visible match), and a trailing '^' means a quick flick up on it instead of a tap
+      // '@x,y' is a design point (390×844, scaled to the viewport) on the bare skin surface: the
+      // throttle / brake are a press there ('@x,yv': press, then slide 60 px down) — for skins
+      // whose pedal is a gesture, not an element; jump '@x,y^' = a quick flick up there (90 px in
+      // 3 moves); attack '@x,y*N' = N taps there 0.5 s apart (a skin whose first tap with a gun
+      // only raises it)
+      const vp = room.page.viewportSize();
+      const at = (k) => {
+        const v = pid(k);
+        const m = typeof v === 'string' ? /^@(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(v|\^|\*\d)?$/.exec(v) : null;
+        if (!m) return null;
+        const sfx = m[3] || '';
+        return { cx: (Number(m[1]) * vp.width) / 390, cy: (Number(m[2]) * vp.height) / 844, slide: sfx === 'v', flick: sfx === '^', taps: sfx[0] === '*' ? Number(sfx.slice(1)) : 1 };
+      };
+      const pressAt = async (p) => {
+        await room.touch.start(81, p.cx, p.cy);
+        if (p.slide) for (let i = 1; i <= 4; i++) await room.touch.move(81, p.cx, p.cy + i * 15);
+      };
       const sel = (k) => {
         const v = pid(k);
-        if (!v) return null;
+        if (!v || v[0] === '@') return null;
         const base = v.endsWith('^') ? v.slice(0, -1) : v;
         return /^[.[#]/.test(base) ? base : room.skinEl(base);
       };
       const flick = (k) => !!pid(k) && pid(k).endsWith('^');
       // jump / attack: a control with that id, or the right half (tap = attack, swipe up = jump)
-      const jb = sel('jump') ? await room.box(sel('jump')) : null;
-      if (jb && flick('jump')) await room.swipe(jb.cx, jb.cy, 0, -60, 100, { steps: 4 });
+      const jp = at('jump');
+      const jb = !jp && sel('jump') ? await room.box(sel('jump')) : null;
+      if (jp && jp.flick) await room.swipe(jp.cx, jp.cy, 0, -90, 60, { steps: 3 });
+      else if (jp) await room.tap(jp.cx, jp.cy);
+      else if (jb && flick('jump')) await room.swipe(jb.cx, jb.cy, 0, -60, 100, { steps: 4 });
       else if (jb) await room.tapEl(sel('jump'));
       else await room.swipe(300, 520, 0, -90, 150);
       await room.advance(0.4);
+      const ap = at('attack');
       if (pid('attack') === null) {
         /* no attack offered here */
+      } else if (ap) {
+        for (let i = 0; i < ap.taps; i++) {
+          await room.tap(ap.cx, ap.cy);
+          await room.advance(0.5);
+        }
       } else if (await room.box(sel('attack'))) await room.tapEl(sel('attack'));
       else await room.tap(300, 520);
       await room.advance(0.6);
@@ -176,8 +202,9 @@ export default async function (room) {
       // ([data-ut="throttle"] / "brake", or probe.throttle / probe.brake) — and switch UI
       // mid-drive with the finger still down
       await room.advance(0.3);
-      const thr = sel('throttle') ? await room.box(sel('throttle')) : null;
-      if (thr) await room.touch.start(81, thr.cx, thr.cy);
+      const thr = at('throttle') || (sel('throttle') ? await room.box(sel('throttle')) : null);
+      if (thr && thr.slide !== undefined) await pressAt(thr);
+      else if (thr) await room.touch.start(81, thr.cx, thr.cy);
       else await room.stick(0, -60);
       await room.advance(1.6);
       s = await room.state();
@@ -194,8 +221,9 @@ export default async function (room) {
       await room.setSkin(id);
       await room.advance(0.3);
       // brake to a stop with the stick (pulled back) or the skin's brake, then out through the skin
-      const brk = sel('brake') ? await room.box(sel('brake')) : null;
-      if (brk) await room.touch.start(81, brk.cx, brk.cy);
+      const brk = at('brake') || (sel('brake') ? await room.box(sel('brake')) : null);
+      if (brk && brk.slide !== undefined) await pressAt(brk);
+      else if (brk) await room.touch.start(81, brk.cx, brk.cy);
       else await room.stick(0, 60);
       for (let i = 0; i < 20; i++) {
         await room.advance(0.2);

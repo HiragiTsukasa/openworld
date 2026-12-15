@@ -208,8 +208,13 @@ const room = registerSystem({
   goto(id) {
     const pl = PLACES.find((p) => p.id === id);
     if (!pl) return false;
-    guard('goto.respawn', () => this.stations.respawnMissing());
     const p = G.player;
+    // out of any vehicle first: a vehicle the player was driving is then free, and brought back
+    // like any other one driven off and left
+    guard('goto.exit', () => {
+      if (p && p.vehicle && p.exitVehicle) p.exitVehicle({ instant: true });
+    });
+    guard('goto.respawn', () => this.stations.respawnMissing());
     if (p) {
       guard('goto.teleport', () => {
         if (p.vehicle && p.exitVehicle) p.exitVehicle({ instant: true });

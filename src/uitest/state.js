@@ -5,7 +5,7 @@
 //
 //   context, base, menu         G.input context ('foot' 'car' 'bike' 'boat' 'heli' 'plane' 'tank'
 //                               'passenger' 'menu' 'photo'), the gameplay context under a menu
-//   player {state, onFoot, inVehicle, driver, swimming, diving, oxygen, falling, parachute, climbing,
+//   player {state, onFoot, inVehicle, entering (the get-in animation plays), driver, swimming, diving, oxygen, falling, parachute, climbing,
 //           ragdoll, down, aiming, crouching, sprinting, carrying, grounded, health, maxHealth,
 //           armor, speed, pos (live, read-only), yaw}
 //   near {enterExit, interact, vehicle, vehicleKind, target, targetKind, kind, npc, npcDist}
@@ -16,13 +16,17 @@
 //        npc = the nearest standing person within 6 m (npcDist m); people = the living persons on
 //        foot within 30 m, nearest first (≤ 8 entities, read-only: lock-on choices);
 //        rideOffer = null | {vehicle, kind, via: 'enterExit' | 'interact', label, icon} — a vehicle
-//        the player can get into now and the G.input button that does it
+//        the player can get into now and the G.input button that does it;
+//        offers = the best offer of each entity within reach (≤ 4, best first, ≈ 6×/s, foot / swim
+//        only): [{entity, id, label, icon, hold, enabled, dist, kind}] — what a tap:world on that
+//        entity would run (the first one is usually the game's own interact offer)
 //   weapon {id, name, short, kind: 'fists'|'melee'|'ranged'|'thrown', type, clip, mag, reserve,
 //           total, needsReload, canReload, auto, usable (attack does something in this state),
-//           owned: [ids]}
+//           reloading, reloadProgress 0..1 (a magazine change in progress), owned: [ids]}
 //   combat {lock (the locked target or null), sinceAttack, sinceHurt (s; Infinity = never)}
 //   vehicle null | {id, name, cls, ctx, speed (m/s, abs), signed, kmh, stopped, canBail, airborne,
-//           altitude, lights (headlights lit now), lightsMode ('auto'|'on'|'off'), boost, health 0..1,
+//           altitude, lights (headlights lit now), lightsMode ('auto'|'on'|'off'), boost, nitro (sprint
+//           boosts this vehicle), health 0..1,
 //           entity (the vehicle, read-only)}
 //   gadget {id, name, short, active, fuel, owned}
 //   night, hour, money, labels {name → {label, icon, visible, enabled}}, touchShown, t
@@ -56,6 +60,69 @@ function kindOfEntity(e) {
   return e.type || null;
 }
 
+// ---- near.offers: the best interaction of each entity in reach (scored like interaction._scan) ----
+const OFFER_EVERY = 0.15;
+const _offNear = [];
+function offerable(e) {
+  return !!e && e.alive !== false && (typeof e.getInteractions === 'function' || e.carryable === true || e.sittable === true || !!e.seats || typeof e.getSeat === 'function' || (e.type === 'shop' && !!(e.shop || e.poi)));
+}
+function fillOffers(s, p) {
+  const OF = s.near.offers;
+  const pool = s._offPool;
+  OF.length = 0;
+  const it = G.interaction;
+  if (!p || !it || !it.list || !G.entities || !G.entities.query || p.vehicle || (p.state !== 'foot' && p.state !== 'swim') || p.carrying) return;
+  const sc = p.scale || 1;
+  const fx = Math.sin(p.yaw || 0);
+  const fz = Math.cos(p.yaw || 0);
+  const baseR = it.range > 0 ? it.range : 2.4;
+  G.entities.query(p.pos, 7 * Math.max(1, sc), offerable, _offNear);
+  for (let i = 0; i < _offNear.length; i++) {
+    const e = _offNear[i];
+    if (e === p) continue;
+    let list = null;
+    try {
+      list = it.list(e);
+    } catch (_) {
+      list = null;
+    }
+    if (!list || !list.length) continue;
+    const dist = Math.max(0, Math.sqrt(e.pos.distanceToSquared(p.pos)) - (e.radius || 0));
+    const dx = e.pos.x - p.pos.x;
+    const dz = e.pos.z - p.pos.z;
+    const dl = Math.hypot(dx, dz);
+    const facing = dl > 0.05 ? (dx * fx + dz * fz) / dl : 1;
+    let best = null;
+    let bestScore = -Infinity;
+    for (let k = 0; k < list.length; k++) {
+      const o = list[k];
+      if (dist > (o.range > 0 ? o.range : baseR) * sc) continue;
+      const sco = (o.priority || 0) * 10 - dist * 1.2 + facing * 1.2 - (o.enabled === false ? 50 : 0);
+      if (sco > bestScore) {
+        bestScore = sco;
+        best = o;
+      }
+    }
+    if (!best) continue;
+    const slot = OF.length;
+    if (!pool[slot]) pool[slot] = { entity: null, id: '', label: '', icon: '', hold: 0, enabled: true, dist: 0, kind: null, score: 0 };
+    const O = pool[slot];
+    O.entity = e;
+    O.id = best.id || '';
+    O.label = best.label || '';
+    O.icon = best.icon || '';
+    O.hold = best.hold > 0 ? best.hold : 0;
+    O.enabled = best.enabled !== false;
+    O.dist = dist;
+    O.kind = kindOfEntity(e);
+    O.score = bestScore;
+    OF.push(O);
+  }
+  _offNear.length = 0;
+  if (OF.length > 1) OF.sort((a, b) => b.score - a.score);
+  if (OF.length > 4) OF.length = 4;
+}
+
 function weaponKind(id, def) {
   if (!id || id === 'fist') return 'fists';
   if (!def) return 'fists';
@@ -70,13 +137,15 @@ function make() {
     context: 'foot',
     base: 'foot',
     menu: false,
-    player: { state: 'foot', onFoot: true, inVehicle: false, driver: false, swimming: false, diving: false, oxygen: 1, falling: false, parachute: false, climbing: false, ragdoll: false, down: false, aiming: false, crouching: false, sprinting: false, carrying: false, grounded: true, health: 100, maxHealth: 100, armor: 0, speed: 0, pos: null, yaw: 0 },
-    near: { enterExit: { label: '', icon: '', visible: false, enabled: true }, interact: { label: '', icon: '', visible: false, enabled: true }, vehicle: null, vehicleKind: null, target: null, targetKind: null, kind: null, interactHold: 0, holdProgress: 0, npc: null, npcDist: Infinity, people: [], rideOffer: null, ride: { vehicle: null, kind: null, via: 'enterExit', label: '', icon: '' } },
-    weapon: { id: 'fist', name: '素手', short: '素手', kind: 'fists', type: 'melee', clip: null, mag: 0, reserve: 0, total: 0, needsReload: false, canReload: false, auto: false, usable: true, owned: [] },
+    player: { state: 'foot', onFoot: true, inVehicle: false, entering: false, driver: false, swimming: false, diving: false, oxygen: 1, falling: false, parachute: false, climbing: false, ragdoll: false, down: false, aiming: false, crouching: false, sprinting: false, carrying: false, grounded: true, health: 100, maxHealth: 100, armor: 0, speed: 0, pos: null, yaw: 0 },
+    near: { enterExit: { label: '', icon: '', visible: false, enabled: true }, interact: { label: '', icon: '', visible: false, enabled: true }, vehicle: null, vehicleKind: null, target: null, targetKind: null, kind: null, interactHold: 0, holdProgress: 0, npc: null, npcDist: Infinity, people: [], offers: [], rideOffer: null, ride: { vehicle: null, kind: null, via: 'enterExit', label: '', icon: '' } },
+    weapon: { id: 'fist', name: '素手', short: '素手', kind: 'fists', type: 'melee', clip: null, mag: 0, reserve: 0, total: 0, needsReload: false, canReload: false, auto: false, usable: true, reloading: false, reloadProgress: 0, owned: [] },
     combat: { lock: null, sinceAttack: Infinity, sinceHurt: Infinity },
     _attackT: -Infinity,
+    _offT: -Infinity,
+    _offPool: [],
     vehicle: null,
-    _veh: { id: '', name: '', cls: '', ctx: '', speed: 0, signed: 0, kmh: 0, stopped: true, canBail: false, airborne: false, altitude: 0, lights: false, lightsMode: 'auto', boost: 0, health: 1, entity: null },
+    _veh: { id: '', name: '', cls: '', ctx: '', speed: 0, signed: 0, kmh: 0, stopped: true, canBail: false, airborne: false, altitude: 0, lights: false, lightsMode: 'auto', boost: 0, nitro: false, health: 1, entity: null },
     gadget: { id: null, name: '', short: '', active: false, fuel: 1, owned: [] },
     night: false,
     hour: 12,
@@ -106,6 +175,8 @@ export function snapshot(s) {
     P.state = st;
     P.inVehicle = !!p.vehicle;
     P.driver = !!p.vehicle && p.seat === 0;
+    // the get-in animation is still playing (the game already counts the player as in the vehicle)
+    P.entering = !!p.vehicle && !!p.entering;
     P.onFoot = !p.vehicle && (st === 'foot' || st === 'jetpack' || st === 'skate' || st === 'hoverboard');
     P.swimming = st === 'swim';
     // swimming under the surface (the game's dive state) and the breath left 0..1
@@ -186,6 +257,11 @@ export function snapshot(s) {
     if (PL.length > 1) PL.sort((a, b) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) - Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z));
     if (PL.length > 8) PL.length = 8;
   }
+  // offers: refreshed every OFFER_EVERY s of game time (and at once after a jump back in time)
+  if (s.t - s._offT >= OFFER_EVERY || s.t < s._offT) {
+    s._offT = s.t;
+    fillOffers(s, p);
+  }
 
   // ---- weapon ----
   const W = s.weapon;
@@ -209,6 +285,9 @@ export function snapshot(s) {
   W.owned = inv && inv.weapons ? inv.weapons : W.owned;
   // attacking works on foot (player state 'foot'), and from a vehicle seat with a gun (drive-by)
   W.usable = !!p && (p.vehicle ? W.kind === 'ranged' : p.state === 'foot');
+  // a magazine change in progress (G.weapons) and how far it is 0..1
+  W.reloading = !!(G.weapons && G.weapons.reloading);
+  W.reloadProgress = W.reloading && Number.isFinite(G.weapons.reloadProgress) ? G.weapons.reloadProgress : 0;
 
   // ---- combat ----
   const C = s.combat;
@@ -244,6 +323,8 @@ export function snapshot(s) {
     V.lights = ((v._lightBits | 0) & 1) !== 0;
     V.lightsMode = v.lightsMode || 'auto';
     V.boost = v.hud && Number.isFinite(v.hud.boost) ? v.hud.boost : 0;
+    // nitro: sprint boosts this vehicle (car.js: tuning flag or the garage upgrade)
+    V.nitro = !!(v.nitro || (v.controller && v.controller.tune && v.controller.tune.nitro));
     V.health = v.maxHealth > 0 ? v.health / v.maxHealth : 1;
     V.entity = v;
     s.vehicle = V;

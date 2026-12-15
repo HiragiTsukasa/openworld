@@ -67,6 +67,8 @@ const CSS = `
 .ut-tb.ub-empty{opacity:.3;background:rgba(10,14,24,.25);border-style:dashed;box-shadow:none}
 .ut-tb.ub-fan .lb{font-size:8.5px;max-width:100%;letter-spacing:0}
 .ut-tb.ub-long .lb{font-size:7.8px;max-width:100%;letter-spacing:-.04em}
+.ut-tb.ub-pill.ub-f11 .lb{font-size:11px;letter-spacing:0}.ut-tb.ub-pill.ub-f10 .lb{font-size:10px;letter-spacing:0}
+.ut-tb.ub-pill.ub-f95 .lb{font-size:9.5px;letter-spacing:-.02em}
 .ub-back{position:absolute;inset:0;background:rgba(5,7,14,.38);pointer-events:auto;touch-action:none;display:none}
 .ub-back.on{display:block}
 .ub-tri{position:absolute;width:0;height:0;margin-left:-9px;border:9px solid transparent;border-top:13px solid #FF3D71;border-bottom:0;pointer-events:none;
@@ -118,6 +120,13 @@ function labelIcon(s, name) {
 function tooLong(text, designSize, fontPx) {
   const n = String(text || '').length;
   return n >= 4 && D && D.ctx && n * fontPx > D.ctx.size(designSize || 56) * 0.9;
+}
+
+/** a label's width in em: full-width characters 1, ASCII / digits / spaces about 0.6 */
+function labelEm(text) {
+  let n = 0;
+  for (const ch of String(text || '')) n += ch.charCodeAt(0) < 0x2000 ? 0.62 : 1;
+  return n;
 }
 
 /** width of the pill for a label: about 12 px per character + icon and padding, 96..176 */
@@ -221,6 +230,7 @@ function slotMove(sl, e) {
     input().lookPx(e.dx * 0.9, e.dy * 0.9);
   }
   if (r.move) r.move(f, e, sl);
+  if (f.optWheel && !f.optWheel.removed) f.optWheel.highlight(e.x, e.y);
 }
 
 function slotUp(sl, e) {
@@ -247,6 +257,11 @@ function slotUp(sl, e) {
   flushAxes();
   if (cancelled) return;
   if (f.held) {
+    // the pill's options wheel: lifting over a choice picks it (else it stays open for a tap)
+    if (f.optWheel && !f.optWheel.removed) {
+      const i = f.optWheel.nearest(e.x, e.y);
+      if (i >= 0) f.optWheel.choose(i);
+    }
     if (r.release) r.release(f, e);
     return;
   }
@@ -261,7 +276,17 @@ function slotUp(sl, e) {
       return;
     }
   }
-  if (ms <= 350 && f.moved <= SLOP && r.tap) r.tap(f, e);
+  // a deliberate (slow) press still counts as a tap up to the role's own hold time
+  if (ms <= (r.tapMax || 350) && f.moved <= SLOP && r.tap) r.tap(f, e);
+  // a hold-only button (奪う, 飛び降りる, 切り離す …) tapped: say so instead of doing nothing
+  else if (!r.tap && r.hold && !r.btn && !r.axis && f.moved <= SLOP) holdHint(r);
+}
+
+function holdHint(r) {
+  const t = now();
+  if (t - (D.hintAt || 0) < 1500 || !r.label) return;
+  D.hintAt = t;
+  D.ctx.toast('長押しで「' + r.label + '」', { ms: 1100 });
 }
 
 function fHold(f, b) {
@@ -376,6 +401,7 @@ function computeRoles(s, ctx) {
   const N = s.near;
   const V = s.vehicle;
   const out = { main: null, up: null, side: null, plus: null, pill: null, cand2: null, scene: 'foot' };
+  D.pillOffers = null;
 
   if (P.inVehicle && V) {
     vehicleRoles(s, out);
@@ -423,14 +449,14 @@ function computeRoles(s, ctx) {
     out.scene = 'swim';
     out.main = { key: 'dive', ut: 'dive', icon: 'arrow_down', label: '潜る', tone: 'cyan', btn: 'crouch' };
     out.up = Object.assign(
-      { key: 'surface', ut: 'surface', icon: 'arrow_up', label: P.diving ? '浮上' : 'ジャンプ' },
+      { key: 'surface', ut: 'surface', icon: 'arrow_up', label: '浮上' },
       lever({ btn: 'jump', slideDown: () => input().tapFor('crouch', 120) }),
     );
     footPill(s, out);
     return out;
   }
   const chuteNow = label(s, 'jump') === 'パラシュート';
-  if (chuteNow || (P.falling && !P.grounded && D.fallT > 0.9)) {
+  if (chuteNow || D.airFall || (P.falling && !P.grounded && D.fallT > 0.9)) {
     out.scene = 'fall';
     if (chuteNow) out.up = { key: 'chute', ut: 'chute', icon: 'parachute', label: 'ひらく', tone: 'gold', on: true, pulse: true, btn: 'jump' };
     return out;
@@ -469,7 +495,7 @@ function computeRoles(s, ctx) {
     out.side = aimRole(s, { key: 'aim', ut: 'aim', icon: 'target', label: P.aiming ? '解除' : 'ねらう', tone: P.aiming ? 'cyan' : undefined, lit: P.aiming });
   } else if (W.kind === 'melee') {
     out.main = { key: 'melee', ut: 'attack', icon: 'w_bat', label: String(W.short || '振る').slice(0, 5), tone: 'coral', btn: 'attack' };
-    if (D.threatOn || P.aiming) out.side = aimRole(s, { key: 'fight', ut: 'fight', icon: 'target', label: 'ファイト', tone: P.aiming ? 'cyan' : undefined, lit: P.aiming });
+    if (D.threatOn || P.aiming) out.side = aimRole(s, { key: 'fight', ut: 'fight', icon: 'target', label: P.aiming ? '解除' : 'ファイト', tone: P.aiming ? 'cyan' : undefined, lit: P.aiming });
   } else {
     const solid = D.punchSolid;
     out.main = {
@@ -481,7 +507,7 @@ function computeRoles(s, ctx) {
       faint: !solid,
       btn: 'attack',
     };
-    if (D.threatOn || P.aiming) out.side = aimRole(s, { key: 'fight', ut: 'fight', icon: 'target', label: 'ファイト', tone: P.aiming ? 'cyan' : undefined, lit: P.aiming });
+    if (D.threatOn || P.aiming) out.side = aimRole(s, { key: 'fight', ut: 'fight', icon: 'target', label: P.aiming ? '解除' : 'ファイト', tone: P.aiming ? 'cyan' : undefined, lit: P.aiming });
   }
   const crouch = !!P.crouching;
   out.up = Object.assign(
@@ -527,7 +553,8 @@ function gadgetRole(s, jet) {
     key: 'gadget:' + g.id,
     ut: 'gadget',
     icon: GADGET_ICON[g.id] || 'gadget',
-    label: String(lb).slice(0, 5),
+    // running (light on, magnet on …): the same tap turns it off (concept 4.12: 使用中は「OFF」の形)
+    label: g.active ? 'OFF' : String(lb).slice(0, 5),
     tone: g.active ? 'gold' : undefined,
     on: !!g.active,
     lit: false,
@@ -542,6 +569,7 @@ function footPill(s, out) {
   const ride = N.rideOffer;
   if (ride) {
     const jack = /奪/.test(ride.label || '');
+    const run = () => input().tapFor(ride.via, 120);
     offers.push({
       key: 'ride:' + ride.label,
       ut: 'ride',
@@ -549,41 +577,47 @@ function footPill(s, out) {
       label: ride.label || '乗る',
       tone: jack ? 'coral' : 'cyan',
       target: ride.vehicle,
-      tap: jack ? null : () => input().tapFor(ride.via, 120),
+      run,
+      tap: jack ? null : run,
+      tapMax: jack ? 0 : HOLD_MS,
       holdMs: jack ? 400 : HOLD_MS,
-      hold: jack ? () => input().tapFor(ride.via, 120) : () => optionsAt(ride.vehicle),
+      hold: jack ? run : (f) => pillOptions(f),
     });
   }
   const it = N.interact;
-  if (it.visible && !(ride && (ride.via === 'interact' || N.target === ride.vehicle || it.label === ride.label))) {
+  // only what can be done now: a disabled offer (「…装備中」, closed) is not shown at all
+  if (it.visible && it.enabled !== false && !(ride && (ride.via === 'interact' || N.target === ride.vehicle || it.label === ride.label))) {
     const holdS = N.interactHold;
     const o = {
       key: 'act:' + it.label,
       ut: 'act',
       icon: it.icon || 'interact',
       label: it.label,
-      off: it.enabled === false,
       target: N.target,
       tone: N.kind === 'shop' ? 'gold' : undefined,
     };
     const crime = CRIME.test(it.label || '');
     if (crime) o.tone = 'coral';
-    if (it.enabled === false) o.tap = () => D.ctx.toast(it.label + '：今はできない', { warn: true, ms: 1200 });
-    else if (crime && !(holdS > 0)) {
+    if (crime && !(holdS > 0)) {
       // a crime is never a tap: hold 0.4 s
+      o.run = () => input().tapFor('interact', 120);
       o.holdMs = 400;
-      o.hold = () => input().tapFor('interact', 120);
+      o.hold = o.run;
     } else if (holdS > 0) {
       // the game's own hold: interact is held while the finger is down (its progress drawn as the ring)
+      o.run = () => holdGame('interact', holdS + 0.15);
       o.btn = 'interact';
       o.holdProgress = true;
     } else {
-      o.tap = () => input().tapFor('interact', 120);
+      o.run = () => input().tapFor('interact', 120);
+      o.tap = o.run;
+      o.tapMax = HOLD_MS;
       o.holdMs = HOLD_MS;
-      o.hold = () => optionsAt(N.target);
+      o.hold = (f) => pillOptions(f);
     }
     offers.push(o);
   }
+  D.pillOffers = offers;
   if (!offers.length) return;
   const sig = offers.map((o) => o.key).join('|');
   if (sig !== D.offerSig) {
@@ -598,11 +632,37 @@ function footPill(s, out) {
   }
 }
 
-/** a long press on the pill: the target's options — a world tap on it (the game's interaction wheel) */
-function optionsAt(target) {
-  const p = target ? D.ctx.project(target, 0.9) : null;
-  if (p) input().tap(p.x, p.y);
-  else D.ctx.unsupported();
+/**
+ * a long press on the pill: everything that can be done here (8 at most) as a wheel — slide onto
+ * one and lift, or lift and tap one. With a single choice there is nothing to choose: it runs.
+ */
+function pillOptions(f) {
+  const list = (D.pillOffers || []).filter((o) => o && o.run);
+  if (list.length < 2) {
+    if (list[0]) list[0].run();
+    return;
+  }
+  closeOptions();
+  D.optWheel = D.ctx.wheel({
+    title: 'できること',
+    items: list.slice(0, 8).map((o) => ({ icon: o.icon, label: o.label, act: () => o.run() })),
+    onClose: () => (D.optWheel = null),
+  });
+  if (f) f.optWheel = D.optWheel;
+}
+
+function closeOptions() {
+  if (D.optWheel) {
+    const w = D.optWheel;
+    D.optWheel = null;
+    w.close();
+  }
+}
+
+/** 降りる / 飛び降りる take no touch while the get-in animation plays and 600 ms (game time) after it */
+function exitGuard() {
+  const s = D.ctx.state;
+  return !!s && (s.player.entering || s.t - D.enterDoneT < ENTER_GUARD_MS / 1000);
 }
 
 function vehicleRoles(s, out) {
@@ -618,7 +678,7 @@ function vehicleRoles(s, out) {
   // pill: 降りる (tap) / 飛び降りる (hold; moving fast, or high up in an aircraft)
   const bail = V.canBail || (air && V.airborne && V.altitude > 4);
   out.pill = bail
-    ? { key: 'bail', exitRole: true, ut: 'ride', icon: 'exit', label: '飛び降りる', tone: 'ghost', w: 132, h: 44, holdMs: air ? 600 : 400, hold: () => input().tapFor('enterExit', 120) }
+    ? { key: 'bail', exitRole: true, ut: 'ride', icon: 'exit', label: '飛び降りる', tone: 'ghost', w: 132, h: 44, holdMs: air ? 600 : 400, hold: () => input().tapFor('enterExit', 120), ignore: exitGuard }
     : {
         key: 'exit',
         exitRole: true,
@@ -628,10 +688,8 @@ function vehicleRoles(s, out) {
         tone: 'ghost',
         w: 104,
         h: 44,
-        tap: () => {
-          if (now() - D.enteredAt < ENTER_GUARD_MS) return;
-          input().tapFor('enterExit', 120);
-        },
+        ignore: exitGuard,
+        tap: () => input().tapFor('enterExit', 120),
       };
   if (!P.driver) {
     out.scene = 'passenger';
@@ -701,7 +759,7 @@ function vehicleRoles(s, out) {
       }
     },
   };
-  const back = V.stopped || V.signed < -0.5;
+  const back = boat || V.stopped || V.signed < -0.5;
   out.up = { key: 'brake', ut: 'brake', icon: back ? 'arrow_down' : 'brake', label: back ? 'バック' : 'ブレーキ', axis: ['brake', 1] };
   if (!boat && !bicycle && !flags.noHandbrake) {
     out.side = { key: 'drift', ut: 'drift', icon: 'handbrake', label: 'ドリフト', btn: 'handbrake', faint: D.driftFaint };
@@ -745,11 +803,22 @@ function applyRole(sl, role) {
     cls,
   };
   if (isPill) {
-    // the label font does not shrink with the scale: on small phones the pill widens to keep it whole
-    // (up to the same css width as on a 390 px phone)
-    const S = D.ctx.S || 1;
-    const need = (String(role.label || '').length * 12.5 + 62) / S;
-    const w = Math.round(Math.max(role.w || pillW(role.label), Math.min(need, PILL_MAX / S)));
+    // the label font does not shrink with the scale: the pill widens to keep the label whole, but
+    // its left edge stays right of the screen's middle (the player stands there); a label that
+    // still does not fit gets a smaller font (11 / 10 / 9.5 px) rather than being cut
+    const ctx = D.ctx;
+    const S = ctx.S || 1;
+    const em = labelEm(role.label);
+    const maxCss = Math.max(PILL_MAX * S, ctx.pos(PILL_R, PILL_Y, A).x - (ctx.W / 2 + 4));
+    const wCss = Math.max((role.w || pillW(role.label)) * S, Math.min(em * 12.4 + 58, maxCss));
+    const w = Math.round((wCss / S) * 10) / 10;
+    const space = wCss - 58; // padding, icon, gap, border
+    let fs = 12;
+    for (const f of [12, 11, 10, 9.5]) {
+      fs = f;
+      if (em * f * 1.03 <= space) break;
+    }
+    if (fs < 12) patch.cls += ' ub-f' + String(fs).replace('.', '');
     const h = role.h || 48;
     patch.w = w;
     patch.h = h;
@@ -1075,7 +1144,14 @@ function senses(s, dt) {
     else if (V.kmh > 20) D.driftFaint = false;
   } else D.driftFaint = true;
   // vehicle entry time (no exit for a moment after getting in)
-  if (P.inVehicle && !D.wasIn) D.enteredAt = now();
+  if (P.inVehicle && (P.entering || !D.wasIn)) D.enterDoneT = s.t;
+  // stepping out of an aircraft high up: free fall at once (no foot controls, no 乗る for the
+  // aircraft overhead) until the game offers the parachute, the ground or the water
+  if (P.inVehicle && V) D.airExit = (V.ctx === 'heli' || V.ctx === 'plane') && V.airborne && V.altitude > 4;
+  else if (D.wasIn && D.airExit) D.airFall = true;
+  if (D.airFall && (P.inVehicle || P.swimming || P.parachute || P.state !== 'foot' || (P.grounded && !P.falling && D.airFallT > 0.2))) D.airFall = false;
+  D.airFallT = D.airFall ? D.airFallT + dt : 0;
+  if (!P.inVehicle) D.airExit = false;
   D.wasIn = P.inVehicle;
   // sprint: past the stick's edge (raw > 1.0) for 120 ms, off below 0.7 (on foot / swimming)
   const st = D.ctx.stick;
@@ -1169,7 +1245,12 @@ registerSkin({
       punchSolid: false,
       npcFront: false,
       driftFaint: true,
-      enteredAt: -1e9,
+      enterDoneT: -1e9,
+      airExit: false,
+      airFall: false,
+      airFallT: 0,
+      pillOffers: null,
+      optWheel: null,
       wasIn: false,
       sprintT: 0,
       sprintOn: false,
@@ -1298,6 +1379,8 @@ registerSkin({
     const roles = computeRoles(s, ctx);
     D.cur = roles;
     D.scene = roles.scene;
+    // the pill's options wheel goes when what it offered is no longer here
+    if (D.optWheel && (D.optWheel.removed || !D.pillOffers || D.pillOffers.length < 2)) closeOptions();
     if (D.fanOpen && D.fanScene !== D.scene) openFan(false);
     applyRole(D.slots.main, roles.main);
     applyRole(D.slots.up, roles.up);

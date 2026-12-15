@@ -430,7 +430,9 @@ export function createStations() {
       const far = dist2(v.pos, spec.x, spec.z) > VEHICLE_HOME_M * VEHICLE_HOME_M;
       const upside = v.quat && Math.abs(v.quat.x) + Math.abs(v.quat.z) > 0.5;
       const broken = v.health !== undefined && v.maxHealth > 0 && v.health < v.maxHealth * 0.6;
-      if (!far && !upside && !broken) return v;
+      // an aircraft left hovering above its pad after a bail is out of reach: bring it back down
+      const aloft = key === 'heli' && !!v.pos && v.pos.y > ground(spec.x, spec.z) + 6;
+      if (!far && !upside && !broken && !aloft) return v;
       guard('despawn:' + spec.id, () => G.vehicles.despawn(v));
     }
     st[key] = spawnVehicle(spec, extra);

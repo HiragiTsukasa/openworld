@@ -202,10 +202,26 @@ export async function openRoom(opts = {}) {
      */
     box(selector) {
       return page.evaluate((sel) => {
+        // a control popping in (an opacity animation from 0, e.g. 120 ms) counts as shown: while
+        // room.advance() simulates, the page's animation timeline stands still, so it would read
+        // as opacity 0 for a moment a player never notices. A fade-out (to 0) does not count.
+        const poppingIn = (n) => {
+          for (let e = n; e && e.nodeType === 1; e = e.parentElement) {
+            for (const a of e.getAnimations ? e.getAnimations() : []) {
+              if (a.playState === 'finished' || !a.effect || !a.effect.getKeyframes) continue;
+              const k = a.effect.getKeyframes();
+              const last = k.length ? k[k.length - 1].opacity : undefined;
+              if (last !== undefined && Number(last) > 0) return true;
+            }
+          }
+          return false;
+        };
         for (const n of document.querySelectorAll(sel)) {
           const r = n.getBoundingClientRect();
           if (!r.width || !r.height) continue;
-          if (n.checkVisibility && !n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+          if (n.checkVisibility && !n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) {
+            if (!n.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true }) || !poppingIn(n)) continue;
+          }
           if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) continue;
           return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
         }

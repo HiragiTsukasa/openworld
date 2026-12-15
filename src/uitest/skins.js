@@ -706,6 +706,23 @@ export function createSkinManager() {
   let hideToken = null;
   let state = null;
   const listeners = [];
+  /** frames left until the sticky-aim check after a switch (see unstickAim) */
+  let unstick = 0;
+
+  // The game's touch aim latches on a quick tap (sticky aim, src/entities/player_combat.js): a
+  // state of the input, not of the situation. A switch lets go of everything the old UI held, so
+  // a latched aim is let go too (otherwise the new UI would come up aiming with no control of its
+  // own showing it). A few frames after the switch — once a held aim has really been released —
+  // the player still aiming on foot with nobody holding the aim button can only be the latch: one
+  // press of the aim button (the same as a second tap on 構える) unlatches it.
+  function unstickAim() {
+    const p = G.player;
+    const I = G.input;
+    if (!p || !p.aiming || p.state !== 'foot' || !I || !I.btn) return;
+    const b = I.btn('aim');
+    if (b.down || b._touch > 0) return;
+    I.press('aim');
+  }
 
   G.events.on('ui:hudmode', (e) => {
     const m = e && e.mode;
@@ -793,6 +810,7 @@ export function createSkinManager() {
         if (!ctx._ctlH && G.ui && G.ui.root) G.ui.root.style.setProperty('--mg-ctl-h', '56px');
         G.events.emit('ui:controls', { height: ctx._ctlH });
       }
+      unstick = 3;
       storeSet(id);
       for (const fn of listeners) fn(id);
       G.events.emit('uitest:skin', { id });
@@ -819,6 +837,13 @@ export function createSkinManager() {
       return state;
     },
     update(gameDt) {
+      if (unstick > 0 && !(G.time && G.time.paused) && --unstick === 0) {
+        try {
+          unstickAim();
+        } catch (err) {
+          reportError(err, 'uitest', 'unstick');
+        }
+      }
       if (!ctx) return;
       const dt = (G.time && G.time.realDt) || gameDt || 0;
       state = snapshot(state);

@@ -24,6 +24,9 @@ const SBP = { x: 316, y: 738, size: 88, anchor: 'rb' };
 const S1P = { x: 222, y: 768, size: 56, anchor: 'rb' };
 const S2P = { x: 292, y: 640, size: 56, anchor: 'rb' };
 const TAGP = { x: 376, y: 588, anchor: 'rb' };
+// toasts: right-aligned under the HUD's top-right block (clock / money / weapon chip) and above the
+// vehicle panel's level on the left, so they never cover the HUD (also at 360 × 640)
+const TOAST_Y = 250;
 const RIM = 106;
 
 // ---- timing (ms unless noted) ---------------------------------------------------------------------
@@ -149,7 +152,10 @@ const CSS = `
   color:#fff;font-family:var(--mg-font);font-weight:900;font-size:12px;pointer-events:none;white-space:nowrap}
 .ut-skin-A .a-ring-o{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:rgba(255,255,255,.55);pointer-events:none}
 .ut-skin-A .ut-tag[data-ut="tag"]{max-width:250px;overflow:hidden;text-overflow:ellipsis;height:30px;box-sizing:border-box;display:flex;align-items:center;font-size:12px}
-.ut-skin-A .ut-tag[data-ut^="tick"]{background:none;border:none;padding:0;font-size:10px;color:rgba(244,246,251,.82);text-shadow:0 0 3px rgba(0,0,0,.9)}
+.ut-skin-A .ut-tag[data-ut^="tick"]{background:rgba(5,7,14,.42);border:none;padding:1px 7px;border-radius:9px;font-size:10px;color:rgba(244,246,251,.92);text-shadow:0 0 3px rgba(0,0,0,.9)}
+/* ring labels are up to 5 kana (マグネット, ラダー手動): at 360 px they must not be cut to "マグネ…" */
+.ut-skin-A .a-ringbtn .lb{max-width:none;overflow:visible;letter-spacing:-.04em}
+.ut-skin-A .ut-toast{top:var(--a-toast-y,160px)!important;left:auto;right:12px;transform:none;max-width:calc(100% - 140px);overflow:hidden;text-overflow:ellipsis}
 `;
 
 // ------------------------------------------------------------------------------------------------
@@ -198,17 +204,19 @@ function enterCombat(D, s) {
   D.combatUntil = Math.max(D.combatUntil, s.t + COMBAT_S);
 }
 
-/** the world offer next to the player: a vehicle to get in, or the interaction (game labels) */
-function worldOffer(s) {
+/** the world offer next to the player: a vehicle to get in, or the interaction (game labels).
+ *  Right after bailing out of an aircraft in the air, that aircraft is not offered (D.bail). */
+function worldOffer(s, D) {
   const N = s.near;
-  const R = N.rideOffer;
+  const away = D && D.bail ? D.bail.veh : null;
+  const R = N.rideOffer && !(away && N.rideOffer.vehicle === away) ? N.rideOffer : null;
   if (R) {
     const crime = CRIME.test(R.label || '');
     const name = R.vehicle && R.vehicle.def ? R.vehicle.def.name || R.vehicle.def.id : '';
     return { key: 'ride:' + (R.label || '') + ':' + R.via, label: shortVerb(R.label) || '乗る', full: R.label || '乗る', icon: R.icon || 'car_enter', btn: R.via, prio: 6, target: R.vehicle, hold: 0, crime, name, ride: true };
   }
   const I = N.interact;
-  if (I.visible && I.label && I.enabled !== false) {
+  if (I.visible && I.label && I.enabled !== false && !(away && N.target === away)) {
     const t = N.target;
     const name = t ? t.name || (t.def && (t.def.name || t.def.id)) || '' : '';
     const kind = N.kind;
@@ -247,8 +255,12 @@ function chooseSB(ctx, D, s) {
   const V = s.vehicle;
   if (P.climbing || P.ragdoll) return { key: 'blocked:' + P.state, label: P.climbing ? '登り中' : '転倒中', icon: P.climbing ? 'climb' : 'person', off: true, type: 'none' };
   const lj = s.labels && s.labels.jump;
-  if (s.context === 'foot' && lj && lj.label === 'パラシュート' && lj.visible !== false && P.state !== 'parachute') {
-    return { key: 'chute', label: 'パラシュート', icon: 'parachute', yellow: true, blink: true, type: 'now', btn: 'jump' };
+  const chute = s.context === 'foot' && lj && lj.label === 'パラシュート' && lj.visible !== false && P.state !== 'parachute';
+  if (chute || (D.bail && !D.bail.onTop && s.context === 'foot' && P.state === 'foot')) {
+    // falling with a parachute (the game's own jump label). Right after bailing out of an aircraft
+    // the game offers it only once clear of the machine (14 m of air below): SB already shows it,
+    // and a press made before then is kept until the game takes it (D.chuteQ, update)
+    return { key: 'chute', label: 'パラシュート', icon: 'parachute', yellow: true, blink: !!chute, type: 'now', btn: 'jump', ready: !!chute };
   }
   if (V) return chooseVehicleSB(ctx, D, s, V);
   if (P.state === 'parachute') return { key: 'flare', label: 'フレア', icon: 'brake', type: 'flare' };
@@ -258,7 +270,7 @@ function chooseSB(ctx, D, s) {
     return { key: 'gst:' + P.state + ':' + (l && l.label), label: l && l.visible !== false && l.label ? shortVerb(l.label) : 'ジャンプ', icon: (l && l.icon) || 'jump', type: 'btn', btn: 'jump', instant: true };
   }
   if (P.swimming) {
-    const o = worldOffer(s);
+    const o = worldOffer(s, D);
     if (o) return offerVerb(o);
     // under water: press = go down, slide ↑ = come up, let go = float up slowly (the game's buoyancy)
     if (P.diving) return { key: 'swimDown', label: '潜る', icon: 'arrow_down', type: 'lever', lever: 'swim', rim: { value: P.oxygen, color: P.oxygen < 0.3 ? '#FF3D71' : '#4FC3F7' }, up: '浮上', dn: null };
@@ -271,7 +283,7 @@ function chooseSB(ctx, D, s) {
   if (s.context !== 'foot') return { key: 'idle', label: '', icon: 'dot', off: true, type: 'none' };
   const W = s.weapon;
   if (D.combat || W.kind !== 'fists') return weaponVerb(s, W);
-  const o = worldOffer(s);
+  const o = worldOffer(s, D);
   if (o && (o.prio >= 5 || D.still)) return offerVerb(o);
   return { key: 'jump', label: 'ジャンプ', icon: 'jump', dim: true, type: 'btn', btn: 'jump', flicks: 'foot', idle: true };
 }
@@ -299,8 +311,9 @@ function chooseVehicleSB(ctx, D, s, V) {
   if (c === 'plane') return { key: 'plane', label: 'スロットル', icon: 'gas', type: 'lever', lever: 'plane', rim: { value: D.planeThr, color: '#2DE2E6' }, up: '最大', dn: 'アイドル' };
   if (c === 'tank') return { key: 'tank', label: '砲撃', icon: 'target', tone: 'coral', type: 'btn', btn: 'attack', instant: true };
   const bicycle = V.cls === 'bicycle';
-  const flags = (V.entity && V.entity.def && V.entity.def.flags) || {};
-  const nitro = c === 'boat' ? !!flags.boost : !bicycle && !flags.noBoost;
+  // ↑ = nitro only where sprint really boosts this vehicle (s.vehicle.nitro: a nitro car or the
+  // garage upgrade); boats have no boost in the game, so no ↑ there either
+  const nitro = !bicycle && c !== 'boat' && !!V.nitro;
   const v = { key: 'gas:' + c + (bicycle ? ':bicycle' : ''), label: bicycle ? 'こぐ' : 'アクセル', icon: bicycle ? 'bike' : 'gas', type: 'lever', lever: bicycle ? 'bicycle' : c, nitro };
   if (bicycle) v.dn = 'ブレーキ';
   else if (c === 'bike') {
@@ -342,7 +355,9 @@ function chooseS1(ctx, D, s, sb) {
   if (P.swimming) return null;
   if (P.carrying) return { key: 'drop', label: '置く', icon: 'drop', tone: 'cyan', tap: 'interact' };
   if (s.context !== 'foot') return null;
-  const o = worldOffer(s);
+  let o = worldOffer(s, D);
+  // standing on the roof of the machine just bailed from: getting back in is the other choice
+  if (!o && D.bail && D.bail.onTop) o = worldOffer(s);
   const sbIsOffer = !!(sb && sb.offer);
   if (D.combat) {
     if (o && o.prio >= 6 && !sbIsOffer) return subOffer(o);
@@ -417,15 +432,15 @@ function fReleaseAll(ctx, F) {
   F.held.length = 0;
 }
 
-function prevStillValid(v, s) {
+function prevStillValid(v, s, D) {
   if (!v) return false;
   if (v.key === 'jump') return s.context === 'foot' && !s.player.swimming && !s.vehicle;
-  const cur = chooseKeyLight(s);
+  const cur = chooseKeyLight(s, D);
   return v.key === cur;
 }
 /** a light check used by the guard: is the previous offer / weapon verb still on offer now */
-function chooseKeyLight(s) {
-  const o = worldOffer(s);
+function chooseKeyLight(s, D) {
+  const o = worldOffer(s, D);
   return o ? o.key : 'atk:' + s.weapon.id;
 }
 
@@ -442,7 +457,7 @@ function sbDown(ctx, D, e) {
   }
   if (now() - D.sbChangedAt < GUARD_MS && D.frame - D.sbChangedFrame < frames(GUARD_MS) && D.sbPrev && D.sbPrev.key !== v.key) {
     // the verb changed under a moving thumb: the old one still answers, or nothing happens
-    if (prevStillValid(D.sbPrev, s)) v = D.sbPrev;
+    if (prevStillValid(D.sbPrev, s, D)) v = D.sbPrev;
     else {
       F.state = 'ignored';
       D.sbC.flash();
@@ -452,7 +467,8 @@ function sbDown(ctx, D, e) {
   F.verb = v;
   F.ctx = s.context;
   if (v.type === 'now') {
-    ctx.input.tapFor(v.btn, 150);
+    if (v.ready === false) D.chuteQ = s.t;
+    else ctx.input.tapFor(v.btn, 150);
     F.state = 'done';
     return;
   }
@@ -775,7 +791,7 @@ function ringOf(ctx, D, s) {
   const V = s.vehicle;
   const P = s.player;
   const I = ctx.input;
-  const cam = { icon: 'camera', label: '視点', act: () => (I.press('camera'), ctx.toast('視点を切り替え', { ms: 900 })) };
+  const cam = { icon: 'eye', label: '視点', act: () => (I.press('camera'), ctx.toast('視点を切り替え', { ms: 900 })) };
   const phone = { icon: 'phone', label: '電話', act: () => I.press('phone') };
   const gadget = { icon: 'gadget', label: 'ガジェット', act: () => openGadgetWheel(ctx, D) };
   if (V) {
@@ -783,7 +799,7 @@ function ringOf(ctx, D, s) {
     if (V.ctx === 'heli' || V.ctx === 'plane') {
       const l1 = s.labels.special1;
       const sp = l1 && l1.visible !== false && l1.label ? { icon: l1.icon || 'bolt', label: shortVerb(l1.label), act: () => I.tapFor('special1', 120) } : null;
-      const rud = V.ctx === 'heli' ? { icon: D.manualRudder ? 'yaw_right' : 'yaw_left', label: D.manualRudder ? 'ラダー自動' : 'ラダー手動', act: () => ((D.manualRudder = !D.manualRudder), ctx.toast(D.manualRudder ? 'ラダー：手動（左右に旋回ボタン）' : 'ラダー：自動（カメラの向きへ）', { ms: 1400 })) } : null;
+      const rud = V.ctx === 'heli' ? { icon: D.manualRudder ? 'yaw_right' : 'yaw_left', label: D.manualRudder ? 'ラダー自動' : 'ラダー手動', act: () => ((D.manualRudder = !D.manualRudder), ctx.toast(D.manualRudder ? 'ラダー手動：左右の丸で旋回' : 'ラダー自動：機首はカメラへ', { ms: 1400 })) } : null;
       return { title: '航空機', items: [{ icon: 'radio', label: 'ラジオ', act: () => (I.press('radio'), ctx.toast('ラジオ：次の局', { ms: 1000 })) }, sp, rud, cam, exitItem(ctx, V, true), null, { icon: 'weapon', label: '武器', act: () => I.press('weaponWheel') }, phone] };
     }
     const bicycle = V.cls === 'bicycle';
@@ -1198,12 +1214,14 @@ function help(s) {
     L.push(['着地すると', '左に「降りる」']);
     L.push(['何もない所を長押し', 'リング：脱出（長押し）・ラダー手動・視点・ラジオ']);
   } else if (V) {
-    L.push(['丸を押す', V.cls === 'bicycle' ? 'こぐ（押したまま↓＝ブレーキ）' : 'アクセル（押したまま↓＝ドリフト、↑＝ニトロ／ウィリー）']);
-    L.push(['左半分をなぞる', 'ハンドル。上＝アクセル、下＝ブレーキ→バック']);
+    const bicycle = V.cls === 'bicycle';
+    const gas = bicycle ? 'こぐ（押したまま↓＝ブレーキ）' : V.ctx === 'boat' ? 'アクセル（押している間）' : V.ctx === 'bike' ? 'アクセル（押したまま↓＝ドリフト、↑＝ウィリー）' : 'アクセル（押したまま↓＝ドリフト' + (V.nitro ? '、↑＝ニトロ' : '') + '）';
+    L.push(['丸を押す', gas]);
+    L.push(['左半分をなぞる', 'ハンドル。上＝' + (bicycle ? 'こぐ' : 'アクセル') + '、下＝ブレーキ→バック']);
     L.push(['止まりかけると', '左に「降りる」']);
     L.push(['走りながら降りる', '何もない所を長押し→リングの「飛び降りる」を長押し']);
-    L.push(['丸を←にはらう', 'ラジオ（次の局）']);
-    L.push(['自分の車をタップ', 'ホーン']);
+    if (!bicycle) L.push(['丸を←にはらう', 'ラジオ（次の局）']);
+    L.push([bicycle ? '自転車をタップ' : '自分の車をタップ', bicycle ? 'ベル' : 'ホーン']);
   } else if (P && P.swimming) {
     L.push(['丸', '水面：タップ＝潜る（押し続けると深く）。水中：押す＝潜る、押したまま↑＝浮上、離す＝ゆっくり浮く']);
     L.push(['左半分をなぞる', '泳ぐ（大きく動かし続けると速く泳ぐ）']);
@@ -1293,6 +1311,10 @@ registerSkin({
       pinchRef: 1,
       lastCtx: '',
       noWeaponToast: false,
+      airVeh: null,
+      bail: null,
+      chuteQ: 0,
+      toastY: null,
     });
     const style = document.createElement('style');
     style.textContent = CSS;
@@ -1431,8 +1453,32 @@ registerSkin({
         D.exitOn = false;
         D.slowT = 0;
         if (D.ring) closeRing(ctx, D);
+        // out of an aircraft high in the air: falling, not "next to a heli" (no 乗る back in)
+        if (s.context === 'foot' && D.airVeh) D.bail = { veh: D.airVeh, t: s.t, gt: 0, onTop: false };
       }
       D.lastCtx = s.context;
+    }
+    D.airVeh = V && (V.ctx === 'heli' || V.ctx === 'plane') && V.altitude > 4 ? V.entity : null;
+    if (D.bail) {
+      const B = D.bail;
+      const hv = B.veh;
+      if (s.context !== 'foot' || P.state !== 'foot' || P.swimming || s.t - B.t > 30 || !hv || !hv.pos || !P.pos) D.bail = null;
+      else {
+        // the game may put the player on the machine's roof first: standing there is not landing
+        // (SB = ジャンプ to step off, the machine's 乗る on S1); landing anywhere else ends it
+        const onIt = Math.hypot(P.pos.x - hv.pos.x, P.pos.z - hv.pos.z) < 5 && P.pos.y > hv.pos.y - 1;
+        B.gt = P.grounded ? B.gt + dt : 0;
+        B.onTop = B.gt > 0.25 && onIt;
+        if (B.gt > 0.4 && !onIt) D.bail = null;
+      }
+    }
+    // a パラシュート press made before the game offered it: given as soon as the game does
+    if (D.chuteQ) {
+      const lj = s.labels.jump;
+      if (lj && lj.label === 'パラシュート' && lj.visible !== false && P.state === 'foot') {
+        I.tapFor('jump', 150);
+        D.chuteQ = 0;
+      } else if (!D.bail || s.t - D.chuteQ > 5) D.chuteQ = 0;
     }
     if (D.ring && D.ring.ctx0 !== s.context) closeRing(ctx, D);
 
@@ -1612,6 +1658,14 @@ registerSkin({
         q.fn();
         return false;
       });
+    }
+
+    // toasts sit under the HUD's top-right block (see TOAST_Y); kept in a CSS variable so the
+    // framework's own toasts (このテストでは未対応) land there too
+    const ty = Math.round(ctx.pos(195, TOAST_Y, 'c').y - 16);
+    if (ty !== D.toastY) {
+      D.toastY = ty;
+      ctx.root.style.setProperty('--a-toast-y', ty + 'px');
     }
 
     // ---- the three buttons ----

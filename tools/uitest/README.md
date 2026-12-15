@@ -23,6 +23,9 @@ src/uitest/
 tools/uitest/
   run.mjs        build + open the room in headless Chromium as a phone + helpers (this file, §6)
   check_room.mjs the foundation check (a worked example of every helper)
+  integration.mjs all five UIs together: switching in every situation, the top bar, reload, sheet
+  t_A.mjs … t_D.mjs   full flows of each concept skin
+  tour.mjs       a screenshot tour of the room with one UI
 ```
 
 ---------------------------------------------------------------------------------------------------
@@ -130,7 +133,10 @@ registerSkin({
   probe: { jump: 'sb^', attack: null, ride: '.ut-skin-A [aria-label="乗る"]' },  // optional, for check_room.mjs:
                               // which element jumps / attacks / gets in / out / drives (jump, attack, ride, exit,
                               // throttle, brake): an element id or a CSS selector, '^' = a flick up instead of a
-                              // tap, null = not offered there by design; default the ids jump / attack / ride
+                              // tap, null = not offered there by design; default the ids jump / attack / ride.
+                              // '@x,y' = a design point (390×844) on the bare surface: throttle / brake press
+                              // there ('@x,yv' then slides 60 px down), jump '@x,y^' flicks up there, attack
+                              // '@x,y*N' taps there N times 0.5 s apart
   help: (s) => [              // ？ lines: strings or [term, text] pairs; an array or a function of the state
     ['左半分をなぞる', '移動'],
     ['右半分をドラッグ', 'カメラ'],
@@ -176,7 +182,9 @@ reset in `mount`.
   move / axes zeroed; `update` is not called until it comes back.
 - **Switching out**: `unmount(ctx)` runs, then every component is removed, every button / axis this
   skin fed is released, move and look are zeroed, `ctx.on` subscriptions are removed; for 今 the
-  touch UI's hide token is released and its layout restored exactly.
+  touch UI's hide token is released and its layout restored exactly. A few frames after any switch,
+  the game's sticky touch aim (latched by a quick tap on aim) is released too when nobody holds
+  `aim`: every UI comes up not aiming, the weapon kept.
 
 ### 4.4 Layout
 
@@ -327,7 +335,7 @@ Refreshed every frame, re-used in place (copy what you keep). All read from the 
 s.context        G.input context: foot car bike boat heli plane tank passenger menu photo
 s.base, s.menu   the gameplay context under a menu; true while a menu is open
 s.player   {state ('foot' 'vehicle' 'swim' 'climb' 'ragdoll' 'parachute' 'glide' 'jetpack' 'dead' …),
-            onFoot, inVehicle, driver, swimming, diving (under the surface), oxygen 0..1, falling, parachute, climbing, ragdoll, down,
+            onFoot, inVehicle, entering (get-in animation), driver, swimming, diving (under the surface), oxygen 0..1, falling, parachute, climbing, ragdoll, down,
             aiming, crouching, sprinting, carrying, grounded, health, maxHealth, armor, speed (m/s),
             pos (live vector, read-only), yaw}
 s.near     {enterExit, interact: {label, icon, visible, enabled} — the game's own offers
@@ -341,16 +349,22 @@ s.near     {enterExit, interact: {label, icon, visible, enabled} — the game's 
             rideOffer: null | {vehicle, kind, via, label, icon} — a vehicle you can get into
             now, by either offer: via 'enterExit' (the enter-vehicle reach) or 'interact' (the
             interaction's 乗る, which appears a few metres farther out). Tap that button:
-            ctx.input.tapFor(s.near.rideOffer.via, 120)}
+            ctx.input.tapFor(s.near.rideOffer.via, 120),
+            offers: [{entity, id, label, icon, hold, enabled, dist, kind}] — the best offer of
+            each entity in reach (on foot / swimming; ≤ 4, best first, refreshed ≈ 6×/s). A
+            ctx.input.tap at that entity's projection makes the game prefer it for 3 s and runs
+            the offer (or opens the game's own list when it has several)}
 s.weapon   {id, name, short, kind: 'fists' | 'melee' | 'ranged' | 'thrown', type, clip, mag,
             reserve, total (−1 = infinite), needsReload (clip not full), canReload, auto,
-            usable (attack does something in this state), owned: [ids]}
+            usable (attack does something in this state), reloading, reloadProgress 0..1
+            (a magazine change in progress), owned: [ids]}
            (the fists are always there: kind 'fists' is "no weapon in hand")
 s.combat   {lock (the locked target or null), sinceAttack, sinceHurt (s since the player's last
             attack press / damage; Infinity = never)}
 s.vehicle  null | {id, name, cls, ctx, speed (m/s), signed, kmh, stopped (< 0.8 m/s), canBail
             (> 7 m/s), airborne (aircraft > 2 m up), altitude (m above ground / water), lights,
-            lightsMode, boost, health 0..1, entity}
+            lightsMode, boost, nitro (sprint boosts this vehicle: nitro cars / the garage
+            upgrade), health 0..1, entity}
 s.gadget   {id (equipped, e.g. 'jetpack') | null, name, short, active, fuel 0..1, owned}
 s.night, s.hour, s.money, s.labels (G.input.actionLabels), s.touchShown, s.t
 ```
@@ -399,6 +413,7 @@ GL): boot ≈ 20–30 s, a full check a few minutes.
 node tools/uitest/run.mjs my_check.mjs --out /tmp/<agent>/room.html --skin A
 node tools/uitest/run.mjs my_check.mjs --out /tmp/<agent>/room.html --no-build --size 360x640
 node tools/uitest/run.mjs tools/uitest/check_room.mjs --out /tmp/<agent>/room.html   # the foundation check
+node tools/uitest/run.mjs tools/uitest/integration.mjs --out /tmp/<agent>/room.html --no-build   # all UIs together (INT_PARTS=switch,bar,reload,sheet)
 node tools/uitest/run.mjs tools/uitest/tour.mjs --out /tmp/<agent>/room.html --no-build --skin A --size 360x640   # screenshot tour
 ```
 
@@ -441,7 +456,7 @@ The `room` object (`openRoom()` in `run.mjs`; also importable as a library):
 | `drag(id, x, y, dx, dy, {steps, ms, keep})` | a finger moves (and lifts unless `keep`) |
 | `stick(dx, dy, {x = 100, y = 83 % of the height, id = 1})` | left thumb down (stays down; y 700 at 390×844, 531 at 360×640) pushed by dx, dy from its origin; call again to re-aim; `release(id)` lifts |
 | `release(id = 1)` | lift a finger |
-| `box(selector)` | `{x, y, w, h, cx, cy}` of the first visible match or null |
+| `box(selector)` | `{x, y, w, h, cx, cy}` of the first visible match or null (a control popping in — an opacity animation from 0 — counts as visible; one fading out does not) |
 | `tapEl(selector, {id, ms})`, `pressEl(selector, {id = 80})` | tap / put a finger (and keep it) on an element |
 | `skinEl(id)` | selector of a skin component made with that `id` |
 | `nowBtn(id)` | selector of a 今 button (`attack jump aim enterExit interact throttle brake reload …`) |
