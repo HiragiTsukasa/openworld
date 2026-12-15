@@ -1027,31 +1027,6 @@ function tapOrDouble(ctx, D, F, single, dbl) {
 // rings (self, car, weapon) — the skin's own radial pop-ups
 // ------------------------------------------------------------------------------------------------
 
-/**
- * A ring / sheet closes on pointerup and leaves the screen at once, so the browser's click that
- * follows a touch would land on what is under it (the minimap opens the map). Every touch on a
- * ring or sheet arms a one-shot swallow of that click.
- */
-function guardGhostClick(node) {
-  node.addEventListener(
-    'pointerdown',
-    () => {
-      const swallow = (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        off();
-      };
-      const off = () => {
-        document.removeEventListener('click', swallow, true);
-        clearTimeout(tid);
-      };
-      const tid = setTimeout(off, 700);
-      document.addEventListener('click', swallow, true);
-    },
-    true
-  );
-}
-
 function openWheel(ctx, D, spec) {
   closeWheel(ctx, D);
   for (const f of Array.from(D.F.values())) {
@@ -1068,7 +1043,6 @@ function openWheel(ctx, D, spec) {
     })
   );
   D.wheel.node.setAttribute('data-ut', spec.id || 'ring');
-  guardGhostClick(D.wheel.node);
   return D.wheel;
 }
 function closeWheel(ctx, D) {
@@ -1188,7 +1162,6 @@ function openMoreSheet(ctx, D) {
   closeWheel(ctx, D);
   D.wheel = ctx.sheet({ title: 'ここでできること', items, onClose: () => (D.wheel = null) });
   D.wheel.node.setAttribute('data-ut', 'moresheet');
-  guardGhostClick(D.wheel.node);
 }
 
 function makeChip(ctx, D, k) {

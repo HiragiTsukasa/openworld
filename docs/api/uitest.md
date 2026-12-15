@@ -34,7 +34,8 @@ workers and the physics WASM come from blob / data URLs).
 A gravel apron of the port beach (ムゲン港), the sea to the east. No traffic, pedestrians, animals,
 world events or police (`noWanted`, `invisible`, `invincible`); daytime 11:00, the clock stands
 still; ¥50,000; a parachute always carried; a picked-up gun's reserve never runs dry (magazine and
-reloading are real); sparring partners take hits and get back up.
+reloading are real); sparring partners take hits and get back up. Every vehicle starts with its
+radio off (getting in shows no station popup; the radio button still works).
 
 | 場所 id | station |
 |---|---|
@@ -52,8 +53,8 @@ reloading are real); sparring partners take hits and get back up.
 
 | call | does |
 |---|---|
-| `G.uitest.goto(placeId)` | out of any vehicle, missing / driven-off props back, teleport there on foot, refill |
-| `G.uitest.reset()` | every prop back, ammo / health / money refilled, gadget off, on foot at the start, day |
+| `G.uitest.goto(placeId)` | out of any vehicle, every prop back (a vehicle not parked on its spot — moved, hovering, wrecked, upside down, damaged — is replaced by a fresh one), teleport there on foot, refill |
+| `G.uitest.reset()` | every prop back (as `goto`), ammo / health / money refilled, gadget off, on foot at the start, day |
 | `G.uitest.setNight(on)`, `.night` | night (21:30) ↔ day (11:00) |
 | `G.uitest.setSkin(id)`, `.skin` | `'now'` `'A'` `'B'` `'C'` `'D'` — same as the switcher |
 | `G.uitest.state()` | the skin state snapshot (README §4.9) |
@@ -76,7 +77,17 @@ node tools/uitest/run.mjs tools/uitest/check_room.mjs --out dist/uitest.html --n
 node tools/uitest/run.mjs tools/uitest/integration.mjs --out dist/uitest.html --no-build [--size 360x640]
 node tools/uitest/run.mjs tools/uitest/t_A.mjs --out dist/uitest.html --no-build             # t_A … t_D: one per concept
 node tools/uitest/run.mjs tools/uitest/tour.mjs --out dist/uitest.html --no-build --skin A   # screenshot tour
+node tools/uitest/run.mjs tools/uitest/t_ghost.mjs --out dist/uitest.html --no-build         # no ghost taps
+node tools/uitest/run.mjs tools/uitest/t_stations.mjs --out dist/uitest.html --no-build      # stations after use, radio
 ```
+
+`t_ghost.mjs`: in A–D, the skin's own pop-up (A action ring, B ≡ fan, C self ring, D ⋯ fan) and the
+shared wheel / sheet closed by a tap right over the minimap leave the map shut, while their items
+(the sheet's buttons act on `click`) and a deliberate minimap tap still work; the top bar's 場所
+list likewise. `t_stations.mjs`: heli bail from ~30 m → リセット, and again (abandoned heli left to
+come down) → 場所→ヘリ, and a low bail → 場所→ヘリ: each time a fresh heli on the pad, boarded and
+lifting off at once; car / bicycle / boat left elsewhere → fresh on their spots; in every UI the
+car is entered with no station popup (screenshots in the car and driving).
 
 `integration.mjs` (`INT_PARTS=switch,bar,reload,sheet`): 今→A→B→C→D→今 while standing, walking,
 driving, aiming, in the heli and swimming with the old UI's fingers still down; every top-bar

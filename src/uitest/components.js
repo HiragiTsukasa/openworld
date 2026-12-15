@@ -90,6 +90,82 @@ export function installCSS() {
   injectCSS('uitest-skin', CSS);
 }
 
+// ------------------------------------------------------------------------------------------------
+// ghost taps
+// ------------------------------------------------------------------------------------------------
+
+/** the room's own layers: the skin's surface and components, and the room's top bar */
+const OWN_LAYERS = '.mg-layer-uitest_skin, .mg-layer-uitest_surface, .mg-layer-uitest_top';
+/** a click this long (ms) after the finger lifted is no longer the tap's own */
+const GHOST_MS = 700;
+
+/**
+ * guardGhostClicks() — once per page. A browser follows a touch with a `click`, hit-tested where
+ * the finger was only after it lifted. Rings, wheels, sheets, fans and drop-downs close on
+ * pointerdown / pointerup and leave the screen at once, so that click would land on whatever lies
+ * beneath (over the minimap it opens the map; over a HUD button it presses it). So: a click that
+ * follows a touch begun on the room's own layers is let through only when it lands on the element
+ * that touch began on (or inside it, e.g. a sheet's own buttons, which act on click); any other
+ * target is swallowed. Keyboard clicks (detail 0) and scripted ones pass.
+ */
+export function guardGhostClicks() {
+  if (typeof window === 'undefined' || window.__mgUtGhostGuard) return;
+  window.__mgUtGhostGuard = true;
+  const taps = new Map(); // pointerId → {target, own (began on the room's layers), up (ms of the lift, 0 while down)}
+  const now = () => performance.now();
+  const prune = (t) => {
+    taps.forEach((r, id) => {
+      if (r.up && t - r.up > GHOST_MS) taps.delete(id);
+    });
+  };
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      prune(now());
+      const n = e.target;
+      taps.set(e.pointerId, { target: n, own: !!(n && n.closest && n.closest(OWN_LAYERS)), up: 0 });
+    },
+    true,
+  );
+  window.addEventListener(
+    'pointerup',
+    (e) => {
+      const r = taps.get(e.pointerId);
+      if (r) r.up = now();
+    },
+    true,
+  );
+  window.addEventListener('pointercancel', (e) => taps.delete(e.pointerId), true);
+  window.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted || e.detail === 0 || !taps.size) return;
+      const t = now();
+      prune(t);
+      // the click names its pointer (a PointerEvent); else it is the tap of the touch that lifted last
+      let id = e.pointerId;
+      let r = id !== undefined ? taps.get(id) : undefined;
+      if (!r) {
+        taps.forEach((q, k) => {
+          if (q.up && (!r || q.up > r.up)) {
+            r = q;
+            id = k;
+          }
+        });
+      }
+      if (!r || !r.up) return;
+      taps.delete(id);
+      if (!r.own) return;
+      const n = e.target;
+      const own = r.target;
+      if (own.isConnected && n && (own === n || own.contains(n) || (n.contains && n.contains(own)))) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    },
+    true,
+  );
+}
+
 function el(tag, cls, html) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;

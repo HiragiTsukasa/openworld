@@ -25,6 +25,8 @@ tools/uitest/
   check_room.mjs the foundation check (a worked example of every helper)
   integration.mjs all five UIs together: switching in every situation, the top bar, reload, sheet
   t_A.mjs … t_D.mjs   full flows of each concept skin
+  t_ghost.mjs    no ghost taps: rings / wheels / sheets / fans closed over the minimap, A–D + top bar
+  t_stations.mjs the stations after use (heli bail → リセット / 場所, car / bike / boat left), the radio
   tour.mjs       a screenshot tour of the room with one UI
 ```
 
@@ -78,8 +80,13 @@ Rules of the room:
 - Sparring partners take every hit for real (damage, knock-down, ragdoll) but never flee, fight back
   or call anyone; they get up, walk back to their spot and face the player.
 - Targets flash and swing when shot (static colliders, nothing breaks).
-- 場所 / リセット bring back anything missing: a vehicle driven off (> 18 m) and left, wrecked,
-  upside down or damaged is replaced, a dead NPC revived, the vending machine replaced.
+- 場所 / リセット bring every station back: a vehicle that is not parked on its spot (still,
+  upright, on the ground, undamaged) is replaced by a fresh one — driven off and left, jumped out
+  of at speed, a heli abandoned in the air (it hovers at the bail height, later drops and
+  crash-lands), wrecked, flooded, upside down or scratched; a dead NPC is revived, the vending
+  machine replaced.
+- Every vehicle starts with its radio off, so getting in shows no station popup; the radio button
+  still works while driving, and a vehicle left with the radio on starts quiet again next time.
 
 `G.uitest` (also for test scripts):
 
@@ -234,6 +241,14 @@ w_fist w_grenade w_pistol w_rifle wave weapon yaw_left yaw_right zoom_in …; un
 dot). `registerIcon(name, '<path d="…"/>')` from `../ui/icons.js` adds one (24 × 24, stroked).
 Your own DOM (ripples, trails, a pedal shadow) may go into `ctx.root` (position it in css px; it is
 removed on unmount).
+
+Ghost taps are handled for every skin (`guardGhostClicks` in components.js, installed by the skin
+manager): a browser follows a touch with a `click` hit-tested after the finger lifts, so a ring,
+wheel, sheet, fan or drop-down that closes on that touch would pass the click to what lies beneath
+(the minimap opens the map). A click that follows a touch begun on the room's layers (the skin's
+surface and layer, the top bar) only reaches the element the touch began on or something inside it
+(e.g. the sheet's buttons, which act on `click`); any other target is swallowed. So a pop-up of your
+own may close on pointerdown / pointerup and go at once; act on gestures, not on `click`.
 
 ### 4.6 Input: `ctx.input`
 
@@ -415,6 +430,8 @@ node tools/uitest/run.mjs my_check.mjs --out /tmp/<agent>/room.html --no-build -
 node tools/uitest/run.mjs tools/uitest/check_room.mjs --out /tmp/<agent>/room.html   # the foundation check
 node tools/uitest/run.mjs tools/uitest/integration.mjs --out /tmp/<agent>/room.html --no-build   # all UIs together (INT_PARTS=switch,bar,reload,sheet)
 node tools/uitest/run.mjs tools/uitest/tour.mjs --out /tmp/<agent>/room.html --no-build --skin A --size 360x640   # screenshot tour
+node tools/uitest/run.mjs tools/uitest/t_ghost.mjs --out /tmp/<agent>/room.html --no-build      # no ghost taps (T_GHOST=A,B,C,D,bar)
+node tools/uitest/run.mjs tools/uitest/t_stations.mjs --out /tmp/<agent>/room.html --no-build   # stations after use + radio (T_ST=heli,car,bike,boat,radio)
 ```
 
 Options: `--out <file>` (build target; default a private temp file), `--no-build` (reuse `--out`),

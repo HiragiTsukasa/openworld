@@ -18,7 +18,7 @@ import { CONFIG } from '../core/config.js';
 import { injectCSS } from '../ui/theme.js';
 import { snapshot } from './state.js';
 import { createSurface } from './gestures.js';
-import { installCSS, button, chip, label, panel, ring, wheel, sheet, createNotices, createGhost, createHoldRing } from './components.js';
+import { installCSS, guardGhostClicks, button, chip, label, panel, ring, wheel, sheet, createNotices, createGhost, createHoldRing } from './components.js';
 
 const STORE_KEY = 'mugen.uitest.skin';
 const UNSUPPORTED = 'このテストでは未対応';
@@ -695,6 +695,8 @@ function createCtx(skin, layers) {
 
 export function createSkinManager() {
   installCSS();
+  // a ring / sheet / fan closed by a touch must not pass that touch's click to what lies beneath
+  guardGhostClicks();
   injectCSS('uitest-layers', LAYER_CSS);
   const layers = {
     surface: G.ui.layer('uitest_surface', 15),

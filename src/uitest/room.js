@@ -142,6 +142,7 @@ const room = registerSystem({
     const paused = G.time && G.time.paused;
     if (!paused) {
       guard('stations.update', () => this.stations.update(dt));
+      this._radioOff();
       // other systems may switch things back on (settings, missions): keep the room quiet
       if ((this._quietT -= dt) <= 0) {
         this._quietT = 2;
@@ -151,6 +152,22 @@ const room = registerSystem({
       }
     }
     if (this.skins) this.skins.update(dt);
+  },
+
+  /**
+   * Every vehicle in the room starts with its radio off: getting in never tunes a station, so the
+   * HUD's station popup (it sits on top of the bottom controls, mid-screen with a concept skin)
+   * does not cover the UI under test each time. The radio button still works while driving; a
+   * vehicle left with the radio on starts quiet again next time.
+   */
+  _radioOff() {
+    const list = G.vehicles && G.vehicles.list;
+    if (!list) return;
+    const pv = G.player ? G.player.vehicle : null;
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (v !== pv && v.radioStation !== -1) v.radioStation = -1;
+    }
   },
 
   _setHour(h) {

@@ -73,8 +73,15 @@ const SIGNS = [
 
 /** a weapon pickup that was taken comes back once the player is this far from its spot */
 const PICKUP_BACK_M = 6;
-/** a vehicle left farther than this from its spot (and empty) is brought back by 場所 / リセット */
-const VEHICLE_HOME_M = 18;
+/**
+ * 場所 / リセット bring every station vehicle back fresh unless it is parked on its spot: within
+ * HOME_TOL m of it (the boat may drift a little on the swell), slower than HOME_SPEED m/s, its
+ * base at most HOME_AGL m above the ground under it, upright and with HOME_HEALTH of its health
+ */
+const HOME_TOL = { car: 3, bicycle: 3, heli: 3, boat: 8 };
+const HOME_SPEED = 0.6;
+const HOME_AGL = 1.5;
+const HOME_HEALTH = 0.98;
 
 // ------------------------------------------------------------------------------------------------
 // helpers
@@ -423,16 +430,29 @@ export function createStations() {
     return guard('spawn:' + spec.id, () => G.vehicles.spawn(spec.id, o));
   }
 
+  /**
+   * A station vehicle counts as parked on its spot when it stands there, still, upright, on the
+   * ground (an aircraft: not hovering) and undamaged; anything else — driven off and left,
+   * jumped out of at speed, a heli abandoned in the air (it hovers at the bail height, then drops
+   * and crash-lands), wrecked, flooded, upside down, scratched — is replaced by a fresh one.
+   */
+  function parkedHome(key, v, spec) {
+    if (!v.pos) return false;
+    if (v.wrecked || v.flooded || (Number.isFinite(v.engineHealth) && v.engineHealth <= 0)) return false;
+    if (Number.isFinite(v.health) && v.maxHealth > 0 && v.health < v.maxHealth * HOME_HEALTH) return false;
+    const tol = HOME_TOL[key] || 3;
+    if (dist2(v.pos, spec.x, spec.z) > tol * tol) return false;
+    if (Math.abs(v.speed || 0) > HOME_SPEED) return false;
+    if (v.quat && Math.abs(v.quat.x) + Math.abs(v.quat.z) > 0.5) return false;
+    if (key !== 'boat' && v.pos.y > ground(v.pos.x, v.pos.z) + HOME_AGL) return false;
+    return true;
+  }
+
   function placeVehicle(key, spec, extra) {
     const v = st[key];
     if (alive(v)) {
       if (!vehicleFree(v)) return v;
-      const far = dist2(v.pos, spec.x, spec.z) > VEHICLE_HOME_M * VEHICLE_HOME_M;
-      const upside = v.quat && Math.abs(v.quat.x) + Math.abs(v.quat.z) > 0.5;
-      const broken = v.health !== undefined && v.maxHealth > 0 && v.health < v.maxHealth * 0.6;
-      // an aircraft left hovering above its pad after a bail is out of reach: bring it back down
-      const aloft = key === 'heli' && !!v.pos && v.pos.y > ground(spec.x, spec.z) + 6;
-      if (!far && !upside && !broken && !aloft) return v;
+      if (parkedHome(key, v, spec)) return v;
       guard('despawn:' + spec.id, () => G.vehicles.despawn(v));
     }
     st[key] = spawnVehicle(spec, extra);
