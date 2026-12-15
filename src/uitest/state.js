@@ -5,7 +5,7 @@
 //
 //   context, base, menu         G.input context ('foot' 'car' 'bike' 'boat' 'heli' 'plane' 'tank'
 //                               'passenger' 'menu' 'photo'), the gameplay context under a menu
-//   player {state, onFoot, inVehicle, driver, swimming, falling, parachute, climbing,
+//   player {state, onFoot, inVehicle, driver, swimming, diving, oxygen, falling, parachute, climbing,
 //           ragdoll, down, aiming, crouching, sprinting, carrying, grounded, health, maxHealth,
 //           armor, speed, pos (live, read-only), yaw}
 //   near {enterExit, interact, vehicle, vehicleKind, target, targetKind, kind, npc, npcDist}
@@ -13,7 +13,8 @@
 //        kind: 'car' 'bike' 'bicycle' 'boat' 'heli' 'plane' 'tank' 'shop' 'npc' 'pickup' 'prop' |
 //        null — what the nearest offer is about; interactHold = seconds the interact button
 //        must be held for that offer (0 = a tap), holdProgress 0..1 while it is held;
-//        npc = the nearest standing person within 6 m (npcDist m);
+//        npc = the nearest standing person within 6 m (npcDist m); people = the living persons on
+//        foot within 30 m, nearest first (≤ 8 entities, read-only: lock-on choices);
 //        rideOffer = null | {vehicle, kind, via: 'enterExit' | 'interact', label, icon} — a vehicle
 //        the player can get into now and the G.input button that does it
 //   weapon {id, name, short, kind: 'fists'|'melee'|'ranged'|'thrown', type, clip, mag, reserve,
@@ -69,8 +70,8 @@ function make() {
     context: 'foot',
     base: 'foot',
     menu: false,
-    player: { state: 'foot', onFoot: true, inVehicle: false, driver: false, swimming: false, falling: false, parachute: false, climbing: false, ragdoll: false, down: false, aiming: false, crouching: false, sprinting: false, carrying: false, grounded: true, health: 100, maxHealth: 100, armor: 0, speed: 0, pos: null, yaw: 0 },
-    near: { enterExit: { label: '', icon: '', visible: false, enabled: true }, interact: { label: '', icon: '', visible: false, enabled: true }, vehicle: null, vehicleKind: null, target: null, targetKind: null, kind: null, interactHold: 0, holdProgress: 0, npc: null, npcDist: Infinity, rideOffer: null, ride: { vehicle: null, kind: null, via: 'enterExit', label: '', icon: '' } },
+    player: { state: 'foot', onFoot: true, inVehicle: false, driver: false, swimming: false, diving: false, oxygen: 1, falling: false, parachute: false, climbing: false, ragdoll: false, down: false, aiming: false, crouching: false, sprinting: false, carrying: false, grounded: true, health: 100, maxHealth: 100, armor: 0, speed: 0, pos: null, yaw: 0 },
+    near: { enterExit: { label: '', icon: '', visible: false, enabled: true }, interact: { label: '', icon: '', visible: false, enabled: true }, vehicle: null, vehicleKind: null, target: null, targetKind: null, kind: null, interactHold: 0, holdProgress: 0, npc: null, npcDist: Infinity, people: [], rideOffer: null, ride: { vehicle: null, kind: null, via: 'enterExit', label: '', icon: '' } },
     weapon: { id: 'fist', name: '素手', short: '素手', kind: 'fists', type: 'melee', clip: null, mag: 0, reserve: 0, total: 0, needsReload: false, canReload: false, auto: false, usable: true, owned: [] },
     combat: { lock: null, sinceAttack: Infinity, sinceHurt: Infinity },
     _attackT: -Infinity,
@@ -107,6 +108,9 @@ export function snapshot(s) {
     P.driver = !!p.vehicle && p.seat === 0;
     P.onFoot = !p.vehicle && (st === 'foot' || st === 'jetpack' || st === 'skate' || st === 'hoverboard');
     P.swimming = st === 'swim';
+    // swimming under the surface (the game's dive state) and the breath left 0..1
+    P.diving = st === 'swim' && !!(p.motion && p.motion.diving);
+    P.oxygen = Number.isFinite(p.oxygen) ? p.oxygen : 1;
     P.parachute = st === 'parachute' || st === 'glide';
     P.climbing = st === 'climb';
     P.ragdoll = st === 'ragdoll';
@@ -164,6 +168,9 @@ export function snapshot(s) {
   N.holdProgress = it && it.holdProgress > 0 ? it.holdProgress : 0;
   N.npc = null;
   N.npcDist = Infinity;
+  // people: the living persons on foot within 30 m (nearest first, at most 8) — lock-on choices
+  const PL = N.people;
+  PL.length = 0;
   if (p && G.npcs && G.npcs.list) {
     const L = G.npcs.list;
     for (let i = 0; i < L.length; i++) {
@@ -174,7 +181,10 @@ export function snapshot(s) {
         N.npc = n;
         N.npcDist = d;
       }
+      if (d < 30 && Math.abs(n.pos.y - p.pos.y) < 8) PL.push(n);
     }
+    if (PL.length > 1) PL.sort((a, b) => Math.hypot(a.pos.x - p.pos.x, a.pos.z - p.pos.z) - Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z));
+    if (PL.length > 8) PL.length = 8;
   }
 
   // ---- weapon ----

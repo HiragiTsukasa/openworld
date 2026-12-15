@@ -174,6 +174,7 @@ const room = registerSystem({
           inv.fillMag(id);
         }
       }
+      if (inv && inv.has && inv.give && !inv.has('parachute')) inv.give('parachute', 1);
       const p = G.player;
       if (p) {
         if (p.heal) p.heal(p.maxHealth);
@@ -197,6 +198,9 @@ const room = registerSystem({
         const have = inv.reserve(id);
         if (Number.isFinite(have) && have < want / 2) inv.addAmmo(id, want - have);
       }
+      // a parachute is always carried (the game opens it with jump only when one is in the
+      // inventory; opening it uses it up): heli → bail → parachute stays testable in every UI
+      if (inv.has && inv.give && !inv.has('parachute')) inv.give('parachute', 1);
     });
   },
 

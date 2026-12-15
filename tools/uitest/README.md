@@ -68,6 +68,8 @@ Rules of the room:
   (no one reacts), `invincible`. Crimes do nothing.
 - Daytime 11:00, clear weather, the clock stands still. 夜 = 21:30.
 - Money ¥50,000 (refilled by 場所 / リセット). Health is topped up when below half.
+- A parachute is always carried (given again a moment after one is used), so falling from the
+  heli opens it with `jump` like in the game.
 - Guns: a picked-up gun's **reserve** never runs dry, but the **magazine** and reloading are real.
 - Picked-up weapons come back on their spot once the player is 6 m away.
 - Sparring partners take every hit for real (damage, knock-down, ragdoll) but never flee, fight back
@@ -125,6 +127,10 @@ registerSkin({
   ghost: 'faint',             // stick feedback while dragging: 'faint' (ring + dot) | 'none'
   stick: { radius: 56, sprint: 'any' },   // optional initial ctx.setStick(…)
   look: { delay: 0 },                     // optional initial ctx.setLook(…)
+  probe: { jump: 'sb^', attack: null, ride: '.ut-skin-A [aria-label="乗る"]' },  // optional, for check_room.mjs:
+                              // which element jumps / attacks / gets in / out / drives (jump, attack, ride, exit,
+                              // throttle, brake): an element id or a CSS selector, '^' = a flick up instead of a
+                              // tap, null = not offered there by design; default the ids jump / attack / ride
   help: (s) => [              // ？ lines: strings or [term, text] pairs; an array or a function of the state
     ['左半分をなぞる', '移動'],
     ['右半分をドラッグ', 'カメラ'],
@@ -321,7 +327,7 @@ Refreshed every frame, re-used in place (copy what you keep). All read from the 
 s.context        G.input context: foot car bike boat heli plane tank passenger menu photo
 s.base, s.menu   the gameplay context under a menu; true while a menu is open
 s.player   {state ('foot' 'vehicle' 'swim' 'climb' 'ragdoll' 'parachute' 'glide' 'jetpack' 'dead' …),
-            onFoot, inVehicle, driver, swimming, falling, parachute, climbing, ragdoll, down,
+            onFoot, inVehicle, driver, swimming, diving (under the surface), oxygen 0..1, falling, parachute, climbing, ragdoll, down,
             aiming, crouching, sprinting, carrying, grounded, health, maxHealth, armor, speed (m/s),
             pos (live vector, read-only), yaw}
 s.near     {enterExit, interact: {label, icon, visible, enabled} — the game's own offers
@@ -330,7 +336,8 @@ s.near     {enterExit, interact: {label, icon, visible, enabled} — the game's 
             'boat' 'heli' 'plane' 'tank'), target (the interaction entity), targetKind, kind
             (what the nearest offer is about: + 'shop' 'npc' 'pickup' 'prop'),
             interactHold (s the offer must be held; 0 = tap), holdProgress 0..1,
-            npc (nearest standing person within 6 m), npcDist,
+            npc (nearest standing person within 6 m), npcDist, people (living persons on foot
+            within 30 m, nearest first, ≤ 8: lock-on choices),
             rideOffer: null | {vehicle, kind, via, label, icon} — a vehicle you can get into
             now, by either offer: via 'enterExit' (the enter-vehicle reach) or 'interact' (the
             interaction's 乗る, which appears a few metres farther out). Tap that button:

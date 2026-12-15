@@ -128,32 +128,60 @@ export default async function (room) {
       check(id + ': switched in, 今 hidden and inert, skin layer up', cur === id && vis.touchOff && vis.layer && !s0.touchShown, vis);
       await room.shot('check_' + id + '_foot');
       await room.recordPresses();
+      // which element does what: a skin may name them (registerSkin {probe: {jump, attack, ride,
+      // exit}}: element ids; attack: null = no attack is offered on foot with bare hands and nobody
+      // near, by design); else the ids jump / attack / ride, else the right half
+      const probe = await room.evalG((G, sid) => {
+        const d = G.uitest.skins.list().find((k) => k.id === sid);
+        return d && d.probe ? d.probe : {};
+      }, id);
+      const pid = (k) => (probe[k] !== undefined ? probe[k] : k === 'exit' ? probe.ride || 'ride' : k);
+      // a probe value is an element id, or a CSS selector (starts with '.', '[' or '#': the first
+      // visible match), and a trailing '^' means a quick flick up on it instead of a tap
+      const sel = (k) => {
+        const v = pid(k);
+        if (!v) return null;
+        const base = v.endsWith('^') ? v.slice(0, -1) : v;
+        return /^[.[#]/.test(base) ? base : room.skinEl(base);
+      };
+      const flick = (k) => !!pid(k) && pid(k).endsWith('^');
       // jump / attack: a control with that id, or the right half (tap = attack, swipe up = jump)
-      if (await room.box(room.skinEl('jump'))) await room.tapEl(room.skinEl('jump'));
+      const jb = sel('jump') ? await room.box(sel('jump')) : null;
+      if (jb && flick('jump')) await room.swipe(jb.cx, jb.cy, 0, -60, 100, { steps: 4 });
+      else if (jb) await room.tapEl(sel('jump'));
       else await room.swipe(300, 520, 0, -90, 150);
       await room.advance(0.4);
-      if (await room.box(room.skinEl('attack'))) await room.tapEl(room.skinEl('attack'));
+      if (pid('attack') === null) {
+        /* no attack offered here */
+      } else if (await room.box(sel('attack'))) await room.tapEl(sel('attack'));
       else await room.tap(300, 520);
       await room.advance(0.6);
       const pr = await room.presses();
-      check(id + ': jump and attack reach G.input', pr.includes('jump') && pr.includes('attack'), pr);
+      const atkOk = pid('attack') === null || pr.includes('attack');
+      check(id + ': jump' + (pid('attack') === null ? '' : ' and attack') + ' reach G.input', pr.includes('jump') && atkOk, pr);
       // invisible stick → walk to the car, the skin's ride control → in
       await room.goto('car');
       const w = await room.walkTo('car', { stop: 2.2, until: (i) => i.enterExit === '乗る' || i.interact === '乗る' });
       check(id + ': the invisible stick walked to the car (乗る offered)', w.d < 6 && (w.enterExit === '乗る' || w.interact === '乗る'), w);
       await room.advance(0.2);
       await room.shot('check_' + id + '_nearcar');
-      const ride = await room.box(room.skinEl('ride'));
+      await room.wait(200);
+      const ride = await room.box(sel('ride'));
       check(id + ': ride control shown near the car', !!ride);
       if (ride) await room.tap(ride.cx, ride.cy);
       await room.advance(2.5);
       let s = await room.state();
       check(id + ': in the car', s.context === 'car', s.context);
-      // drive with the stick (pedals) and switch UI mid-drive with the finger still down
-      await room.stick(0, -60);
+      // drive with the stick (pedals) — or the skin's own pedal control when it shows one
+      // ([data-ut="throttle"] / "brake", or probe.throttle / probe.brake) — and switch UI
+      // mid-drive with the finger still down
+      await room.advance(0.3);
+      const thr = sel('throttle') ? await room.box(sel('throttle')) : null;
+      if (thr) await room.touch.start(81, thr.cx, thr.cy);
+      else await room.stick(0, -60);
       await room.advance(1.6);
       s = await room.state();
-      check(id + ': the stick drives (pedals)', s.vehicle && s.vehicle.kmh > 5, s.vehicle);
+      check(id + ': the ' + (thr ? "skin's throttle" : 'stick') + ' drives (pedals)', s.vehicle && s.vehicle.kmh > 5, s.vehicle);
       await room.shot('check_' + id + '_drive');
       const other = id === 'A' ? 'B' : 'A';
       await room.setSkin(other);
@@ -161,20 +189,25 @@ export default async function (room) {
       const clean = (f) => f.held.length === 0 && f.move && f.move.x === 0 && f.move.y === 0 && Object.keys(f.skinAxes).length === 0 && f.skinHeld.length === 0;
       check(id + ' → ' + other + ' mid-drive: nothing held, still in the car', clean(fed) && (await room.state()).context === 'car', fed);
       await room.release(1);
+      if (thr) await room.release(81);
       await room.advance(0.2);
       await room.setSkin(id);
-      // brake to a stop with the stick (pulled back), then out through the skin
-      await room.stick(0, 60);
+      await room.advance(0.3);
+      // brake to a stop with the stick (pulled back) or the skin's brake, then out through the skin
+      const brk = sel('brake') ? await room.box(sel('brake')) : null;
+      if (brk) await room.touch.start(81, brk.cx, brk.cy);
+      else await room.stick(0, 60);
       for (let i = 0; i < 20; i++) {
         await room.advance(0.2);
         s = await room.state();
         if (s.vehicle && s.vehicle.stopped) break;
       }
       await room.release(1);
+      if (brk) await room.release(81);
       await room.advance(0.3);
-      check(id + ': the stick brakes to a stop', s.vehicle && s.vehicle.stopped, s.vehicle);
+      check(id + ': the ' + (brk ? "skin's brake" : 'stick') + ' brakes to a stop', s.vehicle && s.vehicle.stopped, s.vehicle);
       if ((await room.state()).inVehicle) {
-        const out = await room.box(room.skinEl('ride'));
+        const out = await room.box(sel('exit'));
         if (out) await room.tap(out.cx, out.cy);
         else await room.doubleTap(300, 520);
         await room.advance(2);
